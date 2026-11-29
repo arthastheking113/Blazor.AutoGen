@@ -5,21 +5,29 @@ the attributes dll in `lib/netstandard2.0` and the generator in `analyzers/dotne
 
 ## One-time setup
 
+The release workflow uses nuget.org
+[trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing):
+GitHub Actions proves its identity to nuget.org through OpenID Connect and gets an API key that
+lasts one hour. No long-lived key is stored in the repository, so nothing expires or leaks.
+
 1. Sign in at [nuget.org](https://www.nuget.org) with a Microsoft account.
-2. Create an API key: your account menu → **API Keys** → **Create**.
-   - Key name: `InteractiveAutoCodeGen GitHub Actions`.
-   - Scopes: **Push new packages and package versions**.
-   - Glob pattern: `InteractiveAutoCodeGen`.
-   - Expiry: up to 365 days. Note the date: when it expires, publishing fails until you
-     create a new key.
-3. Copy the key (it is shown once) and add it to the GitHub repository:
-   **Settings → Secrets and variables → Actions → New repository secret**, named
-   `NUGET_API_KEY`. Or from a terminal (it prompts for the value, so the key doesn't land in your
-   shell history):
+2. Open your account menu → **Trusted Publishing** and add a new trusted publishing policy.
+   - Repository Owner: `arthastheking113`
+   - Repository: `BlazorInteractiveAutoCodeGen`
+   - Workflow File: `release.yml` (the file name only, without `.github/workflows/`)
+   - Environment: leave empty (the workflow doesn't use a GitHub environment).
+   - Owner: your own account. The policy covers every package that owner has, and the first
+     push creates `InteractiveAutoCodeGen` under it.
+3. Add your nuget.org username (the profile name, not your email address) to the GitHub
+   repository: **Settings → Secrets and variables → Actions → New repository secret**, named
+   `NUGET_USER`. Or from a terminal (it prompts for the value):
 
    ```powershell
-   gh secret set NUGET_API_KEY --repo arthastheking113/BlazorInteractiveAutoCodeGen
+   gh secret set NUGET_USER --repo arthastheking113/BlazorInteractiveAutoCodeGen
    ```
+
+The policy is tied to the repository and the workflow file name. If either is renamed, update
+the policy or publishing fails at the `NuGet/login` step.
 
 ## Releasing a version
 
@@ -58,6 +66,10 @@ first.
 
 ## Publishing by hand instead
 
+Trusted publishing only works from the workflow. From your own machine you need an API key:
+your nuget.org account menu → **API Keys** → **Create**, scope **Push new packages and package
+versions**, glob pattern `InteractiveAutoCodeGen`.
+
 ```powershell
 dotnet pack src/InteractiveAutoCodeGen/InteractiveAutoCodeGen.csproj -c Release -o artifacts
 ```
@@ -65,10 +77,3 @@ dotnet pack src/InteractiveAutoCodeGen/InteractiveAutoCodeGen.csproj -c Release 
 ```powershell
 dotnet nuget push artifacts/InteractiveAutoCodeGen.0.1.0.nupkg --api-key <your key> --source https://api.nuget.org/v3/index.json
 ```
-
-## Optional: trusted publishing (no stored key)
-
-nuget.org can trust GitHub Actions directly through OpenID Connect, so no API key is stored in
-the repository. Set up a trusted publishing policy for this repository and `release.yml` on
-nuget.org, then follow nuget.org's docs to replace the `--api-key` secret with the `NuGet/login`
-action.
