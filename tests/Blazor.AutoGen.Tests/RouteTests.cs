@@ -210,6 +210,10 @@ public class RouteTests
     [InlineData("public class OrdersController : ControllerBase { [HttpPost(\"api/orders/list\")] public IActionResult List() => Ok(); }")]
     [InlineData("[ApiController] public class Orders : ControllerBase { [HttpPost(\"/api/orders/list\")] public IActionResult List() => Ok(); }")]
     [InlineData("[Route(\"api/[controller]\")] public abstract class ApiBase : ControllerBase { } public class OrdersController : ApiBase { [HttpPost(\"list\")] public IActionResult List() => Ok(); }")]
+    // No suffix and no attributes of its own: a controller only through the base class's [Controller].
+    [InlineData("[Controller] public abstract class ApiBase { } public class Orders : ApiBase { [HttpPost(\"/api/orders/list\")] public void List() { } }")]
+    // The attributes live on the other half of a partial class.
+    [InlineData("[ApiController, Route(\"api/orders\")] public partial class Orders : ControllerBase { } public partial class Orders { [HttpPost(\"list\")] public IActionResult List() => Ok(); }")]
     public void Remote_routes_that_a_controller_POST_also_matches_are_errors(string controller)
     {
         var conflict = Assert.Single(Diagnostics(Web(controller) + Remote), d => d.Id == "BAG012");
@@ -225,6 +229,7 @@ public class RouteTests
     [InlineData("[NonController, Route(\"api/orders\")] public class OrdersController : ControllerBase { [HttpPost(\"list\")] public IActionResult List() => Ok(); }")]
     [InlineData("[ApiController, Route(\"api/[controller]\")] public class OrdersController : ControllerBase { [HttpPost(\"list2\")] public IActionResult List() => Ok(); }")]
     [InlineData("public class OrdersController : Controller { public IActionResult List() => View(); }")] // conventional routing
+    [InlineData("[NonController] public partial class OrdersController : ControllerBase { } public partial class OrdersController { [HttpPost(\"/api/orders/list\")] public IActionResult List() => Ok(); }")]
     public void Routes_that_do_not_collide_are_fine(string controller) =>
         Assert.DoesNotContain(Diagnostics(Web(controller) + Remote), d => d.Id == "BAG012");
 

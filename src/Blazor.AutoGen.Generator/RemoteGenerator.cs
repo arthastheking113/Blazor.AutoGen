@@ -24,8 +24,7 @@ namespace Blazor.AutoGen.Generator
         public void Initialize(IncrementalGeneratorInitializationContext context)
         {
             var capabilities = context.CompilationProvider.Select(static (c, _) => new Capabilities(
-                IsServer: c.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder") is not null
-                          && c.GetTypeByMetadataName("Microsoft.AspNetCore.Http.HttpRequestJsonExtensions") is not null,
+                IsServer: IsServer(c),
                 IsClient: c.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.IServiceCollection") is not null
                           && c.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions") is not null
                           && c.GetTypeByMetadataName("System.Net.Http.Json.HttpClientJsonExtensions") is not null,
@@ -218,9 +217,18 @@ namespace Blazor.AutoGen.Generator
 
         private static bool IsCancellationToken(ITypeSymbol type) => Is(type, "CancellationToken", "System", "Threading");
 
+        // Every class's AllInterfaces passes through here (IDisposable, IEquatable<T>, IComponent...), so the answer
+        // is cached per interface, and interfaces from assemblies that can't see [Remote] are rejected unread.
         private static bool IsRemoteInterface(INamedTypeSymbol type) =>
             type.TypeKind == TypeKind.Interface
-            && (HasRemote(type) || type.GetMembers().OfType<IMethodSymbol>().Any(HasRemote));
+            && CanDeclareRemote(type.ContainingAssembly)
+            && RemoteInterfaceCache.GetValue(type.OriginalDefinition,
+                static t => new Box<bool>(HasRemote(t) || t.GetMembers().OfType<IMethodSymbol>().Any(HasRemote))).Value;
+
+        private static bool CanDeclareRemote(IAssemblySymbol? assembly) =>
+            assembly is not null && AssemblyCache.GetValue(assembly, static a => new Box<bool>(
+                a is ISourceAssemblySymbol || a.Name == AttributeAssembly
+                || a.Modules.Any(m => m.ReferencedAssemblies.Any(r => r.Name == AttributeAssembly)))).Value;
 
         private static EquatableArray<InterfaceModel> FromReferences(Compilation compilation, CancellationToken ct)
         {
@@ -261,16 +269,20 @@ namespace Blazor.AutoGen.Generator
 
         private static ClassInfo? ReadClass(GeneratorSyntaxContext ctx, CancellationToken ct)
         {
-            if (ctx.SemanticModel.GetDeclaredSymbol(ctx.Node, ct) is not INamedTypeSymbol type) return null;
+            // Implementations and controllers are only used by the server project (registrations, BAG009, BAG012).
             var compilation = ctx.SemanticModel.Compilation;
+            if (!IsServer(compilation)) return null;
+            if (ctx.SemanticModel.GetDeclaredSymbol(ctx.Node, ct) is not INamedTypeSymbol type) return null;
 
             var implementations = type.IsAbstract || type.IsStatic || type.IsGenericType
-                || !compilation.IsSymbolAccessibleWithin(type, compilation.Assembly)
-                || type.ContainingType?.DeclaredAccessibility is Accessibility.Private or Accessibility.Protected
                 ? default
                 : Implementations(type);
+            if (implementations.Count > 0
+                && (!compilation.IsSymbolAccessibleWithin(type, compilation.Assembly)
+                    || type.ContainingType?.DeclaredAccessibility is Accessibility.Private or Accessibility.Protected))
+                implementations = default;
 
-            var controller = Controllers.Read(type);
+            var controller = HasMvc(compilation) ? Controllers.Read(type) : null;
             return implementations.Count == 0 && controller is null ? null : new ClassInfo(implementations, controller);
         }
         // Per-symbol caches shared by every interface in a compilation. Symbols are immutable and unique per
@@ -278,6 +290,22 @@ namespace Blazor.AutoGen.Generator
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ITypeSymbol, Box<string>> DisplayCache = new();
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ITypeSymbol, Box<string>> TypeOfCache = new();
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ITypeSymbol, WireInfo> WireCache = new();
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<INamedTypeSymbol, Box<bool>> RemoteInterfaceCache = new();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, Box<bool>> AssemblyCache = new();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, Box<bool>> MvcCache = new();
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, Box<bool>> ServerCache = new();
+
+        // Same test as Capabilities.IsServer, cached per compilation for the per-class transform.
+        private static bool IsServer(Compilation c) =>
+            ServerCache.GetValue(c, static c => new Box<bool>(
+                c.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder") is not null
+                && c.GetTypeByMetadataName("Microsoft.AspNetCore.Http.HttpRequestJsonExtensions") is not null)).Value;
+
+        // Controllers can only clash with remote routes where MVC is referenced.
+        private static bool HasMvc(Compilation c) =>
+            MvcCache.GetValue(c, static c => new Box<bool>(c.GetTypeByMetadataName("Microsoft.AspNetCore.Mvc.ControllerAttribute") is not null)).Value;
 
         private sealed class Box<T>(T value) { public T Value { get; } = value; }
 
