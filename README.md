@@ -7,7 +7,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 299 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 303 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -207,7 +207,8 @@ When signed out, the proxy throws `HttpRequestException` with `StatusCode` set t
 
 ## Your own HttpClient
 
-By default the proxies use an `HttpClient` pointed at the app's base address. To use your own,
+In a WebAssembly project the proxies default to an `HttpClient` pointed at the app's base address.
+Elsewhere (Blazor Hybrid, console, tests) the factory is required. To use your own,
 pass a factory. It's called once per DI scope, so the whole WebAssembly app shares one client:
 
 ```csharp
@@ -222,6 +223,48 @@ builder.Services.AddRemoteClients(httpClient: sp => sp.GetRequiredService<HttpCl
 
 Default headers, `Timeout`, `DelegatingHandler`s (Polly, logging, auth) and a base address with a
 path (`https://host/api/v2/`) all apply. Tests in `HttpClientTests.cs` cover each of these.
+
+## .NET MAUI Blazor Hybrid (and WPF / WinForms)
+
+A hybrid app runs your Razor components in a native WebView, so its UI is shared with the web app
+while the service logic still lives on the server. Use the `dotnet new maui-blazor-web` layout:
+
+| Project | Package | What you write |
+| --- | --- | --- |
+| `App.Shared` (Razor class library) | yes | the `[Remote]` interfaces and the pages that inject them |
+| `App.Web` (server) | yes | the implementations, `AddRemoteServices()`, `MapRemoteServices()` |
+| `App.Web.Client` (WebAssembly) | yes | `AddRemoteClients()` |
+| `App` (MAUI) | yes | `AddRemoteClients(httpClient: ...)` with the server's address |
+
+```csharp
+// MauiProgram.cs
+builder.Services.AddMauiBlazorWebView();
+builder.Services.AddRemoteClients(_ => new HttpClient { BaseAddress = new Uri("https://api.example.com/") });
+```
+
+Inside a WebView, `NavigationManager.BaseUri` is the WebView's own address (`https://0.0.0.0/`),
+not your server. So in a hybrid project the `httpClient` argument is required, and leaving it out
+is a compile error (CS7036) rather than calls that go nowhere.
+
+* **Signing in:** the app has no browser cookie for your site. Send a bearer token from a
+  `DelegatingHandler` (or an `IRemoteCallFilter`), and accept it on the server with
+  `AddAuthentication().AddJwtBearer()` next to the cookie scheme. Make sure the policy
+  authenticates that scheme too (for example
+  `[Authorize(AuthenticationSchemes = "Identity.Application,Bearer")]` or a policy that lists both);
+  then `[Authorize]` and `AuthenticationStateProvider` work as for the web app. `JwtBearerTests`
+  covers the server side.
+* **Local development:** the Android emulator reaches your machine at `10.0.2.2`, not
+  `localhost`, and Android and iOS block plain `http://` unless you allow it. Use the HTTPS
+  address with a trusted dev certificate, or allow cleartext for debug builds only.
+* **Offline or on-device logic:** register your own implementation before
+  `AddRemoteClients()`. Existing registrations win, so the app calls it in-process.
+* **Trimming:** the wire format uses reflection-based System.Text.Json, so NativeAOT isn't
+  supported, and trimmed Release builds haven't been tested yet. If a trimmed build loses DTO
+  members, keep your DTO assembly with `<TrimmerRootAssembly Include="App.Shared" />`.
+
+This was checked with a real `maui-blazor-web` app on .NET 11: the MAUI Windows app's page called
+the web server's generated endpoint (200), and the app builds for Android and Windows. iOS and Mac
+Catalyst use the same generated code but weren't built here (they need a Mac).
 
 ## Intercepting calls (`IRemoteCallFilter`)
 
@@ -336,7 +379,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | --- | --- |
 | ASP.NET Core (Blazor Web App server, Web API) | `MapRemoteServices()`, `AddRemoteServices()`, one `POST /_remote/{Namespace.IInterface}/{Method}` handler per remote method |
 | Blazor WebAssembly / `.Client` project | a proxy class per interface and `AddRemoteClients()`, defaulting to the app's base address |
-| Other .NET clients with DI (console, MAUI, WinForms) | the same proxies; pass an `HttpClient` factory to `AddRemoteClients()` |
+| Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
 
 Interfaces can live in the `.Client` project or in a shared class library that both projects

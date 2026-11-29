@@ -142,14 +142,6 @@ public class HostingVariationTests
     }
 
     [Fact]
-    public void Without_NavigationManager_the_client_needs_an_HttpClient_factory()
-    {
-        var provider = new ServiceCollection().AddTestClients(httpClient: null).BuildServiceProvider();
-        var error = Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<ICalculator>());
-        Assert.Contains("HttpClient factory", error.Message);
-    }
-
-    [Fact]
     public async Task MapRemoteServices_can_be_called_without_AddRemoteServices_when_you_register_services_yourself()
     {
         var builder = WebApplication.CreateBuilder();

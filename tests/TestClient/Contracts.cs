@@ -74,12 +74,13 @@ public static class Outer
     }
 }
 
-// What a real .Client Program.cs does: builder.Services.AddRemoteClients().
+// What a real client Program.cs does. This project has no NavigationManager, so the HttpClient
+// is a required parameter, as in a Blazor Hybrid app.
 public static class ClientSetup
 {
     public static IServiceCollection AddTestClients(
         this IServiceCollection services,
-        Func<IServiceProvider, HttpClient>? httpClient,
+        Func<IServiceProvider, HttpClient> httpClient,
         Action<System.Text.Json.JsonSerializerOptions>? configureJson = null) =>
         services.AddRemoteClients(httpClient, configureJson);
 }

@@ -184,6 +184,38 @@ public class GeneratorTests
         if (kind == ProjectKind.PlainClient) Assert.DoesNotContain(navigation, Generated(output, "Client.g.cs"));
     }
 
+    // Blazor Hybrid (MAUI, WPF, WinForms) references Microsoft.AspNetCore.Components.WebView, whose
+    // NavigationManager.BaseUri is the WebView's own address, so there's no server to default to.
+    private const string HybridMarker = "namespace Microsoft.AspNetCore.Components.WebView { public abstract class WebViewManager { } }\n";
+
+    [Theory]
+    [InlineData(ProjectKind.BlazorWasm, false, "services.AddRemoteClients();", true)]
+    [InlineData(ProjectKind.BlazorWasm, true, "services.AddRemoteClients();", false)]
+    [InlineData(ProjectKind.BlazorWasm, true, "services.AddRemoteClients(_ => new System.Net.Http.HttpClient { BaseAddress = new Uri(\"https://api.example.com/\") });", true)]
+    [InlineData(ProjectKind.PlainClient, false, "services.AddRemoteClients();", false)]
+    [InlineData(ProjectKind.PlainClient, false, "services.AddRemoteClients(_ => new System.Net.Http.HttpClient());", true)]
+    public void HttpClient_is_required_where_there_is_no_server_base_address(ProjectKind kind, bool hybrid, string call, bool compiles)
+    {
+        var source = (hybrid ? HybridMarker : "") + Sample + $$"""
+
+            namespace Microsoft.Extensions.DependencyInjection
+            {
+                public static class Setup
+                {
+                    public static void Configure(IServiceCollection services) => {{call}}
+                }
+            }
+            """;
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, kind), out var output, out _);
+        var errors = output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+
+        if (compiles) Assert.True(errors.Count == 0, string.Join("\n", errors));
+        else Assert.Contains(errors, e => e.Id == "CS7036"); // missing required argument 'httpClient'
+
+        var client = Generated(output, "Client.g.cs")!;
+        Assert.Equal(kind == ProjectKind.BlazorWasm && !hybrid, client.Contains("NavigationManager"));
+    }
+
     [Theory]
     [InlineData(ProjectKind.BlazorWasm)]
     [InlineData(ProjectKind.Server)]

@@ -76,7 +76,7 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 
 | Step | Source | What it produces | Cost on a keystroke |
 | --- | --- | --- | --- |
-| `capabilities` | `CompilationProvider` | `IsServer`, `IsClient`, `HasNavigationManager`, `HasAuthenticationState` and `HasDisableCookieRedirect`, found by type lookup | tiny, equatable |
+| `capabilities` | `CompilationProvider` | `IsServer`, `IsClient`, `HasServerBaseUri` (a NavigationManager that isn't Blazor Hybrid's WebView), `HasAuthenticationState` and `HasDisableCookieRedirect`, found by type lookup | tiny, equatable |
 | `LocalInterfaces`, `LocalMethodInterfaces` | `ForAttributeWithMetadataName` on interfaces and on interface methods | raw `InterfaceModel` per interface (with diagnostics) | **re-runs for every interface on every edit** (Roslyn behaviour, measured), so `Build()` must be cheap |
 | `ReferencedInterfaces` | `CompilationProvider` | models for `[Remote]` interfaces in referenced assemblies that reference `InteractiveAutoCodeGen` | walks only those assemblies |
 | `Interfaces` | merge + `Routes.Finish` | final models: keys, routes, route diagnostics | skipped when the raw models are unchanged |
@@ -280,7 +280,7 @@ the same projects.
 
 ## 8. Verification that was done
 
-- **Tests:** 299 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
+- **Tests:** 303 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

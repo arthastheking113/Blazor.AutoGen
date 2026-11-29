@@ -96,9 +96,18 @@ namespace InteractiveAutoCodeGen.Generator
             }
             sb.AppendLine("}");
 
-            var defaultClient = caps.HasNavigationManager
-                ? "new global::System.Net.Http.HttpClient { BaseAddress = new global::System.Uri(global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Components.NavigationManager>(sp).BaseUri) }"
-                : "throw new global::System.InvalidOperationException(\"Pass an HttpClient factory to AddRemoteClients(); this project has no NavigationManager to take the base address from.\")";
+            // Without a server base address (Blazor Hybrid, plain DI hosts) the HttpClient is a required
+            // parameter, so a missing one is a compile error rather than calls to the wrong host.
+            var hasDefault = caps.HasServerBaseUri;
+            var httpClientParam = hasDefault
+                ? "global::System.Func<global::System.IServiceProvider, global::System.Net.Http.HttpClient>? httpClient = null"
+                : "global::System.Func<global::System.IServiceProvider, global::System.Net.Http.HttpClient> httpClient";
+            var client = hasDefault
+                ? "httpClient is not null ? httpClient(sp) : new global::System.Net.Http.HttpClient { BaseAddress = new global::System.Uri(global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Components.NavigationManager>(sp).BaseUri) }"
+                : "httpClient(sp)";
+            var httpClientDoc = hasDefault
+                ? "Defaults to a client pointed at the app's base address."
+                : "Required here: this project has no server base address to default to (for example a Blazor Hybrid app, whose base address is the WebView's own).";
 
             sb.AppendLine($$"""
 
@@ -115,11 +124,11 @@ namespace InteractiveAutoCodeGen.Generator
                         /// <param name="services">The service collection.</param>
                         /// <param name="httpClient">Creates the HttpClient for remote calls, once per scope. Use it for a named
                         /// IHttpClientFactory client, custom handlers, timeouts or another base address.
-                        /// Defaults to a client pointed at the app's base address.</param>
+                        /// {{httpClientDoc}}</param>
                         /// <param name="configureJson">Adjusts the wire JSON options. Pass the same method to the server's AddRemoteServices().</param>
                         public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRemoteClients(
                             this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services,
-                            global::System.Func<global::System.IServiceProvider, global::System.Net.Http.HttpClient>? httpClient = null,
+                            {{httpClientParam}},
                             global::System.Action<global::System.Text.Json.JsonSerializerOptions>? configureJson = null)
                         {
                             // One options instance for the app: System.Text.Json caches per instance and is thread-safe once in use.
@@ -127,7 +136,7 @@ namespace InteractiveAutoCodeGen.Generator
                             configureJson?.Invoke(json);
                             global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped(services, sp =>
                                 new global::InteractiveAutoCodeGen.Generated.RemoteHttp(
-                                    httpClient is not null ? httpClient(sp) : {{defaultClient}},
+                                    {{client}},
                                     json,
                                     global::System.Linq.Enumerable.ToArray(global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetServices<global::InteractiveAutoCodeGen.IRemoteCallFilter>(sp)),
                                     sp));

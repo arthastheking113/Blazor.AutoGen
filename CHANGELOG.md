@@ -24,6 +24,11 @@ WebAssembly `HttpClient` proxy, the minimal API endpoints and the DI registratio
   - **ASP.NET Core server:** endpoints and registrations.
   - **WebAssembly or other DI client:** proxies.
   - **Plain contracts library:** nothing.
+- **.NET MAUI Blazor Hybrid** (and WPF / WinForms Blazor Hybrid) apps get proxies too. There
+  `AddRemoteClients(httpClient)` requires the `HttpClient`, because `NavigationManager.BaseUri`
+  inside a WebView is `https://0.0.0.0/`, not the server. The same applies to plain DI clients:
+  a missing `HttpClient` is now a compile error instead of an `InvalidOperationException` at the
+  first call.
 - Interfaces can live in the `.Client` project, in a shared contracts library, or in the server
   itself. Interfaces from referenced assemblies are picked up.
 - Supported return types: `Task`, `Task<T>`, `ValueTask`, `ValueTask<T>`.
@@ -112,7 +117,7 @@ overloads got their own routes.
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md).
 - `samples/SampleApp`: the stock `dotnet new blazor -int Auto -au Individual` template, with
   Weather backed by `IWeatherService`. It shows both render paths and the `[Authorize]` method.
-- 299 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
+- 303 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
 - GitHub Actions CI: build, test and pack on every push and pull request. Pushing a `v*` tag
   publishes to nuget.org ([docs/publishing.md](docs/publishing.md)).
 - `Directory.Build.props` treats warnings as errors in every project, the samples included.

@@ -29,7 +29,10 @@ namespace InteractiveAutoCodeGen.Generator
                 IsClient: c.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.IServiceCollection") is not null
                           && c.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions") is not null
                           && c.GetTypeByMetadataName("System.Net.Http.Json.HttpClientJsonExtensions") is not null,
-                HasNavigationManager: c.GetTypeByMetadataName("Microsoft.AspNetCore.Components.NavigationManager") is not null,
+                // Blazor Hybrid (MAUI, WPF, WinForms) has a NavigationManager, but its base address is the
+                // WebView's own (https://0.0.0.0/), not a server, so the app must pass an HttpClient.
+                HasServerBaseUri: c.GetTypeByMetadataName("Microsoft.AspNetCore.Components.NavigationManager") is not null
+                                  && c.GetTypeByMetadataName("Microsoft.AspNetCore.Components.WebView.WebViewManager") is null,
                 HasAuthenticationState: c.GetTypeByMetadataName("Microsoft.AspNetCore.Components.Authorization.IHostEnvironmentAuthenticationStateProvider") is not null,
                 HasDisableCookieRedirect: c.GetTypeByMetadataName("Microsoft.AspNetCore.Builder.CookieRedirectEndpointConventionBuilderExtensions") is not null,
                 HasSkipStatusCodePages: c.GetTypeByMetadataName("Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute") is { } skip

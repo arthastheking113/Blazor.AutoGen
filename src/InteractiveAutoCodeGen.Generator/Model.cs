@@ -13,7 +13,7 @@ namespace InteractiveAutoCodeGen.Generator
     internal sealed record Capabilities(
         bool IsServer,
         bool IsClient,
-        bool HasNavigationManager,
+        bool HasServerBaseUri,   // NavigationManager.BaseUri is the server's address (not Blazor Hybrid)
         bool HasAuthenticationState,
         bool HasDisableCookieRedirect,
         bool HasSkipStatusCodePages);
