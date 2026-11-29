@@ -4,7 +4,8 @@
 * [Running](#running)
 * [How the tests are set up](#how-the-tests-are-set-up)
 * [What's covered](#whats-covered-308-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
-* [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) · [generated code](#generated-code-runtimebenchmarks)
+* [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) ·
+  [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks)
 
 ## Running
 
@@ -77,7 +78,7 @@ silently pass.
 | `ConcurrencyTests` | 4 | 500 parallel calls through one proxy; shared filter rewriting arguments under interleaving; 200 scopes starting at once (cold JSON options); 500 requests from 20 users, each sees only their own identity |
 | `JsonTests` | 6 | App-wide `ConfigureHttpJsonOptions` doesn't change the wire; MVC with Newtonsoft (snake_case) and remote endpoints in one app sharing DTOs; one shared configure method for both sides; one-sided config → 400; exact `decimal` and dictionary values; Newtonsoft-only DTO works in-process but fails over HTTP |
 | `GeneratorTests` | 48 | Every diagnostic BAG001–BAG010 at a real source location; `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps diagnostics and generates nothing; valid shapes report nothing; each `ProjectKind` gets the right file and it compiles with no warnings; Blazor Hybrid and plain DI clients must pass an `HttpClient` (compile error CS7036 otherwise), WebAssembly defaults to the base address; nullable-disabled projects; interfaces from a referenced assembly (server, Blazor client, plain client); invalid referenced interfaces skipped; BAG010 rules (Newtonsoft-only vs both attributes, in arrays and generic arguments); `JObject`/`JArray`; real locations; **caching**: unrelated and method-body edits don't regenerate |
-| `RouteTests` | 52 | Default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form and the non-conflicts; checks only run on the server; BAG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
+| `RouteTests` | 52 | Default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form (including a controller marked only by a base class's `[Controller]`, and partial controllers with the attributes on the other part) and the non-conflicts; checks only run on the server; BAG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
 | `RouteRuntimeTests` | 14 | Over HTTP: overloads reach their own implementation; every declared route answers (including case-insensitive); relative and absolute method routes; the contracts library's kebab convention; default routes are gone once a route is declared; controllers and remote endpoints share `api/` |
 | `RouteHostingTests` | 2 | `RequireAuthorization()` covers custom routes; custom routes under a parent group |
 
@@ -129,6 +130,22 @@ server and as a client project.
 Run this before and after any change to the generator. If `EditUnrelatedFile` regresses, typing in
 the IDE gets slower for every user. [design.md §7](design.md#7-investigations-and-findings) lists
 the regressions found this way and how each was fixed.
+
+### Generator on a real project
+
+The benchmarks use small synthetic projects. To see the cost in a real app, time the app's own
+compile with the generator swapped:
+
+1. Build the project with `-p:UseSharedCompilation=false -p:ReportAnalyzer=true -v:d` and copy the
+   `csc.exe` command line for it out of the log.
+2. Keep only the `Blazor.AutoGen.Generator` `/analyzer:` argument, point it at the generator dll
+   you want to test, and add `/reportanalyzer`.
+3. Run it from the project folder with `dotnet exec <sdk>/Roslyn/bincore/csc.dll @args.rsp`,
+   alternating the old and new dll for a few rounds. Wrap it in `dotnet-trace collect` for a CPU
+   profile.
+
+Use a quiet machine. Another build running at the same time made one reading three times too high
+(see [design.md §7](design.md#7-investigations-and-findings), "A large real project").
 
 ### Generated code: `RuntimeBenchmarks`
 

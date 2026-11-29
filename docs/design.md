@@ -94,9 +94,10 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `LocalInterfaces`, `LocalMethodInterfaces` | `ForAttributeWithMetadataName` on interfaces and on interface methods | raw `InterfaceModel` per interface (with diagnostics) | **re-runs for every interface on every edit** (Roslyn behaviour, measured), so `Build()` must be cheap |
 | `ReferencedInterfaces` | `CompilationProvider` | models for `[Remote]` interfaces in referenced assemblies that reference `Blazor.AutoGen` | walks only those assemblies |
 | `Interfaces` | merge + `Routes.Finish` | final models: keys, routes, route diagnostics | skipped when the raw models are unchanged |
-| `Classes` | `CreateSyntaxProvider` over classes with a base list, attributes or a `*Controller` name | `ClassInfo` holding implementations of remote interfaces and MVC controller routes | per changed tree |
+| `Classes` | `CreateSyntaxProvider` over classes with a base list, attributes or a `*Controller` name | `ClassInfo` holding implementations of remote interfaces and MVC controller routes. **Server projects only**: elsewhere nothing uses it, so the transform returns at once. Controllers are read only when MVC is referenced | per changed tree |
 | diagnostics output | interfaces + classes + capabilities, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014; maps locations to real syntax trees | re-runs, but only reports |
 | `EmitInput` → emit | interfaces + classes + capabilities, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
+| enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `build/Blazor.AutoGen.props` | `false` turns the emit step off; diagnostics still run | tiny |
 
 The model holds only strings, value types and `EquatableArray<T>` (a hand-written wrapper with
 sequence equality), never symbols or syntax nodes, so Roslyn can cache every step. Tests assert
@@ -109,6 +110,12 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | `IEndpointRouteBuilder` + `HttpRequestJsonExtensions` (ASP.NET Core) | `AddRemoteServices`, `MapRemoteServices`, one handler per remote method |
 | otherwise `IServiceCollection` + `ServiceCollectionDescriptorExtensions` + `HttpClientJsonExtensions` | proxies, `RemoteHttp`, `AddRemoteClients` |
 | neither | nothing |
+| any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only) |
+
+The switch exists for a shared library that declares the interfaces but also references DI, such
+as a Razor class library used by several hosts. Without it, that library gets proxies nobody
+calls, and they ship to the browser. `ExcludeAssets="analyzers"` on the package reference doesn't
+help: it was tried, and the SDK still passes the generator to the compiler.
 
 Everything generated is `internal`. Earlier designs emitted public extension methods per
 project. Two projects that both generate `AddRemoteClients` would then give callers CS0121
@@ -232,6 +239,10 @@ What came up while building, in order, and what was done about it:
 | *Ported STJ tests:* `default(ImmutableArray<T>)` can't be serialized | A DTO with an unset `ImmutableArray` fails when it's written | Documented in the test |
 | The sample app (stock template) calls `UseStatusCodePagesWithReExecute("/not-found")` | Every empty error response from a remote endpoint (415, 400, 500) was re-run through the not-found Razor page and became 400 + HTML. In-memory tests without that middleware couldn't see it | The route group gets `SkipStatusCodePagesAttribute` (`ISkipStatusCodePagesMetadata`); a regression test adds the middleware |
 | A test stub ignored its cancellation token, and `HttpClient.Timeout` waits for the handler | The test hung (a test bug, not a library bug) | Stub fixed. Real handlers honour the token |
+| *Production-app trial:* the interfaces live in a Razor class library that also references DI | The library got proxies nobody calls, shipped to the browser. `ExcludeAssets="analyzers"` doesn't remove the generator | `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`; tested |
+| *Production-app trial:* `AddRemoteClients()` uses `TryAddScoped` | The hand-written client registered earlier in `Program.cs` kept winning, so the proxy would never run | Documented in the README ("Adding it to an existing app") |
+| *Production-app trial:* the app's IP rate limits match `*:/api/*` | `/_remote/*` endpoints weren't rate limited | Documented: add the rules for `/_remote/*`, or move the endpoints under `/api/` with `RemoteConvention` |
+| *Production-app trial:* the first timing of the generator, 10.5 s in the server compile | Wrong: another build was running on the same machine. Measured again on a quiet machine with alternating runs and CPU profiles: about 1.5 s of CPU | See "A large real project" below |
 
 ### Performance work on the generator
 
@@ -269,6 +280,35 @@ no hot spot to work on: what's left is Roslyn's own symbol and binding APIs.
 An empty attribute-driven generator costs 0.15 ms on the same keystroke. In the sample app's
 real build, the generator takes 12 ms (client) and 47 ms (server), less than the Razor generator in
 the same projects.
+
+#### A large real project
+
+Measured on a production Blazor Web App: a server project of about 3,000 files with MVC
+controllers, a WebAssembly client, and a Razor class library holding the interfaces. The same
+`csc` command lines were run directly, alternating the published 0.1.0-preview.2 generator with
+the changed one, three rounds each, with `/reportanalyzer` and with `dotnet-trace` CPU profiles:
+
+| Project | 0.1.0-preview.2 | 0.1.0-preview.4 |
+| --- | ---: | ---: |
+| Server (`/reportanalyzer`, three rounds) | 3.59, 3.66, 3.58 s | 2.97, 3.14, 3.64 s |
+| Server (CPU time inside the generator, profiled) | 1.54 s | 1.57 s |
+| WebAssembly client (`/reportanalyzer`, three rounds) | 0.45, 0.46, 0.46 s | 0.44, 0.44, 0.42 s |
+| Shared library with generation turned off | 0.46–0.54 s | 0.42–0.51 s |
+
+The full server compile takes about 300 s, most of it in ASP.NET Core's own route-pattern
+analyzer (100 s), so the generator's share is about 0.5%. Nearly all of the generator's time is in
+the class scan, and nearly all of that is Roslyn binding base lists and attributes for the first
+time: the compilation the generator sees isn't the one that gets emitted, so that binding isn't
+shared with the compiler.
+
+What changed for 0.1.0-preview.4:
+
+| Step | Result | Kept? |
+| --- | --- | --- |
+| Skip the class scan outside server projects (only the server uses implementations and controller routes) | client projects ~5% faster; the server unchanged | yes |
+| Skip the controller scan when MVC isn't referenced | this app's server uses MVC, so it doesn't apply here; helps minimal-API servers | yes |
+| Don't read attributes of interfaces from assemblies that can't reference `Blazor.AutoGen` (`IDisposable`, `IEquatable<T>`...); cache the answer per interface | within noise | yes: less work, three lines |
+| Read a class's own attributes only when its syntax has some | within noise: the cost moved to binding the base list | **reverted** |
 
 ### Performance of the generated code
 
@@ -320,6 +360,22 @@ the same projects.
   - Running the MAUI Windows app, its page sent `POST /_remote/.../HelloAsync` to the web server
     and got 200.
   - Leaving out `httpClient` in `MauiProgram.cs` fails the build with CS7036.
+- **A large production Blazor Web App** (server, WebAssembly client, MAUI and WPF hosts, one Razor
+  class library holding the interfaces), on a throwaway branch with a copy of its dev database:
+  - Three existing services got `[Remote]`: anonymous reads, overloads with a default parameter,
+    and `[Authorize]` methods that read and write the signed-in user's data. The hand-written client
+    registrations were removed and one `AddRemoteClients(httpClient: ...)` line added, using the
+    app's existing named `HttpClient`.
+  - It builds with 0 errors against the published 0.1.0-preview.2 package and against a local
+    preview.4 package. The proxies land only in the client and the endpoints only in the server.
+  - In the browser, signed in with a throwaway account: over SignalR the page called the service
+    in-process (no `/_remote` request) and saved changes; in WebAssembly it sent
+    `POST /_remote/.../GetAsync` and `.../SaveAsync` (200) through the app's cookie auth.
+  - Called directly: EF-style entity graphs came back intact (40 decks), each overload had its own
+    route, signed-out calls got 401 (not a redirect, with Identity cookies, JWT bearer and
+    IdentityServer all configured), and a non-JSON body got 415. None of the app's own middleware
+    (canonical-path and casing redirects, an anonymous page cache, response compression) interfered.
+  - Findings are in the table in section 7. MAUI and WPF hosts weren't converted in this trial.
 
 ## 9. Not done yet
 
