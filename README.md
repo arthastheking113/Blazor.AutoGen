@@ -145,6 +145,23 @@ registrations. These points came out of trying it on a large production app:
   status code, for example on a 401 when a session expires. If your components expect `null`,
   return `default` from an [`IRemoteCallFilter`](#intercepting-calls-iremotecallfilter) that
   catches `HttpRequestException`.
+* **Check what each old client method caught, one by one.** A filter applies to every call, but
+  hand-written clients often differ per method: reads let a timeout through while a save swallows
+  everything. A caller with no `try`/`catch` then crashes on the first network error. Give such a
+  method its own clause, keyed on `context.InterfaceName` and `context.MethodName`:
+
+  ```csharp
+  catch (Exception) when (context.InterfaceName == typeof(ICartService).FullName
+                          && context.MethodName == nameof(ICartService.SaveAsync))
+  {
+      return null;   // the old client returned null on any failure
+  }
+  ```
+
+* **Pin the routes of overloads once a client has shipped.** An overload's default route ends in
+  its parameter names, so renaming a parameter moves the endpoint, and installed apps (MAUI, a
+  cached WebAssembly bundle) get 404. Give each overload a fixed route with `[Remote("...")]` (see
+  [Routes](#routes)).
 * **`[Authorize]` goes on the interface methods,** or on the implementation class. C# doesn't
   allow it on an interface.
 
@@ -205,7 +222,8 @@ both of them compile against.
 **Overloads** get a route each, by appending their parameter names: `FindAsync(string name)` maps
 to `.../FindAsync-name`, and `FindAsync(int id, int page)` to `.../FindAsync-id-page` (or
 `find-name` and `find-id-page` under a kebab-case convention). Give an overload its own name with
-`[Remote("...")]` if you prefer.
+`[Remote("...")]` if you prefer. Do that for any overload an installed app calls: with the default
+route, renaming a parameter changes the URL.
 
 **Duplicates are build errors.** These all fail the build, pointing at the method to fix:
 
