@@ -48,7 +48,9 @@ much it costs in practice. Blazor.AutoGen generates items 3 to 5.
 ## Quick start
 
 **1. Add the package to both projects** (the server project and the `.Client` project).
-Source generators don't flow through project references, so each project needs its own reference.
+The generator also runs in projects that only get the package through a project reference, so
+the server would pick it up from `.Client`; a reference in each project keeps the version
+explicit.
 
 ```powershell
 dotnet add package Blazor.AutoGen --prerelease
@@ -57,7 +59,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.4" />
+<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.5" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -120,14 +122,20 @@ registrations. These points came out of trying it on a large production app:
   that is already registered keeps its hand-written client and the proxy is never used.
 * **Interfaces in a shared library that references DI** (a Razor class library, say) make the
   generator emit unused proxies into that library, which then ship to the browser. Turn generation
-  off there and keep only the diagnostics. `ExcludeAssets="analyzers"` doesn't remove a package's
-  generator, so use this:
+  off there and keep only the diagnostics. Neither `ExcludeAssets="analyzers"` nor
+  `PrivateAssets="analyzers"` keeps a package's generator out of a project, so use this:
 
   ```xml
   <PropertyGroup>
     <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>
   </PropertyGroup>
   ```
+
+* **Other apps that reference that library** get the generator too, through the project
+  reference, for example a MAUI or WPF app that keeps its own hand-written clients. They get
+  proxies that nothing registers unless the app calls `AddRemoteClients`. Set the same property in
+  those projects to leave them out. It works there from 0.1.0-preview.5; earlier versions only
+  read it in projects that reference the package directly.
 
 * **Middleware matched on `/api/*`** doesn't see the endpoints, which live under `/_remote/`.
   That includes IP rate limiting rules such as AspNetCoreRateLimit's `*:/api/*`. Either add the

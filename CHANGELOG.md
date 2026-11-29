@@ -8,12 +8,24 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.4 (2026-11-29), the current preview: the changes listed under
+- `Blazor.AutoGen` 0.1.0-preview.5 (2026-11-29), the current preview: the fix under
+  "Since 0.1.0-preview.4" below.
+- `Blazor.AutoGen` 0.1.0-preview.4 (2026-11-29): the changes listed under
   "Since 0.1.0-preview.3" below.
 - `Blazor.AutoGen` 0.1.0-preview.3 (2026-11-29): links point at the renamed GitHub repository.
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 0.1.0-preview.4:**
+
+- **Fixed: `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` was ignored in projects that get
+  the package only through a project reference.** The generator reaches those projects (a MAUI or
+  WPF app referencing a shared library, say), but the props that make the switch readable were
+  only in `build/`, which doesn't flow. They are now in `buildTransitive/` too. Found in the
+  production-app trial, where the MAUI app got unused proxies it couldn't turn off.
+- README: the generator does run in projects that only reference a library using the package; the
+  old text said it doesn't.
 
 **Since 0.1.0-preview.3:**
 

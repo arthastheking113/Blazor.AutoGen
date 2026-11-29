@@ -97,7 +97,7 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `Classes` | `CreateSyntaxProvider` over classes with a base list, attributes or a `*Controller` name | `ClassInfo` holding implementations of remote interfaces and MVC controller routes. **Server projects only**: elsewhere nothing uses it, so the transform returns at once. Controllers are read only when MVC is referenced | per changed tree |
 | diagnostics output | interfaces + classes + capabilities, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014; maps locations to real syntax trees | re-runs, but only reports |
 | `EmitInput` → emit | interfaces + classes + capabilities, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
-| enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `build/Blazor.AutoGen.props` | `false` turns the emit step off; diagnostics still run | tiny |
+| enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `Blazor.AutoGen.props` (in `build/` and `buildTransitive/`) | `false` turns the emit step off; diagnostics still run | tiny |
 
 The model holds only strings, value types and `EquatableArray<T>` (a hand-written wrapper with
 sequence equality), never symbols or syntax nodes, so Roslyn can cache every step. Tests assert
@@ -114,8 +114,15 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 
 The switch exists for a shared library that declares the interfaces but also references DI, such
 as a Razor class library used by several hosts. Without it, that library gets proxies nobody
-calls, and they ship to the browser. `ExcludeAssets="analyzers"` on the package reference doesn't
-help: it was tried, and the SDK still passes the generator to the compiler.
+calls, and they ship to the browser. `ExcludeAssets="analyzers"` and `PrivateAssets="analyzers"` on
+the package reference don't help: both were tried, and the SDK still passes the generator to the
+compiler, in the library and in every project that references it.
+
+That second part matters for apps with several hosts. A MAUI or WPF app that references the shared
+library gets the generator without referencing the package, so it needs the switch too. The props
+that make the property visible to the generator (`CompilerVisibleProperty`) are packed in both
+`build/` and `buildTransitive/`. With only `build/`, as up to 0.1.0-preview.4, they don't reach a
+project that only references the library, and the switch was silently ignored there.
 
 Everything generated is `internal`. Earlier designs emitted public extension methods per
 project. Two projects that both generate `AddRemoteClients` would then give callers CS0121
@@ -240,6 +247,7 @@ What came up while building, in order, and what was done about it:
 | The sample app (stock template) calls `UseStatusCodePagesWithReExecute("/not-found")` | Every empty error response from a remote endpoint (415, 400, 500) was re-run through the not-found Razor page and became 400 + HTML. In-memory tests without that middleware couldn't see it | The route group gets `SkipStatusCodePagesAttribute` (`ISkipStatusCodePagesMetadata`); a regression test adds the middleware |
 | A test stub ignored its cancellation token, and `HttpClient.Timeout` waits for the handler | The test hung (a test bug, not a library bug) | Stub fixed. Real handlers honour the token |
 | *Production-app trial:* the interfaces live in a Razor class library that also references DI | The library got proxies nobody calls, shipped to the browser. `ExcludeAssets="analyzers"` doesn't remove the generator | `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`; tested |
+| *Production-app trial:* the MAUI app references that library, not the package | The generator ran there too and emitted unused proxies; `BlazorAutoGenEnabled` set in the MAUI project was ignored, because the props that expose it were only in `build/`. `PrivateAssets="analyzers"` on the library didn't stop the generator either | 0.1.0-preview.5 packs the props in `buildTransitive/` too. Checked with a library + app pair: the switch now works in the app, and without it the app still generates as before |
 | *Production-app trial:* `AddRemoteClients()` uses `TryAddScoped` | The hand-written client registered earlier in `Program.cs` kept winning, so the proxy would never run | Documented in the README ("Adding it to an existing app") |
 | *Production-app trial:* the app's IP rate limits match `*:/api/*` | `/_remote/*` endpoints weren't rate limited | Documented: add the rules for `/_remote/*`, or move the endpoints under `/api/` with `RemoteConvention` |
 | *Production-app trial:* the first timing of the generator, 10.5 s in the server compile | Wrong: another build was running on the same machine. Measured again on a quiet machine with alternating runs and CPU profiles: about 1.5 s of CPU | See "A large real project" below |

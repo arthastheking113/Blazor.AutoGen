@@ -25,7 +25,9 @@
                       ReferenceOutputAssembly="false" PrivateAssets="all" />
     <None Include="..\Blazor.AutoGen.Generator\bin\$(Configuration)\netstandard2.0\Blazor.AutoGen.Generator.dll"
           Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="build\Blazor.AutoGen.props" Pack="true" PackagePath="build" />
+    <!-- buildTransitive too: the generator reaches projects that only reference a library using the
+         package, so the switch must be readable there as well. -->
+    <None Include="build\Blazor.AutoGen.props" Pack="true" PackagePath="build;buildTransitive" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 
