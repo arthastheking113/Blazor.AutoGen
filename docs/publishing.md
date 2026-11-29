@@ -34,7 +34,8 @@ the attributes dll in `lib/netstandard2.0` and the generator in `analyzers/dotne
    Optionally test it in a fresh Blazor Auto app with a local feed:
    `dotnet nuget add source ./artifacts -n local`, then
    `dotnet add package InteractiveAutoCodeGen --version 0.1.0` in **both** the server and the
-   `.Client` project.
+   `.Client` project. To check Blazor Hybrid too, use `dotnet new maui-blazor-web` and add the
+   package to the Shared, Web, Web.Client and MAUI projects.
 3. Commit, then tag and push:
 
    ```powershell

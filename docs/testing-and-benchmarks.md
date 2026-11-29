@@ -42,9 +42,14 @@ which references each compilation gets, to simulate different kinds of project:
 | `ProjectKind` | References |
 | --- | --- |
 | `Contracts` | base library only |
-| `PlainClient` | base library plus `Microsoft.Extensions.*` (console, MAUI, WinForms) |
+| `PlainClient` | base library plus `Microsoft.Extensions.*` (console apps, workers) |
 | `BlazorWasm` | the above plus Components, Authorization and JSInterop |
 | `Server` | the full ASP.NET Core shared framework |
+
+Blazor Hybrid is simulated as `BlazorWasm` plus a stub
+`Microsoft.AspNetCore.Components.WebView.WebViewManager` type, the type the generator looks for.
+The real MAUI check is described in [design.md](design.md#8-verification-that-was-done). It isn't
+part of the suite, because MAUI builds need workloads that CI doesn't install.
 
 Route tests compile every source as both server and client and assert that the routes in the two
 generated files are identical. Test sources must compile cleanly, so a broken test source can't

@@ -124,9 +124,13 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   - Non-remote methods throw `NotSupportedException`.
 - **`AddRemoteClients(httpClient, configureJson)`** creates one `JsonSerializerOptions` for the
   app, applies `configureJson`, and registers `RemoteHttp` and the proxies with `TryAddScoped`.
-  The default client is `new HttpClient { BaseAddress = NavigationManager.BaseUri }`. Without
-  `NavigationManager` (non-Blazor clients), a missing factory throws a clear
-  `InvalidOperationException`.
+  - **WebAssembly:** `httpClient` is optional and defaults to
+    `new HttpClient { BaseAddress = NavigationManager.BaseUri }`.
+  - **Blazor Hybrid (MAUI, WPF, WinForms) and plain DI clients:** `httpClient` is a required
+    parameter, so leaving it out is a compile error (CS7036). A hybrid app has a
+    `NavigationManager`, but inside the WebView its `BaseUri` is `https://0.0.0.0/`, so a default
+    would send every call nowhere. Hybrid is detected by
+    `Microsoft.AspNetCore.Components.WebView.WebViewManager`, which all three hosts reference.
 
 ### Server (`InteractiveAutoCodeGen.Server.g.cs`)
 
@@ -197,6 +201,7 @@ What came up while building, in order, and what was done about it:
 | The starting project was the Interactive **Server** template (no `.Client`) | Nothing to build Auto support on | Deleted; recreated with `dotnet new blazor -int Auto -au Individual` under `samples/` |
 | Analyzers don't flow through `ProjectReference` (every nuspec dependency excludes Analyzers) | The server project needs its own package reference | Documented in Quick start |
 | The Auto template's `.Client` registers no `HttpClient` | Proxies would fail once WebAssembly took over | `AddRemoteClients` creates one from `NavigationManager.BaseUri` |
+| In a MAUI Blazor Hybrid app, `NavigationManager.BaseUri` is the WebView's `https://0.0.0.0/` | The default `HttpClient` would have called no server, and the failure would only show at runtime | Hybrid projects (and plain DI clients) must pass `httpClient`, enforced at compile time; checked with a real `maui-blazor-web` app |
 | `[Authorize]` can't be applied to interfaces | The planned interface-level authorization was impossible | Read implementation attributes (decision 4) |
 | Cookie auth returned 401 **with** a `Location` header | Correct ASP.NET behaviour for API callers | The test asserts the status only |
 | The template's revalidating auth provider is used with `SetAuthenticationState` per request | A possible timer leak was a concern | No errors in real-app runs. Disposal with the request scope is expected, but wasn't verified from ASP.NET Core source |
@@ -293,11 +298,21 @@ the same projects.
     it returns the user's email.
   - This was re-checked after the filter pipeline and route changes. The sample database was
     restored afterwards so no test account is committed.
+- **MAUI Blazor Hybrid,** with a throwaway `dotnet new maui-blazor-web` app on .NET 11 that uses
+  the locally packed package (not committed):
+  - The `[Remote]` interface is in the Shared library and the implementation in the web server;
+    the WebAssembly client and the MAUI app get proxies.
+  - The web server and the MAUI app build for Windows and Android.
+  - Running the MAUI Windows app, its page sent `POST /_remote/.../HelloAsync` to the web server
+    and got 200.
+  - Leaving out `httpClient` in `MauiProgram.cs` fails the build with CS7036.
 
 ## 9. Not done yet
 
 - Every endpoint is a POST; routes can't contain `{parameters}`.
 - Streaming, file upload and download, and class-first authoring aren't supported.
+- Blazor Hybrid: iOS and Mac Catalyst builds weren't run (they need a Mac), and trimmed Release
+  builds aren't tested. NativeAOT isn't supported (reflection-based System.Text.Json).
 - Server-side filters for remote endpoints: use ASP.NET Core middleware, or decorate services in
   DI.
 - Controller conflicts aren't checked for conventionally routed controllers, minimal APIs you map
