@@ -9,11 +9,11 @@
 ## Running
 
 ```powershell
-dotnet test InteractiveAutoCodeGen.slnx
+dotnet test Blazor.AutoGen.slnx
 ```
 
 ```powershell
-dotnet run -c Release --project benchmarks/InteractiveAutoCodeGen.Benchmarks -- --filter *
+dotnet run -c Release --project benchmarks/Blazor.AutoGen.Benchmarks -- --filter *
 ```
 
 Add `--inprocess` to the benchmark command for a quick, noisier run.
@@ -21,11 +21,11 @@ Add `--inprocess` to the benchmark command for a quick, noisier run.
 To see the generated code:
 
 ```powershell
-dotnet build tests/InteractiveAutoCodeGen.Tests --no-incremental -p:EmitCompilerGeneratedFiles=true
+dotnet build tests/Blazor.AutoGen.Tests --no-incremental -p:EmitCompilerGeneratedFiles=true
 ```
 
 The output is under `obj/Debug/net10.0/generated/` in `tests/TestClient` (client code) and
-`tests/InteractiveAutoCodeGen.Tests` (server code).
+`tests/Blazor.AutoGen.Tests` (server code).
 
 ## How the tests are set up
 
@@ -36,7 +36,7 @@ app would compile it:
 | --- | --- | --- |
 | `tests/TestContracts` | a shared contracts library (with `[assembly: RemoteConvention(... KebabCase)]`) | nothing |
 | `tests/TestClient` | the `.Client` project | proxies + `AddRemoteClients` |
-| `tests/InteractiveAutoCodeGen.Tests` | the server project | endpoints + `AddRemoteServices` |
+| `tests/Blazor.AutoGen.Tests` | the server project | endpoints + `AddRemoteServices` |
 
 Round-trip tests start a real ASP.NET Core app on `TestServer` (`TestApp.StartAsync`). They call it
 through the generated proxy from a separate client-side `ServiceProvider` (`TestApp.Client<T>`,
@@ -76,8 +76,8 @@ silently pass.
 | `CookieAndTokenTests` | 4 | Server-set cookies sent on later calls; refresh handler renews an expired token and resends; 50 concurrent calls with an expired token → exactly one refresh; refresh and retry from a filter |
 | `ConcurrencyTests` | 4 | 500 parallel calls through one proxy; shared filter rewriting arguments under interleaving; 200 scopes starting at once (cold JSON options); 500 requests from 20 users, each sees only their own identity |
 | `JsonTests` | 6 | App-wide `ConfigureHttpJsonOptions` doesn't change the wire; MVC with Newtonsoft (snake_case) and remote endpoints in one app sharing DTOs; one shared configure method for both sides; one-sided config → 400; exact `decimal` and dictionary values; Newtonsoft-only DTO works in-process but fails over HTTP |
-| `GeneratorTests` | 46 | Every diagnostic IACG001–IACG010 at a real source location; valid shapes report nothing; each `ProjectKind` gets the right file and it compiles with no warnings; Blazor Hybrid and plain DI clients must pass an `HttpClient` (compile error CS7036 otherwise), WebAssembly defaults to the base address; nullable-disabled projects; interfaces from a referenced assembly (server, Blazor client, plain client); invalid referenced interfaces skipped; IACG010 rules (Newtonsoft-only vs both attributes, in arrays and generic arguments); `JObject`/`JArray`; real locations; **caching**: unrelated and method-body edits don't regenerate |
-| `RouteTests` | 49 | Default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form and the non-conflicts; checks only run on the server; IACG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
+| `GeneratorTests` | 46 | Every diagnostic BAG001–BAG010 at a real source location; valid shapes report nothing; each `ProjectKind` gets the right file and it compiles with no warnings; Blazor Hybrid and plain DI clients must pass an `HttpClient` (compile error CS7036 otherwise), WebAssembly defaults to the base address; nullable-disabled projects; interfaces from a referenced assembly (server, Blazor client, plain client); invalid referenced interfaces skipped; BAG010 rules (Newtonsoft-only vs both attributes, in arrays and generic arguments); `JObject`/`JArray`; real locations; **caching**: unrelated and method-body edits don't regenerate |
+| `RouteTests` | 49 | Default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form and the non-conflicts; checks only run on the server; BAG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
 | `RouteRuntimeTests` | 14 | Over HTTP: overloads reach their own implementation; every declared route answers (including case-insensitive); relative and absolute method routes; the contracts library's kebab convention; default routes are gone once a route is declared; controllers and remote endpoints share `api/` |
 | `RouteHostingTests` | 2 | `RequireAuthorization()` covers custom routes; custom routes under a parent group |
 
@@ -85,7 +85,7 @@ Sample-app checks were done by hand in a browser; see [design.md §8](design.md#
 
 ### Ported from the dotnet repos: 140 tests
 
-`tests/InteractiveAutoCodeGen.Tests/Ported/` (with types in `tests/TestClient/Ported/`). These are
+`tests/Blazor.AutoGen.Tests/Ported/` (with types in `tests/TestClient/Ported/`). These are
 scenarios from Microsoft's own test suites for the framework pieces the generated code relies on
 or replaces, re-run against the generated proxy and endpoints. The original test code depends on
 private test infrastructure, so it couldn't be copied as is; each file names its source tests.
@@ -106,7 +106,7 @@ Not ported, because they test framework internals our code doesn't touch:
 
 ## Benchmarks
 
-`benchmarks/InteractiveAutoCodeGen.Benchmarks` (BenchmarkDotNet 0.15.2, .NET 10, Release). All
+`benchmarks/Blazor.AutoGen.Benchmarks` (BenchmarkDotNet 0.15.2, .NET 10, Release). All
 numbers come from one developer machine, so compare them with each other, not as absolutes.
 
 ### Generator: `GeneratorBenchmarks`

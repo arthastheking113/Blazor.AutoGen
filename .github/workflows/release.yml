@@ -19,9 +19,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - run: dotnet build InteractiveAutoCodeGen.slnx -c Release -p:Version=${GITHUB_REF_NAME#v}
-      - run: dotnet test InteractiveAutoCodeGen.slnx -c Release --no-build
-      - run: dotnet pack src/InteractiveAutoCodeGen/InteractiveAutoCodeGen.csproj -c Release --no-build -p:Version=${GITHUB_REF_NAME#v} -o artifacts
+      - run: dotnet build Blazor.AutoGen.slnx -c Release -p:Version=${GITHUB_REF_NAME#v}
+      - run: dotnet test Blazor.AutoGen.slnx -c Release --no-build
+      - run: dotnet pack src/Blazor.AutoGen/Blazor.AutoGen.csproj -c Release --no-build -p:Version=${GITHUB_REF_NAME#v} -o artifacts
       # Exchange the OIDC token for a one-hour API key, right before the push.
       - uses: NuGet/login@v1
         id: login

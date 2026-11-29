@@ -1,4 +1,4 @@
-using InteractiveAutoCodeGen;
+using Blazor.AutoGen;
 
 // Every [Remote] interface in this assembly follows the same naming as a typical API controller.
 [assembly: RemoteConvention("api/[service]/[method]", Casing = RemoteRouteCasing.KebabCase)]

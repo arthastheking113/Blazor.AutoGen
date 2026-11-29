@@ -1,6 +1,6 @@
 # Design
 
-How InteractiveAutoCodeGen works, why it's built this way, and what was learned while building it.
+How Blazor.AutoGen works, why it's built this way, and what was learned while building it.
 The README covers how to use it; this document is for contributors and curious users.
 
 **Contents:**
@@ -8,8 +8,8 @@ The README covers how to use it; this document is for contributors and curious u
 2. [Repository layout](#2-repository-layout)
 3. [How a call flows](#3-how-a-call-flows)
 4. [The generator pipeline](#4-the-generator-pipeline): [which code a project gets](#which-code-a-project-gets)
-5. [Generated code](#5-generated-code): [client](#client-interactiveautocodegenclientgcs) ·
-   [server](#server-interactiveautocodegenservergcs)
+5. [Generated code](#5-generated-code): [client](#client-blazorautogenclientgcs) ·
+   [server](#server-blazorautogenservergcs)
 6. [Decisions and why](#6-decisions-and-why)
 7. [Investigations and findings](#7-investigations-and-findings):
    [generator performance](#performance-work-on-the-generator) ·
@@ -42,26 +42,26 @@ opt-in, per interface or per method, and takes minutes in an existing app.
 ## 2. Repository layout
 
 ```
-src/InteractiveAutoCodeGen/              runtime library (netstandard2.0): [Remote], [RemoteConvention],
+src/Blazor.AutoGen/              runtime library (netstandard2.0): [Remote], [RemoteConvention],
                                          IRemoteCallFilter, RemoteCallContext. This project is the NuGet
                                          package and packs the generator into analyzers/dotnet/cs.
-src/InteractiveAutoCodeGen.Generator/    incremental source generator (netstandard2.0, Roslyn 4.8.0)
+src/Blazor.AutoGen.Generator/    incremental source generator (netstandard2.0, Roslyn 4.8.0)
   RemoteGenerator.cs                     pipeline, model building, project-wide diagnostics
   Routes.cs                              route naming, conventions, validation, suggestions
   Controllers.cs                         reads MVC controller attribute routes
   ClientEmitter.cs / ServerEmitter.cs    generated code
   Model.cs                               equatable pipeline model
-  Diagnostics.cs                         IACG001-IACG015
+  Diagnostics.cs                         BAG001-BAG015
 samples/SampleApp, SampleApp.Client      stock Interactive Auto + Individual auth template using the generator
 tests/TestContracts                      plain contracts library (must generate nothing; has a RemoteConvention)
 tests/TestClient                         plays the .Client project: interfaces + generated proxies
-tests/InteractiveAutoCodeGen.Tests       plays the server: implementations + endpoints + all tests
-benchmarks/InteractiveAutoCodeGen.Benchmarks   generator and per-call benchmarks
+tests/Blazor.AutoGen.Tests       plays the server: implementations + endpoints + all tests
+benchmarks/Blazor.AutoGen.Benchmarks   generator and per-call benchmarks
 ```
 
-**Packaging:** one package, `InteractiveAutoCodeGen`. It contains
-`lib/netstandard2.0/InteractiveAutoCodeGen.dll` (the attributes and filter types) and
-`analyzers/dotnet/cs/InteractiveAutoCodeGen.Generator.dll`. There's no other runtime dependency:
+**Packaging:** one package, `Blazor.AutoGen`. It contains
+`lib/netstandard2.0/Blazor.AutoGen.dll` (the attributes and filter types) and
+`analyzers/dotnet/cs/Blazor.AutoGen.Generator.dll`. There's no other runtime dependency:
 everything else is generated code. Inside the repo, projects reference the generator with
 `OutputItemType="Analyzer" ReferenceOutputAssembly="false"`.
 
@@ -92,10 +92,10 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | --- | --- | --- | --- |
 | `capabilities` | `CompilationProvider` | `IsServer`, `IsClient`, `HasServerBaseUri` (a NavigationManager that isn't Blazor Hybrid's WebView), `HasAuthenticationState` and `HasDisableCookieRedirect`, found by type lookup | tiny, equatable |
 | `LocalInterfaces`, `LocalMethodInterfaces` | `ForAttributeWithMetadataName` on interfaces and on interface methods | raw `InterfaceModel` per interface (with diagnostics) | **re-runs for every interface on every edit** (Roslyn behaviour, measured), so `Build()` must be cheap |
-| `ReferencedInterfaces` | `CompilationProvider` | models for `[Remote]` interfaces in referenced assemblies that reference `InteractiveAutoCodeGen` | walks only those assemblies |
+| `ReferencedInterfaces` | `CompilationProvider` | models for `[Remote]` interfaces in referenced assemblies that reference `Blazor.AutoGen` | walks only those assemblies |
 | `Interfaces` | merge + `Routes.Finish` | final models: keys, routes, route diagnostics | skipped when the raw models are unchanged |
 | `Classes` | `CreateSyntaxProvider` over classes with a base list, attributes or a `*Controller` name | `ClassInfo` holding implementations of remote interfaces and MVC controller routes | per changed tree |
-| diagnostics output | interfaces + classes + capabilities, joined with `CompilationProvider` | duplicate routes, controller conflicts, IACG009, IACG014; maps locations to real syntax trees | re-runs, but only reports |
+| diagnostics output | interfaces + classes + capabilities, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014; maps locations to real syntax trees | re-runs, but only reports |
 | `EmitInput` → emit | interfaces + classes + capabilities, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
 
 The model holds only strings, value types and `EquatableArray<T>` (a hand-written wrapper with
@@ -116,7 +116,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 
 ## 5. Generated code
 
-### Client (`InteractiveAutoCodeGen.Client.g.cs`)
+### Client (`Blazor.AutoGen.Client.g.cs`)
 
 - **`RemoteHttp`** (one per DI scope; in WebAssembly the app is one scope), holding the
   `HttpClient`, JSON options, filters and services.
@@ -146,11 +146,11 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     would send every call nowhere. Hybrid is detected by
     `Microsoft.AspNetCore.Components.WebView.WebViewManager`, which all three hosts reference.
 
-### Server (`InteractiveAutoCodeGen.Server.g.cs`)
+### Server (`Blazor.AutoGen.Server.g.cs`)
 
 - **`AddRemoteServices(configureJson)`** registers the wire JSON options as a singleton, and
   `TryAddScoped<IFoo, Foo>` for each implementation found in the project. An interface with
-  several implementations is skipped and gets IACG009.
+  several implementations is skipped and gets BAG009.
 - **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` and, on .NET 10+,
   `DisableCookieRedirect()`. It then maps `MapPost(route, (RequestDelegate)handler)` for each
   remote method with `.WithMetadata(...)`, and returns the group.
@@ -194,10 +194,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 7. **The convention lives with the interfaces, and the server suggests it.** "Match the controller
    routes automatically" can't be fully automatic. The client computes the URL and never sees the
    server's controllers, so the convention must be declared in the project both compile against.
-   The server reads the controllers and suggests the exact line (IACG014).
+   The server reads the controllers and suggests the exact line (BAG014).
 8. **Overloads get suffixed routes instead of a build error.** Appending parameter names is
    deterministic and readable. Overloads that still collide, such as same names with different
-   types, are caught by the duplicate check (IACG011), which tells you to name one.
+   types, are caught by the duplicate check (BAG011), which tells you to name one.
 9. **Diagnostics have their own output.** Diagnostics reported from the emit step can only use
    file-path locations (`Location.Create(path, …)`), which `#pragma` can't suppress. Joining a
    separate output with the compilation gives real tree locations, without making code emission
@@ -219,15 +219,15 @@ What came up while building, in order, and what was done about it:
 | `[Authorize]` can't be applied to interfaces | The planned interface-level authorization was impossible | Read implementation attributes (decision 4) |
 | Cookie auth returned 401 **with** a `Location` header | Correct ASP.NET behaviour for API callers | The test asserts the status only |
 | The template's revalidating auth provider is used with `SetAuthenticationState` per request | A possible timer leak was a concern | No errors in real-app runs. Disposal with the request scope is expected, but wasn't verified from ASP.NET Core source |
-| Tuples serialize as `{}` with System.Text.Json defaults | Silent data loss | IACG008 covers tuples |
+| Tuples serialize as `{}` with System.Text.Json defaults | Silent data loss | BAG008 covers tuples |
 | App-wide JSON settings changed the wire format on one side only | Silent breakage | Wire JSON isolated (decision 6) |
-| DTOs readable only by Newtonsoft work in-process but fail over HTTP | They break after the switch to WebAssembly | IACG010, plus a runtime test that shows the failure |
-| `HttpMethodAttribute` is in `Microsoft.AspNetCore.Mvc.Routing`, not `...Mvc` | Verb attributes weren't recognized | Fixed; covered by IACG012 tests |
+| DTOs readable only by Newtonsoft work in-process but fail over HTTP | They break after the switch to WebAssembly | BAG010, plus a runtime test that shows the failure |
+| `HttpMethodAttribute` is in `Microsoft.AspNetCore.Mvc.Routing`, not `...Mvc` | Verb attributes weren't recognized | Fixed; covered by BAG012 tests |
 | MVC has its own `[Remote]` (remote validation) | `[Remote]` is ambiguous (CS0104) in files that import both namespaces | Documented alias; tested; test helper now fails on test-source compile errors |
 | *Ported aspnetcore tests:* an unknown charset passes `HasJsonContentType`, then `ReadFromJsonAsync` throws `InvalidOperationException` | The caller got a **500** | The endpoint checks the charset first and answers 415 |
 | *Ported aspnetcore tests:* ASP.NET Core writes non-ASCII text unescaped (`UnsafeRelaxedJsonEscaping`) | Our endpoints escaped it as `\uXXXX`: valid JSON, but different from the framework | The wire options now use the same encoder |
-| *Ported STJ tests:* `[JsonExtensionData] JsonObject` writes `{"Id":1,{"nested":true}}` on .NET 10.0.15, even as a root value | Invalid JSON: the server rejects the request. Reproduced in a standalone program; correct on .NET 11.0.0 | IACG015 warning, suggesting `Dictionary<string, JsonElement>`; the test pins the .NET 10 behaviour and flips on 11 |
-| *Ported STJ tests:* a stack is written top-first and read back by pushing in that order | The server receives every stack reversed; an echo looks fine because it reverses twice | IACG008 covers `Stack<T>`, `ImmutableStack<T>` and `ConcurrentStack<T>`, at top level and as DTO properties |
+| *Ported STJ tests:* `[JsonExtensionData] JsonObject` writes `{"Id":1,{"nested":true}}` on .NET 10.0.15, even as a root value | Invalid JSON: the server rejects the request. Reproduced in a standalone program; correct on .NET 11.0.0 | BAG015 warning, suggesting `Dictionary<string, JsonElement>`; the test pins the .NET 10 behaviour and flips on 11 |
+| *Ported STJ tests:* a stack is written top-first and read back by pushing in that order | The server receives every stack reversed; an echo looks fine because it reverses twice | BAG008 covers `Stack<T>`, `ImmutableStack<T>` and `ConcurrentStack<T>`, at top level and as DTO properties |
 | *Ported STJ tests:* web defaults read `"NaN"` from a quoted number, but writing NaN needs `AllowNamedFloatingPointLiterals` | A request is accepted and the response fails (500) | Documented; pass the same `AllowNamedFloatingPointLiterals` setting to both sides |
 | *Ported STJ tests:* `default(ImmutableArray<T>)` can't be serialized | A DTO with an unset `ImmutableArray` fails when it's written | Documented in the test |
 | The sample app (stock template) calls `UseStatusCodePagesWithReExecute("/not-found")` | Every empty error response from a remote endpoint (415, 400, 500) was re-run through the not-found Razor page and became 400 + HTML. In-memory tests without that middleware couldn't see it | The route group gets `SkipStatusCodePagesAttribute` (`ISkipStatusCodePagesMetadata`); a regression test adds the middleware |
@@ -243,7 +243,7 @@ with 10 methods each:
 | --- | ---: | ---: | --- |
 | First version | 24 ms | — | Measured: Roslyn re-runs the `ForAttributeWithMetadataName` transform for all interfaces even on unrelated edits |
 | Name comparisons instead of `ToDisplayString()`; per-interface caches | 24 ms | 2.7 ms | Symbol-name checks (`Is(type, "Task", "System", "Threading", "Tasks")`) |
-| IACG010 scanned each DTO's members once per method | 4.6 ms | 2.9 ms | Per-interface cache of wire checks |
+| BAG010 scanned each DTO's members once per method | 4.6 ms | 2.9 ms | Per-interface cache of wire checks |
 | Route computation added to model building | 4.3 ms | 3.0 ms | Moved to the cached `Interfaces` step (`Routes.Finish`); route locations skip `GetLineSpan()` |
 | Optimization pass, profiled with `dotnet-trace` | 3.24 ms | 1.7 ms | See below |
 

@@ -1,4 +1,4 @@
-# InteractiveAutoCodeGen
+# Blazor.AutoGen
 
 **Write Blazor Interactive Auto service logic once.** You write an interface and a server
 implementation. A source generator writes the WebAssembly `HttpClient` proxy, the API endpoints
@@ -40,7 +40,7 @@ on WebAssembly. In the browser it can't reach your database, so today every serv
 Items 3 to 5 are boilerplate that must be kept in sync by hand. The Blazor team tracks this as
 [dotnet/aspnetcore#60312](https://github.com/dotnet/aspnetcore/issues/60312), and
 [Blazor going into 2027](https://leeconlin.co.uk/post/blazor-going-into-2027/) describes how
-much it costs in practice. InteractiveAutoCodeGen generates items 3 to 5.
+much it costs in practice. Blazor.AutoGen generates items 3 to 5.
 
 ## Quick start
 
@@ -48,13 +48,13 @@ much it costs in practice. InteractiveAutoCodeGen generates items 3 to 5.
 Source generators don't flow through project references, so each project needs its own reference.
 
 ```xml
-<PackageReference Include="InteractiveAutoCodeGen" Version="0.1.0" />
+<PackageReference Include="Blazor.AutoGen" Version="0.1.0" />
 ```
 
 **2. Mark an interface in the `.Client` project with `[Remote]`.**
 
 ```csharp
-using InteractiveAutoCodeGen;
+using Blazor.AutoGen;
 using Microsoft.AspNetCore.Authorization;
 
 [Remote]
@@ -147,7 +147,7 @@ public interface IOrderService
 * Interface and method routes still override the convention.
 
 The server generator reads your MVC controllers. When they follow a pattern and the remote
-endpoints don't, it reports **IACG014** (info) with the exact line to add. For example, for
+endpoints don't, it reports **BAG014** (info) with the exact line to add. For example, for
 controllers routed `api/[controller]` it suggests
 `[assembly: RemoteConvention("api/[service]/[method]")]`.
 
@@ -162,19 +162,19 @@ to `.../FindAsync-name`, and `FindAsync(int id, int page)` to `.../FindAsync-id-
 
 **Duplicates are build errors.** These all fail the build, pointing at the method to fix:
 
-* **IACG011:** two remote endpoints with the same route, compared case-insensitively and ignoring
+* **BAG011:** two remote endpoints with the same route, compared case-insensitively and ignoring
   a trailing `/`, as ASP.NET Core does. This includes interfaces from other projects and overloads
   whose parameter names match.
-* **IACG012:** a remote endpoint with the same route as a POST-capable action on one of your
+* **BAG012:** a remote endpoint with the same route as a POST-capable action on one of your
   controllers. The check understands `[Route]` (including an inherited one), `[HttpPost]`,
   `[AcceptVerbs]`, `[controller]`/`[action]` tokens, absolute `~/` and `/` templates and
   `[NonAction]`/`[NonController]`.
-* **IACG013:** a route that isn't a literal path.
+* **BAG013:** a route that isn't a literal path.
 
 > **Name clash:** MVC has its own `[Remote]` attribute, for remote validation. In a file that
-> imports both `Microsoft.AspNetCore.Mvc` and `InteractiveAutoCodeGen`, `[Remote]` is ambiguous
+> imports both `Microsoft.AspNetCore.Mvc` and `Blazor.AutoGen`, `[Remote]` is ambiguous
 > (CS0104). Interfaces usually live in `.Client`, which doesn't use MVC. If yours don't, add
-> `using RemoteAttribute = InteractiveAutoCodeGen.RemoteAttribute;` to that file.
+> `using RemoteAttribute = Blazor.AutoGen.RemoteAttribute;` to that file.
 
 ## Authorization and the current user
 
@@ -198,7 +198,7 @@ implementation class instead. Attributes on the implementation are read from the
 `AddRemoteServices()` finds. If you register a different implementation yourself, put the
 attributes on the interface methods or the route group instead.
 
-**What's tested** (`tests/InteractiveAutoCodeGen.Tests/AuthTests.cs`):
+**What's tested** (`tests/Blazor.AutoGen.Tests/AuthTests.cs`):
 
 * **No auth at all:** apps without `AddAuthentication` or `AddAuthorization` work. An `[Authorize]`
   method then fails with a 500 instead of running unprotected; that check is ASP.NET Core's own.
@@ -366,7 +366,7 @@ using Newtonsoft and the generated endpoints can live in the same app, and share
 trap is a DTO that only Newtonsoft can read, such as one that relies on Newtonsoft's
 `[JsonProperty]` on a private setter, renamed properties, or Newtonsoft's `[JsonConstructor]`.
 In-process calls never serialize, so it works during server rendering and breaks once
-WebAssembly takes over. The generator warns about it (**IACG010**); the fix is to put the
+WebAssembly takes over. The generator warns about it (**BAG010**); the fix is to put the
 System.Text.Json attribute next to the Newtonsoft one:
 
 ```csharp
@@ -377,7 +377,7 @@ public class OrderDto
 }
 ```
 
-`JObject` and `JArray` parameters or results are flagged too (IACG008).
+`JObject` and `JArray` parameters or results are flagged too (BAG008).
 
 ## Registering services yourself
 
@@ -404,24 +404,24 @@ as JSON. `CancellationToken` parameters are passed through and not sent.
 
 | Id | Severity | Rule |
 | --- | --- | --- |
-| IACG001 | Error | A remote method returns `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>` |
-| IACG002 | Error | A remote method has no type parameters |
-| IACG004 | Error | No `ref`, `out` or `in` parameters |
-| IACG005 | Error | A remote interface is not generic |
-| IACG006 | Error | A remote interface declares only methods |
-| IACG007 | Error | A remote interface doesn't inherit other interfaces |
-| IACG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, `Stream`, `IQueryable`, `JObject`/`JArray`). Stacks reverse order on every hop, including stacks inside a DTO |
-| IACG009 | Warning | One implementation per interface in the project, otherwise register it yourself |
-| IACG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
-| IACG011 | Error | No two remote endpoints share a route (compared case-insensitively, as ASP.NET Core does), across projects too |
-| IACG012 | Error | No remote endpoint has the same route as a POST-capable controller action in the server project |
-| IACG013 | Error | Routes are literal paths: no `{parameters}`, leftover `[tokens]`, `?`, `#`, spaces or empty segments |
-| IACG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
-| IACG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
+| BAG001 | Error | A remote method returns `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>` |
+| BAG002 | Error | A remote method has no type parameters |
+| BAG004 | Error | No `ref`, `out` or `in` parameters |
+| BAG005 | Error | A remote interface is not generic |
+| BAG006 | Error | A remote interface declares only methods |
+| BAG007 | Error | A remote interface doesn't inherit other interfaces |
+| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, `Stream`, `IQueryable`, `JObject`/`JArray`). Stacks reverse order on every hop, including stacks inside a DTO |
+| BAG009 | Warning | One implementation per interface in the project, otherwise register it yourself |
+| BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
+| BAG011 | Error | No two remote endpoints share a route (compared case-insensitively, as ASP.NET Core does), across projects too |
+| BAG012 | Error | No remote endpoint has the same route as a POST-capable controller action in the server project |
+| BAG013 | Error | Routes are literal paths: no `{parameters}`, leftover `[tokens]`, `?`, `#`, spaces or empty segments |
+| BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
+| BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
 
-IACG003 ("no overloads") was retired: overloads now get their own routes.
+BAG003 ("no overloads") was retired: overloads now get their own routes.
 
-Diagnostics point at your source, so `#pragma warning disable IACG010` and `.editorconfig`
+Diagnostics point at your source, so `#pragma warning disable BAG010` and `.editorconfig`
 severity settings both work.
 
 ## Limitations (v0.1)
@@ -434,7 +434,7 @@ severity settings both work.
   `IDbContextFactory<T>` over injecting a `DbContext` directly.
 * Routes are literal paths and every endpoint is a POST; route parameters and other HTTP verbs
   aren't supported yet.
-* Controller conflicts (IACG012) are checked for attribute-routed controllers in the server
+* Controller conflicts (BAG012) are checked for attribute-routed controllers in the server
   project. Conventionally routed controllers, minimal APIs you map yourself, and endpoints from
   other assemblies aren't checked; ASP.NET Core reports those collisions at request time.
 * Not supported yet: streaming (`IAsyncEnumerable`), file upload and download, and deriving the
@@ -442,7 +442,7 @@ severity settings both work.
 
 ## Performance
 
-Measured with [`benchmarks/`](benchmarks/InteractiveAutoCodeGen.Benchmarks) (BenchmarkDotNet,
+Measured with [`benchmarks/`](benchmarks/Blazor.AutoGen.Benchmarks) (BenchmarkDotNet,
 .NET 10, Release, one developer machine). Use the numbers to compare against each other, not as
 absolutes.
 
@@ -476,7 +476,7 @@ because of thread scheduling inside `TestServer`, even though CPU profiles show 
 (see the comments in `RuntimeBenchmarks.cs`).
 
 ```powershell
-dotnet run -c Release --project benchmarks/InteractiveAutoCodeGen.Benchmarks -- --filter *
+dotnet run -c Release --project benchmarks/Blazor.AutoGen.Benchmarks -- --filter *
 ```
 
 Add `--inprocess` for a quicker but noisier run.

@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Nothing has been published to NuGet yet.
 
+**Renamed from InteractiveAutoCodeGen to Blazor.AutoGen.** The package ID, assemblies and
+namespaces are now `Blazor.AutoGen`. The MSBuild switch is `<BlazorAutoGenEnabled>`, and
+diagnostic IDs use the `BAG` prefix (`IACG011` is now `BAG011`).
+
 ### What it does
 
 You write a `[Remote]` interface and one server implementation. The generator writes the
@@ -93,22 +97,22 @@ All diagnostics point at real source locations, so `#pragma warning disable` and
 
 | Id | Severity | Meaning |
 | --- | --- | --- |
-| IACG001 | Error | Remote method must return `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>` (catches sync methods and `IAsyncEnumerable`) |
-| IACG002 | Error | Remote method can't be generic |
-| IACG004 | Error | No `ref` / `out` / `in` parameters |
-| IACG005 | Error | Remote interface can't be generic |
-| IACG006 | Error | Remote interface can only declare methods |
-| IACG007 | Error | Remote interface can't inherit other interfaces |
-| IACG008 | Warning | Type won't survive JSON: `object`, `dynamic`, tuples, stacks (order reverses on every hop, including inside a DTO), `Stream`, `IQueryable`, `JObject`/`JArray` |
-| IACG009 | Warning | Several implementations in one project; register one yourself |
-| IACG010 | Warning | DTO relies on Newtonsoft.Json attributes with no System.Text.Json counterpart |
-| IACG011 | Error | Two remote endpoints share a route (case-insensitive, across projects) |
-| IACG012 | Error | Remote endpoint has the same route as a POST-capable controller action |
-| IACG013 | Error | Route isn't a literal path |
-| IACG014 | Info | Controllers follow a route pattern; suggests the matching `RemoteConvention` line |
-| IACG015 | Warning | `[JsonExtensionData] JsonObject` is written as invalid JSON by System.Text.Json 10 (fixed in .NET 11) |
+| BAG001 | Error | Remote method must return `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>` (catches sync methods and `IAsyncEnumerable`) |
+| BAG002 | Error | Remote method can't be generic |
+| BAG004 | Error | No `ref` / `out` / `in` parameters |
+| BAG005 | Error | Remote interface can't be generic |
+| BAG006 | Error | Remote interface can only declare methods |
+| BAG007 | Error | Remote interface can't inherit other interfaces |
+| BAG008 | Warning | Type won't survive JSON: `object`, `dynamic`, tuples, stacks (order reverses on every hop, including inside a DTO), `Stream`, `IQueryable`, `JObject`/`JArray` |
+| BAG009 | Warning | Several implementations in one project; register one yourself |
+| BAG010 | Warning | DTO relies on Newtonsoft.Json attributes with no System.Text.Json counterpart |
+| BAG011 | Error | Two remote endpoints share a route (case-insensitive, across projects) |
+| BAG012 | Error | Remote endpoint has the same route as a POST-capable controller action |
+| BAG013 | Error | Route isn't a literal path |
+| BAG014 | Info | Controllers follow a route pattern; suggests the matching `RemoteConvention` line |
+| BAG015 | Warning | `[JsonExtensionData] JsonObject` is written as invalid JSON by System.Text.Json 10 (fixed in .NET 11) |
 
-IACG003 ("remote method can't be overloaded") existed during development and was retired when
+BAG003 ("remote method can't be overloaded") existed during development and was retired when
 overloads got their own routes.
 
 ### Added: project
@@ -147,10 +151,10 @@ Fixed as a result:
 - **Responses no longer escape non-ASCII text.** Generated endpoints now use the same encoder
   defaults as ASP.NET Core minimal APIs, so text like `"我在北京"` is written as-is instead of as
   `\u` escapes.
-- **New warning:** IACG015 for `[JsonExtensionData] JsonObject`. On .NET 10.0.15 it serializes as
+- **New warning:** BAG015 for `[JsonExtensionData] JsonObject`. On .NET 10.0.15 it serializes as
   `{"Id":1,{"nested":true}}`, which is invalid JSON. This was reproduced in a standalone program and
   is fixed in .NET 11.0.0.
-- **IACG008 now flags stacks.** System.Text.Json writes a stack top-first and pushes items back in
+- **BAG008 now flags stacks.** System.Text.Json writes a stack top-first and pushes items back in
   that order, so the receiving side gets the order reversed.
 - **Error responses are no longer replaced by HTML pages.** This one was found by re-checking the
   sample app after the ports. The Blazor template's `UseStatusCodePagesWithReExecute("/not-found")`

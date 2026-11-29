@@ -1,4 +1,4 @@
-using InteractiveAutoCodeGen;
+using Blazor.AutoGen;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
 

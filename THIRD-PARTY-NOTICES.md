@@ -1,10 +1,10 @@
 # Third-party notices
 
-InteractiveAutoCodeGen itself is licensed under the [MIT License](LICENSE).
+Blazor.AutoGen itself is licensed under the [MIT License](LICENSE).
 
 ## .NET (dotnet/runtime and dotnet/aspnetcore)
 
-The tests in `tests/InteractiveAutoCodeGen.Tests/Ported/` and the types in `tests/TestClient/Ported/` port test scenarios
+The tests in `tests/Blazor.AutoGen.Tests/Ported/` and the types in `tests/TestClient/Ported/` port test scenarios
 from these repositories. They adapt the scenarios to run against the generated proxy and endpoints, rather than copying
 the original test code.
 

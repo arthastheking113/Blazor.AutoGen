@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+
+    <PackageId>Blazor.AutoGen</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>arthastheking113 and contributors</Authors>
+    <Description>Write Blazor Interactive Auto service logic once. A source generator that turns a [Remote] interface into a WebAssembly HttpClient proxy, minimal API endpoints and DI registrations.</Description>
+    <PackageTags>blazor;interactive-auto;webassembly;source-generator;rpc</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Builds the generator first; its dll is packed as an analyzer, not referenced. -->
+    <ProjectReference Include="..\Blazor.AutoGen.Generator\Blazor.AutoGen.Generator.csproj"
+                      ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="..\Blazor.AutoGen.Generator\bin\$(Configuration)\netstandard2.0\Blazor.AutoGen.Generator.dll"
+          Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="build\Blazor.AutoGen.props" Pack="true" PackagePath="build" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+
+</Project>

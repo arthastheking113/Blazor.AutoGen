@@ -1,4 +1,4 @@
-using InteractiveAutoCodeGen;
+using Blazor.AutoGen;
 using StjIgnore = System.Text.Json.Serialization.JsonIgnoreAttribute;
 using StjName = System.Text.Json.Serialization.JsonPropertyNameAttribute;
 
@@ -17,7 +17,7 @@ public class SharedDto
     public string Secret { get; set; } = "";
 }
 
-// Only Newtonsoft can set this private setter. The generator warns (IACG010); suppressed here on purpose
+// Only Newtonsoft can set this private setter. The generator warns (BAG010); suppressed here on purpose
 // so a test can show what the warning protects against.
 public class NewtonsoftOnlyDto
 {
@@ -36,7 +36,7 @@ public interface IJsonService
     Task<SharedDto> EchoSharedAsync(SharedDto dto);
     Task<Status> EchoStatusAsync(Status status);
     Task<Dictionary<string, decimal>> EchoNumbersAsync(Dictionary<string, decimal> values);
-#pragma warning disable IACG010
+#pragma warning disable BAG010
     Task<int> ReadNewtonsoftOnlyAsync(NewtonsoftOnlyDto dto);
-#pragma warning restore IACG010
+#pragma warning restore BAG010
 }

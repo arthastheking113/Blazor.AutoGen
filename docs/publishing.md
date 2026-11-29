@@ -1,6 +1,6 @@
 # Publishing to NuGet
 
-The package is `src/InteractiveAutoCodeGen` (package ID `InteractiveAutoCodeGen`). It contains
+The package is `src/Blazor.AutoGen` (package ID `Blazor.AutoGen`). It contains
 the attributes dll in `lib/netstandard2.0` and the generator in `analyzers/dotnet/cs`.
 
 ## One-time setup
@@ -18,10 +18,10 @@ lasts one hour. No long-lived key is stored in the repository, so nothing expire
    - Environment: leave empty (the workflow doesn't use a GitHub environment).
    - Scopes: **Push** → **Push new packages and package versions** (the first release creates
      the package, so "only new package versions" would be refused).
-   - Glob Patterns and Packages: `InteractiveAutoCodeGen`, the exact package ID, so the policy
+   - Glob Patterns and Packages: `Blazor.AutoGen`, the exact package ID, so the policy
      can't publish anything else.
    - Owner: your own account. The policy covers every package that owner has, and the first
-     push creates `InteractiveAutoCodeGen` under it.
+     push creates `Blazor.AutoGen` under it.
 3. Add your nuget.org username (the profile name, not your email address) to the GitHub
    repository: **Settings → Secrets and variables → Actions → New repository secret**, named
    `NUGET_USER`. Or from a terminal (it prompts for the value):
@@ -36,16 +36,16 @@ the policy or publishing fails at the `NuGet/login` step.
 ## Releasing a version
 
 1. Move the `[Unreleased]` notes in `CHANGELOG.md` under the new version and date, and set
-   `<Version>` in `src/InteractiveAutoCodeGen/InteractiveAutoCodeGen.csproj` to match.
+   `<Version>` in `src/Blazor.AutoGen/Blazor.AutoGen.csproj` to match.
 2. Check the package locally:
 
    ```powershell
-   dotnet pack src/InteractiveAutoCodeGen/InteractiveAutoCodeGen.csproj -c Release -o artifacts
+   dotnet pack src/Blazor.AutoGen/Blazor.AutoGen.csproj -c Release -o artifacts
    ```
 
    Optionally test it in a fresh Blazor Auto app with a local feed:
    `dotnet nuget add source ./artifacts -n local`, then
-   `dotnet add package InteractiveAutoCodeGen --version 0.1.0` in **both** the server and the
+   `dotnet add package Blazor.AutoGen --version 0.1.0` in **both** the server and the
    `.Client` project. To check Blazor Hybrid too, use `dotnet new maui-blazor-web` and add the
    package to the Shared, Web, Web.Client and MAUI projects.
 3. Commit, then tag and push:
@@ -72,12 +72,12 @@ first.
 
 Trusted publishing only works from the workflow. From your own machine you need an API key:
 your nuget.org account menu → **API Keys** → **Create**, scope **Push new packages and package
-versions**, glob pattern `InteractiveAutoCodeGen`.
+versions**, glob pattern `Blazor.AutoGen`.
 
 ```powershell
-dotnet pack src/InteractiveAutoCodeGen/InteractiveAutoCodeGen.csproj -c Release -o artifacts
+dotnet pack src/Blazor.AutoGen/Blazor.AutoGen.csproj -c Release -o artifacts
 ```
 
 ```powershell
-dotnet nuget push artifacts/InteractiveAutoCodeGen.0.1.0.nupkg --api-key <your key> --source https://api.nuget.org/v3/index.json
+dotnet nuget push artifacts/Blazor.AutoGen.0.1.0.nupkg --api-key <your key> --source https://api.nuget.org/v3/index.json
 ```

@@ -1,4 +1,4 @@
-using InteractiveAutoCodeGen;
+using Blazor.AutoGen;
 
 namespace TestClient;
 

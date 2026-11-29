@@ -1,0 +1,6 @@
+<Project>
+  <!-- Lets the generator read <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>. -->
+  <ItemGroup>
+    <CompilerVisibleProperty Include="BlazorAutoGenEnabled" />
+  </ItemGroup>
+</Project>

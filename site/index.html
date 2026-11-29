@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>InteractiveAutoCodeGen: write Blazor Interactive Auto services once</title>
+<title>Blazor.AutoGen: write Blazor Interactive Auto services once</title>
 <meta name="description" content="A C# source generator for Blazor Interactive Auto. Mark an interface with [Remote] and get the WebAssembly HttpClient proxy, minimal API endpoints and DI registrations generated for you.">
-<meta property="og:title" content="InteractiveAutoCodeGen">
+<meta property="og:title" content="Blazor.AutoGen">
 <meta property="og:description" content="Write Blazor Interactive Auto service logic once. The proxy, endpoints and DI registrations are generated.">
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#0F172A">
@@ -252,7 +252,7 @@
 
 <nav aria-label="Main">
   <div class="wrap">
-    <a class="brand" href="#top"><span class="logo" aria-hidden="true">[R]</span> InteractiveAutoCodeGen</a>
+    <a class="brand" href="#top"><span class="logo" aria-hidden="true">[R]</span> Blazor.AutoGen</a>
     <div class="links">
       <a href="#problem">Why</a>
       <a href="#flow">How it works</a>
@@ -275,7 +275,7 @@
         <a class="btn" href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen"><svg class="i"><use href="#i-github"/></svg>View on GitHub</a>
       </div>
       <div class="install">
-        <span class="prompt" aria-hidden="true">$</span><code id="cmd">dotnet add package InteractiveAutoCodeGen</code>
+        <span class="prompt" aria-hidden="true">$</span><code id="cmd">dotnet add package Blazor.AutoGen</code>
         <button class="copy" data-copy="cmd" aria-label="Copy install command"><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>
       </div>
       <div class="meta">
@@ -294,7 +294,7 @@
         <button class="ftab" role="tab" aria-selected="false" aria-controls="h3p">Endpoints.g.cs <span class="gen">generated</span></button>
       </div>
 <pre class="pane" id="h1p" role="tabpanel"><span class="c">// You write this. Nothing else.</span>
-<span class="k">using</span> InteractiveAutoCodeGen;
+<span class="k">using</span> Blazor.AutoGen;
 
 <span class="a">[Remote]</span>
 <span class="k">public interface</span> <span class="t">IWeatherService</span>
@@ -362,7 +362,7 @@
         </ul>
       </div>
       <div class="card">
-        <h3><span class="tag good">With InteractiveAutoCodeGen</span> Two</h3>
+        <h3><span class="tag good">With Blazor.AutoGen</span> Two</h3>
         <ul class="files">
           <li><span class="n">1</span><span><code>[Remote] IWeatherService</code> interface</span></li>
           <li><span class="n">2</span><span><code>WeatherService</code> server implementation</span></li>
@@ -417,9 +417,9 @@
 <pre class="pane" id="p1" role="tabpanel"><span class="c">&lt;!-- Server.csproj and Client.csproj.
      Source generators don't flow through project references,
      so each project gets its own reference. --&gt;</span>
-&lt;<span class="t">PackageReference</span> <span class="a">Include</span>=<span class="s">"InteractiveAutoCodeGen"</span> <span class="a">Version</span>=<span class="s">"0.1.0"</span> /&gt;</pre>
+&lt;<span class="t">PackageReference</span> <span class="a">Include</span>=<span class="s">"Blazor.AutoGen"</span> <span class="a">Version</span>=<span class="s">"0.1.0"</span> /&gt;</pre>
 <pre class="pane" id="p2" role="tabpanel" hidden><span class="c">// MyApp.Client/IWeatherService.cs</span>
-<span class="k">using</span> InteractiveAutoCodeGen;
+<span class="k">using</span> Blazor.AutoGen;
 <span class="k">using</span> Microsoft.AspNetCore.Authorization;
 
 <span class="a">[Remote]</span>
@@ -548,11 +548,11 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
     </div>
     <div class="editor reveal">
       <div class="top"><div class="dots" aria-hidden="true"><i></i><i></i><i></i></div><span class="ftab" aria-hidden="true" style="color:var(--fg)">Terminal: dotnet build</span></div>
-<pre><span class="err">error IACG011</span>: Two remote endpoints share a route
-<span class="err">error IACG012</span>: Remote route matches a controller action
-<span class="warn">warning IACG010</span>: DTO relies on Newtonsoft [JsonProperty]
-<span class="warn">warning IACG008</span>: Parameter type can't be sent as JSON
-<span class="info">info IACG014</span>: Your controllers use a route pattern;
+<pre><span class="err">error BAG011</span>: Two remote endpoints share a route
+<span class="err">error BAG012</span>: Remote route matches a controller action
+<span class="warn">warning BAG010</span>: DTO relies on Newtonsoft [JsonProperty]
+<span class="warn">warning BAG008</span>: Parameter type can't be sent as JSON
+<span class="info">info BAG014</span>: Your controllers use a route pattern;
   add [assembly: RemoteConvention("api/[service]/[method]")]</pre>
     </div>
   </div>
@@ -584,7 +584,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
         <a class="btn" href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen/tree/main/samples/SampleApp">Try the sample app</a>
       </div>
       <div class="install">
-        <span class="prompt" aria-hidden="true">$</span><code id="cmd2">dotnet add package InteractiveAutoCodeGen</code>
+        <span class="prompt" aria-hidden="true">$</span><code id="cmd2">dotnet add package Blazor.AutoGen</code>
         <button class="copy" data-copy="cmd2" aria-label="Copy install command"><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>
       </div>
     </div>
@@ -593,10 +593,10 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
 
 <footer>
   <div class="wrap">
-    <span>InteractiveAutoCodeGen · MIT · Not affiliated with Microsoft.</span>
+    <span>Blazor.AutoGen · MIT · Not affiliated with Microsoft.</span>
     <div class="links">
       <a href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen">GitHub</a>
-      <a href="https://www.nuget.org/packages/InteractiveAutoCodeGen">NuGet</a>
+      <a href="https://www.nuget.org/packages/Blazor.AutoGen">NuGet</a>
       <a href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen/blob/main/docs/design.md">Design</a>
       <a href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen/blob/main/CHANGELOG.md">Changelog</a>
       <a href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen/issues">Issues</a>

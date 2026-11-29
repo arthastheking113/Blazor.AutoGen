@@ -7,15 +7,15 @@ code and why things are the way they are. [docs/testing-and-benchmarks.md](docs/
 maps every test class to what it covers. Add a line to [CHANGELOG.md](CHANGELOG.md) under
 "Unreleased" for any user-visible change.
 
-Tests in `tests/InteractiveAutoCodeGen.Tests/Ported/` port scenarios from dotnet/runtime and dotnet/aspnetcore. Keep the
+Tests in `tests/Blazor.AutoGen.Tests/Ported/` port scenarios from dotnet/runtime and dotnet/aspnetcore. Keep the
 source and license header at the top of each file, and list any new upstream source in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Build and test
 
 ```powershell
-dotnet build InteractiveAutoCodeGen.slnx
-dotnet test InteractiveAutoCodeGen.slnx
+dotnet build Blazor.AutoGen.slnx
+dotnet test Blazor.AutoGen.slnx
 ```
 
 You need the .NET 10 SDK.
@@ -24,18 +24,18 @@ You need the .NET 10 SDK.
 
 | Path | What it is |
 | --- | --- |
-| `src/InteractiveAutoCodeGen` | The `[Remote]` attribute. This project builds the NuGet package and packs the generator into `analyzers/dotnet/cs`. |
-| `src/InteractiveAutoCodeGen.Generator` | The incremental source generator (netstandard2.0, Roslyn 4.8). |
+| `src/Blazor.AutoGen` | The `[Remote]` attribute. This project builds the NuGet package and packs the generator into `analyzers/dotnet/cs`. |
+| `src/Blazor.AutoGen.Generator` | The incremental source generator (netstandard2.0, Roslyn 4.8). |
 | `tests/TestContracts` | A plain shared contracts library. The generator must emit nothing here. |
 | `tests/TestClient` | Plays the `.Client` project: interfaces plus generated proxies. |
-| `tests/InteractiveAutoCodeGen.Tests` | Plays the server: implementations plus generated endpoints. It holds these test classes:<br>• `RoundTripTests`: payloads and hosting<br>• `AuthTests`: every auth setup<br>• `HttpClientTests`: custom `HttpClient`s, `IRemoteCallFilter`, cookies and token refresh<br>• `ConcurrencyTests`: thread safety<br>• `JsonTests`: wire JSON isolation, and Newtonsoft alongside System.Text.Json<br>• `GeneratorTests`: diagnostics, each project kind, and caching<br>• `RouteTests`: route naming, overloads, duplicates, controller conflicts and suggestions. Every route is checked to be identical on the client and the server.<br>• `RouteRuntimeTests`: the same routes over HTTP |
-| `benchmarks/InteractiveAutoCodeGen.Benchmarks` | Generator cost (full build and per keystroke) and per-call runtime cost against hand-written code. |
+| `tests/Blazor.AutoGen.Tests` | Plays the server: implementations plus generated endpoints. It holds these test classes:<br>• `RoundTripTests`: payloads and hosting<br>• `AuthTests`: every auth setup<br>• `HttpClientTests`: custom `HttpClient`s, `IRemoteCallFilter`, cookies and token refresh<br>• `ConcurrencyTests`: thread safety<br>• `JsonTests`: wire JSON isolation, and Newtonsoft alongside System.Text.Json<br>• `GeneratorTests`: diagnostics, each project kind, and caching<br>• `RouteTests`: route naming, overloads, duplicates, controller conflicts and suggestions. Every route is checked to be identical on the client and the server.<br>• `RouteRuntimeTests`: the same routes over HTTP |
+| `benchmarks/Blazor.AutoGen.Benchmarks` | Generator cost (full build and per keystroke) and per-call runtime cost against hand-written code. |
 | `samples/SampleApp*` | The Interactive Auto template using the generator. |
 
 ## Benchmarks
 
 ```powershell
-dotnet run -c Release --project benchmarks/InteractiveAutoCodeGen.Benchmarks -- --filter *
+dotnet run -c Release --project benchmarks/Blazor.AutoGen.Benchmarks -- --filter *
 ```
 
 Run them before and after any change to `RemoteGenerator.cs` or the emitters. If
@@ -44,7 +44,7 @@ Run them before and after any change to `RemoteGenerator.cs` or the emitters. If
 ## Seeing the generated code
 
 ```powershell
-dotnet build tests/InteractiveAutoCodeGen.Tests --no-incremental -p:EmitCompilerGeneratedFiles=true
+dotnet build tests/Blazor.AutoGen.Tests --no-incremental -p:EmitCompilerGeneratedFiles=true
 ```
 
 The output goes to `obj/Debug/net10.0/generated/` in each test project.
@@ -58,7 +58,7 @@ The output goes to `obj/Debug/net10.0/generated/` in each test project.
   than calling `ToDisplayString()` for checks.
 * The build treats warnings as errors (`Directory.Build.props`), samples included.
 * Generated code must compile as C# 12 and use `global::`-qualified names.
-* A new unsupported shape gets a diagnostic (`IACG0xx`), a row in the README table, and an
+* A new unsupported shape gets a diagnostic (`BAG0xx`), a row in the README table, and an
   `InlineData` case in `GeneratorTests`.
 * Keep pull requests small and focused, with a test that fails without the change.
 

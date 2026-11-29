@@ -14,10 +14,10 @@
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Authentication" Version="10.0.15" />
   </ItemGroup>
 
-  <!-- From NuGet this is one line: <PackageReference Include="InteractiveAutoCodeGen" Version="..." /> -->
+  <!-- From NuGet this is one line: <PackageReference Include="Blazor.AutoGen" Version="..." /> -->
   <ItemGroup>
-    <ProjectReference Include="..\..\src\InteractiveAutoCodeGen\InteractiveAutoCodeGen.csproj" />
-    <ProjectReference Include="..\..\src\InteractiveAutoCodeGen.Generator\InteractiveAutoCodeGen.Generator.csproj"
+    <ProjectReference Include="..\..\src\Blazor.AutoGen\Blazor.AutoGen.csproj" />
+    <ProjectReference Include="..\..\src\Blazor.AutoGen.Generator\Blazor.AutoGen.Generator.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 

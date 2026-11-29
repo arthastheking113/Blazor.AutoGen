@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Blazor.AutoGen/Blazor.AutoGen.csproj" />
+    <Project Path="src/Blazor.AutoGen.Generator/Blazor.AutoGen.Generator.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Blazor.AutoGen.Benchmarks/Blazor.AutoGen.Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/SampleApp/SampleApp.csproj" />
+    <Project Path="samples/SampleApp.Client/SampleApp.Client.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Blazor.AutoGen.Tests/Blazor.AutoGen.Tests.csproj" />
+    <Project Path="tests/TestClient/TestClient.csproj" />
+    <Project Path="tests/TestContracts/TestContracts.csproj" />
+  </Folder>
+</Solution>

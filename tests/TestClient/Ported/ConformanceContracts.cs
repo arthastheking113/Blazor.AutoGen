@@ -9,7 +9,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using InteractiveAutoCodeGen;
+using Blazor.AutoGen;
 
 namespace TestClient.Ported;
 
@@ -193,17 +193,17 @@ public interface IConformanceService
     Task<Shape> ShapeAsync(Shape value);
     Task<Bag> BagAsync(Bag value);
     Task<WithOverflow> OverflowAsync(WithOverflow value);
-#pragma warning disable IACG015 // kept on purpose: the test documents the System.Text.Json 10 bug
+#pragma warning disable BAG015 // kept on purpose: the test documents the System.Text.Json 10 bug
     Task<WithJsonObjectOverflow> JsonObjectOverflowAsync(WithJsonObjectOverflow value);
-#pragma warning restore IACG015
+#pragma warning restore BAG015
     Task<WithCtor> CtorAsync(WithCtor value);
     Task<PositionalRecord> RecordAsync(PositionalRecord value);
     Task<Numbers> NumbersAsync(Numbers value);
     Task<double> DoubleAsync(double value);
     Task<Values> ValuesAsync(Values value);
-#pragma warning disable IACG008 // kept on purpose: the test documents stack reversal
+#pragma warning disable BAG008 // kept on purpose: the test documents stack reversal
     Task<Collections> CollectionsAsync(Collections value);
-#pragma warning restore IACG008
+#pragma warning restore BAG008
     Task<Keys> KeysAsync(Keys value);
     Task<NullableDto> NullableAsync(NullableDto value);
     Task<HasType> UnsupportedAsync(HasType value);

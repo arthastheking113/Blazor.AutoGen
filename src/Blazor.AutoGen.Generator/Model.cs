@@ -1,0 +1,124 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
+
+// The pipeline model holds only strings and value types so Roslyn can cache it between edits.
+namespace Blazor.AutoGen.Generator
+{
+    internal enum ReturnKind { Unsupported, Task, TaskOfT, ValueTask, ValueTaskOfT }
+
+    internal sealed record Capabilities(
+        bool IsServer,
+        bool IsClient,
+        bool HasServerBaseUri,   // NavigationManager.BaseUri is the server's address (not Blazor Hybrid)
+        bool HasAuthenticationState,
+        bool HasDisableCookieRedirect,
+        bool HasSkipStatusCodePages);
+
+    internal sealed record InterfaceModel(
+        string Fqn,          // global::Ns.IFoo
+        string RouteName,    // Ns.IFoo
+        string SafeName,     // Ns_IFoo
+        bool HasErrors,
+        EquatableArray<MethodModel> Methods,
+        EquatableArray<DiagnosticInfo> Diagnostics,
+        EquatableArray<RouteInfo> Routes,   // for duplicate checks; stripped before emitting
+        string AssemblyName,
+        bool DefaultNaming,                 // no [Remote(route)] on the interface and no RemoteConvention
+        string TypeName,                    // IFoo
+        string? InterfaceRoute,             // [Remote("...")] on the interface
+        Convention? Convention,             // [assembly: RemoteConvention] of the declaring assembly
+        LocationInfo? Location);
+
+    internal sealed record MethodModel(
+        string Name,
+        string Key,          // unique per interface: Name, or Name_2 for overloads (set by Routes.Finish)
+        string Route,        // final route, no leading '/' (set by Routes.Finish)
+        string? DeclaredRoute, // [Remote("...")] on the method
+        LocationInfo? Location,
+        bool IsRemote,
+        ReturnKind Kind,
+        string ReturnType,   // as written in the signature
+        string? ResultType,  // T of Task<T> / ValueTask<T>
+        string? ResultTypeOf, // T without nullable reference annotations, for typeof(T)
+        string RefReturn,    // "", "ref " or "ref readonly "
+        string TypeParameters, // "" or "<T, U>" (non-remote methods only)
+        EquatableArray<ParameterModel> Parameters);
+
+    internal sealed record ParameterModel(string Name, string Type, string TypeOf, string Modifier, bool IsCancellationToken);
+
+    internal sealed record RouteInfo(string Route, string Display, LocationInfo? Location);
+
+    /// <summary>An MVC controller in this project: its class route templates and the routes that accept POST.</summary>
+    internal sealed record ControllerInfo(string Name, EquatableArray<string> ClassTemplates, EquatableArray<RouteInfo> PostRoutes, LocationInfo? Location);
+
+    internal sealed record ClassInfo(EquatableArray<ImplementationModel> Implementations, ControllerInfo? Controller);
+
+    internal sealed record ImplementationModel(string InterfaceFqn, string ClassFqn, LocationInfo? Location);
+
+    internal sealed record DiagnosticInfo(string Id, LocationInfo? Location, EquatableArray<string> Arguments);
+
+    internal sealed record LocationInfo(string Path, TextSpan Span, LinePositionSpan LineSpan)
+    {
+        public Location ToLocation() => Location.Create(Path, Span, LineSpan);
+
+        /// <param name="symbol">The symbol to point at.</param>
+        /// <param name="lineSpan">False skips computing line/column, which is costly on the per-keystroke path;
+        /// diagnostics are mapped back to the real tree by path and span anyway.</param>
+        public static LocationInfo? From(ISymbol symbol, bool lineSpan = true)
+        {
+            var location = symbol.Locations.FirstOrDefault(l => l.IsInSource);
+            return location?.SourceTree is null
+                ? null
+                : new LocationInfo(location.SourceTree.FilePath, location.SourceSpan, lineSpan ? location.GetLineSpan().Span : default);
+        }
+    }
+
+    internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IEnumerable<T>
+        where T : IEquatable<T>
+    {
+        private readonly T[]? _items;
+
+        public EquatableArray(IEnumerable<T> items) => _items = items.ToArray();
+
+        /// <summary>Takes ownership of <paramref name="items"/> without copying; the caller must not change it afterwards.</summary>
+        public EquatableArray(T[] items) => _items = items;
+
+        public int Count => _items?.Length ?? 0;
+
+        public ReadOnlySpan<T> AsSpan() => _items;
+
+        // Roslyn compares every model on every keystroke, so equality and hashing avoid LINQ and boxed enumerators.
+        public bool Equals(EquatableArray<T> other)
+        {
+            ReadOnlySpan<T> left = _items, right = other._items;
+            if (left.Length != right.Length) return false;
+            var comparer = EqualityComparer<T>.Default;
+            for (var i = 0; i < left.Length; i++)
+                if (!comparer.Equals(left[i], right[i])) return false;
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is EquatableArray<T> other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var hash = 17;
+            foreach (var item in AsSpan()) hash = unchecked(hash * 31 + (item?.GetHashCode() ?? 0));
+            return hash;
+        }
+
+        public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)(_items ?? Array.Empty<T>())).GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+}
+
+namespace System.Runtime.CompilerServices
+{
+    // Lets netstandard2.0 compile records.
+    internal static class IsExternalInit { }
+}

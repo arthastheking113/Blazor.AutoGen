@@ -1,6 +1,0 @@
-<Project>
-  <!-- Lets the generator read <InteractiveAutoCodeGenEnabled>false</InteractiveAutoCodeGenEnabled>. -->
-  <ItemGroup>
-    <CompilerVisibleProperty Include="InteractiveAutoCodeGenEnabled" />
-  </ItemGroup>
-</Project>

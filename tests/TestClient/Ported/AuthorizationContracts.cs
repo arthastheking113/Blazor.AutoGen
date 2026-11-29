@@ -3,7 +3,7 @@
 // Original tests: Licensed to the .NET Foundation under one or more agreements. The .NET Foundation licenses them under
 // the MIT license. See THIRD-PARTY-NOTICES.md.
 
-using InteractiveAutoCodeGen;
+using Blazor.AutoGen;
 using Microsoft.AspNetCore.Authorization;
 
 namespace TestClient.Ported;

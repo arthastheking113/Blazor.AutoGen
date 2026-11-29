@@ -1,4 +1,4 @@
-using InteractiveAutoCodeGen;
+using Blazor.AutoGen;
 
 // File-scoped, deeply nested namespace.
 namespace TestClient.Deep.Nested.Space;
