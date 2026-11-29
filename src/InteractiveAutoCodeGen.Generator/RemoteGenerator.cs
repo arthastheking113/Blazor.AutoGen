@@ -124,8 +124,18 @@ namespace InteractiveAutoCodeGen.Generator
                 })
                 .WithTrackingName("EmitInput");
 
-            context.RegisterSourceOutput(emitInput, static (spc, x) =>
+            // <InteractiveAutoCodeGenEnabled>false</InteractiveAutoCodeGenEnabled> (made visible by the package's
+            // build props) keeps a project to diagnostics only, e.g. a shared library that declares the interfaces
+            // but also references DI. ExcludeAssets="analyzers" doesn't reliably remove a package's generator.
+            var enabled = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                !(o.GlobalOptions.TryGetValue("build_property.InteractiveAutoCodeGenEnabled", out var v)
+                  && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
+
+            context.RegisterSourceOutput(emitInput.Combine(enabled), static (spc, input) =>
             {
+                var (x, on) = input;
+                if (!on)
+                    return;
                 if (x.Caps.IsServer)
                     spc.AddSource("InteractiveAutoCodeGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps));
                 else if (x.Caps.IsClient)

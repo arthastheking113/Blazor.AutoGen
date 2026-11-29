@@ -109,6 +109,32 @@ public class GeneratorTests
     }
 
     [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    public void InteractiveAutoCodeGenEnabled_false_keeps_diagnostics_and_generates_nothing(ProjectKind kind)
+    {
+        var driver = CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+            optionsProvider: new BuildProperties(new() { ["build_property.InteractiveAutoCodeGenEnabled"] = "False" }));
+        driver.RunGeneratorsAndUpdateCompilation(
+            Compile("[Remote] public interface I { Task M(); } [Remote] public interface J { int Sync(); }", kind),
+            out var output, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "IACG001");
+        Assert.DoesNotContain(output.SyntaxTrees, t => t.FilePath.EndsWith(".g.cs"));
+    }
+
+    private sealed class BuildProperties(Dictionary<string, string> values) : Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptionsProvider
+    {
+        private sealed class Options(Dictionary<string, string> values) : Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions
+        {
+            public override bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? value) => values.TryGetValue(key, out value);
+        }
+
+        public override Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions GlobalOptions { get; } = new Options(values);
+        public override Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options([]);
+        public override Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options([]);
+    }
+
+    [Theory]
     [InlineData("[Remote] public interface I { Task M(); Task<int> N(int a, CancellationToken ct); }")]
     [InlineData("public interface I { [Remote] Task M(); int ServerOnly(ref int a); event EventHandler? E2 { add { } remove { } } }")]
     [InlineData("public interface I { Task M(); }")] // no [Remote] at all
