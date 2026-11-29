@@ -1,0 +1,65 @@
+# Contributing
+
+Thanks for helping. Bug reports, ideas and pull requests are all welcome.
+
+Read [docs/design.md](docs/design.md) first. It explains the generator pipeline, the generated
+code and why things are the way they are. [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md)
+maps every test class to what it covers. Add a line to [CHANGELOG.md](CHANGELOG.md) under
+"Unreleased" for any user-visible change.
+
+Tests in `tests/InteractiveAutoCodeGen.Tests/Ported/` port scenarios from dotnet/runtime and dotnet/aspnetcore. Keep the
+source and license header at the top of each file, and list any new upstream source in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+## Build and test
+
+```powershell
+dotnet build InteractiveAutoCodeGen.slnx
+dotnet test InteractiveAutoCodeGen.slnx
+```
+
+You need the .NET 10 SDK.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `src/InteractiveAutoCodeGen` | The `[Remote]` attribute. This project builds the NuGet package and packs the generator into `analyzers/dotnet/cs`. |
+| `src/InteractiveAutoCodeGen.Generator` | The incremental source generator (netstandard2.0, Roslyn 4.8). |
+| `tests/TestContracts` | A plain shared contracts library. The generator must emit nothing here. |
+| `tests/TestClient` | Plays the `.Client` project: interfaces plus generated proxies. |
+| `tests/InteractiveAutoCodeGen.Tests` | Plays the server: implementations plus generated endpoints. It holds these test classes:<br>• `RoundTripTests`: payloads and hosting<br>• `AuthTests`: every auth setup<br>• `HttpClientTests`: custom `HttpClient`s, `IRemoteCallFilter`, cookies and token refresh<br>• `ConcurrencyTests`: thread safety<br>• `JsonTests`: wire JSON isolation, and Newtonsoft alongside System.Text.Json<br>• `GeneratorTests`: diagnostics, each project kind, and caching<br>• `RouteTests`: route naming, overloads, duplicates, controller conflicts and suggestions. Every route is checked to be identical on the client and the server.<br>• `RouteRuntimeTests`: the same routes over HTTP |
+| `benchmarks/InteractiveAutoCodeGen.Benchmarks` | Generator cost (full build and per keystroke) and per-call runtime cost against hand-written code. |
+| `samples/SampleApp*` | The Interactive Auto template using the generator. |
+
+## Benchmarks
+
+```powershell
+dotnet run -c Release --project benchmarks/InteractiveAutoCodeGen.Benchmarks -- --filter *
+```
+
+Run them before and after any change to `RemoteGenerator.cs` or the emitters. If
+`EditUnrelatedFile` regresses, IDE typing gets slower for everyone using the package.
+
+## Seeing the generated code
+
+```powershell
+dotnet build tests/InteractiveAutoCodeGen.Tests --no-incremental -p:EmitCompilerGeneratedFiles=true
+```
+
+The output goes to `obj/Debug/net10.0/generated/` in each test project.
+
+## Guidelines
+
+* Keep the pipeline model equatable: strings, value types and `EquatableArray<T>`, never
+  symbols or syntax nodes. The test `Unrelated_edits_and_method_body_edits_do_not_regenerate`
+  checks this.
+* The model is rebuilt on every keystroke, so keep `Build()` cheap: compare symbol names rather
+  than calling `ToDisplayString()` for checks.
+* The build treats warnings as errors (`Directory.Build.props`), samples included.
+* Generated code must compile as C# 12 and use `global::`-qualified names.
+* A new unsupported shape gets a diagnostic (`IACG0xx`), a row in the README table, and an
+  `InlineData` case in `GeneratorTests`.
+* Keep pull requests small and focused, with a test that fails without the change.
+
+By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).

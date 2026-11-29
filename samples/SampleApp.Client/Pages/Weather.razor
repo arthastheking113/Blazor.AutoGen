@@ -1,0 +1,78 @@
+@page "/weather"
+@rendermode InteractiveAuto
+@using System.Net
+@using SampleApp.Client.Services
+@inject IWeatherService WeatherService
+
+<PageTitle>Weather</PageTitle>
+
+<h1>Weather</h1>
+
+<p>
+    Rendered by <strong>@RendererInfo.Name</strong>. On the server <code>IWeatherService</code> is the real
+    <code>WeatherService</code>; in WebAssembly it is a generated proxy that POSTs to <code>/_remote</code>.
+    Only the interface and the server class were written by hand.
+</p>
+
+<p>
+    <button class="btn btn-primary" disabled="@(!RendererInfo.IsInteractive)" @onclick="LoadAsync">Reload</button>
+    <button class="btn btn-secondary" disabled="@(!RendererInfo.IsInteractive)" @onclick="WhoAmIAsync">Who am I?</button>
+</p>
+
+@if (user is not null)
+{
+    <p role="status">@user</p>
+}
+
+@if (Forecasts == null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Date</th>
+                <th aria-label="Temperature in Celsius">Temp. (C)</th>
+                <th aria-label="Temperature in Fahrenheit">Temp. (F)</th>
+                <th>Summary</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var forecast in Forecasts)
+            {
+                <tr>
+                    <td>@forecast.Date.ToShortDateString()</td>
+                    <td>@forecast.TemperatureC</td>
+                    <td>@forecast.TemperatureF</td>
+                    <td>@forecast.Summary</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    // Carries the prerendered result into the interactive render, so the page does not fetch twice.
+    [PersistentState]
+    public WeatherForecast[]? Forecasts { get; set; }
+
+    private string? user;
+
+    protected override async Task OnInitializedAsync() => Forecasts ??= await WeatherService.GetForecastAsync(5);
+
+    private async Task LoadAsync() => Forecasts = await WeatherService.GetForecastAsync(5);
+
+    private async Task WhoAmIAsync()
+    {
+        try
+        {
+            user = $"{await WeatherService.GetSignedInUserAsync()} (via {RendererInfo.Name})";
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            user = "401: sign in first. [Authorize] on the interface method protects the endpoint.";
+        }
+    }
+}

@@ -1,0 +1,139 @@
+# Testing and benchmarks
+
+## Running
+
+```powershell
+dotnet test InteractiveAutoCodeGen.slnx
+```
+
+```powershell
+dotnet run -c Release --project benchmarks/InteractiveAutoCodeGen.Benchmarks -- --filter *
+```
+
+Add `--inprocess` to the benchmark command for a quick, noisier run.
+
+To see the generated code:
+
+```powershell
+dotnet build tests/InteractiveAutoCodeGen.Tests --no-incremental -p:EmitCompilerGeneratedFiles=true
+```
+
+The output is under `obj/Debug/net10.0/generated/` in `tests/TestClient` (client code) and
+`tests/InteractiveAutoCodeGen.Tests` (server code).
+
+## How the tests are set up
+
+The test projects mirror a real Blazor Auto solution, so generated code is exercised exactly as an
+app would compile it:
+
+| Project | Plays the role of | Generator emits |
+| --- | --- | --- |
+| `tests/TestContracts` | a shared contracts library (with `[assembly: RemoteConvention(... KebabCase)]`) | nothing |
+| `tests/TestClient` | the `.Client` project | proxies + `AddRemoteClients` |
+| `tests/InteractiveAutoCodeGen.Tests` | the server project | endpoints + `AddRemoteServices` |
+
+Round-trip tests start a real ASP.NET Core app on `TestServer` (`TestApp.StartAsync`). They call it
+through the generated proxy from a separate client-side `ServiceProvider` (`TestApp.Client<T>`,
+`ClientServices`), which is how the WebAssembly app does it.
+
+Generator tests use `CSharpGeneratorDriver` on in-memory compilations. A `ProjectKind` chooses
+which references each compilation gets, to simulate different kinds of project:
+
+| `ProjectKind` | References |
+| --- | --- |
+| `Contracts` | base library only |
+| `PlainClient` | base library plus `Microsoft.Extensions.*` (console, MAUI, WinForms) |
+| `BlazorWasm` | the above plus Components, Authorization and JSInterop |
+| `Server` | the full ASP.NET Core shared framework |
+
+Route tests compile every source as both server and client and assert that the routes in the two
+generated files are identical. Test sources must compile cleanly, so a broken test source can't
+silently pass.
+
+## What's covered: 299 tests
+
+| Class | Tests | Covers |
+| --- | ---: | --- |
+| `RoundTripTests` | 8 | Return shapes (`Task`, `Task<T>`, `ValueTask<T>`, records, null); keyword parameter names; real implementations in-process; per-method opt-in (server-only methods throw, have no endpoint); contracts library, nested and deep-namespace interfaces; complex payloads (generics, enums, `DateOnly`, `DateTimeOffset`, `decimal`, dictionaries, `byte[]`, 10 parameters); server exception → 500; cancellation; 415/400/405 for bad input |
+| `HostingVariationTests` | 4 | Your registration beats `AddRemoteServices`; path base (`/app`); clear error without an `HttpClient` factory outside Blazor; `MapRemoteServices` without `AddRemoteServices` |
+| `NoAuthenticationTests` | 2 | App with no auth at all; `[Authorize]` without middleware fails loudly (500) instead of running unprotected |
+| `HeaderSchemeAuthorizationTests` | 8 | Authenticated user required; roles (single and any-of); policies; implementation-method `[Authorize]`; implementation-class `[Authorize]` with interface-method `[AllowAnonymous]`; fallback policy; `RequireAuthorization()` on the group; group policy combined with method roles |
+| `CookieAuthenticationTests` | 3 | Signed out → 401 (not 302); signed-in cookie reaches the service; wrong role → 403 (not a redirect) |
+| `JwtBearerTests` | 3 | Valid, invalid and missing tokens and roles; cookie default plus `[Authorize(AuthenticationSchemes = "Bearer")]`; default policy accepting either scheme |
+| `HttpClientConfigurationTests` | 3 | Named `IHttpClientFactory` client with handlers and a `/api/v2/` base; default headers and `Timeout`; reuse an already-registered `HttpClient` |
+| `RemoteCallFilterTests` | 8 | Change arguments by name or position; mutate an object argument; headers and request options; registration order; replace the result or skip the server; catch and retry; replace the cancellation token; scoped filters using scoped services |
+| `CookieAndTokenTests` | 4 | Server-set cookies sent on later calls; refresh handler renews an expired token and resends; 50 concurrent calls with an expired token → exactly one refresh; refresh and retry from a filter |
+| `ConcurrencyTests` | 4 | 500 parallel calls through one proxy; shared filter rewriting arguments under interleaving; 200 scopes starting at once (cold JSON options); 500 requests from 20 users, each sees only their own identity |
+| `JsonTests` | 6 | App-wide `ConfigureHttpJsonOptions` doesn't change the wire; MVC with Newtonsoft (snake_case) and remote endpoints in one app sharing DTOs; one shared configure method for both sides; one-sided config → 400; exact `decimal` and dictionary values; Newtonsoft-only DTO works in-process but fails over HTTP |
+| `GeneratorTests` | 41 | Every diagnostic IACG001–IACG010 at a real source location; valid shapes report nothing; each `ProjectKind` gets the right file and it compiles with no warnings; nullable-disabled projects; interfaces from a referenced assembly (server, Blazor client, plain client); invalid referenced interfaces skipped; IACG010 rules (Newtonsoft-only vs both attributes, in arrays and generic arguments); `JObject`/`JArray`; real locations; **caching**: unrelated and method-body edits don't regenerate |
+| `RouteTests` | 49 | Default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form and the non-conflicts; checks only run on the server; IACG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
+| `RouteRuntimeTests` | 14 | Over HTTP: overloads reach their own implementation; every declared route answers (including case-insensitive); relative and absolute method routes; the contracts library's kebab convention; default routes are gone once a route is declared; controllers and remote endpoints share `api/` |
+| `RouteHostingTests` | 2 | `RequireAuthorization()` covers custom routes; custom routes under a parent group |
+
+Sample-app checks were done by hand in a browser; see [design.md §8](design.md#8-verification-that-was-done).
+
+### Ported from the dotnet repos: 140 tests
+
+`tests/InteractiveAutoCodeGen.Tests/Ported/` (with types in `tests/TestClient/Ported/`). These are
+scenarios from Microsoft's own test suites for the framework pieces the generated code relies on
+or replaces, re-run against the generated proxy and endpoints. The original test code depends on
+private test infrastructure, so it couldn't be copied as is; each file names its source tests.
+They're MIT-licensed; see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+
+| Class | Tests | Ported from | Covers |
+| --- | ---: | --- | --- |
+| `AspNetCoreJsonBodyTests` | 46 | aspnetcore `HttpRequestJsonExtensionsTests`, `HttpResponseJsonExtensionsTests`, `RequestDelegateCreationTests.JsonBody` | Every `HasJsonContentType` row (25) through a generated endpoint; unknown charsets → 415; UTF-16 transcoding; empty, `null`, malformed, wrong-shape and trailing-comma bodies → 400; wire options applied to reading; missing required members → 400; `application/json; charset=utf-8` responses; `null` results; camelCase and unescaped non-ASCII; 204 for no result; chunked request bodies; status-code pages (`UseStatusCodePagesWithReExecute`) don't rewrite remote errors |
+| `HttpJsonClientTests` | 27 | runtime `HttpContentJsonExtensionsTests`, `JsonContentTests`, `HttpClientJsonExtensionsTests` | Requests are POST `application/json; charset=utf-8` with strict-readable numbers; any response media type is read, including `asdf/ghjk`; quoted and UTF-16 charsets; invalid charset → `InvalidOperationException`; `null` body → `null`; empty body → `JsonException`; web defaults on read; status codes (500/400/404 throw, 202/200 don't); `MaxResponseContentBufferSize`; `HttpClient.Timeout` → `TaskCanceledException` with `TimeoutException`; a body resent by a retrying handler |
+| `SystemTextJsonConformanceTests` | 46 | runtime `System.Text.Json/tests/Common` (Required, InitOnly, Polymorphic, ExtensionData, NumberHandling, Ieee754, Constructor, Collection, NullableAnnotations, UnsupportedTypes) | Every value comes back exactly as two direct System.Text.Json round trips give it; required members; init-only visibility; polymorphic discriminators (and losing derived data without them); `object` → `JsonElement`; extension data; constructors and records; numbers at their limits and exact doubles; quoted numbers; NaN/Infinity default vs opt-in; dates, times, GUIDs, URIs, versions, chars, bytes, strings and enums; immutable, concurrent and generic collections; stack reversal; non-string dictionary keys; nullable annotations default vs opt-in; unmapped members; `JsonElement`/`JsonNode`; unsupported types, cycles and depth limits; the .NET 10 `JsonObject` extension-data bug |
+| `AspNetCoreAuthorizationTests` | 21 | aspnetcore `AuthorizationMiddlewareTests`, `PolicyEvaluatorTests` | Default policy vs fallback policy; challenge vs forbid; claim and role requirements; scheme-limited `[Authorize]`; a failing scheme; custom `IAuthorizationPolicyProvider`; `IAuthorizationRequirementData` attributes on interface methods; `HttpContext` resource with the generated endpoint; an `AuthorizationPolicy` object on the group; the three policy-evaluator outcomes |
+
+Not ported, because they test framework internals our code doesn't touch:
+- authorization policy caching and `IAuthenticateResultFeature`;
+- `IAsyncEnumerable` responses (streaming isn't supported);
+- source-generated `JsonSerializerContext` paths;
+- `JsonContent` argument validation (the generated code never passes `null` types).
+
+## Benchmarks
+
+`benchmarks/InteractiveAutoCodeGen.Benchmarks` (BenchmarkDotNet 0.15.2, .NET 10, Release). All
+numbers come from one developer machine, so compare them with each other, not as absolutes.
+
+### Generator: `GeneratorBenchmarks`
+
+A project with N remote interfaces of 10 methods each, one type per file, measured both as a
+server and as a client project.
+
+- `FullRun`: a fresh build.
+- `EditUnrelatedFile`: one IDE keystroke in another file.
+- `EditImplementationBody`: a keystroke inside an implementation method.
+- `EditUnrelatedFile_EmptyGenerator`: an attribute-driven generator that does nothing, on the
+  same keystroke. It shows the floor Roslyn itself sets.
+
+| Interfaces | Full build pass | Keystroke (unrelated) | Keystroke (method body) | Empty-generator floor |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.3 ms | 0.09 ms | 0.11 ms | 0.01 ms |
+| 10 | 1.6 ms | 0.21 ms | 0.23 ms | 0.02 ms |
+| 100 | 16 ms | 1.7 ms | 1.8 ms | 0.14 ms |
+
+Run this before and after any change to the generator. If `EditUnrelatedFile` regresses, typing in
+the IDE gets slower for every user. [design.md §7](design.md#7-investigations-and-findings) lists
+the regressions found this way and how each was fixed.
+
+### Generated code: `RuntimeBenchmarks`
+
+Hand-written minimal API endpoint plus `HttpClient` (the baseline), against the generated endpoint
+and proxy. Measured over real Kestrel on loopback with a socket `HttpClient`, each benchmark in
+its own process:
+
+| | Mean | Allocated |
+| --- | ---: | ---: |
+| Hand-written, int | 103.0 µs | 6.2 KB |
+| Generated, int | 104.8 µs | 6.4 KB |
+| Hand-written, record | 105.3 µs | 6.5 KB |
+| Generated, record | 106.7 µs | 6.8 KB |
+| Generated, int, 2 filters | 105.9 µs | 7.9 KB |
+| In-process call (server rendering) | 0.0005 µs | 0 |
+
+The same benchmarks also run over the in-memory `TestServer` (`Kestrel = false`). Don't compare
+those numbers: some cases there land in a slower mode from thread scheduling inside `TestServer`.
+[design.md §7](design.md#performance-of-the-generated-code) describes how that was investigated.

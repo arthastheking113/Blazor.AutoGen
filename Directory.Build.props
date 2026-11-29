@@ -1,0 +1,6 @@
+<Project>
+  <!-- Every project in the repo, samples included, must build with zero warnings. -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

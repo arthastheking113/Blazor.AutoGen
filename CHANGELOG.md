@@ -1,0 +1,181 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased] - 0.1.0
+
+The first version. Nothing has been published to NuGet yet.
+
+### What it does
+
+You write a `[Remote]` interface and one server implementation. The generator writes the
+WebAssembly `HttpClient` proxy, the minimal API endpoints and the DI registrations for both sides.
+[docs/design.md](docs/design.md) explains how.
+
+### Added: authoring and wiring
+
+- `[Remote]` on an interface makes every method remote. On a method, it makes only that method
+  remote; the others stay server-only and throw `NotSupportedException` if called from WebAssembly.
+- `AddRemoteClients()` (client), and `AddRemoteServices()` with `MapRemoteServices()` (server),
+  generated as `internal` extension methods in each project.
+- Each project gets the right code for what it references:
+  - **ASP.NET Core server:** endpoints and registrations.
+  - **WebAssembly or other DI client:** proxies.
+  - **Plain contracts library:** nothing.
+- Interfaces can live in the `.Client` project, in a shared contracts library, or in the server
+  itself. Interfaces from referenced assemblies are picked up.
+- Supported return types: `Task`, `Task<T>`, `ValueTask`, `ValueTask<T>`.
+- `CancellationToken` parameters flow from client to server (`HttpContext.RequestAborted`).
+  They aren't serialized.
+
+### Added: routes
+
+- `[Remote("api/orders")]` on an interface sets a prefix for all its methods.
+- `[Remote("recent")]` on a method sets a route relative to that prefix; a leading `/` or `~/`
+  makes it absolute.
+- `[assembly: RemoteConvention("api/[service]/[method]", Casing = ..., StripAsyncSuffix = ...)]`
+  names every interface in an assembly, for example to match MVC controllers.
+  - Casings: `AsIs`, `LowerCase`, `KebabCase`.
+  - `[controller]` and `[action]` work as aliases.
+- Overloaded methods each get a route, with their parameter names appended
+  (`FindAsync-name`, `FindAsync-id-page`).
+- Routes are matched case-insensitively, as ASP.NET Core does.
+
+### Added: authorization
+
+- Generated endpoints are ordinary ASP.NET Core endpoints and use the app's own authentication
+  and authorization.
+- Endpoint metadata comes from attributes on:
+  - the interface method,
+  - the implementation class,
+  - the implementation method.
+- The route group returned by `MapRemoteServices()` takes conventions such as
+  `.RequireAuthorization()`, and fallback policies apply.
+- Signed-out calls get 401 and forbidden calls 403, never a 302 to the login page
+  (`DisableCookieRedirect`).
+- Services can inject `AuthenticationStateProvider` and see the current user in-process and over
+  HTTP.
+
+### Added: client pipeline
+
+- `IRemoteCallFilter`, `RemoteCallDelegate` and `RemoteCallContext`: middleware for proxy calls.
+  Filters run in registration order and can:
+  - change arguments,
+  - set headers and request options,
+  - short-circuit the call or replace the result,
+  - catch exceptions and retry,
+  - replace the cancellation token.
+- `AddRemoteClients(httpClient: ...)` takes any `HttpClient`: a named `IHttpClientFactory`
+  client, custom handlers, a timeout, or a base address with a path. The default points at
+  `NavigationManager.BaseUri`.
+- Each send builds a new request message, so retrying from a filter or a refresh handler is safe.
+- Failed calls throw `HttpRequestException` with `StatusCode` set.
+
+### Added: JSON
+
+- The wire format is System.Text.Json with web defaults on both sides, kept separate from the
+  app's global JSON settings (`ConfigureHttpJsonOptions`, MVC with Newtonsoft).
+- `AddRemoteClients(configureJson: ...)` and `AddRemoteServices(configureJson)` customize it.
+  Pass the same method to both.
+- Configuring only one side gives a clear 400, never silently wrong data.
+
+### Added: diagnostics
+
+All diagnostics point at real source locations, so `#pragma warning disable` and
+`.editorconfig` severities work.
+
+| Id | Severity | Meaning |
+| --- | --- | --- |
+| IACG001 | Error | Remote method must return `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>` (catches sync methods and `IAsyncEnumerable`) |
+| IACG002 | Error | Remote method can't be generic |
+| IACG004 | Error | No `ref` / `out` / `in` parameters |
+| IACG005 | Error | Remote interface can't be generic |
+| IACG006 | Error | Remote interface can only declare methods |
+| IACG007 | Error | Remote interface can't inherit other interfaces |
+| IACG008 | Warning | Type won't survive JSON: `object`, `dynamic`, tuples, stacks (order reverses on every hop, including inside a DTO), `Stream`, `IQueryable`, `JObject`/`JArray` |
+| IACG009 | Warning | Several implementations in one project; register one yourself |
+| IACG010 | Warning | DTO relies on Newtonsoft.Json attributes with no System.Text.Json counterpart |
+| IACG011 | Error | Two remote endpoints share a route (case-insensitive, across projects) |
+| IACG012 | Error | Remote endpoint has the same route as a POST-capable controller action |
+| IACG013 | Error | Route isn't a literal path |
+| IACG014 | Info | Controllers follow a route pattern; suggests the matching `RemoteConvention` line |
+| IACG015 | Warning | `[JsonExtensionData] JsonObject` is written as invalid JSON by System.Text.Json 10 (fixed in .NET 11) |
+
+IACG003 ("remote method can't be overloaded") existed during development and was retired when
+overloads got their own routes.
+
+### Added: project
+
+- MIT license, README, CONTRIBUTING, this changelog, [docs/design.md](docs/design.md) and
+  [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md).
+- `samples/SampleApp`: the stock `dotnet new blazor -int Auto -au Individual` template, with
+  Weather backed by `IWeatherService`. It shows both render paths and the `[Authorize]` method.
+- 299 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
+- GitHub Actions CI: build, test and pack on every push and pull request. Pushing a `v*` tag
+  publishes to nuget.org ([docs/publishing.md](docs/publishing.md)).
+- `Directory.Build.props` treats warnings as errors in every project, the samples included.
+
+### Verified against dotnet's own tests
+
+140 test scenarios ported from dotnet/runtime and dotnet/aspnetcore (MIT; see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)) now run against the generated code:
+
+- **ASP.NET Core JSON request and response tests (46):** every `HasJsonContentType` row, charsets
+  and UTF-16 transcoding, empty or malformed bodies, response content type and escaping.
+- **System.Net.Http.Json client tests (27):** response media types and charsets, `null` and empty
+  bodies, status codes, `MaxResponseContentBufferSize`, `HttpClient.Timeout`, resending bodies.
+- **System.Text.Json tests (46):** required members, init-only properties, polymorphism, extension
+  data, numbers at their limits, special values, collections, non-string dictionary keys,
+  nullable annotations, unsupported types, cycles and depth. Each value is checked to come back
+  exactly as a direct System.Text.Json round trip gives it.
+- **ASP.NET Core authorization middleware tests (21):** default vs fallback policy, claims and
+  roles, schemes, custom policy providers, `IAuthorizationRequirementData` attributes, resources,
+  policy objects, and policy-evaluator outcomes.
+
+Fixed as a result:
+
+- **Unknown request charsets now get 415.** A body with `Content-Type: application/json;
+  charset=invalid` passed the JSON check, then made ASP.NET Core throw
+  `InvalidOperationException`, so the caller got a **500**. It now gets 415.
+- **Responses no longer escape non-ASCII text.** Generated endpoints now use the same encoder
+  defaults as ASP.NET Core minimal APIs, so text like `"我在北京"` is written as-is instead of as
+  `\u` escapes.
+- **New warning:** IACG015 for `[JsonExtensionData] JsonObject`. On .NET 10.0.15 it serializes as
+  `{"Id":1,{"nested":true}}`, which is invalid JSON. This was reproduced in a standalone program and
+  is fixed in .NET 11.0.0.
+- **IACG008 now flags stacks.** System.Text.Json writes a stack top-first and pushes items back in
+  that order, so the receiving side gets the order reversed.
+- **Error responses are no longer replaced by HTML pages.** This one was found by re-checking the
+  sample app after the ports. The Blazor template's `UseStatusCodePagesWithReExecute("/not-found")`
+  re-ran every empty error response through the not-found page, so API callers got
+  400 + HTML instead of 415, 400 or 500. Generated endpoints now carry ASP.NET Core's
+  `SkipStatusCodePagesAttribute`.
+
+### Performance
+
+An optimization pass, profiled with `dotnet-trace` and measured with BenchmarkDotNet:
+
+- **Generator, per IDE keystroke:** 1.7 ms instead of 3.1 ms with 100 interfaces (−45%), and 797 KB
+  allocated instead of 1,707 KB (−53%). This came from:
+  - span-based model equality;
+  - LINQ-free model building;
+  - per-symbol caches shared across a compilation.
+- **Generated client:** a fast path when no filters are registered (typed request and read, no
+  boxing or context), cached route `Uri`s, and non-async proxy methods. Allocations per call are
+  now within 2–4% of hand-written code, down from 13–16% more.
+
+### Removed
+
+- The original root project: the stock Interactive **Server** template, with no WebAssembly
+  project. It had no custom code and was replaced by the Interactive Auto sample.
+
+### Known gaps
+
+- Every endpoint is a POST; routes can't contain `{parameters}`.
+- Streaming (`IAsyncEnumerable`), file upload and download, and class-first authoring aren't
+  supported.
+- Apps that turn off reflection-based System.Text.Json aren't supported.
+- Only .NET 10 is tested. The generated code targets .NET 8+ APIs, but CI doesn't run .NET 8 or 9.
+- Analyzer release tracking isn't done yet (`RS2008` is suppressed).

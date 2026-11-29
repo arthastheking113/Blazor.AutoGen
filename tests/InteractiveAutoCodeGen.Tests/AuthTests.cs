@@ -1,0 +1,228 @@
+using System.Net;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using TestClient;
+using Xunit;
+using static InteractiveAutoCodeGen.Tests.TestApp;
+
+namespace InteractiveAutoCodeGen.Tests;
+
+public class NoAuthenticationTests
+{
+    [Fact]
+    public async Task Unprotected_methods_work_in_an_app_without_any_auth_setup()
+    {
+        // No AddAuthentication, no AddAuthorization, no UseAuthorization.
+        await using var app = await StartAsync();
+
+        Assert.Equal(5, await app.Client<ICalculator>().AddAsync(2, 3));
+        Assert.Equal("public", await app.Client<ISecureService>().PublicAsync());
+    }
+
+    [Fact]
+    public async Task Authorize_without_authorization_middleware_fails_loudly_instead_of_running_unprotected()
+    {
+        await using var app = await StartAsync();
+        // ASP.NET Core refuses to run an endpoint that has [Authorize] metadata when no authorization middleware exists.
+        Assert.Equal(500, await StatusOf(() => app.Client<ISecureService>().WhoAmIAsync()));
+    }
+}
+
+public class HeaderSchemeAuthorizationTests
+{
+    [Fact]
+    public async Task Authorize_requires_a_signed_in_user()
+    {
+        await using var app = await StartWithHeaderAuthAsync();
+
+        Assert.Equal(401, await StatusOf(() => app.Client<ISecureService>().WhoAmIAsync()));
+        Assert.Equal("ada", await app.Client<ISecureService>(As("ada")).WhoAmIAsync());
+        Assert.Equal("public", await app.Client<ISecureService>().PublicAsync());
+    }
+
+    [Fact]
+    public async Task Roles_are_enforced()
+    {
+        await using var app = await StartWithHeaderAuthAsync();
+
+        Assert.Equal(403, await StatusOf(() => app.Client<ISecureService>(As("bob", "user")).AdminAsync()));
+        Assert.Equal("ada", await app.Client<ISecureService>(As("ada", "admin")).AdminAsync());
+        Assert.Equal("eve", await app.Client<ISecureService>(As("eve", "editor")).AdminOrEditorAsync());
+        Assert.Equal(403, await StatusOf(() => app.Client<ISecureService>(As("bob", "user")).AdminOrEditorAsync()));
+    }
+
+    [Fact]
+    public async Task Policies_are_enforced()
+    {
+        await using var app = await StartWithHeaderAuthAsync();
+
+        Assert.Equal(403, await StatusOf(() => app.Client<ISecureService>(As("kid", age: 12)).AdultAsync()));
+        Assert.Equal("ada", await app.Client<ISecureService>(As("ada", age: 36)).AdultAsync());
+    }
+
+    [Fact]
+    public async Task Authorize_on_the_implementation_method_is_enforced()
+    {
+        await using var app = await StartWithHeaderAuthAsync();
+
+        Assert.Equal(401, await StatusOf(() => app.Client<ISecureService>().ProtectedByImplementationAsync()));
+        Assert.Equal(403, await StatusOf(() => app.Client<ISecureService>(As("bob", "user")).ProtectedByImplementationAsync()));
+        Assert.Equal("ada", await app.Client<ISecureService>(As("ada", "auditor")).ProtectedByImplementationAsync());
+    }
+
+    [Fact]
+    public async Task Authorize_on_the_implementation_class_with_AllowAnonymous_on_an_interface_method()
+    {
+        await using var app = await StartWithHeaderAuthAsync();
+
+        Assert.Equal(401, await StatusOf(() => app.Client<ILockedService>().SecretAsync()));
+        Assert.Equal("secret", await app.Client<ILockedService>(As("ada")).SecretAsync());
+        Assert.Equal("open", await app.Client<ILockedService>().OpenAsync());
+    }
+
+    [Fact]
+    public async Task Fallback_policy_protects_methods_without_attributes()
+    {
+        await using var app = await StartWithHeaderAuthAsync(o => o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+
+        Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 1)));
+        Assert.Equal(2, await app.Client<ICalculator>(As("ada")).AddAsync(1, 1));
+        Assert.Equal("open", await app.Client<ILockedService>().OpenAsync()); // [AllowAnonymous] still wins
+    }
+
+    [Fact]
+    public async Task RequireAuthorization_on_the_returned_group_protects_everything()
+    {
+        await using var app = await StartWithHeaderAuthAsync(map: a => a.MapRemoteServices().RequireAuthorization());
+
+        Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 1)));
+        Assert.Equal(2, await app.Client<ICalculator>(As("ada")).AddAsync(1, 1));
+    }
+
+    [Fact]
+    public async Task Group_policy_and_method_roles_combine()
+    {
+        await using var app = await StartWithHeaderAuthAsync(map: a => a.MapRemoteServices().RequireAuthorization("Adult"));
+
+        Assert.Equal(403, await StatusOf(() => app.Client<ISecureService>(As("kid", "admin", 12)).AdminAsync()));
+        Assert.Equal(403, await StatusOf(() => app.Client<ISecureService>(As("bob", "user", 40)).AdminAsync()));
+        Assert.Equal("ada", await app.Client<ISecureService>(As("ada", "admin", 36)).AdminAsync());
+    }
+}
+
+public class CookieAuthenticationTests
+{
+    private static Task<WebApplication> StartAsync() => StartWithCookiesAsync();
+
+    private static async Task<Action<HttpClient>> SignIn(WebApplication app, string name, string? role = null)
+    {
+        var response = await app.GetTestClient().GetAsync($"/login?name={name}&role={role}");
+        var cookie = response.Headers.GetValues("Set-Cookie").First().Split(';')[0];
+        return http => http.DefaultRequestHeaders.Add("Cookie", cookie);
+    }
+
+    [Fact]
+    public async Task Signed_out_call_gets_401_not_a_302_to_the_login_page()
+    {
+        await using var app = await StartAsync();
+
+        var raw = await app.GetTestClient().PostAsync("/_remote/TestClient.ISecureService/WhoAmIAsync", JsonContent());
+        Assert.Equal(HttpStatusCode.Unauthorized, raw.StatusCode);
+    }
+
+    [Fact]
+    public async Task Signed_in_cookie_reaches_the_service()
+    {
+        await using var app = await StartAsync();
+
+        Assert.Equal("ada", await app.Client<ISecureService>(await SignIn(app, "ada")).WhoAmIAsync());
+        Assert.Equal("ada", await app.Client<IAccountService>(await SignIn(app, "ada")).WhoAmIAsync());
+    }
+
+    [Fact]
+    public async Task Wrong_role_gets_403_not_a_302_to_access_denied()
+    {
+        await using var app = await StartAsync();
+
+        var raw = await app.GetTestClient().SendAsync(new HttpRequestMessage(HttpMethod.Post, "/_remote/TestClient.ISecureService/AdminAsync")
+        {
+            Content = JsonContent(),
+            Headers = { { "Cookie", (await app.GetTestClient().GetAsync("/login?name=bob&role=user")).Headers.GetValues("Set-Cookie").First().Split(';')[0] } },
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, raw.StatusCode);
+        Assert.Equal("ada", await app.Client<ISecureService>(await SignIn(app, "ada", "admin")).AdminAsync());
+    }
+
+    private static StringContent JsonContent() => new("{}", System.Text.Encoding.UTF8, "application/json");
+}
+
+public class JwtBearerTests
+{
+    private static void AddJwt(AuthenticationBuilder auth) => auth.AddJwtBearer(o =>
+    {
+        o.MapInboundClaims = false;
+        o.TokenValidationParameters = new()
+        {
+            ValidateIssuer = false,
+            ValidateAudience = false,
+            IssuerSigningKey = JwtKey,
+            NameClaimType = "name",
+            RoleClaimType = "role",
+        };
+    });
+
+    [Fact]
+    public async Task Bearer_tokens_authenticate_and_carry_roles()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            AddJwt(b.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme));
+            b.Services.AddAuthorization();
+        });
+
+        Assert.Equal(401, await StatusOf(() => app.Client<ISecureService>().WhoAmIAsync()));
+        Assert.Equal(401, await StatusOf(() => app.Client<ISecureService>(Bearer("not-a-token")).WhoAmIAsync()));
+        Assert.Equal("ada", await app.Client<ISecureService>(Bearer(Token("ada"))).WhoAmIAsync());
+        Assert.Equal(403, await StatusOf(() => app.Client<ISecureService>(Bearer(Token("bob", "user"))).AdminAsync()));
+        Assert.Equal("ada", await app.Client<ISecureService>(Bearer(Token("ada", "admin"))).AdminAsync());
+    }
+
+    [Fact]
+    public async Task Multiple_schemes_cookie_by_default_and_bearer_where_asked()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            AddJwt(b.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie());
+            b.Services.AddAuthorization();
+        });
+
+        // [Authorize(AuthenticationSchemes = "Bearer")] uses the bearer scheme even though cookies are the default.
+        Assert.Equal("ada", await app.Client<ISecureService>(Bearer(Token("ada"))).BearerOnlyAsync());
+        Assert.Equal(401, await StatusOf(() => app.Client<ISecureService>().BearerOnlyAsync()));
+        // Plain [Authorize] uses the default (cookie) scheme, so a bearer token alone is not enough there.
+        Assert.Equal(401, await StatusOf(() => app.Client<ISecureService>(Bearer(Token("ada"))).WhoAmIAsync()));
+    }
+
+    [Fact]
+    public async Task Policy_with_both_schemes_accepts_either()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            AddJwt(b.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+                .AddScheme<AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null));
+            b.Services.AddAuthorization(o => o.DefaultPolicy = new AuthorizationPolicyBuilder(HeaderAuthHandler.SchemeName, JwtBearerDefaults.AuthenticationScheme)
+                .RequireAuthenticatedUser().Build());
+        });
+
+        Assert.Equal("ada", await app.Client<ISecureService>(As("ada")).WhoAmIAsync());
+        Assert.Equal("bob", await app.Client<ISecureService>(Bearer(Token("bob"))).WhoAmIAsync());
+        Assert.Equal(401, await StatusOf(() => app.Client<ISecureService>().WhoAmIAsync()));
+    }
+}

@@ -1,0 +1,452 @@
+# InteractiveAutoCodeGen
+
+**Write Blazor Interactive Auto service logic once.** You write an interface and a server
+implementation. A source generator writes the WebAssembly `HttpClient` proxy, the API endpoints
+and the DI registrations.
+
+**Docs:**
+* [How it works and why](docs/design.md): architecture, generated code, design decisions,
+  findings.
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 299 tests cover, and the
+  performance numbers.
+* [Publishing to NuGet](docs/publishing.md): for maintainers.
+* [Changelog](CHANGELOG.md).
+
+## The problem
+
+With `@rendermode InteractiveAuto`, a component runs on the server first, then in the browser
+on WebAssembly. In the browser it can't reach your database, so today every service needs:
+
+1. an interface,
+2. a server implementation,
+3. a client implementation that calls the API with `HttpClient`,
+4. an API endpoint that forwards to the server implementation,
+5. a DI registration in the server `Program.cs`, and another in the client `Program.cs`.
+
+Items 3 to 5 are boilerplate that must be kept in sync by hand. The Blazor team tracks this as
+[dotnet/aspnetcore#60312](https://github.com/dotnet/aspnetcore/issues/60312), and
+[Blazor going into 2027](https://leeconlin.co.uk/post/blazor-going-into-2027/) describes how
+much it costs in practice. InteractiveAutoCodeGen generates items 3 to 5.
+
+## Quick start
+
+**1. Add the package to both projects** (the server project and the `.Client` project).
+Source generators don't flow through project references, so each project needs its own reference.
+
+```xml
+<PackageReference Include="InteractiveAutoCodeGen" Version="0.1.0" />
+```
+
+**2. Mark an interface in the `.Client` project with `[Remote]`.**
+
+```csharp
+using InteractiveAutoCodeGen;
+using Microsoft.AspNetCore.Authorization;
+
+[Remote]
+public interface IWeatherService
+{
+    Task<WeatherForecast[]> GetForecastAsync(int days, CancellationToken cancellationToken = default);
+
+    [Authorize]
+    Task<string> GetSignedInUserAsync();
+}
+```
+
+**3. Implement it once, in the server project.**
+
+```csharp
+public class WeatherService(AppDbContext db, AuthenticationStateProvider auth) : IWeatherService
+{
+    // real logic: database, files, secrets...
+}
+```
+
+**4. Add three lines.**
+
+```csharp
+// .Client/Program.cs
+builder.Services.AddRemoteClients();
+
+// Server Program.cs
+builder.Services.AddRemoteServices();   // registers WeatherService as IWeatherService
+app.MapRemoteServices();                // maps POST /_remote/... endpoints
+```
+
+**5. Inject the interface anywhere.**
+
+```razor
+@rendermode InteractiveAuto
+@inject IWeatherService WeatherService
+```
+
+On the server (prerendering, Interactive Server) the call goes straight to `WeatherService`, with
+no HTTP. In WebAssembly it goes through the generated proxy. The component doesn't know the
+difference.
+
+To move an existing app over, add `[Remote]`, then delete your hand-written client service,
+endpoint and registrations.
+
+## Opt in per method
+
+Put `[Remote]` on individual methods instead of the interface. Unmarked methods get no
+endpoint and throw `NotSupportedException` if they're called from WebAssembly, so server-only
+operations are never exposed.
+
+```csharp
+public interface IOrderService
+{
+    [Remote] Task<OrderDto[]> GetMyOrdersAsync();
+    Task PurgeOldOrdersAsync();   // server only
+}
+```
+
+## Routes
+
+By default each method is `POST _remote/{Namespace.IInterface}/{Method}`. You can name routes
+per interface, per method, or for a whole project:
+
+```csharp
+[Remote("api/orders")]                        // the whole interface under api/orders
+public interface IOrderService
+{
+    Task<Order[]> ListAsync();                // POST api/orders/ListAsync
+    [Remote("recent")]                        // POST api/orders/recent   (relative)
+    Task<Order[]> RecentAsync();
+    [Remote("/api/v2/orders/export")]         // POST api/v2/orders/export (leading '/': absolute)
+    Task<byte[]> ExportAsync();
+}
+```
+
+**Match your controllers' naming.** Put one line in the project that declares the interfaces
+(usually `.Client`):
+
+```csharp
+[assembly: RemoteConvention("api/[service]/[method]", Casing = RemoteRouteCasing.KebabCase)]
+// IWeatherService.GetForecastAsync  ->  POST api/weather/get-forecast
+```
+
+* `[service]` is the interface name without the leading `I` and a trailing `Service`. `[method]`
+  is the method name without `Async`, as MVC does for actions. `[controller]` and `[action]`
+  work as aliases.
+* `Casing` is `AsIs`, `LowerCase` or `KebabCase`, and `StripAsyncSuffix = false` keeps `Async`.
+* Interface and method routes still override the convention.
+
+The server generator reads your MVC controllers. When they follow a pattern and the remote
+endpoints don't, it reports **IACG014** (info) with the exact line to add. For example, for
+controllers routed `api/[controller]` it suggests
+`[assembly: RemoteConvention("api/[service]/[method]")]`.
+
+It can't apply the pattern silently. The client and the server must compute the same URL, and
+the client project never sees the server's controllers. So the convention lives in the project
+both of them compile against.
+
+**Overloads** get a route each, by appending their parameter names: `FindAsync(string name)` maps
+to `.../FindAsync-name`, and `FindAsync(int id, int page)` to `.../FindAsync-id-page` (or
+`find-name` and `find-id-page` under a kebab-case convention). Give an overload its own name with
+`[Remote("...")]` if you prefer.
+
+**Duplicates are build errors.** These all fail the build, pointing at the method to fix:
+
+* **IACG011:** two remote endpoints with the same route, compared case-insensitively and ignoring
+  a trailing `/`, as ASP.NET Core does. This includes interfaces from other projects and overloads
+  whose parameter names match.
+* **IACG012:** a remote endpoint with the same route as a POST-capable action on one of your
+  controllers. The check understands `[Route]` (including an inherited one), `[HttpPost]`,
+  `[AcceptVerbs]`, `[controller]`/`[action]` tokens, absolute `~/` and `/` templates and
+  `[NonAction]`/`[NonController]`.
+* **IACG013:** a route that isn't a literal path.
+
+> **Name clash:** MVC has its own `[Remote]` attribute, for remote validation. In a file that
+> imports both `Microsoft.AspNetCore.Mvc` and `InteractiveAutoCodeGen`, `[Remote]` is ambiguous
+> (CS0104). Interfaces usually live in `.Client`, which doesn't use MVC. If yours don't, add
+> `using RemoteAttribute = InteractiveAutoCodeGen.RemoteAttribute;` to that file.
+
+## Authorization and the current user
+
+The generated endpoints are ordinary ASP.NET Core endpoints, so they use whatever
+authentication and authorization your app already has. You don't need to configure anything
+extra for the generator.
+
+**Where you can put authorization:**
+
+| Where | Example | Applies to |
+| --- | --- | --- |
+| Interface method | `[Authorize(Roles = "admin")] Task<X> M();` | that method |
+| Implementation class | `[Authorize] public class OrderService : IOrderService` | every method, like a controller |
+| Implementation method | `[Authorize(Policy = "Adult")] public Task<X> M()` | that method |
+| Route group | `app.MapRemoteServices().RequireAuthorization("Staff");` | every remote endpoint |
+| Fallback policy | `options.FallbackPolicy = ...RequireAuthenticatedUser()...` | every endpoint without its own rule |
+
+`[AllowAnonymous]` works in any of these places and wins over the others, just as it does for
+controllers. C# doesn't allow `[Authorize]` on an interface itself, so put it on the
+implementation class instead. Attributes on the implementation are read from the class that
+`AddRemoteServices()` finds. If you register a different implementation yourself, put the
+attributes on the interface methods or the route group instead.
+
+**What's tested** (`tests/InteractiveAutoCodeGen.Tests/AuthTests.cs`):
+
+* **No auth at all:** apps without `AddAuthentication` or `AddAuthorization` work. An `[Authorize]`
+  method then fails with a 500 instead of running unprotected; that check is ASP.NET Core's own.
+* **Cookie auth** (including ASP.NET Core Identity): signed out gives 401 and wrong role gives 403,
+  never a 302 to the login or access-denied page.
+* **JWT bearer:** valid, invalid and missing tokens, plus role claims.
+* **Multiple schemes:** cookie by default with `[Authorize(AuthenticationSchemes = "Bearer")]`
+  where asked, or a default policy that accepts either scheme.
+* **Roles, policies, fallback policy, group conventions**, and `[AllowAnonymous]` overrides.
+
+**The current user inside a service:** inject `AuthenticationStateProvider`. The generated
+endpoint hands it the request's user, so the same code works in-process and over HTTP. This is
+tested with the template's `IdentityRevalidatingAuthenticationStateProvider`.
+
+When signed out, the proxy throws `HttpRequestException` with `StatusCode` set to 401 or 403.
+
+> **Important:** authorization protects the **HTTP endpoint**. In-process calls (prerendering,
+> Interactive Server) don't go through it. Keep `[Authorize]` on your pages, or check the user
+> inside the service when it matters.
+
+## Your own HttpClient
+
+By default the proxies use an `HttpClient` pointed at the app's base address. To use your own,
+pass a factory. It's called once per DI scope, so the whole WebAssembly app shares one client:
+
+```csharp
+// A named IHttpClientFactory client with its own handlers, timeout or base address
+builder.Services.AddHttpClient("remote", c => c.BaseAddress = new Uri(builder.HostEnvironment.BaseAddress))
+    .AddHttpMessageHandler<TokenHandler>();
+builder.Services.AddRemoteClients(httpClient: sp => sp.GetRequiredService<IHttpClientFactory>().CreateClient("remote"));
+
+// Or reuse an HttpClient you already registered
+builder.Services.AddRemoteClients(httpClient: sp => sp.GetRequiredService<HttpClient>());
+```
+
+Default headers, `Timeout`, `DelegatingHandler`s (Polly, logging, auth) and a base address with a
+path (`https://host/api/v2/`) all apply. Tests in `HttpClientTests.cs` cover each of these.
+
+## Intercepting calls (`IRemoteCallFilter`)
+
+Filters run around every proxy call, like middleware, in the order you register them, with any
+DI lifetime. A filter can:
+
+* change the arguments before they're serialized,
+* set headers or request options,
+* skip the server and return a value of its own,
+* change the result, catch exceptions, retry, or replace the cancellation token.
+
+```csharp
+public sealed class StampFilter(TimeProvider clock) : IRemoteCallFilter
+{
+    public async Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next)
+    {
+        // context.InterfaceName, MethodName, ParameterNames, Arguments, ResultType, Request, Services, Items
+        if (context.MethodName == "SaveAsync" && context["order"] is OrderDto order)
+            context["order"] = order with { ClientTime = clock.GetUtcNow() };   // change what is sent
+
+        context.Request.Headers.Add("X-Client-Version", "1.4.0");             // headers and options
+        context.Request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include); // cross-origin cookies in WebAssembly
+
+        try { return await next(context); }                                  // call the server
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.ServiceUnavailable)
+        {
+            return await next(context);                                       // retrying is safe: each send builds a fresh request
+        }
+    }
+}
+
+builder.Services.AddScoped<IRemoteCallFilter, StampFilter>();
+builder.Services.AddRemoteClients();
+```
+
+Use a `DelegatingHandler` for plain HTTP concerns. Use a filter when you need to know which
+method is being called or want to work with the typed arguments and result.
+
+## Cookies and token refresh
+
+* **Cookies:** in the browser, same-origin calls send the auth cookie automatically. For a
+  cross-origin API, set `SetBrowserRequestCredentials(Include)` in a filter, as above. Outside
+  the browser, give your `HttpClient` a `CookieContainer`.
+* **Token refresh:** use the usual `DelegatingHandler`: attach the token, and on a 401 refresh it
+  once and resend. The generated request body can be sent again. Doing the same in a filter
+  also works.
+
+Both patterns are tested in `CookieAndTokenTests`, including 50 concurrent calls with an expired
+token that trigger exactly one refresh.
+
+## Thread safety
+
+One proxy is shared by everything in a scope, and in WebAssembly the whole app is one scope.
+Everything per call is created per call: the context, the argument array, the pipeline and the
+request message. JSON options are created once and are thread-safe once in use. Filters
+registered as singleton or scoped are shared by concurrent calls, so keep per-call state in
+`context.Items` rather than in fields.
+
+`ConcurrencyTests` runs 500 parallel calls through one proxy, a shared filter that rewrites
+arguments, 200 scopes starting at once, and concurrent requests from 20 different users. It
+checks that no call sees another call's data.
+
+## JSON: System.Text.Json on the wire, Newtonsoft next to it
+
+The wire format belongs to the generated code, not to your app: System.Text.Json with web
+defaults on both sides. App-wide settings, such as `ConfigureHttpJsonOptions` or MVC controllers
+using `AddNewtonsoftJson()`, don't affect the generated endpoints, so the two sides can't
+silently disagree. To customize the wire format, pass the **same** method to both sides:
+
+```csharp
+// In the .Client project (the server references it)
+public static class WireJson
+{
+    public static void Configure(JsonSerializerOptions o) => o.Converters.Add(new JsonStringEnumConverter());
+}
+
+builder.Services.AddRemoteClients(configureJson: WireJson.Configure);   // .Client Program.cs
+builder.Services.AddRemoteServices(WireJson.Configure);                 // server Program.cs
+```
+
+If only one side is configured, the call fails with a 400 rather than returning wrong data.
+
+**Using Newtonsoft and System.Text.Json together is fine** (tested in `JsonTests`): an MVC API
+using Newtonsoft and the generated endpoints can live in the same app, and share DTOs. The one
+trap is a DTO that only Newtonsoft can read, such as one that relies on Newtonsoft's
+`[JsonProperty]` on a private setter, renamed properties, or Newtonsoft's `[JsonConstructor]`.
+In-process calls never serialize, so it works during server rendering and breaks once
+WebAssembly takes over. The generator warns about it (**IACG010**); the fix is to put the
+System.Text.Json attribute next to the Newtonsoft one:
+
+```csharp
+public class OrderDto
+{
+    [Newtonsoft.Json.JsonProperty("full_name"), System.Text.Json.Serialization.JsonPropertyName("full_name")]
+    public string FullName { get; set; } = "";
+}
+```
+
+`JObject` and `JArray` parameters or results are flagged too (IACG008).
+
+## Registering services yourself
+
+`AddRemoteServices()` uses `TryAddScoped`, so an interface you've already registered keeps your
+registration. You can also skip `AddRemoteServices()` and register services yourself; the
+endpoints resolve the interface from DI.
+
+## How it works
+
+The generator runs in both projects and decides what to emit from what the project references:
+
+| Project references | Generated (all `internal`) |
+| --- | --- |
+| ASP.NET Core (Blazor Web App server, Web API) | `MapRemoteServices()`, `AddRemoteServices()`, one `POST /_remote/{Namespace.IInterface}/{Method}` handler per remote method |
+| Blazor WebAssembly / `.Client` project | a proxy class per interface and `AddRemoteClients()`, defaulting to the app's base address |
+| Other .NET clients with DI (console, MAUI, WinForms) | the same proxies; pass an `HttpClient` factory to `AddRemoteClients()` |
+| Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
+
+Interfaces can live in the `.Client` project or in a shared class library that both projects
+reference. Parameters are sent as one JSON object in the request body, and the result comes back
+as JSON. `CancellationToken` parameters are passed through and not sent.
+
+## Rules the generator checks
+
+| Id | Severity | Rule |
+| --- | --- | --- |
+| IACG001 | Error | A remote method returns `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>` |
+| IACG002 | Error | A remote method has no type parameters |
+| IACG004 | Error | No `ref`, `out` or `in` parameters |
+| IACG005 | Error | A remote interface is not generic |
+| IACG006 | Error | A remote interface declares only methods |
+| IACG007 | Error | A remote interface doesn't inherit other interfaces |
+| IACG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, `Stream`, `IQueryable`, `JObject`/`JArray`). Stacks reverse order on every hop, including stacks inside a DTO |
+| IACG009 | Warning | One implementation per interface in the project, otherwise register it yourself |
+| IACG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
+| IACG011 | Error | No two remote endpoints share a route (compared case-insensitively, as ASP.NET Core does), across projects too |
+| IACG012 | Error | No remote endpoint has the same route as a POST-capable controller action in the server project |
+| IACG013 | Error | Routes are literal paths: no `{parameters}`, leftover `[tokens]`, `?`, `#`, spaces or empty segments |
+| IACG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
+| IACG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
+
+IACG003 ("no overloads") was retired: overloads now get their own routes.
+
+Diagnostics point at your source, so `#pragma warning disable IACG010` and `.editorconfig`
+severity settings both work.
+
+## Limitations (v0.1)
+
+* Data crosses the wire as JSON. Return DTOs, not EF entities with cycles. Apps that turn off
+  reflection-based `System.Text.Json` aren't supported yet.
+* Interactive Auto fetches again after prerendering. Use .NET 10 `[PersistentState]` in the
+  component, as in the sample.
+* On the server, a circuit keeps scoped services alive for its whole lifetime. Prefer
+  `IDbContextFactory<T>` over injecting a `DbContext` directly.
+* Routes are literal paths and every endpoint is a POST; route parameters and other HTTP verbs
+  aren't supported yet.
+* Controller conflicts (IACG012) are checked for attribute-routed controllers in the server
+  project. Conventionally routed controllers, minimal APIs you map yourself, and endpoints from
+  other assemblies aren't checked; ASP.NET Core reports those collisions at request time.
+* Not supported yet: streaming (`IAsyncEnumerable`), file upload and download, and deriving the
+  interface from a class.
+
+## Performance
+
+Measured with [`benchmarks/`](benchmarks/InteractiveAutoCodeGen.Benchmarks) (BenchmarkDotNet,
+.NET 10, Release, one developer machine). Use the numbers to compare against each other, not as
+absolutes.
+
+**Generator** (each interface has 10 methods, one type per file):
+
+| Remote interfaces | Full build pass | Each IDE keystroke | Empty generator, same keystroke |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.3 ms | 0.09 ms | 0.01 ms |
+| 10 | 1.6 ms | 0.21 ms | 0.02 ms |
+| 100 | 16 ms | 1.7 ms | 0.14 ms |
+
+The generated code is fully cached between edits; only the model is rebuilt, and tests check
+that. In the sample app's real build, the generator takes 12 ms (client) and 47 ms (server),
+less than the Razor generator in the same projects.
+
+**Per call** (real Kestrel on loopback with a socket `HttpClient`, each benchmark in its own process):
+
+| | Mean | Allocated |
+| --- | ---: | ---: |
+| Hand-written minimal API endpoint + `HttpClient`, int | 103.0 µs | 6.2 KB |
+| Generated endpoint + proxy, int | 104.8 µs | 6.4 KB |
+| Hand-written, record | 105.3 µs | 6.5 KB |
+| Generated, record | 106.7 µs | 6.8 KB |
+| Generated, int, with 2 filters | 105.9 µs | 7.9 KB |
+| In-process call (server rendering) | 0.0005 µs | 0 |
+
+Generated calls are within 1–3% of hand-written code in time and 2–4% in allocations. Without
+filters they take a fast path that does the same work as hand-written code. The benchmarks also
+run over the in-memory `TestServer`. Don't use those numbers to compare: some cases there take twice as long
+because of thread scheduling inside `TestServer`, even though CPU profiles show the same work
+(see the comments in `RuntimeBenchmarks.cs`).
+
+```powershell
+dotnet run -c Release --project benchmarks/InteractiveAutoCodeGen.Benchmarks -- --filter *
+```
+
+Add `--inprocess` for a quicker but noisier run.
+
+## Sample
+
+[`samples/SampleApp`](samples/SampleApp) is the stock `dotnet new blazor -int Auto -au Individual`
+template, with the Weather page moved to the `.Client` project and backed by `IWeatherService`.
+
+```powershell
+dotnet run --project samples/SampleApp --launch-profile http
+```
+
+Open `/weather`. The page shows whether it's rendered by Server or WebAssembly (the first visit
+uses Server while WebAssembly downloads). Use **Reload** and **Who am I?**, and watch
+`/_remote` in the browser's network tab.
+
+## Requirements
+
+* Tested on .NET 10. The generated code only uses APIs from .NET 8 onwards, but .NET 8 and 9
+  are not covered by CI yet.
+* The generator targets Roslyn 4.8 (Visual Studio 17.8) and later.
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)
