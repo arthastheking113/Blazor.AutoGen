@@ -13,7 +13,7 @@ lasts one hour. No long-lived key is stored in the repository, so nothing expire
 1. Sign in at [nuget.org](https://www.nuget.org) with a Microsoft account.
 2. Open your account menu → **Trusted Publishing** and add a new trusted publishing policy.
    - Repository Owner: `arthastheking113`
-   - Repository: `BlazorInteractiveAutoCodeGen`
+   - Repository: `Blazor.AutoGen`
    - Workflow File: `release.yml` (the file name only, without `.github/workflows/`)
    - Environment: leave empty (the workflow doesn't use a GitHub environment).
    - Scopes: **Push** → **Push new packages and package versions** (the first release creates
@@ -27,7 +27,7 @@ lasts one hour. No long-lived key is stored in the repository, so nothing expire
    `NUGET_USER`. Or from a terminal (it prompts for the value):
 
    ```powershell
-   gh secret set NUGET_USER --repo arthastheking113/BlazorInteractiveAutoCodeGen
+   gh secret set NUGET_USER --repo arthastheking113/Blazor.AutoGen
    ```
 
 The policy is tied to the repository and the workflow file name. If either is renamed, update
