@@ -8,11 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the current preview.
+- `Blazor.AutoGen` 0.1.0-preview.4 (2026-11-29), the current preview: the changes listed under
+  "Since 0.1.0-preview.3" below.
+- `Blazor.AutoGen` 0.1.0-preview.3 (2026-11-29): links point at the renamed GitHub repository.
+- `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
-**Since 0.1.0-preview.2:**
+**Since 0.1.0-preview.3:**
 
 - Tried on a large production Blazor Web App (WebAssembly, MAUI and WPF hosts). The README's new
   "Adding it to an existing app" section covers what came up: remove the old client registration,
