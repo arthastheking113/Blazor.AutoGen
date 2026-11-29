@@ -9,13 +9,14 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 305 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 308 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
 
 **Contents:**
 * **Getting started:** [The problem](#the-problem) · [Quick start](#quick-start) ·
+  [Adding it to an existing app](#adding-it-to-an-existing-app) ·
   [Opt in per method](#opt-in-per-method) · [Routes](#routes)
 * **Auth and HTTP:** [Authorization and the current user](#authorization-and-the-current-user) ·
   [Your own HttpClient](#your-own-httpclient) ·
@@ -110,8 +111,34 @@ On the server (prerendering, Interactive Server) the call goes straight to `Weat
 no HTTP. In WebAssembly it goes through the generated proxy. The component doesn't know the
 difference.
 
-To move an existing app over, add `[Remote]`, then delete your hand-written client service,
-endpoint and registrations.
+## Adding it to an existing app
+
+Add `[Remote]` to the interface, then delete the hand-written client service, endpoint and
+registrations. These points came out of trying it on a large production app:
+
+* **Remove the old client registration.** `AddRemoteClients()` uses `TryAddScoped`, so an interface
+  that is already registered keeps its hand-written client and the proxy is never used.
+* **Interfaces in a shared library that references DI** (a Razor class library, say) make the
+  generator emit unused proxies into that library, which then ship to the browser. Turn generation
+  off there and keep only the diagnostics. `ExcludeAssets="analyzers"` doesn't remove a package's
+  generator, so use this:
+
+  ```xml
+  <PropertyGroup>
+    <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>
+  </PropertyGroup>
+  ```
+
+* **Middleware matched on `/api/*`** doesn't see the endpoints, which live under `/_remote/`.
+  That includes IP rate limiting rules such as AspNetCoreRateLimit's `*:/api/*`. Either add the
+  same rules for `/_remote/*`, or move the endpoints under your API prefix with
+  `[assembly: RemoteConvention("api/remote/[service]/[method]")]` (see [Routes](#routes)).
+* **Clients that returned `null` on failure.** A proxy throws `HttpRequestException` with the
+  status code, for example on a 401 when a session expires. If your components expect `null`,
+  return `default` from an [`IRemoteCallFilter`](#intercepting-calls-iremotecallfilter) that
+  catches `HttpRequestException`.
+* **`[Authorize]` goes on the interface methods,** or on the implementation class. C# doesn't
+  allow it on an interface.
 
 ## Opt in per method
 
@@ -407,6 +434,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | Blazor WebAssembly / `.Client` project | a proxy class per interface and `AddRemoteClients()`, defaulting to the app's base address |
 | Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
+| Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
 
 Interfaces can live in the `.Client` project or in a shared class library that both projects
 reference. Parameters are sent as one JSON object in the request body, and the result comes back
@@ -469,6 +497,11 @@ absolutes.
 The generated code is fully cached between edits; only the model is rebuilt, and tests check
 that. In the sample app's real build, the generator takes 12 ms (client) and 47 ms (server),
 less than the Razor generator in the same projects.
+
+In a large production app (a Blazor Web App server project of about 3,000 files with MVC
+controllers), the generator spends about 1.5 s of CPU in a full server compile of about 300 s.
+Most of that is Roslyn binding class declarations for the first time, which looking for
+implementations and controllers needs. Client projects and shared libraries skip that scan.
 
 **Per call** (real Kestrel on loopback with a socket `HttpClient`, each benchmark in its own process):
 

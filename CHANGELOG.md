@@ -12,6 +12,18 @@ The first version. Preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
+**Since 0.1.0-preview.2:**
+
+- Tried on a large production Blazor Web App (WebAssembly, MAUI and WPF hosts). The README's new
+  "Adding it to an existing app" section covers what came up: remove the old client registration,
+  set `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` in a shared library that references DI,
+  and extend `/api/*` rate limiting to `/_remote/*`.
+- The generator scans classes for implementations and controllers only in server projects, skips
+  the controller scan without MVC, and no longer reads the attributes of framework interfaces
+  (`IDisposable`, `IEquatable<T>`...) when looking for `[Remote]`.
+- Tests for controllers marked only through a base class's `[Controller]`, and partial
+  controllers whose attributes are on the other part.
+
 **Renamed from InteractiveAutoCodeGen to Blazor.AutoGen.** The package ID, assemblies and
 namespaces are now `Blazor.AutoGen`. The MSBuild switch is `<BlazorAutoGenEnabled>`, and
 diagnostic IDs use the `BAG` prefix (`IACG011` is now `BAG011`).
@@ -125,7 +137,7 @@ overloads got their own routes.
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md).
 - `samples/SampleApp`: the stock `dotnet new blazor -int Auto -au Individual` template, with
   Weather backed by `IWeatherService`. It shows both render paths and the `[Authorize]` method.
-- 305 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
+- 308 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
 - GitHub Actions CI: build, test and pack on every push and pull request. Pushing a `v*` tag
   publishes to nuget.org ([docs/publishing.md](docs/publishing.md)).
 - `Directory.Build.props` treats warnings as errors in every project, the samples included.

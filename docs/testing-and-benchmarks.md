@@ -3,7 +3,7 @@
 **Contents:**
 * [Running](#running)
 * [How the tests are set up](#how-the-tests-are-set-up)
-* [What's covered](#whats-covered-305-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
+* [What's covered](#whats-covered-308-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
 * [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) · [generated code](#generated-code-runtimebenchmarks)
 
 ## Running
@@ -61,7 +61,7 @@ Route tests compile every source as both server and client and assert that the r
 generated files are identical. Test sources must compile cleanly, so a broken test source can't
 silently pass.
 
-## What's covered: 305 tests
+## What's covered: 308 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |
@@ -77,7 +77,7 @@ silently pass.
 | `ConcurrencyTests` | 4 | 500 parallel calls through one proxy; shared filter rewriting arguments under interleaving; 200 scopes starting at once (cold JSON options); 500 requests from 20 users, each sees only their own identity |
 | `JsonTests` | 6 | App-wide `ConfigureHttpJsonOptions` doesn't change the wire; MVC with Newtonsoft (snake_case) and remote endpoints in one app sharing DTOs; one shared configure method for both sides; one-sided config → 400; exact `decimal` and dictionary values; Newtonsoft-only DTO works in-process but fails over HTTP |
 | `GeneratorTests` | 48 | Every diagnostic BAG001–BAG010 at a real source location; `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps diagnostics and generates nothing; valid shapes report nothing; each `ProjectKind` gets the right file and it compiles with no warnings; Blazor Hybrid and plain DI clients must pass an `HttpClient` (compile error CS7036 otherwise), WebAssembly defaults to the base address; nullable-disabled projects; interfaces from a referenced assembly (server, Blazor client, plain client); invalid referenced interfaces skipped; BAG010 rules (Newtonsoft-only vs both attributes, in arrays and generic arguments); `JObject`/`JArray`; real locations; **caching**: unrelated and method-body edits don't regenerate |
-| `RouteTests` | 49 | Default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form and the non-conflicts; checks only run on the server; BAG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
+| `RouteTests` | 52 | Default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form and the non-conflicts; checks only run on the server; BAG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
 | `RouteRuntimeTests` | 14 | Over HTTP: overloads reach their own implementation; every declared route answers (including case-insensitive); relative and absolute method routes; the contracts library's kebab convention; default routes are gone once a route is declared; controllers and remote endpoints share `api/` |
 | `RouteHostingTests` | 2 | `RequireAuthorization()` covers custom routes; custom routes under a parent group |
 
