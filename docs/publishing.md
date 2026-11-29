@@ -16,6 +16,10 @@ lasts one hour. No long-lived key is stored in the repository, so nothing expire
    - Repository: `BlazorInteractiveAutoCodeGen`
    - Workflow File: `release.yml` (the file name only, without `.github/workflows/`)
    - Environment: leave empty (the workflow doesn't use a GitHub environment).
+   - Scopes: **Push** → **Push new packages and package versions** (the first release creates
+     the package, so "only new package versions" would be refused).
+   - Glob Patterns and Packages: `InteractiveAutoCodeGen`, the exact package ID, so the policy
+     can't publish anything else.
    - Owner: your own account. The policy covers every package that owner has, and the first
      push creates `InteractiveAutoCodeGen` under it.
 3. Add your nuget.org username (the profile name, not your email address) to the GitHub
