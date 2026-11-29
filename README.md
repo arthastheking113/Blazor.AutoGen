@@ -1,5 +1,7 @@
 # Blazor.AutoGen
 
+[![NuGet](https://img.shields.io/nuget/vpre/Blazor.AutoGen?label=NuGet)](https://www.nuget.org/packages/Blazor.AutoGen)
+
 **Write Blazor Interactive Auto service logic once.** You write an interface and a server
 implementation. A source generator writes the WebAssembly `HttpClient` proxy, the API endpoints
 and the DI registrations.
@@ -7,7 +9,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 303 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 305 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -47,9 +49,19 @@ much it costs in practice. Blazor.AutoGen generates items 3 to 5.
 **1. Add the package to both projects** (the server project and the `.Client` project).
 Source generators don't flow through project references, so each project needs its own reference.
 
-```xml
-<PackageReference Include="Blazor.AutoGen" Version="0.1.0" />
+```powershell
+dotnet add package Blazor.AutoGen --prerelease
 ```
+
+or in the `.csproj`:
+
+```xml
+<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.2" />
+```
+
+The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
+replace the package reference and change `using InteractiveAutoCodeGen;` to
+`using Blazor.AutoGen;`. See the [changelog](CHANGELOG.md) for the other renamed names.
 
 **2. Mark an interface in the `.Client` project with `[Remote]`.**
 

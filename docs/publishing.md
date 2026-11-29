@@ -68,6 +68,26 @@ Versions on nuget.org can't be deleted or replaced, only unlisted. If a release 
 the next patch version. Use a pre-release tag such as `v0.1.0-preview.1` to try the pipeline
 first.
 
+## Tags already used
+
+`v0.1.0-preview.1` (published as `InteractiveAutoCodeGen`) and `v0.1.0-preview.2` (the first
+`Blazor.AutoGen`). A tag can only be published once, so the next preview is `v0.1.0-preview.3`.
+
+## The old package ID
+
+Before the rename the package was `InteractiveAutoCodeGen`. Its only version, 0.1.0-preview.1,
+stays on nuget.org (versions can't be deleted) and is marked deprecated:
+
+1. nuget.org → account menu → **Manage Packages** → the pencil next to `InteractiveAutoCodeGen`.
+2. **Deprecation**: select every version, reason **This package is legacy and is no longer
+   maintained**, alternate package `Blazor.AutoGen` (version left blank), and a message such as
+   "Renamed to Blazor.AutoGen."
+3. Optionally **Listing** → untick **List in search results**, so only `Blazor.AutoGen` shows up
+   in search. Existing builds still restore it.
+
+The alternate package must already be on nuget.org, so do this after `Blazor.AutoGen` is
+validated and listed.
+
 ## Publishing by hand instead
 
 Trusted publishing only works from the workflow. From your own machine you need an API key:

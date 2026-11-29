@@ -6,7 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased] - 0.1.0
 
-The first version. Nothing has been published to NuGet yet.
+The first version. Preview builds are on NuGet:
+
+- `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the current preview.
+- `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
+  superseded by `Blazor.AutoGen`.
 
 **Renamed from InteractiveAutoCodeGen to Blazor.AutoGen.** The package ID, assemblies and
 namespaces are now `Blazor.AutoGen`. The MSBuild switch is `<BlazorAutoGenEnabled>`, and
@@ -121,7 +125,7 @@ overloads got their own routes.
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md).
 - `samples/SampleApp`: the stock `dotnet new blazor -int Auto -au Individual` template, with
   Weather backed by `IWeatherService`. It shows both render paths and the `[Authorize]` method.
-- 303 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
+- 305 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
 - GitHub Actions CI: build, test and pack on every push and pull request. Pushing a `v*` tag
   publishes to nuget.org ([docs/publishing.md](docs/publishing.md)).
 - `Directory.Build.props` treats warnings as errors in every project, the samples included.

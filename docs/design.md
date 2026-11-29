@@ -299,7 +299,7 @@ the same projects.
 
 ## 8. Verification that was done
 
-- **Tests:** 303 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
+- **Tests:** 305 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.
