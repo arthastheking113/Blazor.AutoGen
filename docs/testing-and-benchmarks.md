@@ -1,5 +1,11 @@
 # Testing and benchmarks
 
+**Contents:**
+* [Running](#running)
+* [How the tests are set up](#how-the-tests-are-set-up)
+* [What's covered](#whats-covered-303-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
+* [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) · [generated code](#generated-code-runtimebenchmarks)
+
 ## Running
 
 ```powershell

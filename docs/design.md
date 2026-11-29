@@ -3,6 +3,20 @@
 How InteractiveAutoCodeGen works, why it's built this way, and what was learned while building it.
 The README covers how to use it; this document is for contributors and curious users.
 
+**Contents:**
+1. [The problem](#1-the-problem)
+2. [Repository layout](#2-repository-layout)
+3. [How a call flows](#3-how-a-call-flows)
+4. [The generator pipeline](#4-the-generator-pipeline): [which code a project gets](#which-code-a-project-gets)
+5. [Generated code](#5-generated-code): [client](#client-interactiveautocodegenclientgcs) ·
+   [server](#server-interactiveautocodegenservergcs)
+6. [Decisions and why](#6-decisions-and-why)
+7. [Investigations and findings](#7-investigations-and-findings):
+   [generator performance](#performance-work-on-the-generator) ·
+   [generated-code performance](#performance-of-the-generated-code)
+8. [Verification that was done](#8-verification-that-was-done)
+9. [Not done yet](#9-not-done-yet)
+
 ## 1. The problem
 
 In Blazor's Interactive Auto render mode, a component runs first on the server (prerendering, then

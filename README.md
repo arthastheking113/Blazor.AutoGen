@@ -12,6 +12,20 @@ and the DI registrations.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
 
+**Contents:**
+* **Getting started:** [The problem](#the-problem) · [Quick start](#quick-start) ·
+  [Opt in per method](#opt-in-per-method) · [Routes](#routes)
+* **Auth and HTTP:** [Authorization and the current user](#authorization-and-the-current-user) ·
+  [Your own HttpClient](#your-own-httpclient) ·
+  [.NET MAUI Blazor Hybrid](#net-maui-blazor-hybrid-and-wpf--winforms) ·
+  [Intercepting calls](#intercepting-calls-iremotecallfilter) ·
+  [Cookies and token refresh](#cookies-and-token-refresh) · [Thread safety](#thread-safety)
+* **JSON and DI:** [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it) ·
+  [Registering services yourself](#registering-services-yourself)
+* **Reference:** [How it works](#how-it-works) · [Rules the generator checks](#rules-the-generator-checks) ·
+  [Limitations](#limitations-v01) · [Performance](#performance) · [Sample](#sample) ·
+  [Requirements](#requirements) · [Contributing](#contributing) · [License](#license)
+
 ## The problem
 
 With `@rendermode InteractiveAuto`, a component runs on the server first, then in the browser
