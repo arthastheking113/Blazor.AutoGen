@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InteractiveAutoCodeGen: write Blazor Interactive Auto services once</title>
+<meta name="description" content="A C# source generator for Blazor Interactive Auto. Mark an interface with [Remote] and get the WebAssembly HttpClient proxy, minimal API endpoints and DI registrations generated for you.">
+<meta property="og:title" content="InteractiveAutoCodeGen">
+<meta property="og:description" content="Write Blazor Interactive Auto service logic once. The proxy, endpoints and DI registrations are generated.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#0F172A">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230F172A'/><text x='16' y='21' font-family='monospace' font-size='13' font-weight='700' fill='%2322C55E' text-anchor='middle'>[R]</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* Palette: "Developer Tool / IDE" (ui-ux-pro-max colors.csv). Type: IBM Plex Sans + JetBrains Mono. */
+  :root {
+    --bg: #0F172A;
+    --bg-deep: #0B1222;
+    --card: #1B2336;
+    --muted: #272F42;
+    --border: #334155;
+    --border-strong: #475569;
+    --fg: #F8FAFC;
+    --fg-muted: #94A3B8;
+    --accent: #22C55E;
+    --accent-ink: #0F172A;
+    --accent-soft: rgba(34, 197, 94, .12);
+    --blue: #60A5FA;
+    --amber: #FBBF24;
+    --red: #F87171;
+    --radius: 10px;
+    --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+    --fast: 150ms;
+    --base: 220ms;
+    --ease: cubic-bezier(.2, .7, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+  body { margin: 0; font: 16px/1.6 var(--sans); color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  :focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; border-radius: 6px; }
+  button { font: inherit; cursor: pointer; }
+  .hero .wrap > *, .steps > *, .diag > *, .compare > * { min-width: 0; }
+  @media (max-width: 620px) { .stat .v { font-size: 28px; } section { padding: 72px 0; } }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+  section { padding: 96px 0; }
+  h1, h2, h3 { line-height: 1.15; margin: 0 0 16px; letter-spacing: -0.015em; font-weight: 600; }
+  h2 { font-size: clamp(28px, 3.6vw, 40px); }
+  h3 { font-size: 18px; }
+  p { margin: 0 0 16px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font: 500 13px/1 var(--mono); margin-bottom: 16px; }
+  .eyebrow::before { content: "//"; color: var(--fg-muted); }
+  .lead { font-size: 18px; color: var(--fg-muted); max-width: 680px; }
+  .center { text-align: center; }
+  .center .lead { margin-inline: auto; }
+  code { font-family: var(--mono); font-size: .9em; }
+  :not(pre) > code { background: var(--muted); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; color: var(--fg); }
+  .alt { background: var(--bg-deep); border-block: 1px solid var(--border); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+  /* nav */
+  nav { position: sticky; top: 0; z-index: 20; background: rgba(15, 23, 42, .82); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+  nav .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--fg); font-weight: 600; }
+  .brand:hover { text-decoration: none; }
+  .logo { width: 30px; height: 30px; border-radius: 7px; background: var(--card); border: 1px solid var(--border-strong); display: grid; place-items: center; font: 700 11px var(--mono); color: var(--accent); }
+  nav .links { display: flex; align-items: center; gap: 24px; margin-left: auto; font-size: 15px; }
+  nav .links a { color: var(--fg-muted); transition: color var(--fast) ease; }
+  nav .links a:hover { color: var(--fg); text-decoration: none; }
+  @media (max-width: 820px) { nav .links a:not(.keep) { display: none; } }
+
+  /* buttons */
+  .btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px; border-radius: 8px; font-weight: 600; font-size: 15px; border: 1px solid var(--border-strong); color: var(--fg); background: var(--card); transition: background var(--fast) ease, border-color var(--fast) ease, transform var(--fast) ease; }
+  .btn:hover { text-decoration: none; border-color: var(--fg-muted); background: var(--muted); }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn.primary:hover { background: #4ADE80; border-color: #4ADE80; }
+  .btn svg { width: 18px; height: 18px; flex: none; }
+  nav .btn { min-height: 36px; padding: 0 14px; font-size: 14px; }
+
+  /* hero */
+  .hero { position: relative; padding: 88px 0 80px; overflow: hidden; border-bottom: 1px solid var(--border); }
+  .hero::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(var(--border) 1px, transparent 1px), linear-gradient(90deg, var(--border) 1px, transparent 1px); background-size: 48px 48px; opacity: .25; mask-image: radial-gradient(ellipse at 30% 30%, #000 20%, transparent 70%); pointer-events: none; }
+  .hero .wrap { position: relative; display: grid; grid-template-columns: 1fr 1.05fr; gap: 56px; align-items: center; }
+  @media (max-width: 960px) { .hero .wrap { grid-template-columns: 1fr; } }
+  .badge { display: inline-flex; gap: 10px; align-items: center; padding: 6px 12px 6px 8px; border: 1px solid var(--border); border-radius: 999px; font: 500 13px var(--mono); color: var(--fg-muted); background: var(--card); margin-bottom: 24px; }
+  .badge b { background: var(--accent-soft); color: var(--accent); padding: 2px 8px; border-radius: 999px; font-weight: 600; }
+  .hero h1 { font-size: clamp(38px, 5.4vw, 60px); font-weight: 700; }
+  .hero h1 .hl { color: var(--accent); }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 24px; }
+  .install { display: flex; align-items: center; gap: 12px; font: 14px var(--mono); background: var(--bg-deep); border: 1px solid var(--border); border-radius: 8px; padding: 6px 6px 6px 16px; max-width: 500px; }
+  .install .prompt { color: var(--accent); }
+  .install code { flex: 1; overflow-x: auto; white-space: nowrap; background: none; border: 0; padding: 0; scrollbar-width: none; }
+  .copy { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; border: 1px solid var(--border); background: var(--card); color: var(--fg-muted); border-radius: 6px; padding: 0 12px; font: 500 12px var(--mono); transition: color var(--fast) ease, border-color var(--fast) ease; }
+  .copy:hover { color: var(--fg); border-color: var(--fg-muted); }
+  .copy svg { width: 14px; height: 14px; }
+  .copy.ok { color: var(--accent); border-color: var(--accent); }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 22px; color: var(--fg-muted); font-size: 14px; }
+  .meta span { display: inline-flex; align-items: center; gap: 6px; }
+  .meta svg { width: 16px; height: 16px; color: var(--accent); }
+
+  /* editor */
+  .editor { background: var(--bg-deep); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; box-shadow: 0 30px 60px -30px rgba(0, 0, 0, .7); }
+  .editor .top { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--card); overflow-x: auto; scrollbar-width: none; }
+  .editor .dots { display: flex; gap: 6px; align-items: center; padding: 0 14px; }
+  .editor .dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--border-strong); }
+  .ftab { display: inline-flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 16px; border: 0; border-left: 1px solid var(--border); background: transparent; color: var(--fg-muted); font: 500 12.5px var(--mono); white-space: nowrap; transition: color var(--fast) ease, background var(--fast) ease; }
+  .ftab:hover { color: var(--fg); }
+  .ftab[aria-selected="true"] { color: var(--fg); background: var(--bg-deep); box-shadow: inset 0 2px 0 var(--accent); }
+  .ftab .gen { font-size: 10px; padding: 1px 6px; border-radius: 4px; color: var(--accent); background: var(--accent-soft); }
+  .editor .status { display: flex; gap: 16px; padding: 8px 14px; border-top: 1px solid var(--border); font: 12px var(--mono); color: var(--fg-muted); background: var(--card); }
+  .editor .status .ok { color: var(--accent); }
+  pre { margin: 0; padding: 20px; overflow-x: auto; font: 13px/1.75 var(--mono); min-height: 330px; }
+  .pane[hidden] { display: none; }
+  .pane:not([hidden]) { animation: fade var(--base) var(--ease); }
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .k { color: #C792EA; } .t { color: #7DD3FC; } .a { color: var(--amber); } .s { color: #86EFAC; } .c { color: #64748B; font-style: italic; } .m { color: #93C5FD; }
+
+  /* compare */
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 48px; }
+  @media (max-width: 820px) { .compare { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 28px; }
+  .card h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .tag { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 5px; }
+  .tag.bad { color: var(--red); background: rgba(248, 113, 113, .1); }
+  .tag.good { color: var(--accent); background: var(--accent-soft); }
+  .files { list-style: none; padding: 0; margin: 18px 0 0; display: grid; gap: 8px; }
+  .files li { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 8px; background: var(--bg-deep); border: 1px solid var(--border); font-size: 15px; }
+  .files li code { background: none; border: 0; padding: 0; }
+  .files .n { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; background: var(--muted); font: 600 12px var(--mono); color: var(--fg-muted); flex: none; }
+  .files li.auto { border-style: dashed; border-color: rgba(34, 197, 94, .4); color: var(--accent); }
+  .files li.auto .n { background: var(--accent-soft); color: var(--accent); }
+  .files svg { width: 14px; height: 14px; }
+
+  /* call path */
+  .flow { margin-top: 48px; }
+  .seg { display: inline-flex; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+  .seg button { min-height: 40px; padding: 0 18px; border: 0; border-radius: 7px; background: transparent; color: var(--fg-muted); font-weight: 600; font-size: 14px; transition: background var(--fast) ease, color var(--fast) ease; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+  .seg button:not([aria-pressed="true"]):hover { color: var(--fg); }
+  .diagram { margin-top: 28px; display: grid; grid-template-columns: repeat(5, auto); align-items: center; justify-content: center; gap: 0; }
+  @media (max-width: 860px) { .diagram { grid-template-columns: 1fr; justify-items: center; } .arrow { transform: rotate(90deg); margin: 6px 0; } }
+  .node { width: 200px; padding: 18px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card); text-align: left; transition: opacity var(--base) ease, border-color var(--base) ease; }
+  .node small { display: block; font: 500 11px var(--mono); color: var(--fg-muted); text-transform: uppercase; letter-spacing: .08em; margin-bottom: 6px; }
+  .node b { display: block; font: 600 14px var(--mono); }
+  .node span { display: block; font-size: 13px; color: var(--fg-muted); margin-top: 4px; }
+  .node.on { border-color: var(--accent); }
+  .node.off { opacity: .3; }
+  .arrow { width: 64px; height: 24px; color: var(--border-strong); transition: color var(--base) ease, opacity var(--base) ease; }
+  .arrow.on { color: var(--accent); }
+  .arrow.off { opacity: .2; }
+  .arrow line { stroke-dasharray: 5 5; }
+  .arrow.on line { animation: dash 700ms linear infinite; }
+  @keyframes dash { to { stroke-dashoffset: -10; } }
+  .flow-note { margin: 24px auto 0; max-width: 640px; font-size: 15px; color: var(--fg-muted); min-height: 3.2em; }
+
+  /* quick start */
+  .steps { display: grid; grid-template-columns: 340px 1fr; gap: 32px; margin-top: 48px; align-items: start; }
+  @media (max-width: 960px) { .steps { grid-template-columns: 1fr; } }
+  .step-list { display: grid; gap: 10px; counter-reset: s; }
+  .step { display: grid; grid-template-columns: 32px 1fr; gap: 12px; text-align: left; min-height: 44px; padding: 16px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card); color: var(--fg); transition: border-color var(--fast) ease, background var(--fast) ease; }
+  .step::before { counter-increment: s; content: counter(s); display: grid; place-items: center; width: 32px; height: 32px; border-radius: 7px; background: var(--muted); font: 600 13px var(--mono); color: var(--fg-muted); transition: background var(--fast) ease, color var(--fast) ease; }
+  .step:hover { border-color: var(--border-strong); }
+  .step[aria-selected="true"] { border-color: var(--accent); }
+  .step[aria-selected="true"]::before { background: var(--accent); color: var(--accent-ink); }
+  .step b { display: block; font-weight: 600; }
+  .step span { color: var(--fg-muted); font-size: 14px; }
+  .steps pre { min-height: 0; }
+
+  /* features */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin-top: 48px; background: var(--border); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  @media (max-width: 960px) { .grid { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 620px) { .grid { grid-template-columns: 1fr; } }
+  .feat { background: var(--bg-deep); padding: 28px; transition: background var(--base) ease; }
+  .feat:hover { background: var(--card); }
+  .feat .ico { width: 40px; height: 40px; border-radius: 8px; display: grid; place-items: center; border: 1px solid var(--border); background: var(--card); color: var(--accent); margin-bottom: 18px; }
+  .feat .ico svg { width: 20px; height: 20px; }
+  .feat p { color: var(--fg-muted); font-size: 15px; margin: 0; }
+  svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* stats */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; margin-top: 48px; }
+  @media (max-width: 820px) { .stats { grid-template-columns: 1fr 1fr; } }
+  .stat { background: var(--card); padding: 28px 24px; }
+  .stat .v { font: 600 36px/1.1 var(--mono); letter-spacing: -0.03em; color: var(--fg); margin-bottom: 8px; }
+  .stat .v em { font-style: normal; color: var(--accent); }
+  .stat .l { color: var(--fg-muted); font-size: 14px; }
+  .bench { margin-top: 24px; padding: 28px; }
+  .bench h3 { font-size: 15px; color: var(--fg-muted); font-weight: 500; margin-bottom: 20px; }
+  .bar-row { display: grid; grid-template-columns: minmax(150px, 260px) 1fr 84px; gap: 16px; align-items: center; padding: 8px 0; font-size: 14px; }
+  @media (max-width: 620px) { .bar-row { grid-template-columns: 1fr 72px; } .bar-row .track { grid-column: 1 / -1; grid-row: 2; } }
+  .track { height: 10px; border-radius: 5px; background: var(--muted); overflow: hidden; }
+  .fill { height: 100%; width: var(--w); border-radius: 5px; background: var(--border-strong); transform-origin: left; transform: scaleX(0); transition: transform 900ms var(--ease); }
+  .fill.gen { background: var(--accent); }
+  .in .fill { transform: scaleX(1); }
+  .bar-row .num { text-align: right; font-family: var(--mono); color: var(--fg-muted); }
+  .bar-row.gen .num, .bar-row.gen .name { color: var(--fg); }
+  .legend { display: flex; gap: 20px; margin-top: 16px; font-size: 13px; color: var(--fg-muted); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; background: var(--border-strong); }
+  .legend i.gen { background: var(--accent); }
+
+  /* diagnostics */
+  .diag { display: grid; grid-template-columns: 1fr 1.1fr; gap: 48px; align-items: center; }
+  @media (max-width: 960px) { .diag { grid-template-columns: 1fr; } }
+  .diag pre { min-height: 0; }
+  .err { color: var(--red); } .warn { color: var(--amber); } .info { color: var(--blue); }
+  .check { list-style: none; padding: 0; margin: 20px 0 24px; display: grid; gap: 10px; }
+  .check li { display: flex; gap: 10px; color: var(--fg-muted); font-size: 15px; }
+  .check svg { width: 18px; height: 18px; color: var(--accent); flex: none; margin-top: 3px; }
+
+  /* platforms */
+  .platforms { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 36px; }
+  .platforms span { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font: 500 14px var(--mono); }
+  .platforms span::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+
+  /* final */
+  .final { text-align: center; }
+  .final .box { border: 1px solid var(--border); border-radius: 16px; background: var(--card); padding: 64px 24px; }
+  .final .cta { justify-content: center; }
+  .final .install { margin: 0 auto; }
+
+  footer { border-top: 1px solid var(--border); padding: 32px 0; color: var(--fg-muted); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; }
+  footer .links { display: flex; gap: 20px; margin-left: auto; flex-wrap: wrap; }
+  footer a { color: var(--fg-muted); }
+  footer a:hover { color: var(--fg); }
+
+  /* reveal on scroll */
+  .reveal { opacity: 0; transform: translateY(12px); transition: opacity 500ms var(--ease), transform 500ms var(--ease); }
+  .reveal.in { opacity: 1; transform: none; }
+  .no-js .reveal { opacity: 1; transform: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+    .reveal { opacity: 1; transform: none; }
+    .fill { transform: scaleX(1); }
+  }
+</style>
+</head>
+<body class="no-js">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol>
+</svg>
+
+<nav aria-label="Main">
+  <div class="wrap">
+    <a class="brand" href="#top"><span class="logo" aria-hidden="true">[R]</span> InteractiveAutoCodeGen</a>
+    <div class="links">
+      <a href="#problem">Why</a>
+      <a href="#flow">How it works</a>
+      <a href="#start">Quick start</a>
+      <a href="#features">Features</a>
+      <a href="#performance">Performance</a>
+      <a class="keep btn" href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen"><svg class="i"><use href="#i-github"/></svg>GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <div class="badge"><b>v0.1.0</b> C# source generator for Blazor</div>
+      <h1>Write Blazor <span class="hl">Interactive Auto</span> services once.</h1>
+      <p class="lead">You write an interface and one server implementation. The generator writes the WebAssembly <code>HttpClient</code> proxy, the API endpoints and the DI registrations, at compile time.</p>
+      <div class="cta">
+        <a class="btn primary" href="#start">Get started <svg class="i"><use href="#i-arrow"/></svg></a>
+        <a class="btn" href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen"><svg class="i"><use href="#i-github"/></svg>View on GitHub</a>
+      </div>
+      <div class="install">
+        <span class="prompt" aria-hidden="true">$</span><code id="cmd">dotnet add package InteractiveAutoCodeGen</code>
+        <button class="copy" data-copy="cmd" aria-label="Copy install command"><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>
+      </div>
+      <div class="meta">
+        <span><svg class="i"><use href="#i-check"/></svg>MIT licensed</span>
+        <span><svg class="i"><use href="#i-check"/></svg>.NET 10</span>
+        <span><svg class="i"><use href="#i-check"/></svg>303 tests</span>
+        <span><svg class="i"><use href="#i-check"/></svg>MAUI Hybrid</span>
+      </div>
+    </div>
+
+    <div class="editor" data-tabs>
+      <div class="top" role="tablist" aria-label="Source and generated files">
+        <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+        <button class="ftab" role="tab" aria-selected="true" aria-controls="h1p">IWeatherService.cs</button>
+        <button class="ftab" role="tab" aria-selected="false" aria-controls="h2p">Proxy.g.cs <span class="gen">generated</span></button>
+        <button class="ftab" role="tab" aria-selected="false" aria-controls="h3p">Endpoints.g.cs <span class="gen">generated</span></button>
+      </div>
+<pre class="pane" id="h1p" role="tabpanel"><span class="c">// You write this. Nothing else.</span>
+<span class="k">using</span> InteractiveAutoCodeGen;
+
+<span class="a">[Remote]</span>
+<span class="k">public interface</span> <span class="t">IWeatherService</span>
+{
+    <span class="t">Task</span>&lt;<span class="t">WeatherForecast</span>[]&gt; <span class="m">GetForecastAsync</span>(<span class="k">int</span> days);
+
+    <span class="a">[Authorize]</span>
+    <span class="t">Task</span>&lt;<span class="k">string</span>&gt; <span class="m">GetSignedInUserAsync</span>();
+}</pre>
+<pre class="pane" id="h2p" role="tabpanel" hidden><span class="c">// Generated in the .Client project (simplified)</span>
+<span class="k">internal sealed class</span> <span class="t">WeatherServiceProxy</span>(<span class="t">HttpClient</span> client)
+    : <span class="t">IWeatherService</span>
+{
+    <span class="k">public async</span> <span class="t">Task</span>&lt;<span class="t">WeatherForecast</span>[]&gt; <span class="m">GetForecastAsync</span>(<span class="k">int</span> days)
+    {
+        <span class="k">using var</span> message = <span class="k">new</span> <span class="t">HttpRequestMessage</span>(<span class="t">HttpMethod</span>.Post,
+            <span class="s">"_remote/MyApp.IWeatherService/GetForecastAsync"</span>)
+        { Content = <span class="t">JsonContent</span>.<span class="m">Create</span>(<span class="k">new</span> { days }) };
+
+        <span class="k">using var</span> response = <span class="k">await</span> client.<span class="m">SendAsync</span>(message);
+        response.<span class="m">EnsureSuccessStatusCode</span>();
+        <span class="k">return await</span> response.Content.<span class="m">ReadFromJsonAsync</span>&lt;<span class="t">WeatherForecast</span>[]&gt;();
+    }
+    <span class="c">// ...</span>
+}</pre>
+<pre class="pane" id="h3p" role="tabpanel" hidden><span class="c">// Generated in the server project (simplified)</span>
+<span class="k">internal static class</span> <span class="t">RemoteEndpoints</span>
+{
+    <span class="k">public static</span> <span class="t">RouteGroupBuilder</span> <span class="m">MapRemoteServices</span>(<span class="k">this</span> <span class="t">IEndpointRouteBuilder</span> app)
+    {
+        <span class="k">var</span> group = app.<span class="m">MapGroup</span>(<span class="s">""</span>);
+        group.<span class="m">MapPost</span>(<span class="s">"_remote/MyApp.IWeatherService/GetForecastAsync"</span>, ...);
+        group.<span class="m">MapPost</span>(<span class="s">"_remote/MyApp.IWeatherService/GetSignedInUserAsync"</span>, ...)
+             .<span class="m">RequireAuthorization</span>();   <span class="c">// from [Authorize]</span>
+        <span class="k">return</span> group;
+    }
+
+    <span class="k">public static</span> <span class="t">IServiceCollection</span> <span class="m">AddRemoteServices</span>(<span class="k">this</span> <span class="t">IServiceCollection</span> services)
+    {
+        services.<span class="m">TryAddScoped</span>&lt;<span class="t">IWeatherService</span>, <span class="t">WeatherService</span>&gt;();
+        <span class="k">return</span> services;
+    }
+}</pre>
+      <div class="status"><span class="ok">● Build succeeded</span><span>0 errors · 0 warnings</span></div>
+    </div>
+  </div>
+</header>
+
+<section id="problem">
+  <div class="wrap center reveal">
+    <div class="eyebrow">the problem</div>
+    <h2>Interactive Auto means writing every service twice.</h2>
+    <p class="lead">A component runs on the server first, then in the browser on WebAssembly, where it can't reach your database. So every service needs five pieces kept in sync by hand. The Blazor team tracks this as <a href="https://github.com/dotnet/aspnetcore/issues/60312">dotnet/aspnetcore#60312</a>.</p>
+  </div>
+  <div class="wrap">
+    <div class="compare reveal">
+      <div class="card">
+        <h3><span class="tag bad">Today</span> Five pieces per service</h3>
+        <ul class="files">
+          <li><span class="n">1</span><span><code>IWeatherService</code> interface</span></li>
+          <li><span class="n">2</span><span><code>WeatherService</code> server implementation</span></li>
+          <li><span class="n">3</span><span><code>WeatherClient</code> with <code>HttpClient</code> calls</span></li>
+          <li><span class="n">4</span><span><code>MapPost(...)</code> endpoint per method</span></li>
+          <li><span class="n">5</span><span>DI registrations in two <code>Program.cs</code> files</span></li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3><span class="tag good">With InteractiveAutoCodeGen</span> Two</h3>
+        <ul class="files">
+          <li><span class="n">1</span><span><code>[Remote] IWeatherService</code> interface</span></li>
+          <li><span class="n">2</span><span><code>WeatherService</code> server implementation</span></li>
+          <li class="auto"><span class="n"><svg class="i"><use href="#i-check"/></svg></span>HttpClient proxy, generated</li>
+          <li class="auto"><span class="n"><svg class="i"><use href="#i-check"/></svg></span>Endpoints, generated</li>
+          <li class="auto"><span class="n"><svg class="i"><use href="#i-check"/></svg></span>DI registrations, generated</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="flow" class="alt">
+  <div class="wrap center">
+    <div class="reveal">
+      <div class="eyebrow">how it works</div>
+      <h2>Same component. Two call paths. Zero changes.</h2>
+      <p class="lead">Your component injects the interface. Where it runs decides what it gets.</p>
+    </div>
+    <div class="flow reveal">
+      <div class="seg" role="group" aria-label="Render mode">
+        <button aria-pressed="true" data-mode="server">On the server</button>
+        <button aria-pressed="false" data-mode="wasm">In WebAssembly</button>
+      </div>
+      <div class="diagram" aria-live="polite">
+        <div class="node on" data-in="server wasm"><small>Component</small><b>@inject IWeatherService</b><span>Razor, @rendermode InteractiveAuto</span></div>
+        <svg class="arrow off" data-in="wasm" viewBox="0 0 64 24" aria-hidden="true"><line x1="4" y1="12" x2="54" y2="12" stroke="currentColor" stroke-width="2"/><path d="M52 6l8 6-8 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        <div class="node off" data-in="wasm"><small>Generated</small><b>WeatherServiceProxy</b><span>POST /_remote/... as JSON</span></div>
+        <svg class="arrow off" data-in="wasm" viewBox="0 0 64 24" aria-hidden="true"><line x1="4" y1="12" x2="54" y2="12" stroke="currentColor" stroke-width="2"/><path d="M52 6l8 6-8 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        <div class="node on" data-in="server wasm"><small>Your code</small><b>WeatherService</b><span>Database, files, secrets</span></div>
+      </div>
+      <p class="flow-note" id="flowNote">Prerendering and Interactive Server resolve <code>WeatherService</code> straight from DI. A direct method call, no HTTP, no serialization.</p>
+    </div>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="eyebrow">quick start</div>
+      <h2>Up and running in four steps.</h2>
+      <p class="lead">Moving an existing app? Add <code>[Remote]</code>, then delete your hand-written client service, endpoint and registrations.</p>
+    </div>
+    <div class="steps reveal" data-tabs>
+      <div class="step-list" role="tablist" aria-label="Quick start steps">
+        <button class="step" role="tab" aria-selected="true" aria-controls="p1"><div><b>Add the package</b><span>To the server and the .Client project.</span></div></button>
+        <button class="step" role="tab" aria-selected="false" aria-controls="p2"><div><b>Mark an interface</b><span>Put [Remote] on it in the .Client project.</span></div></button>
+        <button class="step" role="tab" aria-selected="false" aria-controls="p3"><div><b>Implement it once</b><span>Real logic, on the server only.</span></div></button>
+        <button class="step" role="tab" aria-selected="false" aria-controls="p4"><div><b>Add three lines</b><span>Then inject the interface anywhere.</span></div></button>
+      </div>
+      <div class="editor">
+<pre class="pane" id="p1" role="tabpanel"><span class="c">&lt;!-- Server.csproj and Client.csproj.
+     Source generators don't flow through project references,
+     so each project gets its own reference. --&gt;</span>
+&lt;<span class="t">PackageReference</span> <span class="a">Include</span>=<span class="s">"InteractiveAutoCodeGen"</span> <span class="a">Version</span>=<span class="s">"0.1.0"</span> /&gt;</pre>
+<pre class="pane" id="p2" role="tabpanel" hidden><span class="c">// MyApp.Client/IWeatherService.cs</span>
+<span class="k">using</span> InteractiveAutoCodeGen;
+<span class="k">using</span> Microsoft.AspNetCore.Authorization;
+
+<span class="a">[Remote]</span>
+<span class="k">public interface</span> <span class="t">IWeatherService</span>
+{
+    <span class="t">Task</span>&lt;<span class="t">WeatherForecast</span>[]&gt; <span class="m">GetForecastAsync</span>(<span class="k">int</span> days, <span class="t">CancellationToken</span> ct = <span class="k">default</span>);
+
+    <span class="a">[Authorize]</span>
+    <span class="t">Task</span>&lt;<span class="k">string</span>&gt; <span class="m">GetSignedInUserAsync</span>();
+}</pre>
+<pre class="pane" id="p3" role="tabpanel" hidden><span class="c">// MyApp/WeatherService.cs: this code never ships to the browser</span>
+<span class="k">public class</span> <span class="t">WeatherService</span>(<span class="t">AppDbContext</span> db, <span class="t">AuthenticationStateProvider</span> auth)
+    : <span class="t">IWeatherService</span>
+{
+    <span class="c">// Real logic: database, files, secrets...</span>
+}</pre>
+<pre class="pane" id="p4" role="tabpanel" hidden><span class="c">// .Client/Program.cs</span>
+builder.Services.<span class="m">AddRemoteClients</span>();
+
+<span class="c">// Server Program.cs</span>
+builder.Services.<span class="m">AddRemoteServices</span>();   <span class="c">// registers WeatherService as IWeatherService</span>
+app.<span class="m">MapRemoteServices</span>();                <span class="c">// maps POST /_remote/... endpoints</span>
+
+<span class="c">// Any component</span>
+<span class="a">@rendermode</span> InteractiveAuto
+<span class="a">@inject</span> <span class="t">IWeatherService</span> WeatherService</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="features" class="alt">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="eyebrow">features</div>
+      <h2>Everything a hand-written client does.</h2>
+      <p class="lead">Generated code is plain, <code>internal</code> C# you can read in your IDE. It plugs into the ASP.NET Core features you already use.</p>
+    </div>
+    <div class="grid reveal">
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+        <h3>Your auth, unchanged</h3>
+        <p><code>[Authorize]</code>, roles, policies, cookies, Identity and JWT bearer all work. Signed-out calls get a 401, never a redirect.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg></div>
+        <h3>Call filters</h3>
+        <p><code>IRemoteCallFilter</code> wraps every proxy call like middleware: rewrite arguments, add headers, short-circuit, retry.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg></div>
+        <h3>Routes your way</h3>
+        <p>Name routes per interface or method, or match your controllers project-wide with <code>RemoteConvention</code>.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></div>
+        <h3>Mistakes fail the build</h3>
+        <p>Duplicate routes, controller clashes and DTOs that won't survive JSON are compiler diagnostics, not runtime surprises.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg></div>
+        <h3>MAUI Blazor Hybrid</h3>
+        <p>The same proxies run in .NET MAUI, WPF and WinForms hybrid apps, pointed at your server with your own <code>HttpClient</code>.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></div>
+        <h3>Server-only by choice</h3>
+        <p>Opt in per method with <code>[Remote]</code>. Unmarked methods get no endpoint, so server-only operations are never exposed.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></div>
+        <h3>Token refresh and retries</h3>
+        <p>Request bodies can be resent, so your <code>DelegatingHandler</code>s, Polly policies and 401-refresh patterns work as they are.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg></div>
+        <h3>JSON you control</h3>
+        <p>System.Text.Json on the wire, configured once for both sides. Newtonsoft MVC controllers can live next to it.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-9 4 18 3-9h4"/></svg></div>
+        <h3>Incremental and cached</h3>
+        <p>Generated output is cached between edits, so your IDE stays fast even with 100 remote interfaces.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="performance">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="eyebrow">performance</div>
+      <h2>As fast as code you'd write by hand.</h2>
+      <p class="lead">BenchmarkDotNet on real Kestrel over loopback, .NET 10, Release, one developer machine. Compare the numbers with each other, not as absolutes.</p>
+    </div>
+    <div class="stats reveal">
+      <div class="stat"><div class="v"><em>1–3</em>%</div><div class="l">time overhead vs. a hand-written HttpClient call and endpoint</div></div>
+      <div class="stat"><div class="v"><em>0</em> B</div><div class="l">allocated by in-process calls during server rendering</div></div>
+      <div class="stat"><div class="v"><em>0.2</em> ms</div><div class="l">per IDE keystroke with 10 remote interfaces</div></div>
+      <div class="stat"><div class="v"><em>303</em></div><div class="l">tests across auth, JSON, concurrency, HttpClient and routing</div></div>
+    </div>
+    <div class="card bench reveal" id="bench">
+      <h3>Mean time per call (µs), lower is better</h3>
+      <div class="bar-row"><span class="name">Hand-written, int</span><div class="track"><div class="fill" style="--w:96.5%"></div></div><span class="num">103.0 µs</span></div>
+      <div class="bar-row gen"><span class="name">Generated, int</span><div class="track"><div class="fill gen" style="--w:98.2%"></div></div><span class="num">104.8 µs</span></div>
+      <div class="bar-row"><span class="name">Hand-written, record</span><div class="track"><div class="fill" style="--w:98.7%"></div></div><span class="num">105.3 µs</span></div>
+      <div class="bar-row gen"><span class="name">Generated, record</span><div class="track"><div class="fill gen" style="--w:100%"></div></div><span class="num">106.7 µs</span></div>
+      <div class="legend"><span><i></i>Hand-written minimal API + HttpClient</span><span><i class="gen"></i>Generated endpoint + proxy</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap diag">
+    <div class="reveal">
+      <div class="eyebrow">compile-time safety</div>
+      <h2>Catch it in the build, not in production.</h2>
+      <p class="lead">The generator checks your contracts as you type and points at the exact line.</p>
+      <ul class="check">
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>Two remote endpoints on the same route, across projects too</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>A remote route that clashes with a controller action</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>DTOs that only Newtonsoft can read, which break once WebAssembly takes over</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg><code>#pragma</code> and <code>.editorconfig</code> severities work as usual</li>
+      </ul>
+      <a class="btn" href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen#rules-the-generator-checks">See all rules <svg class="i"><use href="#i-arrow"/></svg></a>
+    </div>
+    <div class="editor reveal">
+      <div class="top"><div class="dots" aria-hidden="true"><i></i><i></i><i></i></div><span class="ftab" aria-hidden="true" style="color:var(--fg)">Terminal: dotnet build</span></div>
+<pre><span class="err">error IACG011</span>: Two remote endpoints share a route
+<span class="err">error IACG012</span>: Remote route matches a controller action
+<span class="warn">warning IACG010</span>: DTO relies on Newtonsoft [JsonProperty]
+<span class="warn">warning IACG008</span>: Parameter type can't be sent as JSON
+<span class="info">info IACG014</span>: Your controllers use a route pattern;
+  add [assembly: RemoteConvention("api/[service]/[method]")]</pre>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap center reveal">
+    <div class="eyebrow">runs where blazor runs</div>
+    <h2>One interface. Every host.</h2>
+    <p class="lead">The generator looks at what each project references and emits exactly what it needs.</p>
+    <div class="platforms">
+      <span>Blazor Web App</span>
+      <span>Blazor WebAssembly</span>
+      <span>ASP.NET Core Web API</span>
+      <span>.NET MAUI Blazor Hybrid</span>
+      <span>WPF / WinForms Hybrid</span>
+      <span>Console and tests</span>
+    </div>
+  </div>
+</section>
+
+<section class="final">
+  <div class="wrap reveal">
+    <div class="box">
+      <h2>Delete your boilerplate today.</h2>
+      <p class="lead" style="margin-inline:auto">Free and open source under the MIT license.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen#quick-start">Read the docs <svg class="i"><use href="#i-arrow"/></svg></a>
+        <a class="btn" href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen/tree/main/samples/SampleApp">Try the sample app</a>
+      </div>
+      <div class="install">
+        <span class="prompt" aria-hidden="true">$</span><code id="cmd2">dotnet add package InteractiveAutoCodeGen</code>
+        <button class="copy" data-copy="cmd2" aria-label="Copy install command"><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>InteractiveAutoCodeGen · MIT · Not affiliated with Microsoft.</span>
+    <div class="links">
+      <a href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen">GitHub</a>
+      <a href="https://www.nuget.org/packages/InteractiveAutoCodeGen">NuGet</a>
+      <a href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen/blob/main/docs/design.md">Design</a>
+      <a href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/arthastheking113/BlazorInteractiveAutoCodeGen/issues">Issues</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+  document.body.classList.remove('no-js');
+
+  // Copy buttons
+  document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', async () => {
+    const label = b.querySelector('span');
+    try { await navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent); label.textContent = 'Copied'; b.classList.add('ok'); }
+    catch { label.textContent = 'Press Ctrl+C'; }
+    setTimeout(() => { label.textContent = 'Copy'; b.classList.remove('ok'); }, 1600);
+  }));
+
+  // Tabs (editor files, quick start steps), with arrow-key support
+  document.querySelectorAll('[data-tabs]').forEach(group => {
+    const tabs = [...group.querySelectorAll('[role=tab]')];
+    const select = t => tabs.forEach(o => {
+      const on = o === t;
+      o.setAttribute('aria-selected', on);
+      o.tabIndex = on ? 0 : -1;
+      document.getElementById(o.getAttribute('aria-controls')).hidden = !on;
+    });
+    tabs.forEach((t, i) => {
+      t.tabIndex = i ? -1 : 0;
+      t.addEventListener('click', () => select(t));
+      t.addEventListener('keydown', e => {
+        const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+        if (!d) return;
+        e.preventDefault();
+        const n = tabs[(i + d + tabs.length) % tabs.length];
+        select(n); n.focus();
+      });
+    });
+  });
+
+  // Render-mode call path
+  const notes = {
+    server: 'Prerendering and Interactive Server resolve <code>WeatherService</code> straight from DI. A direct method call, no HTTP, no serialization.',
+    wasm: 'In the browser, DI hands the component the generated proxy. It POSTs JSON to the generated endpoint, which calls your <code>WeatherService</code> on the server with the signed-in user.'
+  };
+  document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
+    const mode = b.dataset.mode;
+    document.querySelectorAll('[data-mode]').forEach(o => o.setAttribute('aria-pressed', o === b));
+    document.querySelectorAll('[data-in]').forEach(el => {
+      const on = el.dataset.in.split(' ').includes(mode);
+      el.classList.toggle('on', on);
+      el.classList.toggle('off', !on);
+    });
+    document.getElementById('flowNote').innerHTML = notes[mode];
+  }));
+
+  // Reveal on scroll (bars animate when the benchmark card appears)
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+  }), { threshold: .15 });
+  document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+</script>
+</body>
+</html>
