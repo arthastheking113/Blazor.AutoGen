@@ -8,7 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.9 (2026-11-30), the current preview: the changes under
+- `Blazor.AutoGen` 0.1.0-preview.10 (2026-11-30), the current preview: the changes under
+  "Since 0.1.0-preview.9" below (a smaller generated client).
+- `Blazor.AutoGen` 0.1.0-preview.9 (2026-11-30): the changes under
   "Since 0.1.0-preview.8" below (**breaking**: method names pick the HTTP method by default).
 - `Blazor.AutoGen` 0.1.0-preview.8 (2026-11-30): the changes under
   "Since 0.1.0-preview.7" below.
