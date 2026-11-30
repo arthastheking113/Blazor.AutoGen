@@ -163,9 +163,12 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 
 ### Server (`Blazor.AutoGen.Server.g.cs`)
 
-- **`AddRemoteServices(configureJson)`** registers the wire JSON options as a singleton, and
-  `TryAddScoped<IFoo, Foo>` for each implementation found in the project. An interface with
-  several implementations is skipped and gets BAG009.
+- **`AddRemoteServices(configureJson, compressResponses, refuseCrossSiteRequests)`** registers the
+  wire settings as a singleton (JSON options, compression off by default, the cross-site check on
+  by default), and `TryAddScoped<IFoo, Foo>` for each implementation found in the project. An
+  interface with several implementations is skipped and gets BAG009. An app that doesn't call it
+  gets the defaults, and `MapRemoteServices()` logs one warning since it can't read the
+  registrations.
 - **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` and, on .NET 10+,
   `DisableCookieRedirect()`. It then maps each remote method with `MapPost(route, (RequestDelegate)handler)`,
   or `MapMethods(route, ["GET"], ...)` for other HTTP methods, with `.WithMetadata(...)`. Each route

@@ -85,6 +85,10 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   implementation, with Identity cookies, JWT bearer or any scheme. Signed-out calls get 401, not
   a redirect, and your service sees the user through `AuthenticationStateProvider`.
   [Authorization](#authorization-and-the-current-user)
+* **CSRF protection for GET and DELETE** (new, on by default). A link, form, `<img>` or `<script>`
+  on another site gets 403 instead of calling the endpoint with the user's cookies; the generated
+  client and CORS fetches pass. `AddRemoteServices(refuseCrossSiteRequests: false)` turns it off.
+  [HTTP methods](#http-methods)
 * **Call filters.** `IRemoteCallFilter` wraps every proxy call like middleware: change arguments,
   add headers, retry, short-circuit, log. [Intercepting calls](#intercepting-calls-iremotecallfilter),
   [Logging errors](#logging-errors)
@@ -835,6 +839,8 @@ endpoints resolve the interface from DI. `MapRemoteServices()` logs a warning at
 `AddRemoteServices()` it also logs one warning (since 0.1.0-preview.13): it can't tell which class you
 registered, so `[Authorize]` on that class may not be read. Put such attributes on the interface
 methods or the route group instead (see [Authorization and the current user](#authorization-and-the-current-user)).
+GET and DELETE endpoints always refuse cross-site requests that aren't CORS fetches in that case:
+turning the check off takes `AddRemoteServices(refuseCrossSiteRequests: false)`.
 
 ## How it works
 
