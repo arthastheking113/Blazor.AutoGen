@@ -25,6 +25,7 @@ namespace Blazor.AutoGen.Generator
         {
             var capabilities = context.CompilationProvider.Select(static (c, _) => new Capabilities(
                 IsServer: IsServer(c),
+                Supported: Missing(c, IsServer(c)) is null,
                 IsClient: c.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.IServiceCollection") is not null
                           && c.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions") is not null
                           && c.GetTypeByMetadataName("System.Net.Http.Json.HttpClientJsonExtensions") is not null,
@@ -77,13 +78,20 @@ namespace Blazor.AutoGen.Generator
                 .WithTrackingName("Classes")
                 .Collect();
 
+            // <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> (made visible by the package's
+            // build props) keeps a project to diagnostics only, e.g. a shared library that declares the interfaces
+            // but also references DI. ExcludeAssets="analyzers" doesn't reliably remove a package's generator.
+            var enabled = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenEnabled", out var v)
+                  && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
+
             // Diagnostics: their own output, joined with the compilation so they get real source locations
             // (squiggles, #pragma suppression). Re-runs on every edit but only reports; emitting code stays cached.
-            var diagnostics = interfaces.Combine(classes).Combine(capabilities)
+            var diagnostics = interfaces.Combine(classes).Combine(capabilities).Combine(enabled)
                 .Select(static (x, _) =>
                 {
-                    var ((models, classInfos), caps) = x;
-                    return new EquatableArray<DiagnosticInfo>(ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps));
+                    var (((models, classInfos), caps), on) = x;
+                    return new EquatableArray<DiagnosticInfo>(ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on));
                 })
                 .Combine(context.CompilationProvider);
 
@@ -91,6 +99,12 @@ namespace Blazor.AutoGen.Generator
             {
                 foreach (var d in x.Left)
                 {
+                    if (d.Id == Diagnostics.NeedsNet8.Id)
+                    {
+                        var isServer = IsServer(x.Right);
+                        spc.ReportDiagnostic(Diagnostic.Create(Diagnostics.NeedsNet8, null, isServer ? "server" : "client", Missing(x.Right, isServer)));
+                        continue;
+                    }
                     var tree = d.Location is null ? null : x.Right.SyntaxTrees.FirstOrDefault(t => t.FilePath == d.Location.Path);
                     var location = tree is not null ? Location.Create(tree, d.Location!.Span) : d.Location?.ToLocation();
                     spc.ReportDiagnostic(Diagnostic.Create(Diagnostics.ById[d.Id], location, d.Arguments.Cast<object>().ToArray()));
@@ -123,17 +137,10 @@ namespace Blazor.AutoGen.Generator
                 })
                 .WithTrackingName("EmitInput");
 
-            // <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> (made visible by the package's
-            // build props) keeps a project to diagnostics only, e.g. a shared library that declares the interfaces
-            // but also references DI. ExcludeAssets="analyzers" doesn't reliably remove a package's generator.
-            var enabled = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
-                !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenEnabled", out var v)
-                  && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
-
             context.RegisterSourceOutput(emitInput.Combine(enabled), static (spc, input) =>
             {
                 var (x, on) = input;
-                if (!on)
+                if (!on || !x.Caps.Supported)
                     return;
                 if (x.Caps.IsServer)
                     spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps));
@@ -145,9 +152,14 @@ namespace Blazor.AutoGen.Generator
         private static DiagnosticInfo Diag(DiagnosticDescriptor descriptor, LocationInfo? location, params string[] args) =>
             new(descriptor.Id, location, new EquatableArray<string>(args));
 
-        private static List<DiagnosticInfo> ProjectDiagnostics(IReadOnlyList<InterfaceModel> models, IReadOnlyList<ClassInfo> classInfos, Capabilities caps)
+        private static List<DiagnosticInfo> ProjectDiagnostics(IReadOnlyList<InterfaceModel> models, IReadOnlyList<ClassInfo> classInfos, Capabilities caps, bool enabled)
         {
             var found = models.SelectMany(m => m.Diagnostics).ToList();
+
+            // Code would be generated here, but the target can't compile it: one error instead of dozens in generated files.
+            // The arguments are filled in where the diagnostic is reported, from the compilation.
+            if (enabled && !caps.Supported && models.Count > 0 && (caps.IsServer || caps.IsClient))
+                found.Add(new DiagnosticInfo(Diagnostics.NeedsNet8.Id, null, default));
             var routes = models.SelectMany(m => m.Routes).ToList();
 
             // Two remote endpoints with the same route and HTTP method (ASP.NET Core compares routes case-insensitively).
@@ -161,7 +173,9 @@ namespace Blazor.AutoGen.Generator
                         string.Join(", ", all.Where(o => !ReferenceEquals(o, r)).Select(o => $"'{o.Display}'")), r.Method));
             }
 
-            if (!caps.IsServer) return found;
+            // BAG009 and BAG014 are about the code AddRemoteServices() and MapRemoteServices() would contain; a project that
+            // generates nothing (a test project with two fakes of one interface, say) has nothing to fix.
+            if (!caps.IsServer || !enabled) return found;
 
             foreach (var group in Ambiguous(classInfos.SelectMany(c => c.Implementations)))
                 found.AddRange(group.Select(i => Diag(Diagnostics.MultipleImplementations, i.Location, group.Key)));
@@ -305,22 +319,38 @@ namespace Blazor.AutoGen.Generator
                 c.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder") is not null
                 && c.GetTypeByMetadataName("Microsoft.AspNetCore.Http.HttpRequestJsonExtensions") is not null)).Value;
 
+        /// <summary>
+        /// The first .NET 8 API the generated code needs that <paramref name="c"/> lacks, or null when it has them all.
+        /// The client code needs .NET 6 HttpClient APIs; the server code ASP.NET Core 7 route groups, .NET 8 keyed
+        /// service descriptors and System.Text.Json 8.
+        /// </summary>
+        private static string? Missing(Compilation c, bool server)
+        {
+            string[] needed = server
+                ? ["Microsoft.AspNetCore.Routing.RouteGroupBuilder", "Microsoft.Extensions.DependencyInjection.FromKeyedServicesAttribute", "System.Text.Json.Serialization.JsonUnmappedMemberHandlingAttribute"]
+                : ["System.Net.Http.HttpRequestOptions", "System.Net.Http.Headers.HttpHeadersNonValidated"];
+            foreach (var name in needed)
+                if (c.GetTypeByMetadataName(name) is null) return name;
+            return null;
+        }
+
         // Controllers can only clash with remote routes where MVC is referenced.
         private static bool HasMvc(Compilation c) =>
             MvcCache.GetValue(c, static c => new Box<bool>(c.GetTypeByMetadataName("Microsoft.AspNetCore.Mvc.ControllerAttribute") is not null)).Value;
 
         private sealed class Box<T>(T value) { public T Value { get; } = value; }
 
-        private sealed record WireInfo(bool Survives, string? Newtonsoft, string? BrokenOverflow);
+        private sealed record WireInfo(bool Survives, string? Newtonsoft, string? BrokenOverflow, string? Abstract);
 
         private static string Display(ITypeSymbol t) => DisplayCache.GetValue(t, static s => new Box<string>(s.ToDisplayString(TypeFormat))).Value;
 
         private static string TypeOf(ITypeSymbol t) => TypeOfCache.GetValue(t, static s => new Box<string>(s.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))).Value;
 
         private static WireInfo Wire(ITypeSymbol t) => WireCache.GetValue(t, static s => new WireInfo(
-            SurvivesJson(s) && FindDto(s, HasStackMember) is null,
+            SurvivesJson(s) && FindDto(s, HasMemberThatDoesNotSurvive) is null,
             FindDto(s, HasNewtonsoftMember)?.Name,
-            FindDto(s, HasBrokenJsonObjectOverflow)?.Name));
+            FindDto(s, HasBrokenJsonObjectOverflow)?.Name,
+            FindDto(s, IsAbstractWithoutTypeInfo)?.Name));
 
         internal static InterfaceModel? Build(INamedTypeSymbol type, bool withDiagnostics, CancellationToken ct)
         {
@@ -380,11 +410,20 @@ namespace Blazor.AutoGen.Generator
                     var (inferred, word) = Convention.FromName(m.Name);
                     if (!Routes.InQuery(inferred)) return inferred;
                     foreach (var p in m.Parameters)
-                        if (!IsCancellationToken(p.Type) && Query(p.Type) is null)
+                    {
+                        if (IsCancellationToken(p.Type)) continue;
+                        // A collection fits in a query string, but a long one makes the URL longer than servers accept
+                        // (Kestrel: 8 KB). Only an explicit [Remote(Method = Get)] sends one there.
+                        var reason = Query(p.Type) switch
                         {
-                            Report(Diagnostics.StaysPost, p, $"{type.Name}.{m.Name}", word!, inferred, p.Name);
-                            return "POST";
-                        }
+                            null => "can't travel in a query string",
+                            { Collection.Length: > 0 } => "is a collection, and a long one would make the URL longer than servers accept",
+                            _ => null,
+                        };
+                        if (reason is null) continue;
+                        Report(Diagnostics.StaysPost, p, $"{type.Name}.{m.Name}", word!, inferred, p.Name, reason);
+                        return "POST";
+                    }
                     return inferred;
                 }
 
@@ -412,6 +451,7 @@ namespace Blazor.AutoGen.Generator
                         if (!isParameter && !wire.Survives) Report(Diagnostics.NotSerializable, at, label);
                         if (wire.Newtonsoft is { } newtonsoft) Report(Diagnostics.NewtonsoftAttributes, at, label, newtonsoft);
                         if (wire.BrokenOverflow is { } overflow) Report(Diagnostics.JsonObjectExtensionData, at, label, overflow);
+                        if (wire.Abstract is { } @abstract) Report(Diagnostics.AbstractType, at, label, @abstract);
                     }
                 }
 
@@ -450,7 +490,9 @@ namespace Blazor.AutoGen.Generator
             return new InterfaceModel(
                 Fqn: type.ToDisplayString(TypeFormat),
                 RouteName: fullName,
-                SafeName: fullName.Replace('.', '_'),
+                // '_' becomes "_1" before '.' becomes '_', so My_App.IFoo and My.App_IFoo stay apart (an identifier
+                // never starts with a digit, so "_1" can't come from a dot).
+                SafeName: fullName.Replace("_", "_1").Replace('.', '_'),
                 HasErrors: hasErrors,
                 Methods: new EquatableArray<MethodModel>(models),
                 Diagnostics: diagnostics.Count == 0 ? default : new EquatableArray<DiagnosticInfo>(diagnostics),
@@ -550,13 +592,24 @@ namespace Blazor.AutoGen.Generator
         /// The first user DTO reachable from <paramref name="type"/> (the type itself, an array element or a generic
         /// argument; framework types are only looked through) for which <paramref name="problem"/> holds.
         /// </summary>
-        private static INamedTypeSymbol? FindDto(ITypeSymbol type, System.Func<INamedTypeSymbol, bool> problem)
+        private static INamedTypeSymbol? FindDto(ITypeSymbol type, System.Func<INamedTypeSymbol, bool> problem) =>
+            FindDto(type, problem, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default), 0);
+
+        // Also walks the public data members of user DTOs (Order.Lines[i].Meta), since a problem there is just as lost
+        // on the wire. The visited set stops cycles (Order.Parent is an Order); the depth cap bounds huge object graphs.
+        private static INamedTypeSymbol? FindDto(ITypeSymbol type, System.Func<INamedTypeSymbol, bool> problem, HashSet<ITypeSymbol> seen, int depth)
         {
-            if (type is IArrayTypeSymbol array) return FindDto(array.ElementType, problem);
+            if (depth > 8 || !seen.Add(type)) return null;
+            if (type is IArrayTypeSymbol array) return FindDto(array.ElementType, problem, seen, depth + 1);
             if (type is not INamedTypeSymbol named) return null;
-            if (named.SpecialType == SpecialType.None && !InFramework(named) && problem(named)) return named;
+            var user = named.SpecialType == SpecialType.None && !InFramework(named);
+            if (user && problem(named)) return named;
             foreach (var argument in named.TypeArguments)
-                if (FindDto(argument, problem) is { } found) return found;
+                if (FindDto(argument, problem, seen, depth + 1) is { } found) return found;
+            if (user && named.TypeKind is TypeKind.Class or TypeKind.Struct)
+                foreach (var member in DataMembers(named))
+                    if (OnTheWire(member) && FindDto(MemberType(member), problem, seen, depth + 1) is { } found)
+                        return found;
             return null;
         }
 
@@ -573,8 +626,34 @@ namespace Blazor.AutoGen.Generator
 
         private static ITypeSymbol MemberType(ISymbol member) => member is IPropertySymbol p ? p.Type : ((IFieldSymbol)member).Type;
 
-        // A DTO property that is a stack: its order reverses on every hop.
-        private static bool HasStackMember(INamedTypeSymbol dto) => DataMembers(dto).Any(m => IsStack(MemberType(m)));
+        // A DTO member that is sent but whose value doesn't survive JSON: object, a tuple, a Stream... or a stack, whose
+        // order reverses on every hop.
+        private static bool HasMemberThatDoesNotSurvive(INamedTypeSymbol dto) =>
+            DataMembers(dto).Any(m => OnTheWire(m) && (IsStack(MemberType(m)) || !SurvivesJson(MemberType(m))));
+
+        // A member System.Text.Json sends by default: a public property that isn't an indexer, or any property or field with
+        // [JsonInclude]; never one with [JsonIgnore] (Condition = Always or unset). Fields need [JsonInclude] (or
+        // IncludeFields, which the generator can't see), so a public field alone isn't sent.
+        private static bool OnTheWire(ISymbol member)
+        {
+            var included = false;
+            foreach (var a in member.GetAttributes())
+            {
+                if (Is(a.AttributeClass, "JsonIgnoreAttribute", "System", "Text", "Json", "Serialization")
+                    && a.NamedArguments.FirstOrDefault(n => n.Key == "Condition").Value.Value is null or 1) // JsonIgnoreCondition.Always
+                    return false;
+                if (Is(a.AttributeClass, "JsonIncludeAttribute", "System", "Text", "Json", "Serialization")) included = true;
+            }
+            return included || member is IPropertySymbol { IsIndexer: false, DeclaredAccessibility: Accessibility.Public };
+        }
+
+        // An interface or abstract class System.Text.Json can write but not read back, since it can't pick the class to
+        // create. [JsonPolymorphic]/[JsonDerivedType] or a [JsonConverter] on it tells it how.
+        private static bool IsAbstractWithoutTypeInfo(INamedTypeSymbol dto) =>
+            (dto.TypeKind == TypeKind.Interface || (dto.TypeKind == TypeKind.Class && dto.IsAbstract))
+            && !dto.GetAttributes().Any(a => Is(a.AttributeClass, "JsonDerivedTypeAttribute", "System", "Text", "Json", "Serialization")
+                                            || Is(a.AttributeClass, "JsonPolymorphicAttribute", "System", "Text", "Json", "Serialization")
+                                            || Is(a.AttributeClass, "JsonConverterAttribute", "System", "Text", "Json", "Serialization"));
 
         // A Newtonsoft attribute with no System.Text.Json attribute next to it, on the type or one of its members.
         private static bool HasNewtonsoftMember(INamedTypeSymbol dto) => HasNewtonsoft(dto) || dto.GetMembers().Any(HasNewtonsoft);

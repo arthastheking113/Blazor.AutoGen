@@ -16,7 +16,8 @@ namespace Blazor.AutoGen.Generator
         bool HasServerBaseUri,   // NavigationManager.BaseUri is the server's address (not Blazor Hybrid)
         bool HasAuthenticationState,
         bool HasDisableCookieRedirect,
-        bool HasSkipStatusCodePages);
+        bool HasSkipStatusCodePages,
+        bool Supported = true);  // the target has the .NET 8 APIs the generated code for this kind of project uses
 
     internal sealed record InterfaceModel(
         string Fqn,          // global::Ns.IFoo

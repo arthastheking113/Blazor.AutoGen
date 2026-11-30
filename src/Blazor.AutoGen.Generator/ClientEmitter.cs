@@ -272,6 +272,14 @@ namespace Blazor.AutoGen.Generator
                     }
                 }
 
+                // The parts of an RFC 9457 problem details body a failed call's message uses.
+                [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
+                internal sealed class Problem
+                {
+                    [global::System.Text.Json.Serialization.JsonInclude] public string? Title = null; // set by the JSON reader
+                    [global::System.Text.Json.Serialization.JsonInclude] public string? Detail = null;
+                }
+
                 [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
                 internal sealed class RemoteHttp
                 {
@@ -300,7 +308,8 @@ namespace Blazor.AutoGen.Generator
                             Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json),
                         };
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, method.InterfaceName, method.Name);
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
+                        EnsureJson(response, method.InterfaceName, method.Name);
                         return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
                             response.Content, _json, cancellationToken).ConfigureAwait(false))!;
                     }
@@ -313,7 +322,8 @@ namespace Blazor.AutoGen.Generator
                             Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json),
                         };
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, method.InterfaceName, method.Name);
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
+                        EnsureJson(response, method.InterfaceName, method.Name);
                     }
 
                     // GET and DELETE: the arguments are in the query string and there is no body.
@@ -322,7 +332,8 @@ namespace Blazor.AutoGen.Generator
                     {
                         using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, WithQuery(method.Route, query));
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, method.InterfaceName, method.Name);
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
+                        EnsureJson(response, method.InterfaceName, method.Name);
                         return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
                             response.Content, _json, cancellationToken).ConfigureAwait(false))!;
                     }
@@ -332,7 +343,8 @@ namespace Blazor.AutoGen.Generator
                     {
                         using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, WithQuery(method.Route, query));
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, method.InterfaceName, method.Name);
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
+                        EnsureJson(response, method.InterfaceName, method.Name);
                     }
 
                     public static void Append(global::System.Text.StringBuilder query, string name, string value)
@@ -349,12 +361,41 @@ namespace Blazor.AutoGen.Generator
                         return new global::System.Uri(original + (original.IndexOf('?') < 0 ? "?" : "&") + query, global::System.UriKind.RelativeOrAbsolute);
                     }
 
-                    // The call's name is only put together when it failed.
-                    private static void EnsureSuccess(global::System.Net.Http.HttpResponseMessage response, string interfaceName, string name)
+                    // A success that is an HTML page (a login or fallback page, a proxy's answer) means the request never reached
+                    // its endpoint. Say so, instead of a JsonException about '<' or, for a method without a result, a call that
+                    // silently did nothing (the endpoints answer those with an empty 204). Other media types are read as JSON,
+                    // as System.Net.Http.Json does.
+                    private static void EnsureJson(global::System.Net.Http.HttpResponseMessage response, string interfaceName, string name)
                     {
-                        if (!response.IsSuccessStatusCode)
-                            throw new global::System.Net.Http.HttpRequestException(
-                                $"Remote call {interfaceName}.{name} failed: {(int)response.StatusCode} {response.StatusCode}.", null, response.StatusCode);
+                        var media = response.Content.Headers.ContentType?.MediaType;
+                        if (!string.Equals(media, "text/html", global::System.StringComparison.OrdinalIgnoreCase))
+                            return;
+                        throw new global::System.Net.Http.HttpRequestException(
+                            $"Remote call {interfaceName}.{name} got {(int)response.StatusCode} {response.StatusCode} with {media}, not JSON, so the request probably didn't reach its remote endpoint: a login page, a fallback page or a proxy answered. Check that the server calls MapRemoteServices() and that the HttpClient's BaseAddress points at it.",
+                            null, response.StatusCode);
+                    }
+
+                    // Only runs when a call failed, so the message costs nothing on success. A problem details body
+                    // (RFC 9457, what ASP.NET Core's AddProblemDetails() and the generated endpoints send) adds its
+                    // detail, or else its title, to the message.
+                    private async global::System.Threading.Tasks.Task<global::System.Net.Http.HttpRequestException> FailureAsync(
+                        global::System.Net.Http.HttpResponseMessage response, string interfaceName, string name, global::System.Threading.CancellationToken cancellationToken)
+                    {
+                        var message = $"Remote call {interfaceName}.{name} failed: {(int)response.StatusCode} {response.StatusCode}.";
+                        if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/problem+json", global::System.StringComparison.OrdinalIgnoreCase))
+                        {
+                            try
+                            {
+                                // Through the serializer the client already uses: JsonDocument would add its own code to the download.
+                                var problem = await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<Problem>(response.Content, _json, cancellationToken).ConfigureAwait(false);
+                                if ((problem?.Detail ?? problem?.Title) is { } detail)
+                                    message += " " + (detail.Length > 1000 ? detail.Substring(0, 1000) + "..." : detail);
+                            }
+                            // An unreadable body never hides the status code: bad JSON, a dropped connection, or options from
+                            // configureJson that can't read Problem (a source-generated resolver without it, a naming policy...).
+                            catch (global::System.Exception e) when (e is not global::System.OperationCanceledException) { }
+                        }
+                        return new global::System.Net.Http.HttpRequestException(message, null, response.StatusCode);
                     }
 
                     // The filter path of a method with a result: one shared generic method, not an async helper per proxy
@@ -405,10 +446,10 @@ namespace Blazor.AutoGen.Generator
                             message.Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json);
 
                         using var response = await _client.SendAsync(message, context.CancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, context.InterfaceName, context.MethodName);
-                        return context.ResultType is null
-                            ? null
-                            : await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync(
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, context.InterfaceName, context.MethodName, context.CancellationToken).ConfigureAwait(false);
+                        EnsureJson(response, context.InterfaceName, context.MethodName);
+                        if (context.ResultType is null) return null;
+                        return await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync(
                                 response.Content, context.ResultType, _json, context.CancellationToken).ConfigureAwait(false);
                     }
                 }

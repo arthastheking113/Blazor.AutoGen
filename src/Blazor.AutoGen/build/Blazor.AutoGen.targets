@@ -1,0 +1,8 @@
+<Project>
+  <!-- The generator needs Roslyn 4.8 (.NET 8 SDK, Visual Studio 17.8). An older compiler can't load it and only
+       warns (CS8032), so the build then fails on a missing AddRemoteServices()/AddRemoteClients() with no hint why. -->
+  <Target Name="BlazorAutoGenCheckTooling" BeforeTargets="CoreCompile"
+          Condition="'$(BlazorAutoGenEnabled)' != 'false' and $([MSBuild]::VersionLessThan('$(MSBuildVersion)', '17.8'))">
+    <Error Code="BAG019" Text="Blazor.AutoGen needs the .NET 8 SDK or Visual Studio 17.8 or later (this build uses MSBuild $(MSBuildVersion)); older compilers can't load its source generator. Update the SDK, or set &lt;BlazorAutoGenEnabled&gt;false&lt;/BlazorAutoGenEnabled&gt; in this project." />
+  </Target>
+</Project>

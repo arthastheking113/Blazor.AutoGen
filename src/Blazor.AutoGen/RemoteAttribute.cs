@@ -135,7 +135,8 @@ namespace Blazor.AutoGen
         /// The method name decides, by its first word: Get, Find, List, Search, Count, Fetch and Load are GET;
         /// Delete and Remove are DELETE; Update and Replace are PUT; Patch is PATCH; anything else is POST.
         /// A word only counts when the name continues with an uppercase letter, digit or underscore, or ends there (GetAsync, not
-        /// Getaway). GET and DELETE need every parameter to fit in a query string; otherwise the method stays POST
+        /// Getaway). GET and DELETE need every parameter to be a single simple value (a collection could make the URL
+        /// too long); otherwise the method stays POST
         /// and the build reports BAG017 (info) saying why. The default. Give any Get/Find/List... method that changes
         /// data [Remote(Method = RemoteHttpMethod.Post)]: with cookie authentication, another site can make a
         /// browser send a GET.

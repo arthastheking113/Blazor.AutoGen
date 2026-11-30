@@ -298,12 +298,12 @@ public sealed class HttpMethodTests : IAsyncLifetime
     [InlineData("GET", "/api/items/CountAsync", HttpStatusCode.OK, "3")]
     [InlineData("GET", "/api/items/item?ID=5", HttpStatusCode.OK, "\"get 5\"")]            // names are case-insensitive
     [InlineData("DELETE", "/api/items/item?id=0", HttpStatusCode.OK, "false")]
-    [InlineData("GET", "/api/items/item", HttpStatusCode.BadRequest, "")]                  // required value missing
-    [InlineData("GET", "/api/items/item?id=abc", HttpStatusCode.BadRequest, "")]           // doesn't parse
-    [InlineData("GET", "/api/items/item?id=1&id=2", HttpStatusCode.BadRequest, "")]        // one value expected
-    [InlineData("GET", "/api/items/item?id=1.5", HttpStatusCode.BadRequest, "")]           // not an integer
-    [InlineData("GET", "/api/items/OptionalsAsync?text=a&text=b", HttpStatusCode.BadRequest, "")]
-    [InlineData("GET", "/api/items/CollectionsAsync?ids=1&ids=x", HttpStatusCode.BadRequest, "")]
+    [InlineData("GET", "/api/items/item", HttpStatusCode.BadRequest, "Query parameter 'id' is required")] // required value missing
+    [InlineData("GET", "/api/items/item?id=abc", HttpStatusCode.BadRequest, "be a valid number")]        // doesn't parse
+    [InlineData("GET", "/api/items/item?id=1&id=2", HttpStatusCode.BadRequest, "must appear once")]     // one value expected
+    [InlineData("GET", "/api/items/item?id=1.5", HttpStatusCode.BadRequest, "be a valid number")]        // not an integer
+    [InlineData("GET", "/api/items/OptionalsAsync?text=a&text=b", HttpStatusCode.BadRequest, "Query parameter 'text' must appear at most once.")]
+    [InlineData("GET", "/api/items/CollectionsAsync?ids=1&ids=x", HttpStatusCode.BadRequest, "Query parameter 'ids' has an item that isn't a valid number.")]
     [InlineData("GET", "/api/items/OptionalsAsync?shade=green", HttpStatusCode.OK, """{"number":null,"text":null,"shade":1,"day":null}""")]
     [InlineData("GET", "/api/items/OptionalsAsync?shade=2", HttpStatusCode.OK, """{"number":null,"text":null,"shade":2,"day":null}""")]
     [InlineData("POST", "/api/items/CountAsync", HttpStatusCode.MethodNotAllowed, "")]     // only the declared method
@@ -312,7 +312,15 @@ public sealed class HttpMethodTests : IAsyncLifetime
     {
         var (actualStatus, actualBody) = await Send(new HttpMethod(method), uri);
         Assert.Equal(status, actualStatus);
-        Assert.Equal(body, actualBody);
+        if (status == HttpStatusCode.BadRequest) Assert.Contains(body, actualBody); // a problem details body; body is its detail
+        else Assert.Equal(body, actualBody);
+    }
+
+    [Fact]
+    public async Task GET_answers_are_not_stored_by_caches()
+    {
+        var response = await _app.GetTestClient().GetAsync("/api/items/CountAsync");
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
     }
 
     [Fact]

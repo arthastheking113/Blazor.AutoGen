@@ -40,7 +40,7 @@ namespace Blazor.AutoGen.Generator
 
         public static readonly DiagnosticDescriptor NotSerializable = Warning("BAG008",
             "Remote type will not survive JSON",
-            "'{0}' uses object, dynamic, a tuple, a stack, Stream, IQueryable or a Newtonsoft JToken; it works on the server but is lost, reordered (stacks reverse on every hop) or fails when sent to WebAssembly as System.Text.Json");
+            "'{0}' uses object, dynamic, a tuple, a stack, Stream, IQueryable or a Newtonsoft JToken, itself or in a property of a DTO it sends; it works on the server but is lost, reordered (stacks reverse on every hop) or fails when sent to WebAssembly as System.Text.Json");
 
         public static readonly DiagnosticDescriptor MultipleImplementations = Warning("BAG009",
             "Several implementations of a remote interface",
@@ -78,12 +78,22 @@ namespace Blazor.AutoGen.Generator
             "Parameter '{0}' of {1} method '{2}' travels in the query string, so it must be a string, number, bool, char, enum, Guid, DateTime, DateTimeOffset, DateOnly, TimeOnly or TimeSpan (nullable allowed), or an array or list of them. Use POST, PUT or PATCH to send it in the JSON body.");
 
         public static readonly DiagnosticDescriptor StaysPost = new("BAG017",
-            "Remote method stays POST: a parameter can't travel in a query string",
-            "'{0}' starts with '{1}', which RemoteHttpMethods.FromName makes {2}, but parameter '{3}' can't travel in a query string, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
+            "Remote method stays POST: a parameter doesn't belong in a query string",
+            "'{0}' starts with '{1}', which RemoteHttpMethods.FromName makes {2}, but parameter '{3}' {4}, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
             Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
+
+        public static readonly DiagnosticDescriptor NeedsNet8 = Error("BAG018",
+            "Blazor.AutoGen needs .NET 8 or later",
+            "This project declares or references [Remote] interfaces, but its target framework lacks the .NET 8 APIs the generated {0} code uses ({1} is missing), so no code was generated. Target net8.0 or later, or set <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> to keep only the diagnostics.");
+
+        public static readonly DiagnosticDescriptor AbstractType = Warning("BAG020",
+            "Interface or abstract type can't be read back from JSON",
+            "'{0}' uses type '{1}', an interface or abstract class; System.Text.Json writes it but can't read it back, so the call fails once WebAssembly takes over. Send a concrete type, or add [JsonDerivedType] for each derived type (or a [JsonConverter]).");
 
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [AbstractType.Id] = AbstractType,
+            [NeedsNet8.Id] = NeedsNet8,
             [StaysPost.Id] = StaysPost,
             [NotQueryable.Id] = NotQueryable,
             [JsonObjectExtensionData.Id] = JsonObjectExtensionData,

@@ -107,6 +107,47 @@ public class HeaderSchemeAuthorizationTests
     }
 
     [Fact]
+    public async Task Authorize_on_an_implementation_registered_by_hand_is_enforced()
+    {
+        // The generator can't see HiddenCalculator (private, like a class in another project), so only the
+        // registration says which class runs. Its [Authorize] must still protect the endpoints.
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+                .AddScheme<AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null);
+            b.Services.AddAuthorization();
+            b.Services.AddScoped<ICalculator, HiddenCalculator>();
+        });
+
+        Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 1)));
+        Assert.Equal(2, await app.Client<ICalculator>(As("ada")).AddAsync(1, 1));
+    }
+
+    [Fact]
+    public async Task Authorize_on_the_discovered_class_does_not_apply_when_another_class_is_registered()
+    {
+        // LockedService has [Authorize] on the class; the app replaces it with one that doesn't.
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+                .AddScheme<AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null);
+            b.Services.AddAuthorization();
+            b.Services.AddScoped<ILockedService, PublicLockedService>();
+        });
+
+        Assert.Equal("public secret", await app.Client<ILockedService>().SecretAsync());
+    }
+
+    [Authorize]
+    private sealed class HiddenCalculator : Calculator;
+
+    private sealed class PublicLockedService : ILockedService
+    {
+        public Task<string> SecretAsync() => Task.FromResult("public secret");
+        public Task<string> OpenAsync() => Task.FromResult("open");
+    }
+
+    [Fact]
     public async Task Group_policy_and_method_roles_combine()
     {
         await using var app = await StartWithHeaderAuthAsync(map: a => a.MapRemoteServices().RequireAuthorization("Adult"));

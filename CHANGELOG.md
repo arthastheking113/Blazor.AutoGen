@@ -8,7 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.11 (2026-11-30), the current preview: the same code as
+- `Blazor.AutoGen` 0.1.0-preview.12 (2026-11-30), the current preview: the changes under
+  "Since 0.1.0-preview.11" below (**breaking**: unknown body parameters are a 400, and name-inferred
+  GET/DELETE methods with a collection parameter stay POST; see the entries marked Breaking).
+- `Blazor.AutoGen` 0.1.0-preview.11 (2026-11-30): the same code as
   preview.10, with the documentation under "Since 0.1.0-preview.10" below in the package's README.
 - `Blazor.AutoGen` 0.1.0-preview.10 (2026-11-30): the changes under
   "Since 0.1.0-preview.9" below (a smaller generated client).
@@ -31,6 +34,48 @@ The first version. Preview builds are on NuGet:
 
 **Since 0.1.0-preview.11:**
 
+- **Fixed: `[Authorize]` on an implementation the generator can't see was ignored.** When the
+  implementation lived in another project, or the app registered a different class by hand, its
+  class- and method-level attributes were not read, so the endpoints ran without them.
+  `MapRemoteServices()` now reads them from the class DI actually resolves. A registration made with a
+  factory still falls back to the class found in the server project, with a warning in the log.
+- **`MapRemoteServices()` logs a warning for each `[Remote]` interface nothing registered**, since
+  every call to it would fail with 500.
+- **Breaking: an unknown body parameter is a 400.** A client built before a parameter was renamed
+  (a cached WebAssembly bundle, an installed MAUI app) used to reach the service with `null` or `0`
+  for it. Unknown properties inside your own DTOs are still ignored.
+- **Errors say what went wrong.** The endpoints answer their own 400 and 415 errors with problem
+  details naming the problem (which parameter, what JSON path), and the client adds the `detail` (or
+  `title`) of any problem details response to its `HttpRequestException` message. With
+  `AddProblemDetails()` and an `IExceptionHandler`, your own errors reach the caller the same way;
+  see "Returning errors to the client" in the README.
+- **Breaking: name-inferred GET and DELETE methods with a collection parameter stay POST** (BAG017,
+  info), since a long list makes the URL longer than servers accept. `[Remote(Method =
+  RemoteHttpMethod.Get)]` keeps one in the query string.
+- **An HTML page in answer to a call** (a login or fallback page, a proxy) is reported as a call that
+  missed its endpoint, instead of a `JsonException` about `'<'` or, for a method without a result,
+  a call that silently did nothing.
+- **BAG018 (error): targets without the .NET 8 APIs** the generated code uses get one diagnostic and
+  no code, instead of a dozen compile errors in generated files (for example a netstandard2.0 library
+  that references DI and `System.Net.Http.Json`).
+- **BAG019 (build error): tooling older than the .NET 8 SDK / Visual Studio 17.8**, which can't load
+  the generator, is reported by the package's new MSBuild targets instead of a missing
+  `AddRemoteServices()`.
+- **BAG020 (warning): interfaces and abstract classes** without `[JsonDerivedType]` or a
+  `[JsonConverter]`, which System.Text.Json can write but not read back.
+- **BAG008, BAG010 and BAG015 look inside DTOs**, at any depth: an `object`, tuple or stack property
+  of a DTO is now reported too. Only members System.Text.Json sends count: public properties and
+  `[JsonInclude]` members, not `[JsonIgnore]` ones, indexers or plain fields. Projects that
+  build with warnings as errors may see new warnings.
+- **`BlazorAutoGenEnabled=false` drops BAG009 and BAG014**, which are about code the project no
+  longer generates (for example two fakes of one interface in a test project).
+- **GET responses carry `Cache-Control: no-store`.**
+- **Size:** the new failure messages and the HTML check add about 1.1 KB (Brotli) to the generated
+  client's fixed cost, now about 8 KB; the cost per method is unchanged (about 58 bytes). The sample
+  with 11 methods is +7.5 KB (+0.25%) against the leanest hand-written clients, and the generated
+  client is smaller than one-`async`-method-per-call clients from about 80 methods on.
+- **Fixed: interfaces whose full names differ only in `.` versus `_`** (`My_App.IFoo`,
+  `My.App_IFoo`) generated two classes with the same name.
 - **The size comparison now has two hand-written styles.** `benchmarks/Size/measure.ps1` also
   builds the sample with clients in the common style: one `async` method per call, each with its own
   `HttpRequestMessage`, status check and request DTO (`HandWrittenTypicalClients.cs`). Per method

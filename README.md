@@ -9,7 +9,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 409 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 429 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -23,6 +23,7 @@ and the DI registrations.
   [Your own HttpClient](#your-own-httpclient) ·
   [.NET MAUI Blazor Hybrid](#net-maui-blazor-hybrid-and-wpf--winforms) ·
   [Intercepting calls](#intercepting-calls-iremotecallfilter) ·
+  [Returning errors](#returning-errors-to-the-client) ·
   [Cookies and token refresh](#cookies-and-token-refresh) · [Thread safety](#thread-safety)
 * **JSON and DI:** [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it) ·
   [Smaller responses](#smaller-responses-compression-opt-in) ·
@@ -68,11 +69,12 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   [HTTP methods](#http-methods)
 * **HTTP methods from method names** (new, on by default). `GetAsync` is a GET, `DeleteAsync` a
   DELETE, `UpdateAsync` a PUT and `PatchAsync` a PATCH with nothing to set up; a method stays POST
-  when its parameters can't go in a query string, and one line turns it off.
+  when its parameters can't go in a query string or include a collection, and one line turns it off.
   [Methods from names](#choosing-the-http-method-from-the-method-name-the-default)
 * **Correct HTTP errors.** 400 for bad input, 415 for a body that isn't JSON, and 405 with an
   `Allow` header for the wrong HTTP method (new), even in apps that turn errors into HTML pages.
-  [HTTP methods](#http-methods)
+  400 and 415 come as problem details saying what was wrong, and the client puts the `detail` of any
+  problem details response into its exception message (new). [Returning errors](#returning-errors-to-the-client)
 * **Smaller responses** (new, opt-in). `AddRemoteServices(compressResponses: true)` sends large
   responses Brotli- or gzip-compressed, about 80% smaller for typical lists.
   [Smaller responses](#smaller-responses-compression-opt-in)
@@ -99,7 +101,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 16 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 19 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -107,7 +109,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
   client. In the WebAssembly download the generated code costs about 6 KB plus 58 bytes per method:
   a little more than the leanest hand-written client, and less than one-`async`-method-per-call
-  clients once an app has about 70 methods. The generator stays cached while you type.
+  clients once an app has about 80 methods. The generator stays cached while you type.
   [Performance](#performance)
 
 ## The problem
@@ -140,7 +142,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.11" />
+<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.12" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -217,6 +219,9 @@ registrations. These points came out of trying it on a large production app:
   proxies that nothing registers unless the app calls `AddRemoteClients`. Set the same property in
   those projects to leave them out. It works there from 0.1.0-preview.5; earlier versions only
   read it in projects that reference the package directly.
+* **Test projects that reference the server** (with `WebApplicationFactory`, say) get the generator
+  the same way. Set the property there too: they then report no BAG009 for having two fakes of one
+  interface (since 0.1.0-preview.12), and generate nothing.
 
 * **Middleware matched on `/api/*`** doesn't see the endpoints, which live under `/_remote/`.
   That includes IP rate limiting rules such as AspNetCoreRateLimit's `*:/api/*`. Either add the
@@ -239,6 +244,10 @@ registrations. These points came out of trying it on a large production app:
   }
   ```
 
+* **Renaming a parameter is a breaking change for installed clients.** Parameters travel by name.
+  A client built before the rename (a cached WebAssembly bundle, a MAUI app) sends the old name and
+  gets a 400 whose message names it, instead of the server silently getting `null` or `0` (since
+  0.1.0-preview.12). Keep parameter names stable once a client has shipped.
 * **Pin the routes of overloads once a client has shipped.** An overload's default route ends in
   its parameter names, so renaming a parameter moves the endpoint, and installed apps (MAUI, a
   cached WebAssembly bundle) get 404. Give each overload a fixed route with `[Remote("...")]` (see
@@ -401,7 +410,7 @@ With nothing to set up, the first word of each method's name picks its HTTP meth
 
 | Name starts with | HTTP method |
 | --- | --- |
-| `Get`, `Find`, `List`, `Search`, `Count`, `Fetch`, `Load` | GET, if every parameter fits in a query string |
+| `Get`, `Find`, `List`, `Search`, `Count`, `Fetch`, `Load` | GET, if every parameter is a single simple value |
 | `Delete`, `Remove` | DELETE, with the same condition |
 | `Update`, `Replace` | PUT |
 | `Patch` | PATCH |
@@ -411,6 +420,10 @@ With nothing to set up, the first word of each method's name picks its HTTP meth
   there: `GetAsync` and `ListAll` match, `Getaway` and `Listen` don't.
 * `GetOrdersAsync(OrderFilter filter)` stays POST, because the filter can't go in a query string.
   The build reports **BAG017** (info) on that parameter, so it's never a mystery why.
+* `GetByIdsAsync(List<Guid> ids)` stays POST too (since 0.1.0-preview.12), also with BAG017. A
+  collection fits in a query string, but a few hundred ids make the URL longer than servers accept
+  (Kestrel's limit is 8 KB), and that would only fail with real data. Set
+  `[Remote(Method = RemoteHttpMethod.Get)]` on the method if its lists are always short.
 * A `Method` on the method or on its interface always wins over the name.
 * **Turning it off:** one line in the project that declares the interfaces (usually `.Client`)
   makes every method POST unless it says otherwise, as before 0.1.0-preview.9:
@@ -423,6 +436,18 @@ With nothing to set up, the first word of each method's name picks its HTTP meth
   GET, PUT, PATCH or DELETE. Deploy the server and the WebAssembly app together, as for any route
   change (a WebAssembly app still cached in a browser gets 405 until it reloads), or add the line
   above to keep POST.
+* **PUT, PATCH or DELETE get 405 or 403 in production but work locally?** Something in front of the
+  app refuses those methods. On IIS that's usually the WebDAV module; remove it in `web.config`:
+
+  ```xml
+  <system.webServer>
+    <modules><remove name="WebDAVModule" /></modules>
+    <handlers><remove name="WebDAV" /></handlers>
+  </system.webServer>
+  ```
+
+  Some firewalls and corporate proxies also allow only GET and POST. If you can't change them, use
+  the line above to keep every method POST.
 
 ## Authorization and the current user
 
@@ -442,9 +467,12 @@ extra for the generator.
 
 `[AllowAnonymous]` works in any of these places and wins over the others, just as it does for
 controllers. C# doesn't allow `[Authorize]` on an interface itself, so put it on the
-implementation class instead. Attributes on the implementation are read from the class that
-`AddRemoteServices()` finds. If you register a different implementation yourself, put the
-attributes on the interface methods or the route group instead.
+implementation class instead. Attributes on the implementation are read from the class that is
+actually registered for the interface when `MapRemoteServices()` runs, so a class in another project
+or one you register yourself works too (since 0.1.0-preview.12). Two cases fall back to the class
+the generator found in the server project: a registration made with a factory (the app logs a
+warning), and an app that doesn't call `AddRemoteServices()`. In those, put the attributes on the
+interface methods or the route group instead.
 
 **What's tested** (`tests/Blazor.AutoGen.Tests/AuthTests.cs`):
 
@@ -485,6 +513,11 @@ builder.Services.AddRemoteClients(httpClient: sp => sp.GetRequiredService<HttpCl
 
 Default headers, `Timeout`, `DelegatingHandler`s (Polly, logging, auth) and a base address with a
 path (`https://host/api/v2/`) all apply. Tests in `HttpClientTests.cs` cover each of these.
+
+The default client is a plain `new HttpClient()` per DI scope, which never gets disposed. That's
+right in WebAssembly, where the browser does the networking and there is one scope. In a long-running
+process with many scopes, pass an `IHttpClientFactory` client as above, so connections are pooled
+and DNS changes are picked up.
 
 ## .NET MAUI Blazor Hybrid (and WPF / WinForms)
 
@@ -564,6 +597,40 @@ builder.Services.AddRemoteClients();
 
 Use a `DelegatingHandler` for plain HTTP concerns. Use a filter when you need to know which
 method is being called or want to work with the typed arguments and result.
+
+## Returning errors to the client
+
+When a call fails, the proxy throws `HttpRequestException` with `StatusCode` set. If the response is
+problem details (`application/problem+json`, RFC 9457), the message ends with its `detail` (or its
+`title`), at most 1,000 characters:
+
+```text
+Remote call MyApp.Client.IOrderService.SaveAsync failed: 409 Conflict. Order 42 was changed by someone else.
+```
+
+The endpoints send problem details for the errors they detect themselves: a body that isn't valid
+JSON, an unknown parameter, a missing or malformed query value. For your own errors, use ASP.NET
+Core's exception handling, which applies to the remote endpoints like any other:
+
+```csharp
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<BusinessErrorHandler>();
+// ...
+app.UseExceptionHandler();
+
+sealed class BusinessErrorHandler(IProblemDetailsService problems) : IExceptionHandler
+{
+    public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken ct)
+    {
+        if (exception is not ConcurrencyException) return false;   // your own exception type
+        context.Response.StatusCode = StatusCodes.Status409Conflict;
+        return await problems.TryWriteAsync(new() { HttpContext = context, ProblemDetails = { Detail = exception.Message } });
+    }
+}
+```
+
+Only map exceptions whose message is meant for users. An unhandled exception stays a 500, and in
+production `AddProblemDetails()` doesn't put its message in the response.
 
 ## Cookies and token refresh
 
@@ -703,7 +770,8 @@ builder.Services.AddRemoteServices(compressResponses: true);
 
 `AddRemoteServices()` uses `TryAddScoped`, so an interface you've already registered keeps your
 registration. You can also skip `AddRemoteServices()` and register services yourself; the
-endpoints resolve the interface from DI.
+endpoints resolve the interface from DI. `MapRemoteServices()` logs a warning at startup for each
+`[Remote]` interface that nothing registered, since every call to it would fail with 500.
 
 ## How it works
 
@@ -773,7 +841,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG005 | Error | A remote interface is not generic |
 | BAG006 | Error | A remote interface declares only methods |
 | BAG007 | Error | A remote interface doesn't inherit other interfaces |
-| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, `Stream`, `IQueryable`, `JObject`/`JArray`). Stacks reverse order on every hop, including stacks inside a DTO |
+| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, `Stream`, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop |
 | BAG009 | Warning | One implementation per interface in the project, otherwise register it yourself |
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
 | BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
@@ -782,7 +850,10 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
 | BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
 | BAG016 | Error | GET and DELETE parameters are simple values (strings, numbers, bool, char, enums, `Guid`, dates and times, nullable or in an array or list), since they travel in the query string |
-| BAG017 | Info | A Get/Find/Delete... method stays POST because a parameter can't go in a query string (the name would have made it a GET or DELETE) |
+| BAG017 | Info | A Get/Find/Delete... method stays POST because a parameter can't go in a query string, or is a collection that could make the URL too long (the name would have made it a GET or DELETE) |
+| BAG018 | Error | The project's target framework has the .NET 8 APIs the generated code needs; otherwise no code is generated (set `BlazorAutoGenEnabled` to false to keep only the diagnostics) |
+| BAG019 | Error (build) | The build uses the .NET 8 SDK / Visual Studio 17.8 or later, which can load the generator. Reported by the package's MSBuild targets, before compiling |
+| BAG020 | Warning | No interface or abstract class without `[JsonDerivedType]` (or a `[JsonConverter]`) is sent, at any depth: System.Text.Json can write one but not read it back |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes.
 
@@ -884,16 +955,16 @@ three apps (a mix of get by id, search, create, update and delete). Generated mi
 
 | Remote methods | vs minimal (Brotli) | vs typical (Brotli) | vs minimal (uncompressed) | vs typical (uncompressed) |
 | ---: | ---: | ---: | ---: | ---: |
-| 11 | +6.4 KB (+0.21%) | +7.5 KB (+0.25%) | +9.7 KB (+0.10%) | +10.7 KB (+0.11%) |
-| 111 | +10.2 KB (+0.34%) | **−6.1 KB (−0.20%)** | +40.4 KB (+0.40%) | **−101.9 KB (−1.00%)** |
-| 311 | +17.6 KB (+0.58%) | **−29.8 KB (−0.97%)** | +110.1 KB (+1.10%) | **−341.5 KB (−3.26%)** |
+| 11 | +7.5 KB (+0.25%) | +8.7 KB (+0.29%) | +13.3 KB (+0.13%) | +14.3 KB (+0.14%) |
+| 111 | +11.2 KB (+0.37%) | **−5.1 KB (−0.17%)** | +43.5 KB (+0.43%) | **−98.8 KB (−0.97%)** |
+| 311 | +19.0 KB (+0.63%) | **−28.9 KB (−0.94%)** | +113.1 KB (+1.13%) | **−338.4 KB (−3.23%)** |
 
 Brotli is what servers send; uncompressed is what the browser holds after unpacking. Per method
 after Brotli, the generated code costs about **58 bytes**, the minimal style about 20 and the typical
-style about **182**: every `async` method compiles to its own state machine class. The generated code
-has a fixed cost of about 7 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it: the attributes and filter
+style about **184**: every `async` method compiles to its own state machine class. The generated code
+has a fixed cost of about 8 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it: the attributes and filter
 types), so it's a little bigger than either style in a small app and **smaller than the typical style
-from about 70 methods on**. The minimal style stays smaller, by about 38 bytes per method, but has
+from about 80 methods on**. The minimal style stays smaller, by about 38 bytes per method, but has
 none of the filter pipeline, typed request classes or exact query formatting the generated proxy
 carries.
 
@@ -945,9 +1016,14 @@ the browser's network tab, or the call log at the bottom of the Products page.
 
 * Tested on .NET 10. The generated code only uses APIs from .NET 8 onwards, but .NET 8 and 9
   are not covered by CI yet.
-* The package has a `net8.0` build, which .NET 8, 9 and 10 apps use, and a `netstandard2.0` build
-  for older targets.
-* The generator targets Roslyn 4.8 (Visual Studio 17.8) and later.
+* Projects that generate code (the server and the `.Client` project) must target .NET 8 or later;
+  anything older gets BAG018 instead of code.
+* The package has a `net8.0` build, which .NET 8, 9 and 10 apps use, and a `netstandard2.0` build,
+  so a contracts library for older targets can declare `[Remote]` interfaces. If such a library also
+  references DI and `System.Net.Http.Json`, set `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`
+  in it.
+* The generator needs Roslyn 4.8: the .NET 8 SDK or Visual Studio 17.8 and later. Older tooling
+  gets BAG019 instead of a missing `AddRemoteServices()`.
 
 ## Contributing
 

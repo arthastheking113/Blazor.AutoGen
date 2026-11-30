@@ -97,6 +97,12 @@ public class GeneratorTests
     [InlineData("BAG008", "[Remote] public interface I { Task M(System.Collections.Generic.Stack<int> s); }")]
     [InlineData("BAG008", "[Remote] public interface I { Task<System.Collections.Immutable.ImmutableStack<int>> M(); }")]
     [InlineData("BAG008", "public class Dto { public System.Collections.Concurrent.ConcurrentStack<int>? S { get; set; } } [Remote] public interface I { Task<List<Dto>> M(); }")]
+    [InlineData("BAG008", "public class Inner { public object? X { get; set; } } public class Outer { public Inner? I { get; set; } } [Remote] public interface I { Task M(Outer o); }")] // two levels down
+    [InlineData("BAG008", "public class Dto { public (int, int) Point { get; set; } } [Remote] public interface I { Task<Dto[]> M(); }")]
+    [InlineData("BAG008", "public class Dto { [System.Text.Json.Serialization.JsonInclude] public object? F; } [Remote] public interface I { Task M(Dto d); }")] // a field is sent with [JsonInclude]
+    [InlineData("BAG020", "public interface IItem { } [Remote] public interface I { Task<List<IItem>> M(); }")]
+    [InlineData("BAG020", "public abstract class Shape { } [Remote] public interface I { Task M(Shape s); }")]
+    [InlineData("BAG020", "public abstract class Shape { } public class Drawing { public List<Shape> Shapes { get; set; } = new(); } [Remote] public interface I { Task<Drawing> M(); }")]
     [InlineData("BAG015", "public class Dto { [System.Text.Json.Serialization.JsonExtensionData] public System.Text.Json.Nodes.JsonObject? X { get; set; } } [Remote] public interface I { Task M(Dto d); }")]
     [InlineData("BAG009", "[Remote] public interface I { Task M(); } public class A : I { public Task M() => Task.CompletedTask; } public class B : I { public Task M() => Task.CompletedTask; }")]
     [InlineData("BAG016", "[Remote(Method = RemoteHttpMethod.Get)] public interface I { Task M(int a, Dictionary<string, int> d); }")]
@@ -112,6 +118,37 @@ public class GeneratorTests
         Assert.NotEmpty(matching);
         Assert.All(matching, d => Assert.Equal("Source.cs", d.Location.GetLineSpan().Path));
         Assert.All(diagnostics, d => Assert.Equal(id, d.Id)); // nothing unrelated is reported
+    }
+
+    // An older target (netstandard2.0, .NET 6/7) lacks APIs the generated code uses. Simulated by leaving out the
+    // assembly that has them: one BAG018 and no generated code, instead of dozens of errors in generated files.
+    [Theory]
+    [InlineData(ProjectKind.PlainClient, "System.Net.Http.dll", "client", "System.Net.Http.HttpRequestOptions")]
+    [InlineData(ProjectKind.Server, "System.Text.Json.dll", "server", "System.Text.Json.Serialization.JsonUnmappedMemberHandlingAttribute")]
+    public void Targets_without_the_net8_APIs_get_BAG018_and_no_code(ProjectKind kind, string without, string side, string missing)
+    {
+        var references = References(kind).Where(r => Path.GetFileName(r.Display) != without);
+        var compilation = CSharpCompilation.Create("Old", [CSharpSyntaxTree.ParseText(Usings + "[Remote] public interface I { Task M(); }", ParseOptions, path: "Source.cs")],
+            references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        Driver().RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+
+        var error = Assert.Single(diagnostics);
+        Assert.Equal("BAG018", error.Id);
+        Assert.Contains($"generated {side} code", error.GetMessage());
+        Assert.Contains(missing, error.GetMessage());
+        Assert.DoesNotContain(output.SyntaxTrees, t => t.FilePath.EndsWith(".g.cs"));
+    }
+
+    [Fact]
+    public void Disabled_projects_get_no_BAG018()
+    {
+        var references = References(ProjectKind.PlainClient).Where(r => Path.GetFileName(r.Display) != "System.Net.Http.dll");
+        var compilation = CSharpCompilation.Create("Old", [CSharpSyntaxTree.ParseText(Usings + "[Remote] public interface I { Task M(); }", ParseOptions, path: "Source.cs")],
+            references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+                optionsProvider: new BuildProperties(new() { ["build_property.BlazorAutoGenEnabled"] = "false" }))
+            .RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
+        Assert.Empty(diagnostics);
     }
 
     [Theory]
@@ -136,6 +173,40 @@ public class GeneratorTests
             [Remote(RemoteHttpMethod.Post)] Task R(int id);
         }
         """, kind));
+
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    public void Interfaces_whose_names_differ_only_in_dots_and_underscores_both_generate(ProjectKind kind) => RunClean(Compile("""
+        namespace My_App { [Remote] public interface IFoo { Task<int> M(); } }
+        namespace My { [Remote] public interface App_IFoo { Task<int> M(); } }
+        """, kind));
+
+    [Fact]
+    public void Polymorphic_types_cycles_and_private_members_are_not_reported()
+    {
+        const string source = """
+            [System.Text.Json.Serialization.JsonDerivedType(typeof(Circle), "circle")]
+            public abstract class Shape { }
+            public class Circle : Shape { public double Radius { get; set; } }
+            public class Node { public Node? Parent { get; set; } public List<Node> Children { get; set; } = new(); public Shape? Shape { get; set; } }
+            public class Cached { private object? _cache; private Stack<int> _history = new(); public object? Field; public int Value { get; set; } [System.Text.Json.Serialization.JsonIgnore] public object? Tag { get; set; } public object this[int i] => i; }
+            [Remote] public interface I { Task<Node> M(Node n, Cached c, IReadOnlyList<Shape> shapes); }
+            """;
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public void BlazorAutoGenEnabled_false_drops_the_registration_warning()
+    {
+        // A test project gets the generator through its reference to the server; two fakes of one interface are normal there.
+        const string source = "[Remote] public interface I { Task M(); } public class A : I { public Task M() => Task.CompletedTask; } public class B : I { public Task M() => Task.CompletedTask; }";
+        var driver = CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+            optionsProvider: new BuildProperties(new() { ["build_property.BlazorAutoGenEnabled"] = "false" }));
+        driver.RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);
+        Assert.Empty(diagnostics);
+    }
 
     [Theory]
     [InlineData(ProjectKind.Server)]

@@ -336,12 +336,15 @@ public class RouteTests
                 }
             }
             """;
-        Assert.Empty(Diagnostics(source));
+        // A collection stays in the body unless the method asks for GET explicitly: a long one overflows the URL.
+        var info = Assert.Single(Diagnostics(source));
+        Assert.Equal("BAG017", info.Id);
+        Assert.Contains("'IShop.LoadAll' starts with 'Load', which RemoteHttpMethods.FromName makes GET, but parameter 'ids' is a collection", info.GetMessage());
         var server = Generated(Run(source, ProjectKind.Server).Output, "Server.g.cs");
         foreach (var (name, method) in new[]
                  {
                      ("GetAsync", "GET"), ("FindByName", "GET"), ("List", "GET"), ("SearchAsync", "GET"), ("CountAsync", "GET"),
-                     ("FetchAsync", "GET"), ("LoadAll", "GET"), ("Get2Async", "GET"), ("DeleteAsync", "DELETE"), ("RemoveItem", "DELETE"),
+                     ("FetchAsync", "GET"), ("LoadAll", "POST"), ("Get2Async", "GET"), ("DeleteAsync", "DELETE"), ("RemoveItem", "DELETE"),
                      ("UpdateAsync", "PUT"), ("ReplaceAsync", "PUT"), ("PatchName", "PATCH"), ("CreateAsync", "POST"),
                      ("Getaway", "POST"), ("Listen", "POST"), ("Updater", "POST"), ("GetOrCreateAsync", "POST"),
                  })

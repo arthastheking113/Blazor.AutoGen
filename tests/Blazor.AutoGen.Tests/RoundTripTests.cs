@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using TestClient;
 using TestClient.Deep.Nested.Space;
 using TestContracts;
@@ -99,6 +100,38 @@ public sealed class RoundTripTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Problem_details_from_your_exception_handler_reach_the_caller()
+    {
+        await using var app = await StartAsync(
+            b => b.Services.AddProblemDetails().AddExceptionHandler<ConflictHandler>(),
+            pipeline: a => a.UseExceptionHandler());
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => app.Client<IAdvancedService>().FailAsync("name already taken"));
+        Assert.Equal(HttpStatusCode.Conflict, error.StatusCode);
+        Assert.Equal("Remote call TestClient.IAdvancedService.FailAsync failed: 409 Conflict. name already taken", error.Message);
+    }
+
+    [Fact]
+    public async Task Errors_the_endpoint_detects_say_what_was_wrong()
+    {
+        var http = _app.GetTestClient();
+        var response = await http.PostAsync("/_remote/TestClient.IAdvancedService/EchoNullAsync", Json("""{"renamed":"x"}"""));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("renamed", await response.Content.ReadAsStringAsync());
+    }
+
+    private sealed class ConflictHandler(Microsoft.AspNetCore.Http.IProblemDetailsService problems) : Microsoft.AspNetCore.Diagnostics.IExceptionHandler
+    {
+        public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken cancellationToken)
+        {
+            if (exception is not InvalidOperationException) return false;
+            context.Response.StatusCode = 409;
+            return await problems.TryWriteAsync(new() { HttpContext = context, ProblemDetails = { Status = 409, Detail = exception.Message } });
+        }
+    }
+
+    [Fact]
     public async Task Cancelling_on_the_client_cancels_the_call()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
@@ -152,6 +185,34 @@ public class HostingVariationTests
         await app.StartAsync();
 
         Assert.Equal(5, await app.Client<ICalculator>().AddAsync(2, 3));
+    }
+
+    [Fact]
+    public async Task MapRemoteServices_warns_at_startup_about_interfaces_nobody_registered()
+    {
+        var logs = new ListLogger();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders().AddProvider(logs);
+        builder.Services.AddScoped<ICalculator, Calculator>();
+        await using var app = builder.Build();
+        app.MapRemoteServices();
+
+        Assert.Contains(logs.Messages, m => m.Contains("TestClient.IAccountService is not registered"));
+        Assert.DoesNotContain(logs.Messages, m => m.Contains("TestClient.ICalculator"));
+    }
+
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILoggerProvider, Microsoft.Extensions.Logging.ILogger
+    {
+        public List<string> Messages { get; } = [];
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (Messages) Messages.Add(formatter(state, exception));
+        }
+        public void Dispose() { }
     }
 
     private sealed class FixedCalculator : Calculator, ICalculator
