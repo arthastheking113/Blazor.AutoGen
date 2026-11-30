@@ -64,6 +64,10 @@ The first version. Preview builds are on NuGet:
 - **`BlazorAutoGenEnabled=false` drops BAG009 and BAG014**, which are about code the project no
   longer generates (for example two fakes of one interface in a test project).
 - **GET responses carry `Cache-Control: no-store`.**
+- **Size:** the new failure messages and the HTML check add about 1.1 KB (Brotli) to the generated
+  client's fixed cost, now about 8 KB; the cost per method is unchanged (about 58 bytes). The sample
+  with 11 methods is +7.5 KB (+0.25%) against the leanest hand-written clients, and the generated
+  client is smaller than one-`async`-method-per-call clients from about 80 methods on.
 - **Fixed: interfaces whose full names differ only in `.` versus `_`** (`My_App.IFoo`,
   `My.App_IFoo`) generated two classes with the same name.
 - **The size comparison now has two hand-written styles.** `benchmarks/Size/measure.ps1` also

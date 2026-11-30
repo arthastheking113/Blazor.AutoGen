@@ -272,6 +272,14 @@ namespace Blazor.AutoGen.Generator
                     }
                 }
 
+                // The parts of an RFC 9457 problem details body a failed call's message uses.
+                [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
+                internal sealed class Problem
+                {
+                    [global::System.Text.Json.Serialization.JsonInclude] public string? Title = null; // set by the JSON reader
+                    [global::System.Text.Json.Serialization.JsonInclude] public string? Detail = null;
+                }
+
                 [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
                 internal sealed class RemoteHttp
                 {
@@ -367,7 +375,7 @@ namespace Blazor.AutoGen.Generator
                     // Only runs when a call failed, so the message costs nothing on success. A problem details body
                     // (RFC 9457, what ASP.NET Core's AddProblemDetails() and the generated endpoints send) adds its
                     // detail, or else its title, to the message.
-                    private static async global::System.Threading.Tasks.Task<global::System.Net.Http.HttpRequestException> FailureAsync(
+                    private async global::System.Threading.Tasks.Task<global::System.Net.Http.HttpRequestException> FailureAsync(
                         global::System.Net.Http.HttpResponseMessage response, string interfaceName, string name)
                     {
                         var message = $"Remote call {interfaceName}.{name} failed: {(int)response.StatusCode} {response.StatusCode}.";
@@ -375,14 +383,10 @@ namespace Blazor.AutoGen.Generator
                         {
                             try
                             {
-                                using var problem = global::System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStreamAsync().ConfigureAwait(false));
-                                if (problem.RootElement.ValueKind == global::System.Text.Json.JsonValueKind.Object
-                                    && ((problem.RootElement.TryGetProperty("detail", out var text) && text.ValueKind == global::System.Text.Json.JsonValueKind.String)
-                                        || (problem.RootElement.TryGetProperty("title", out text) && text.ValueKind == global::System.Text.Json.JsonValueKind.String)))
-                                {
-                                    var detail = text.GetString()!;
+                                // Through the serializer the client already uses: JsonDocument would add its own code to the download.
+                                var problem = await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<Problem>(response.Content, _json).ConfigureAwait(false);
+                                if ((problem?.Detail ?? problem?.Title) is { } detail)
                                     message += " " + (detail.Length > 1000 ? detail.Substring(0, 1000) + "..." : detail);
-                                }
                             }
                             catch (global::System.Text.Json.JsonException) { } // an unreadable body never hides the status code
                         }

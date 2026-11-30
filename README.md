@@ -109,7 +109,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
   client. In the WebAssembly download the generated code costs about 6 KB plus 58 bytes per method:
   a little more than the leanest hand-written client, and less than one-`async`-method-per-call
-  clients once an app has about 70 methods. The generator stays cached while you type.
+  clients once an app has about 80 methods. The generator stays cached while you type.
   [Performance](#performance)
 
 ## The problem
@@ -955,16 +955,16 @@ three apps (a mix of get by id, search, create, update and delete). Generated mi
 
 | Remote methods | vs minimal (Brotli) | vs typical (Brotli) | vs minimal (uncompressed) | vs typical (uncompressed) |
 | ---: | ---: | ---: | ---: | ---: |
-| 11 | +6.4 KB (+0.21%) | +7.5 KB (+0.25%) | +9.7 KB (+0.10%) | +10.7 KB (+0.11%) |
-| 111 | +10.2 KB (+0.34%) | **−6.1 KB (−0.20%)** | +40.4 KB (+0.40%) | **−101.9 KB (−1.00%)** |
-| 311 | +17.6 KB (+0.58%) | **−29.8 KB (−0.97%)** | +110.1 KB (+1.10%) | **−341.5 KB (−3.26%)** |
+| 11 | +7.5 KB (+0.25%) | +8.7 KB (+0.29%) | +13.3 KB (+0.13%) | +14.3 KB (+0.14%) |
+| 111 | +11.2 KB (+0.37%) | **−5.1 KB (−0.17%)** | +43.5 KB (+0.43%) | **−98.8 KB (−0.97%)** |
+| 311 | +19.0 KB (+0.63%) | **−28.9 KB (−0.94%)** | +113.1 KB (+1.13%) | **−338.4 KB (−3.23%)** |
 
 Brotli is what servers send; uncompressed is what the browser holds after unpacking. Per method
 after Brotli, the generated code costs about **58 bytes**, the minimal style about 20 and the typical
-style about **182**: every `async` method compiles to its own state machine class. The generated code
-has a fixed cost of about 7 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it: the attributes and filter
+style about **184**: every `async` method compiles to its own state machine class. The generated code
+has a fixed cost of about 8 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it: the attributes and filter
 types), so it's a little bigger than either style in a small app and **smaller than the typical style
-from about 70 methods on**. The minimal style stays smaller, by about 38 bytes per method, but has
+from about 80 methods on**. The minimal style stays smaller, by about 38 bytes per method, but has
 none of the filter pipeline, typed request classes or exact query formatting the generated proxy
 carries.
 

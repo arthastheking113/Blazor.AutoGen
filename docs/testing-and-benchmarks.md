@@ -205,25 +205,25 @@ pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300   # adds 300 methods to all t
 pwsh benchmarks/Size/measure.ps1 -SkipPublish        # compares the last run's output again
 ```
 
-Results on .NET 10 (0.1.0-preview.11):
+Results on .NET 10 (0.1.0-preview.12):
 
 | Remote methods | Generated (Brotli) | Minimal (Brotli) | Typical (Brotli) | Generated vs minimal | Generated vs typical |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 11 | 3,026,396 B | 3,020,032 B | 3,018,855 B | +6,364 B (+0.21%) | +7,541 B (+0.25%) |
-| 111 | 3,033,532 B | 3,023,365 B | 3,039,658 B | +10,167 B (+0.34%) | −6,126 B (−0.20%) |
-| 311 | 3,043,779 B | 3,026,179 B | 3,073,576 B | +17,600 B (+0.58%) | −29,797 B (−0.97%) |
+| 11 | 3,027,559 B | 3,020,035 B | 3,018,843 B | +7,524 B (+0.25%) | +8,716 B (+0.29%) |
+| 111 | 3,034,571 B | 3,023,374 B | 3,039,713 B | +11,197 B (+0.37%) | −5,142 B (−0.17%) |
+| 311 | 3,044,999 B | 3,025,995 B | 3,073,939 B | +19,004 B (+0.63%) | −28,940 B (−0.94%) |
 
-Uncompressed, generated against minimal: +9,714 B, +40,434 B, +110,066 B; against typical:
-+10,738 B, −101,902 B, −341,518 B (−3.26%). gzip: against minimal +4,746 B, +11,922 B, +27,751 B;
-against typical +7,044 B, −21,012 B, −72,816 B.
+Uncompressed, generated against minimal: +13,298 B, +43,506 B, +113,138 B; against typical:
++14,322 B, −98,830 B, −338,446 B (−3.23%). gzip: against minimal +5,974 B, +13,373 B, +29,261 B;
+against typical +8,282 B, −19,554 B, −71,299 B.
 
 Only one file grows with the number of methods: the app's own `SampleApp.Client.wasm`. Brotli, at
-11 and 311 methods: generated 22,638 B and 40,033 B, minimal 19,698 B and 25,751 B, typical
-20,694 B and 75,416 B. Per extra method, after Brotli: **58 bytes generated, 20 minimal, 182
+11 and 311 methods: generated 23,728 B and 41,165 B, minimal 19,709 B and 25,553 B, typical
+20,680 B and 75,771 B. Per extra method, after Brotli: **58 bytes generated, 20 minimal, 184
 typical** (every `async` method compiles to its own state machine class, and each request DTO is a
 record with its own members). The generated code's fixed cost is about 7 KB (`Blazor.AutoGen.wasm`
-is 2.7 KB of it; `System.Net.Http.Json.wasm` is 2.9 KB smaller with the generated code, other
-framework files 3.6 KB bigger), so it breaks even with the typical style at about 70 methods.
+is 2.7 KB of it; `System.Net.Http.Json.wasm` is 2.8 KB smaller with the generated code, other
+framework files 3.6 KB bigger), so it breaks even with the typical style at about 80 methods.
 
 How the generated code got there (Brotli difference against the minimal style, same apps):
 
@@ -232,6 +232,7 @@ How the generated code got there (Brotli difference against the minimal style, s
 | 0.1.0-preview.7 | +11,652 B | | First measurement. `netstandard.wasm` (+1,979 B) was downloaded only because the library targeted `netstandard2.0` alone; `Blazor.AutoGen.wasm` was 3,809 B |
 | 0.1.0-preview.8 | +7,118 B | +28,055 B (+249,842 B uncompressed) | The library also targets `net8.0` and is marked `IsTrimmable`; the proxies share one generic helper for the filter path instead of an `async` method each |
 | 0.1.0-preview.10 | +6,387 B | +17,941 B (+110,066 B uncompressed) | One descriptor per method (route, HTTP method, names, filter builder) instead of three fields, a cached lambda and ten arguments per call; public methods instead of explicit interface implementations, whose stored names repeat `Namespace.IInterface.`; no per-method label string; request classes with `[JsonInclude]` fields instead of auto-properties; short private member names |
+| 0.1.0-preview.12 | +7,524 B | +19,004 B (+113,138 B uncompressed) | Grows: failed calls read the `detail` of a problem details body (through the serializer already in use; `JsonDocument` cost another 0.6 KB), and an HTML answer gets its own message. Fixed cost only; the cost per method is unchanged |
 
 Before preview.10, a breakdown of the 311-method assembly showed where the extra 247 KB
 (uncompressed) went: 44 KB of method names (explicit interface implementations store
