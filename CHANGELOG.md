@@ -29,6 +29,15 @@ The first version. Preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
+**Since 0.1.0-preview.11:**
+
+- **The size comparison now has two hand-written styles.** `benchmarks/Size/measure.ps1` also
+  builds the sample with clients in the common style: one `async` method per call, each with its own
+  `HttpRequestMessage`, status check and request DTO (`HandWrittenTypicalClients.cs`). Per method
+  after Brotli it costs 182 bytes, against 58 for the generated code and 20 for the minimal style, so
+  the generated client is smaller than it from about 70 methods on: 6.1 KB smaller with 111 methods,
+  29.8 KB (342 KB uncompressed) with 311.
+
 **Since 0.1.0-preview.10:**
 
 - Documentation only; the code is unchanged. The README and the design doc explain why the generated

@@ -1,27 +1,30 @@
 <#
 .SYNOPSIS
     Compares the WebAssembly download of the sample client with generated proxies against the same client with
-    hand-written HttpClient clients.
+    hand-written HttpClient clients, in two common styles.
 
 .DESCRIPTION
-    Copies samples/SampleApp.Client twice into a work folder:
-      generated     the sample as it is: [Remote] interfaces, proxies from the generator.
-      hand-written  no Blazor.AutoGen at all: the same interfaces without [Remote], HandWrittenClients.cs and
-                    plain registrations in their place.
-    Both keep the same models and pages. The demo-only call-log filter is removed from both, since a hand-written
-    app has no IRemoteCallFilter. Both are published in Release (trimmed, as WebAssembly apps are), and every file
-    the browser downloads from _framework is compared: raw, Brotli (.br) and gzip (.gz).
+    Copies samples/SampleApp.Client three times into a work folder:
+      generated               the sample as it is: [Remote] interfaces, proxies from the generator.
+      hand-written-minimal    no Blazor.AutoGen at all: the same interfaces without [Remote], and HandWrittenClients.cs:
+                              one-line methods that route every call through a few shared helpers. About the
+                              smallest client you'd write by hand.
+      hand-written-typical    no Blazor.AutoGen either, and HandWrittenTypicalClients.cs: one async method per call,
+                              each building its own HttpRequestMessage, checking the status with its own error message,
+                              and a request DTO per body method. The style many teams write.
+    All three keep the same models and pages. The demo-only call-log filter is removed from all, since a hand-written
+    app has no IRemoteCallFilter. Each is published in Release (trimmed, as WebAssembly apps are), and every file the
+    browser downloads from _framework is compared: raw, Brotli (.br) and gzip (.gz).
 
-    -ExtraMethods N adds an IBulkService with N more methods to both copies, cycling through five common shapes:
-    get by id (GET), search (GET with a query), create (POST), update (PUT) and delete (DELETE). The hand-written
-    copy gets a client that makes the same calls through shared helpers, the compact way you'd write it by hand.
-    Comparing a run with and without it gives the cost per method.
+    -ExtraMethods N adds an IBulkService with N more methods to all three, cycling through five common shapes: get by
+    id (GET), search (GET with a query), create (POST), update (PUT) and delete (DELETE), with a hand-written client in
+    each style. Comparing runs with different N gives the cost per method.
 
 .EXAMPLE
     pwsh benchmarks/Size/measure.ps1
 
 .EXAMPLE
-    pwsh benchmarks/Size/measure.ps1 -ExtraMethods 100
+    pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300
 
 .EXAMPLE
     pwsh benchmarks/Size/measure.ps1 -SkipPublish   # compare the last run's output again
@@ -35,8 +38,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $client = Join-Path $repo 'samples\SampleApp.Client'
-$generated = Join-Path $WorkDir 'generated'
-$hand = Join-Path $WorkDir 'hand-written'
+$variants = [ordered]@{
+    'generated'            = Join-Path $WorkDir 'generated'
+    'hand-written-minimal' = Join-Path $WorkDir 'hand-written-minimal'
+    'hand-written-typical' = Join-Path $WorkDir 'hand-written-typical'
+}
 
 function Copy-Client([string]$target) {
     New-Item -ItemType Directory -Force $target | Out-Null
@@ -49,8 +55,7 @@ function Copy-Client([string]$target) {
     Set-Content $callLog $text -NoNewline
 }
 
-# IBulkService: $count methods in five shapes. With the sample's RemoteHttpMethods.FromName, the names pick
-# GET, POST, PUT and DELETE.
+# IBulkService: $count methods in five shapes. Method names pick GET, POST, PUT and DELETE (the default).
 function Get-BulkInterface([int]$count, [bool]$remote) {
     $methods = for ($i = 1; $i -le $count; $i++) {
         switch ($i % 5) {
@@ -61,12 +66,13 @@ function Get-BulkInterface([int]$count, [bool]$remote) {
             0 { "    Task<bool> DeleteItem${i}Async(int id);" }
         }
     }
-    $attribute = if ($remote) { "using Blazor.AutoGen;`n`n" } else { '' }
-    $remoteLine = if ($remote) { "[Remote(`"api/bulk`")]`n" } else { '' }
-    return "${attribute}namespace SampleApp.Client.Services;`n`npublic record BulkItem(int Id, string Name, decimal Price);`n`n${remoteLine}public interface IBulkService`n{`n$($methods -join "`n")`n}`n"
+    $using = if ($remote) { "using Blazor.AutoGen;`n`n" } else { '' }
+    $attribute = if ($remote) { "[Remote(`"api/bulk`")]`n" } else { '' }
+    return "${using}namespace SampleApp.Client.Services;`n`npublic record BulkItem(int Id, string Name, decimal Price);`n`n${attribute}public interface IBulkService`n{`n$($methods -join "`n")`n}`n"
 }
 
-function Get-BulkClient([int]$count) {
+# Minimal style: one line per method, through shared helpers.
+function Get-BulkMinimalClient([int]$count) {
     $methods = for ($i = 1; $i -le $count; $i++) {
         switch ($i % 5) {
             1 { "    public Task<BulkItem?> GetItem${i}Async(int id) => http.GetFromJsonAsync<BulkItem?>(Base + `"GetItem${i}Async?id=`" + id.ToString(CultureInfo.InvariantCulture));" }
@@ -114,43 +120,93 @@ $($methods -join "`n")
 "@
 }
 
-if (-not $SkipPublish) {
-    if (Test-Path $WorkDir) { Remove-Item -Recurse -Force $WorkDir }
+# Typical style: a full async method per call, its own request, status check and request DTO.
+function Get-BulkTypicalClient([int]$count) {
+    $check = { param($name) "        if (!response.IsSuccessStatusCode)`n            throw new HttpRequestException(`$`"$name failed: {(int)response.StatusCode} {response.StatusCode}.`", null, response.StatusCode);" }
+    $members = for ($i = 1; $i -le $count; $i++) {
+        switch ($i % 5) {
+            1 { @"
+    public async Task<BulkItem?> GetItem${i}Async(int id)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "api/bulk/GetItem${i}Async?id=" + id.ToString(CultureInfo.InvariantCulture));
+        using var response = await http.SendAsync(request);
+$(& $check "GetItem${i}Async")
+        return await response.Content.ReadFromJsonAsync<BulkItem?>();
+    }
+"@ }
+            2 { @"
+    public async Task<BulkItem[]> SearchItems${i}Async(string? text, int page)
+    {
+        var url = "api/bulk/SearchItems${i}Async?page=" + page.ToString(CultureInfo.InvariantCulture);
+        if (text is not null) url += "&text=" + Uri.EscapeDataString(text);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        using var response = await http.SendAsync(request);
+$(& $check "SearchItems${i}Async")
+        return (await response.Content.ReadFromJsonAsync<BulkItem[]>())!;
+    }
+"@ }
+            3 { @"
+    public sealed record CreateItem${i}Request(BulkItem Item);
 
-    # Generated: the sample, with absolute project references so it builds from the work folder.
-    Copy-Client $generated
-    $csproj = Join-Path $generated 'SampleApp.Client.csproj'
-    (Get-Content $csproj -Raw).Replace('..\..\src\', (Join-Path $repo 'src') + '\') | Set-Content $csproj -NoNewline
-    @'
-using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
-using SampleApp.Client.Services;
+    public async Task<BulkItem> CreateItem${i}Async(BulkItem item)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/bulk/CreateItem${i}Async") { Content = JsonContent.Create(new CreateItem${i}Request(item)) };
+        using var response = await http.SendAsync(request);
+$(& $check "CreateItem${i}Async")
+        return (await response.Content.ReadFromJsonAsync<BulkItem>())!;
+    }
+"@ }
+            4 { @"
+    public sealed record UpdateItem${i}Request(BulkItem Item);
 
-var builder = WebAssemblyHostBuilder.CreateDefault(args);
-builder.Services.AddAuthorizationCore();
-builder.Services.AddCascadingAuthenticationState();
-builder.Services.AddAuthenticationStateDeserialization();
-builder.Services.AddRemoteClients();
-builder.Services.AddScoped<CallLog>();
-await builder.Build().RunAsync();
-'@ | Set-Content (Join-Path $generated 'Program.cs')
+    public async Task<BulkItem> UpdateItem${i}Async(BulkItem item)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, "api/bulk/UpdateItem${i}Async") { Content = JsonContent.Create(new UpdateItem${i}Request(item)) };
+        using var response = await http.SendAsync(request);
+$(& $check "UpdateItem${i}Async")
+        return (await response.Content.ReadFromJsonAsync<BulkItem>())!;
+    }
+"@ }
+            0 { @"
+    public async Task<bool> DeleteItem${i}Async(int id)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Delete, "api/bulk/DeleteItem${i}Async?id=" + id.ToString(CultureInfo.InvariantCulture));
+        using var response = await http.SendAsync(request);
+$(& $check "DeleteItem${i}Async")
+        return await response.Content.ReadFromJsonAsync<bool>();
+    }
+"@ }
+        }
+    }
+    return @"
+using System.Globalization;
+using System.Net.Http.Json;
 
-    # Hand-written: no Blazor.AutoGen reference, no [Remote], hand-written clients instead.
-    Copy-Client $hand
-    $csproj = Join-Path $hand 'SampleApp.Client.csproj'
+namespace SampleApp.Client.Services;
+
+public sealed class BulkClient(HttpClient http) : IBulkService
+{
+$($members -join "`n`n")
+}
+"@
+}
+
+function Set-HandWritten([string]$dir, [string]$clientsFile, [scriptblock]$bulkClient) {
+    Copy-Client $dir
+    $csproj = Join-Path $dir 'SampleApp.Client.csproj'
     (Get-Content $csproj -Raw) -replace '(?s)\s*<!-- From NuGet.*?</ItemGroup>', '' | Set-Content $csproj -NoNewline
-    Remove-Item (Join-Path $hand 'Services\RemoteSetup.cs')
+    Remove-Item (Join-Path $dir 'Services\RemoteSetup.cs')
     foreach ($file in 'IWeatherService.cs', 'IProductService.cs') {
-        $path = Join-Path $hand "Services\$file"
+        $path = Join-Path $dir "Services\$file"
         $text = (Get-Content $path -Raw) -replace 'using Blazor\.AutoGen;\r?\n', ''
         $text = $text -replace '(?m)^\s*\[Remote[^\]]*\]\s*\r?\n', ''
         Set-Content $path $text -NoNewline
     }
-    Copy-Item (Join-Path $PSScriptRoot 'HandWrittenClients.cs') (Join-Path $hand 'Services')
+    Copy-Item (Join-Path $PSScriptRoot $clientsFile) (Join-Path $dir 'Services')
     $bulkRegistration = ''
     if ($ExtraMethods -gt 0) {
-        Get-BulkInterface $ExtraMethods $true | Set-Content (Join-Path $generated 'Services\IBulkService.cs') -NoNewline
-        Get-BulkInterface $ExtraMethods $false | Set-Content (Join-Path $hand 'Services\IBulkService.cs') -NoNewline
-        Get-BulkClient $ExtraMethods | Set-Content (Join-Path $hand 'Services\BulkClient.cs') -NoNewline
+        Get-BulkInterface $ExtraMethods $false | Set-Content (Join-Path $dir 'Services\IBulkService.cs') -NoNewline
+        & $bulkClient $ExtraMethods | Set-Content (Join-Path $dir 'Services\BulkClient.cs') -NoNewline
         $bulkRegistration = 'builder.Services.AddScoped<IBulkService, BulkClient>();'
     }
     @"
@@ -168,9 +224,35 @@ builder.Services.AddScoped<IProductService, ProductClient>();
 $bulkRegistration
 builder.Services.AddScoped<CallLog>();
 await builder.Build().RunAsync();
-"@ | Set-Content (Join-Path $hand 'Program.cs')
+"@ | Set-Content (Join-Path $dir 'Program.cs')
+}
 
-    foreach ($dir in $generated, $hand) {
+if (-not $SkipPublish) {
+    if (Test-Path $WorkDir) { Remove-Item -Recurse -Force $WorkDir }
+
+    # Generated: the sample, with absolute project references so it builds from the work folder.
+    $generated = $variants['generated']
+    Copy-Client $generated
+    $csproj = Join-Path $generated 'SampleApp.Client.csproj'
+    (Get-Content $csproj -Raw).Replace('..\..\src\', (Join-Path $repo 'src') + '\') | Set-Content $csproj -NoNewline
+    if ($ExtraMethods -gt 0) { Get-BulkInterface $ExtraMethods $true | Set-Content (Join-Path $generated 'Services\IBulkService.cs') -NoNewline }
+    @'
+using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
+using SampleApp.Client.Services;
+
+var builder = WebAssemblyHostBuilder.CreateDefault(args);
+builder.Services.AddAuthorizationCore();
+builder.Services.AddCascadingAuthenticationState();
+builder.Services.AddAuthenticationStateDeserialization();
+builder.Services.AddRemoteClients();
+builder.Services.AddScoped<CallLog>();
+await builder.Build().RunAsync();
+'@ | Set-Content (Join-Path $generated 'Program.cs')
+
+    Set-HandWritten $variants['hand-written-minimal'] 'HandWrittenClients.cs' ${function:Get-BulkMinimalClient}
+    Set-HandWritten $variants['hand-written-typical'] 'HandWrittenTypicalClients.cs' ${function:Get-BulkTypicalClient}
+
+    foreach ($dir in $variants.Values) {
         Write-Host "Publishing $(Split-Path $dir -Leaf)..."
         dotnet publish (Join-Path $dir 'SampleApp.Client.csproj') -c Release -o (Join-Path $dir 'out') --nologo -v quiet --disable-build-servers
         if ($LASTEXITCODE -ne 0) { throw "Publishing $dir failed." }
@@ -188,24 +270,26 @@ function Get-Framework([string]$dir) {
     return $files
 }
 
-$g = Get-Framework $generated
-$h = Get-Framework $hand
+$frameworks = [ordered]@{}
+foreach ($name in $variants.Keys) { $frameworks[$name] = Get-Framework $variants[$name] }
 
-$rows = foreach ($name in ($g.Keys + $h.Keys | Sort-Object -Unique)) {
-    $a = $g[$name]; $b = $h[$name]
-    if ($a -and $b -and $a.Raw -eq $b.Raw -and $a.Brotli -eq $b.Brotli) { continue }
-    [pscustomobject]@{
-        File                = $name
-        'Generated (br)'    = if ($a) { $a.Brotli } else { '-' }
-        'Hand-written (br)' = if ($b) { $b.Brotli } else { '-' }
-        'Difference (br)'   = ($(if ($a) { $a.Brotli } else { 0 }) - $(if ($b) { $b.Brotli } else { 0 }))
-    }
+# Files that differ between any of the variants (Brotli bytes).
+$allFiles = $frameworks.Values | ForEach-Object { $_.Keys } | Sort-Object -Unique
+$rows = foreach ($file in $allFiles) {
+    $sizes = foreach ($name in $variants.Keys) { $frameworks[$name][$file] }
+    if (($sizes | ForEach-Object { if ($_) { "$($_.Raw)/$($_.Brotli)" } else { '-' } } | Sort-Object -Unique).Count -eq 1) { continue }
+    $row = [ordered]@{ File = $file }
+    foreach ($name in $variants.Keys) { $row[$name] = if ($frameworks[$name][$file]) { $frameworks[$name][$file].Brotli } else { '-' } }
+    [pscustomobject]$row
 }
 Write-Host "`nFiles that differ (Brotli bytes):"
 $rows | Format-Table -AutoSize | Out-String | Write-Host
 
+Write-Host 'Totals (difference: generated minus that variant):'
 foreach ($kind in 'Raw', 'Brotli', 'Gzip') {
-    $tg = ($g.Values | Measure-Object $kind -Sum).Sum
-    $th = ($h.Values | Measure-Object $kind -Sum).Sum
-    '{0,-7} generated {1,12:N0} B   hand-written {2,12:N0} B   difference {3,9:+#,0;-#,0;0} B ({4:+0.00;-0.00;0.00}%)' -f $kind, $tg, $th, ($tg - $th), (($tg - $th) / $th * 100) | Write-Host
+    $tg = ($frameworks['generated'].Values | Measure-Object $kind -Sum).Sum
+    foreach ($name in 'hand-written-minimal', 'hand-written-typical') {
+        $th = ($frameworks[$name].Values | Measure-Object $kind -Sum).Sum
+        '{0,-7} generated {1,12:N0} B   {2,-21} {3,12:N0} B   difference {4,9:+#,0;-#,0;0} B ({5:+0.00;-0.00;0.00}%)' -f $kind, $tg, $name, $th, ($tg - $th), (($tg - $th) / $th * 100) | Write-Host
+    }
 }

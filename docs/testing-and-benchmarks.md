@@ -182,40 +182,50 @@ those numbers: some cases there land in a slower mode from thread scheduling ins
 
 ### Download size: `benchmarks/Size/measure.ps1`
 
-What the generated code adds to a Blazor WebAssembly download, compared with hand-written clients.
-The script copies `samples/SampleApp.Client` twice:
+What the generated code adds to a Blazor WebAssembly download, compared with hand-written clients
+in two styles. The script copies `samples/SampleApp.Client` three times:
 
 * **generated:** the sample as it is: `[Remote]` interfaces and the generated proxies.
-* **hand-written:** no `Blazor.AutoGen` at all. The same interfaces without `[Remote]`, and
-  [`HandWrittenClients.cs`](../benchmarks/Size/HandWrittenClients.cs) instead: `HttpClient` clients
-  making the same HTTP calls (same routes, methods, query strings and JSON bodies), the way you'd
-  write them by hand.
+* **hand-written-minimal:** no `Blazor.AutoGen` at all. The same interfaces without `[Remote]`, and
+  [`HandWrittenClients.cs`](../benchmarks/Size/HandWrittenClients.cs) instead: one-line methods
+  that route every call through a few shared helpers. About the smallest client you'd write by hand.
+* **hand-written-typical:** no `Blazor.AutoGen` either, and
+  [`HandWrittenTypicalClients.cs`](../benchmarks/Size/HandWrittenTypicalClients.cs): one `async`
+  method per call, each building its own `HttpRequestMessage`, checking the status with its own
+  error message, and a request DTO per body method. The style many teams write.
 
-Both keep the same models and four pages. The sample's call-log filter is removed from both, since
-a hand-written app has no `IRemoteCallFilter`. Both are published in Release, trimmed as WebAssembly
+All three make the same HTTP calls (same routes, methods, query strings and JSON bodies) and keep
+the same models and four pages. The sample's call-log filter is removed from all, since a
+hand-written app has no `IRemoteCallFilter`. Each is published in Release, trimmed as WebAssembly
 apps are, and every file in `_framework` is compared raw, Brotli (`.br`) and gzip (`.gz`).
 
 ```powershell
-pwsh benchmarks/Size/measure.ps1                     # publishes both, then compares (a few minutes)
-pwsh benchmarks/Size/measure.ps1 -ExtraMethods 100   # adds 100 methods to both apps
+pwsh benchmarks/Size/measure.ps1                     # publishes all three, then compares (a few minutes)
+pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300   # adds 300 methods to all three apps
 pwsh benchmarks/Size/measure.ps1 -SkipPublish        # compares the last run's output again
 ```
 
-Results on .NET 10 (0.1.0-preview.10):
+Results on .NET 10 (0.1.0-preview.11):
 
-| Remote methods | Generated (Brotli) | Hand-written (Brotli) | Difference (Brotli) | Difference (gzip) | Difference (uncompressed) |
+| Remote methods | Generated (Brotli) | Minimal (Brotli) | Typical (Brotli) | Generated vs minimal | Generated vs typical |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 11 | 3,026,410 B | 3,020,023 B | +6,387 B (+0.21%) | +4,768 B (+0.12%) | +9,714 B (+0.10%) |
-| 111 | 3,033,587 B | 3,023,461 B | +10,126 B (+0.33%) | +11,932 B (+0.31%) | +40,434 B (+0.40%) |
-| 311 | 3,043,982 B | 3,026,041 B | +17,941 B (+0.59%) | +27,771 B (+0.72%) | +110,066 B (+1.10%) |
+| 11 | 3,026,396 B | 3,020,032 B | 3,018,855 B | +6,364 B (+0.21%) | +7,541 B (+0.25%) |
+| 111 | 3,033,532 B | 3,023,365 B | 3,039,658 B | +10,167 B (+0.34%) | −6,126 B (−0.20%) |
+| 311 | 3,043,779 B | 3,026,179 B | 3,073,576 B | +17,600 B (+0.58%) | −29,797 B (−0.97%) |
 
-Only one file grows with the number of methods: the app's own `SampleApp.Client.wasm` (Brotli:
-22,686 B generated against 19,686 B hand-written at 11 methods; 40,248 B against 25,611 B at 311). Each extra method costs 38.5 bytes more than a hand-written one after Brotli
-(about 60 against 20 bytes in the app's `.wasm`) and 334 bytes uncompressed. `Blazor.AutoGen.wasm`
-is 2.7 KB; `System.Net.Http.Json.wasm` is 2.9 KB smaller with the generated code, other framework
-files 3.6 KB bigger, whatever the number of methods.
+Uncompressed, generated against minimal: +9,714 B, +40,434 B, +110,066 B; against typical:
++10,738 B, −101,902 B, −341,518 B (−3.26%). gzip: against minimal +4,746 B, +11,922 B, +27,751 B;
+against typical +7,044 B, −21,012 B, −72,816 B.
 
-How it got there (Brotli difference, same apps):
+Only one file grows with the number of methods: the app's own `SampleApp.Client.wasm`. Brotli, at
+11 and 311 methods: generated 22,638 B and 40,033 B, minimal 19,698 B and 25,751 B, typical
+20,694 B and 75,416 B. Per extra method, after Brotli: **58 bytes generated, 20 minimal, 182
+typical** (every `async` method compiles to its own state machine class, and each request DTO is a
+record with its own members). The generated code's fixed cost is about 7 KB (`Blazor.AutoGen.wasm`
+is 2.7 KB of it; `System.Net.Http.Json.wasm` is 2.9 KB smaller with the generated code, other
+framework files 3.6 KB bigger), so it breaks even with the typical style at about 70 methods.
+
+How the generated code got there (Brotli difference against the minimal style, same apps):
 
 | Version | 11 methods | 311 methods | What changed |
 | --- | ---: | ---: | --- |

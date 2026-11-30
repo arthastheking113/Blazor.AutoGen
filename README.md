@@ -105,8 +105,9 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
   diagnostics only. [Adding it to an existing app](#adding-it-to-an-existing-app)
 * **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
-  client, the WebAssembly download grows by about 6 KB (0.21%) compared with hand-written clients
-  (about 38 bytes per extra method), and the generator stays cached while you type.
+  client. In the WebAssembly download the generated code costs about 6 KB plus 58 bytes per method:
+  a little more than the leanest hand-written client, and less than one-`async`-method-per-call
+  clients once an app has about 70 methods. The generator stays cached while you type.
   [Performance](#performance)
 
 ## The problem
@@ -869,23 +870,32 @@ dotnet run -c Release --project benchmarks/Blazor.AutoGen.Benchmarks -- --filter
 Add `--inprocess` for a quicker but noisier run.
 
 **Download size** (what the browser downloads for the WebAssembly app). The sample's `.Client`
-project (11 remote methods in 2 services, 4 pages) was published in Release twice: once with the
-generated proxies, once with `Blazor.AutoGen` removed and hand-written `HttpClient` clients making
-the same calls. Every file in `_framework` was compared, then the same with 100 and 300 more
-methods added to both apps (a mix of get by id, search, create, update and delete):
+project (11 remote methods in 2 services, 4 pages) was published in Release three times: with the
+generated proxies, and with `Blazor.AutoGen` removed and hand-written `HttpClient` clients making
+the same calls, in two styles:
 
-| Remote methods | Generated (Brotli) | Hand-written (Brotli) | Difference (Brotli) | Difference (uncompressed) |
+* **Minimal:** one-line methods that route every call through a few shared helpers. About the
+  smallest client you'd write by hand.
+* **Typical:** one `async` method per call, each with its own `HttpRequestMessage`, status check and
+  error message, and a request DTO per body method. The style many teams write.
+
+Every file in `_framework` was compared, then the same with 100 and 300 more methods added to all
+three apps (a mix of get by id, search, create, update and delete). Generated minus hand-written:
+
+| Remote methods | vs minimal (Brotli) | vs typical (Brotli) | vs minimal (uncompressed) | vs typical (uncompressed) |
 | ---: | ---: | ---: | ---: | ---: |
-| 11 | 3,026,410 B | 3,020,023 B | **+6.4 KB (+0.21%)** | +9.7 KB (+0.10%) |
-| 111 | 3,033,587 B | 3,023,461 B | +10.1 KB (+0.33%) | +40.4 KB (+0.40%) |
-| 311 | 3,043,982 B | 3,026,041 B | +17.9 KB (+0.59%) | +110.1 KB (+1.10%) |
+| 11 | +6.4 KB (+0.21%) | +7.5 KB (+0.25%) | +9.7 KB (+0.10%) | +10.7 KB (+0.11%) |
+| 111 | +10.2 KB (+0.34%) | **−6.1 KB (−0.20%)** | +40.4 KB (+0.40%) | **−101.9 KB (−1.00%)** |
+| 311 | +17.6 KB (+0.58%) | **−29.8 KB (−0.97%)** | +110.1 KB (+1.10%) | **−341.5 KB (−3.26%)** |
 
-Brotli is what servers send; uncompressed is what the browser holds after unpacking. Each method
-costs about **38 bytes** more than a hand-written one after Brotli (334 bytes uncompressed). The
-generated proxy carries what the minimal hand-written client in this comparison doesn't: the filter
-pipeline, parameter names for filters, typed request classes and exact query formatting. The fixed
-part, about 6 KB, is `Blazor.AutoGen.wasm` (2.7 KB: the attributes and filter types), the shared
-helpers in your app's DLL, and small shifts in framework files.
+Brotli is what servers send; uncompressed is what the browser holds after unpacking. Per method
+after Brotli, the generated code costs about **58 bytes**, the minimal style about 20 and the typical
+style about **182**: every `async` method compiles to its own state machine class. The generated code
+has a fixed cost of about 7 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it: the attributes and filter
+types), so it's a little bigger than either style in a small app and **smaller than the typical style
+from about 70 methods on**. The minimal style stays smaller, by about 38 bytes per method, but has
+none of the filter pipeline, typed request classes or exact query formatting the generated proxy
+carries.
 
 How it got smaller:
 
@@ -903,7 +913,7 @@ How it got smaller:
 Measure it yourself, for example after changing the emitters:
 
 ```powershell
-pwsh benchmarks/Size/measure.ps1                     # the sample's 11 methods
+pwsh benchmarks/Size/measure.ps1                     # the sample's 11 methods, all three variants
 pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300   # plus 300 more
 ```
 
