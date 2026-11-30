@@ -60,6 +60,10 @@ namespace Blazor.AutoGen.Generator
                 sb.AppendLine("            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(group, new global::Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute());");
 
             sb.AppendLine("            var registered = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(endpoints.ServiceProvider)?.Services;");
+            // Without AddRemoteServices() the registrations can't be read: a class registered by hand (from another project, say)
+            // would silently lose its [Authorize], leaving the endpoints open. One warning for the app, not one per interface.
+            if (interfaces.Count > 0)
+                sb.AppendLine("            if (registered is null) Warn(endpoints.ServiceProvider, \"AddRemoteServices() was not called, so the classes registered for remote interfaces are unknown and attributes such as [Authorize] on them may not be read. Call AddRemoteServices(), or put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()).\");");
             var implementations = registrations.ToDictionary(r => r.InterfaceFqn, r => r.ClassFqn);
             foreach (var i in interfaces)
             {
@@ -138,13 +142,7 @@ namespace Blazor.AutoGen.Generator
                                 Warn(provider, "{Interface} is not registered in DI, so every call to its remote endpoints fails with 500. Register an implementation, for example services.AddScoped<IMyService, MyService>().", contract);
                                 return declared;
                             }
-                            if (services is null)
-                            {
-                                // Without AddRemoteServices() the registrations can't be read: a class registered by hand (from another
-                                // project, say) would silently lose its [Authorize], leaving the endpoints open.
-                                Warn(provider, "AddRemoteServices() was not called, so the class registered for {Interface} is unknown and attributes such as [Authorize] on it may not be read. Call AddRemoteServices(), or put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()).", contract);
-                                return declared;
-                            }
+                            if (services is null) return declared; // MapRemoteServices() has already warned
                             for (var i = services.Count - 1; i >= 0; i--) // the last registration is the one DI resolves
                             {
                                 var descriptor = services[i];
@@ -156,10 +154,10 @@ namespace Blazor.AutoGen.Generator
                             return declared;
                         }
 
-                        private static void Warn(global::System.IServiceProvider provider, string message, global::System.Type contract)
+                        private static void Warn(global::System.IServiceProvider provider, string message, global::System.Type? contract = null)
                         {
                             if (global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>(provider) is { } loggers)
-                                global::Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(loggers.CreateLogger("Blazor.AutoGen"), message, contract.FullName);
+                                global::Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(loggers.CreateLogger("Blazor.AutoGen"), message, contract is null ? global::System.Array.Empty<object?>() : new object?[] { contract.FullName });
                         }
 
                         private sealed class WireJson

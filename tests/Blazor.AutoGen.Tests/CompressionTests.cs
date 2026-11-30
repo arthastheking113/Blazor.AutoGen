@@ -104,7 +104,9 @@ public class CompressionTests
         Assert.Equal("gzip", handler.Seen.Single().Encoding);
     }
 
-    // Random bytes (base64 in JSON) barely compress: the worst case for the pooled buffer's size bound.
+    // Random CJK text stays raw UTF-8 on the wire (relaxed escaping), and nearly every byte is >= 0x80, which gzip's fast
+    // level codes in 9 bits: the output is larger than the input, close to the pooled buffer's size bound. (Base64 wouldn't
+    // do: its 64 symbols compress by a quarter.)
     [Theory]
     [InlineData("br")]
     [InlineData("gzip")]
@@ -112,13 +114,15 @@ public class CompressionTests
     {
         await using var app = await StartCompressedAsync();
         var handler = new Decompressing(encoding);
-        var data = new byte[300_000];
-        new Random(7).NextBytes(data);
+        var random = new Random(7);
+        var text = string.Create(100_000, random, (chars, r) => { for (var i = 0; i < chars.Length; i++) chars[i] = (char)r.Next(0x4E00, 0xA000); });
 
-        var echoed = await app.ClientServices(httpClient: _ => Clients.Over(app, handler)).GetRequiredService<IAdvancedService>().EchoBytesAsync(data);
+        var echoed = await app.ClientServices(httpClient: _ => Clients.Over(app, handler)).GetRequiredService<IAdvancedService>().EchoNullAsync(text);
 
-        Assert.Equal(data, echoed);
-        Assert.Equal(encoding, handler.Seen.Single().Encoding);
+        Assert.Equal(text, echoed);
+        var seen = handler.Seen.Single();
+        Assert.Equal(encoding, seen.Encoding);
+        if (encoding == "gzip") Assert.True(seen.Length > Encoding.UTF8.GetByteCount(text), $"gzip output {seen.Length} should exceed the input");
     }
 
     [Fact]

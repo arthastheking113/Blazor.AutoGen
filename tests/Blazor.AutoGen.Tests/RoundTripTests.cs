@@ -215,7 +215,7 @@ public class HostingVariationTests
         await using var app = builder.Build();
         app.MapRemoteServices();
 
-        Assert.Contains(logs.Messages, m => m.Contains("AddRemoteServices() was not called") && m.Contains("TestClient.ILockedService"));
+        Assert.Single(logs.Messages, m => m.Contains("AddRemoteServices() was not called")); // once for the app, not per interface
     }
 
     [Fact]
