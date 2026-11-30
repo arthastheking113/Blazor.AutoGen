@@ -99,6 +99,7 @@ public class GeneratorTests
     [InlineData("BAG008", "public class Dto { public System.Collections.Concurrent.ConcurrentStack<int>? S { get; set; } } [Remote] public interface I { Task<List<Dto>> M(); }")]
     [InlineData("BAG008", "public class Inner { public object? X { get; set; } } public class Outer { public Inner? I { get; set; } } [Remote] public interface I { Task M(Outer o); }")] // two levels down
     [InlineData("BAG008", "public class Dto { public (int, int) Point { get; set; } } [Remote] public interface I { Task<Dto[]> M(); }")]
+    [InlineData("BAG008", "public class Dto { [System.Text.Json.Serialization.JsonInclude] public object? F; } [Remote] public interface I { Task M(Dto d); }")] // a field is sent with [JsonInclude]
     [InlineData("BAG020", "public interface IItem { } [Remote] public interface I { Task<List<IItem>> M(); }")]
     [InlineData("BAG020", "public abstract class Shape { } [Remote] public interface I { Task M(Shape s); }")]
     [InlineData("BAG020", "public abstract class Shape { } public class Drawing { public List<Shape> Shapes { get; set; } = new(); } [Remote] public interface I { Task<Drawing> M(); }")]
@@ -189,7 +190,7 @@ public class GeneratorTests
             public abstract class Shape { }
             public class Circle : Shape { public double Radius { get; set; } }
             public class Node { public Node? Parent { get; set; } public List<Node> Children { get; set; } = new(); public Shape? Shape { get; set; } }
-            public class Cached { private object? _cache; public int Value { get; set; } [System.Text.Json.Serialization.JsonIgnore] public object? Tag { get; set; } public object this[int i] => i; }
+            public class Cached { private object? _cache; private Stack<int> _history = new(); public object? Field; public int Value { get; set; } [System.Text.Json.Serialization.JsonIgnore] public object? Tag { get; set; } public object this[int i] => i; }
             [Remote] public interface I { Task<Node> M(Node n, Cached c, IReadOnlyList<Shape> shapes); }
             """;
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);

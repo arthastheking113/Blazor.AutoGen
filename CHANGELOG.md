@@ -61,7 +61,8 @@ The first version. Preview builds are on NuGet:
 - **BAG020 (warning): interfaces and abstract classes** without `[JsonDerivedType]` or a
   `[JsonConverter]`, which System.Text.Json can write but not read back.
 - **BAG008, BAG010 and BAG015 look inside DTOs**, at any depth: an `object`, tuple or stack property
-  of a DTO is now reported too (members with `[JsonIgnore]` and indexers are skipped). Projects that
+  of a DTO is now reported too. Only members System.Text.Json sends count: public properties and
+  `[JsonInclude]` members, not `[JsonIgnore]` ones, indexers or plain fields. Projects that
   build with warnings as errors may see new warnings.
 - **`BlazorAutoGenEnabled=false` drops BAG009 and BAG014**, which are about code the project no
   longer generates (for example two fakes of one interface in a test project).

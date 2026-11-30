@@ -321,7 +321,7 @@ namespace Blazor.AutoGen.Generator
 
         /// <summary>
         /// The first .NET 8 API the generated code needs that <paramref name="c"/> lacks, or null when it has them all.
-        /// The client code needs .NET 7 HttpClient APIs; the server code ASP.NET Core 7 route groups, .NET 8 keyed
+        /// The client code needs .NET 6 HttpClient APIs; the server code ASP.NET Core 7 route groups, .NET 8 keyed
         /// service descriptors and System.Text.Json 8.
         /// </summary>
         private static string? Missing(Compilation c, bool server)
@@ -626,17 +626,26 @@ namespace Blazor.AutoGen.Generator
 
         private static ITypeSymbol MemberType(ISymbol member) => member is IPropertySymbol p ? p.Type : ((IFieldSymbol)member).Type;
 
-        // A public DTO member whose value doesn't survive JSON: object, a tuple, a Stream... or a stack, whose order
-        // reverses on every hop.
+        // A DTO member that is sent but whose value doesn't survive JSON: object, a tuple, a Stream... or a stack, whose
+        // order reverses on every hop.
         private static bool HasMemberThatDoesNotSurvive(INamedTypeSymbol dto) =>
-            DataMembers(dto).Any(m => IsStack(MemberType(m)) || (OnTheWire(m) && !SurvivesJson(MemberType(m))));
+            DataMembers(dto).Any(m => OnTheWire(m) && (IsStack(MemberType(m)) || !SurvivesJson(MemberType(m))));
 
-        // A member System.Text.Json writes by default: public, not an indexer, not [JsonIgnore] (Condition = Always or unset).
-        private static bool OnTheWire(ISymbol member) =>
-            member.DeclaredAccessibility == Accessibility.Public
-            && member is not IPropertySymbol { IsIndexer: true }
-            && !member.GetAttributes().Any(a => Is(a.AttributeClass, "JsonIgnoreAttribute", "System", "Text", "Json", "Serialization")
-                && (a.NamedArguments.FirstOrDefault(n => n.Key == "Condition").Value.Value is null or 1)); // JsonIgnoreCondition.Always
+        // A member System.Text.Json sends by default: a public property that isn't an indexer, or any property or field with
+        // [JsonInclude]; never one with [JsonIgnore] (Condition = Always or unset). Fields need [JsonInclude] (or
+        // IncludeFields, which the generator can't see), so a public field alone isn't sent.
+        private static bool OnTheWire(ISymbol member)
+        {
+            var included = false;
+            foreach (var a in member.GetAttributes())
+            {
+                if (Is(a.AttributeClass, "JsonIgnoreAttribute", "System", "Text", "Json", "Serialization")
+                    && a.NamedArguments.FirstOrDefault(n => n.Key == "Condition").Value.Value is null or 1) // JsonIgnoreCondition.Always
+                    return false;
+                if (Is(a.AttributeClass, "JsonIncludeAttribute", "System", "Text", "Json", "Serialization")) included = true;
+            }
+            return included || member is IPropertySymbol { IsIndexer: false, DeclaredAccessibility: Accessibility.Public };
+        }
 
         // An interface or abstract class System.Text.Json can write but not read back, since it can't pick the class to
         // create. [JsonPolymorphic]/[JsonDerivedType] or a [JsonConverter] on it tells it how.
