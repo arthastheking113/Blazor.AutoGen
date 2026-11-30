@@ -945,6 +945,8 @@ the browser's network tab, or the call log at the bottom of the Products page.
 
 * Tested on .NET 10. The generated code only uses APIs from .NET 8 onwards, but .NET 8 and 9
   are not covered by CI yet.
+* The package has a `net8.0` build, which .NET 8, 9 and 10 apps use, and a `netstandard2.0` build
+  for older targets.
 * The generator targets Roslyn 4.8 (Visual Studio 17.8) and later.
 
 ## Contributing

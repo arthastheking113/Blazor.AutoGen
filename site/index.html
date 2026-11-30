@@ -534,9 +534,9 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
     </div>
     <div class="stats reveal">
       <div class="stat"><div class="v"><em>1–2</em>%</div><div class="l">time overhead vs. a hand-written HttpClient call and endpoint</div></div>
-      <div class="stat"><div class="v"><em>+0.21</em>%</div><div class="l">WebAssembly download (Brotli) vs. hand-written clients</div></div>
+      <div class="stat"><div class="v"><em>+0.21</em>%</div><div class="l">WebAssembly download (Brotli) vs. the leanest hand-written clients; smaller than typical ones past ~70 methods</div></div>
       <div class="stat"><div class="v"><em>0.2</em> ms</div><div class="l">per IDE keystroke with 10 remote interfaces</div></div>
-      <div class="stat"><div class="v"><em>409</em></div><div class="l">tests across auth, JSON, concurrency, HttpClient and routing</div></div>
+      <div class="stat"><div class="v"><em>409</em></div><div class="l">tests across auth, JSON, HTTP methods, concurrency, HttpClient and routing</div></div>
     </div>
     <div class="card bench reveal" id="bench">
       <h3>Mean time per call (µs), lower is better</h3>

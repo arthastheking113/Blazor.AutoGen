@@ -472,6 +472,5 @@ What changed for 0.1.0-preview.4:
   yourself, or other assemblies.
 - .NET 8 and 9 aren't in CI.
 - Apps that turn off reflection-based System.Text.Json aren't supported.
-- Publishing: analyzer release tracking, the NuGet publish workflow and the package repository
-  URL aren't set up.
-- The repository has no commits and no GitHub remote yet.
+- Analyzer release tracking (`AnalyzerReleases.Shipped.md`) isn't set up; the diagnostics are listed
+  in the README and the changelog instead.
