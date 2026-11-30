@@ -412,7 +412,9 @@ endpoints with the same route *and* method, and **BAG012** checks controllers pe
 > `fetch` (`Sec-Fetch-Mode` other than `cors`) gets **403**. The generated client, CORS fetches from
 > your other origins, a URL typed into the address bar and non-browser clients still get through.
 > Browsers without Fetch Metadata headers (older than 2023) aren't covered, so the advice above still
-> stands.
+> stands. If other sites must reach these endpoints with plain links or embeds, and no GET or DELETE
+> method changes data, turn the check off with
+> `builder.Services.AddRemoteServices(refuseCrossSiteRequests: false)`.
 
 With nothing to set up, the first word of each method's name picks its HTTP method:
 

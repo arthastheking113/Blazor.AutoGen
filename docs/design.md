@@ -178,7 +178,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
      answer 403 to a request the browser marks as cross-site (`Sec-Fetch-Site: cross-site` or
      `same-site`) that isn't a CORS fetch (`Sec-Fetch-Mode` other than `cors`): the CSRF protection
      the JSON body gives the other methods, since a JSON content type can't be sent cross-site
-     without CORS.
+     without CORS. `AddRemoteServices(refuseCrossSiteRequests: false)` turns it off.
   2. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
      `AuthenticationStateProvider` is one.
   3. Resolves the **interface** from DI, so your own registrations and decorators win.

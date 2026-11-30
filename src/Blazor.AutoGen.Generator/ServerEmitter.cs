@@ -27,14 +27,19 @@ namespace Blazor.AutoGen.Generator
                         /// when that's all the client accepts), for clients that send Accept-Encoding. Only these endpoints are
                         /// affected, over HTTPS too. Off by default: over HTTPS, compressing a response that contains both a secret and
                         /// text an attacker controls can leak the secret (BREACH). See the README's "Smaller responses" section.</param>
+                        /// <param name="refuseCrossSiteRequests">GET and DELETE endpoints answer 403 to a request the browser marks as
+                        /// cross-site that isn't a CORS fetch (a link, form, img or script on another site), so another site can't
+                        /// make a signed-in user's browser call them (CSRF). On by default. Turn it off only if other sites must reach
+                        /// these endpoints with plain links or embeds, and no GET or DELETE method changes data.</param>
                         public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRemoteServices(
                             this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services,
                             global::System.Action<global::System.Text.Json.JsonSerializerOptions>? configureJson = null,
-                            bool compressResponses = false)
+                            bool compressResponses = false,
+                            bool refuseCrossSiteRequests = true)
                         {
                             var json = NewJson();
                             configureJson?.Invoke(json);
-                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json, compressResponses, services));
+                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json, compressResponses, refuseCrossSiteRequests, services));
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
@@ -162,21 +167,23 @@ namespace Blazor.AutoGen.Generator
 
                         private sealed class WireJson
                         {
-                            public WireJson(global::System.Text.Json.JsonSerializerOptions options, bool compress,
+                            public WireJson(global::System.Text.Json.JsonSerializerOptions options, bool compress, bool refuseCrossSite,
                                 global::Microsoft.Extensions.DependencyInjection.IServiceCollection? services)
                             {
                                 Options = options;
                                 Compress = compress;
+                                RefuseCrossSite = refuseCrossSite;
                                 Services = services;
                             }
                             public global::System.Text.Json.JsonSerializerOptions Options { get; }
                             public bool Compress { get; }
+                            public bool RefuseCrossSite { get; }
                             // The app's registrations, read once by MapRemoteServices() to find each contract's implementation.
                             public global::Microsoft.Extensions.DependencyInjection.IServiceCollection? Services { get; }
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
-                        private static readonly WireJson DefaultWire = new(NewJson(), false, null);
+                        private static readonly WireJson DefaultWire = new(NewJson(), false, true, null);
 
                         // The same defaults ASP.NET Core uses for minimal APIs: web settings, and no escaping of non-ASCII text,
                         // since responses are not embedded in HTML.
@@ -405,7 +412,7 @@ namespace Blazor.AutoGen.Generator
         {
             var lines = new List<string>
             {
-                "if (CrossSiteNonCors(context)) { await Problem(context, 403, \"Cross-site requests must use fetch with CORS; links, forms and embedded resources from another site are refused.\"); return; }",
+                "if (wire.RefuseCrossSite && CrossSiteNonCors(context)) { await Problem(context, 403, \"Cross-site requests must use fetch with CORS; links, forms and embedded resources from another site are refused.\"); return; }",
                 "var __query = context.Request.Query;",
             };
             var args = new List<string>();

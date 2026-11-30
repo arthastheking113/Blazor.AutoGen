@@ -39,6 +39,7 @@ The first version. Preview builds are on NuGet:
   `<script>` on another site can no longer make a signed-in user's browser call a GET endpoint
   that changes data (CSRF: `SameSite=Lax` cookies still go with a cross-site link). The generated
   client, CORS fetches, typed URLs and non-browser clients are unaffected.
+  `AddRemoteServices(refuseCrossSiteRequests: false)` turns the check off.
 - **Security: `MapRemoteServices()` warns when `AddRemoteServices()` wasn't called** (once at
   startup, not per interface). Without it the class registered for an interface is unknown, so
   `[Authorize]` on a class registered by hand could be missed with nothing in the log.
