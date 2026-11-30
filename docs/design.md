@@ -42,7 +42,7 @@ opt-in, per interface or per method, and takes minutes in an existing app.
 ## 2. Repository layout
 
 ```
-src/Blazor.AutoGen/              runtime library (netstandard2.0): [Remote], [RemoteConvention],
+src/Blazor.AutoGen/              runtime library (net8.0, netstandard2.0): [Remote], [RemoteConvention],
                                          IRemoteCallFilter, RemoteCallContext. This project is the NuGet
                                          package and packs the generator into analyzers/dotnet/cs.
 src/Blazor.AutoGen.Generator/    incremental source generator (netstandard2.0, Roslyn 4.8.0)
@@ -60,7 +60,8 @@ benchmarks/Blazor.AutoGen.Benchmarks   generator and per-call benchmarks
 ```
 
 **Packaging:** one package, `Blazor.AutoGen`. It contains
-`lib/netstandard2.0/Blazor.AutoGen.dll` (the attributes and filter types) and
+`lib/net8.0/Blazor.AutoGen.dll` and `lib/netstandard2.0/Blazor.AutoGen.dll` (the attributes and
+filter types; .NET 8+ apps get the `net8.0` one) and
 `analyzers/dotnet/cs/Blazor.AutoGen.Generator.dll`. There's no other runtime dependency:
 everything else is generated code. Inside the repo, projects reference the generator with
 `OutputItemType="Analyzer" ReferenceOutputAssembly="false"`.
@@ -245,6 +246,15 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     secrets next to attacker-controlled text over HTTPS is the BREACH attack. Responses under 1 KB
     are sent as they are.
 
+14. **A small WebAssembly download is a goal, and it's measured.** Everything the client
+    generator emits ends up in the browser's download, so it's compared with hand-written clients
+    by `benchmarks/Size/measure.ps1`. The library targets `net8.0` next to `netstandard2.0`, because
+    a `netstandard2.0`-only library makes the app download the `netstandard.wasm` facade; it is
+    marked trimmable; and the proxies keep per-method code to expressions. The filter path goes
+    through one shared generic helper rather than an `async` method per proxy method, because each
+    `async` method compiles to its own state machine class. Together that took the extra download
+    from 11.7 KB to 7.1 KB (Brotli) for the sample's 11 methods.
+
 ## 7. Investigations and findings
 
 What came up while building, in order, and what was done about it:
@@ -272,6 +282,7 @@ What came up while building, in order, and what was done about it:
 | The sample app (stock template) calls `UseStatusCodePagesWithReExecute("/not-found")` | Every empty error response from a remote endpoint (415, 400, 500) was re-run through the not-found Razor page and became 400 + HTML. In-memory tests without that middleware couldn't see it | The route group gets `SkipStatusCodePagesAttribute` (`ISkipStatusCodePagesMetadata`); a regression test adds the middleware |
 | A test stub ignored its cancellation token, and `HttpClient.Timeout` waits for the handler | The test hung (a test bug, not a library bug) | Stub fixed. Real handlers honour the token |
 | *Production-app trial:* the interfaces live in a Razor class library that also references DI | The library got proxies nobody calls, shipped to the browser. `ExcludeAssets="analyzers"` doesn't remove the generator | `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`; tested |
+| *Download size, preview.7:* the generated client added 11.7 KB (0.39%) to the sample's Brotli download compared with hand-written clients | 2 KB was `netstandard.wasm`, downloaded only because the library targeted `netstandard2.0` alone; most of the proxies' 5.3 KB were the per-method `async` filter helpers, each a state machine class | Added a `net8.0` target and `IsTrimmable`; one shared generic helper for the filter path. Now 7.1 KB (0.24%); `benchmarks/Size/measure.ps1` measures it |
 | *Sample, preview.6:* a request with the wrong HTTP method got the Blazor template's status-code page (404 HTML for GET, 400 antiforgery for POST) | Routing's own 405 isn't an endpoint of the generated group, so `SkipStatusCodePages` didn't apply and `UseStatusCodePagesWithReExecute` re-ran the request as the error page | `MapRemoteServices` maps a lowest-priority, any-method endpoint per remote route in the group that answers 405 with `Allow`; the app's own endpoints on the same path still win |
 | *Production-app trial:* the MAUI app references that library, not the package | The generator ran there too and emitted unused proxies; `BlazorAutoGenEnabled` set in the MAUI project was ignored, because the props that expose it were only in `build/`. `PrivateAssets="analyzers"` on the library didn't stop the generator either | 0.1.0-preview.5 packs the props in `buildTransitive/` too. Checked with a library + app pair: the switch now works in the app, and without it the app still generates as before |
 | *Production-app trial:* `AddRemoteClients()` uses `TryAddScoped` | The hand-written client registered earlier in `Program.cs` kept winning, so the proxy would never run | Documented in the README ("Adding it to an existing app") |
@@ -392,7 +403,7 @@ What changed for 0.1.0-preview.4:
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.
-- **Package:** `dotnet pack` output checked to contain `lib/netstandard2.0` and
+- **Package:** `dotnet pack` output checked to contain `lib/net8.0`, `lib/netstandard2.0` and
   `analyzers/dotnet/cs`, with no package dependencies.
 - **Sample app in a browser,** using the built-in browser pane:
   - The first visit renders on the Server with no `/_remote` request, thanks to `[PersistentState]`.

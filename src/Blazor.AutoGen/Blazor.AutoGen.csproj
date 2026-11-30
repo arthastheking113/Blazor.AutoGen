@@ -1,7 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>netstandard2.0</TargetFramework>
+    <!-- net8.0 for .NET 8+ apps: a netstandard2.0 library makes a WebAssembly app download the
+         netstandard.wasm facade (about 2 KB with Brotli) just for this assembly.
+         netstandard2.0 keeps it usable from older targets. -->
+    <TargetFrameworks>net8.0;netstandard2.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
 
@@ -17,6 +20,8 @@
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- No reflection here, so trimming may drop the parts an app doesn't use. -->
+    <IsTrimmable Condition="'$(TargetFramework)' == 'net8.0'">true</IsTrimmable>
   </PropertyGroup>
 
   <ItemGroup>

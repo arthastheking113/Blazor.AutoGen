@@ -70,20 +70,18 @@ namespace Blazor.AutoGen.Generator
                         (false, _) => $"<{request}, {m.ResultType}>",
                     };
                     var fast = $"this._http.{call}{typeArguments}({verb}, {route}, {label}, {typed}, {ct})";
-                    var filtered = $"this._http.InvokeAsync(\"{i.RouteName}\", \"{m.Name}\", {verb}, {route}, {names}, {arguments}, static __args => {build}, {(inQuery ? "true" : "false")}, {resultType}, {ct}).ConfigureAwait(false)";
-                    // The proxy method is not async: it hands back the fast path's task directly (one state machine less per
-                    // call) and only the filter path goes through an async helper.
-                    var helper = m.Key + "_Filtered";
-                    var taskType = m.ResultType is null ? "global::System.Threading.Tasks.Task" : $"global::System.Threading.Tasks.Task<{m.ResultType}>";
-                    var argumentList = string.Join(", ", m.Parameters.Select(p => p.Name));
-                    var choose = $"this._http.HasFilters ? {helper}({argumentList}) : {fast}";
+                    // Filter path: the shared InvokeAsync helpers, not an async method per proxy method. Each async method
+                    // compiles to a state machine class, which is most of a proxy's size in a WebAssembly download.
+                    var invokeTypes = m.ResultType is null ? "" : $"<{(inQuery ? "string" : request)}, {m.ResultType}>";
+                    var filtered = $"this._http.InvokeAsync{invokeTypes}(\"{i.RouteName}\", \"{m.Name}\", {verb}, {route}, {names}, {arguments}, static __args => {build}, {(inQuery ? "true" : "false")}, {resultType}, {ct})";
+                    // The proxy method is not async either: it hands back the chosen path's task directly.
+                    var choose = $"this._http.HasFilters ? {filtered} : {fast}";
                     var expression = m.Kind switch
                     {
                         ReturnKind.ValueTask => $"new global::System.Threading.Tasks.ValueTask({choose})",
                         ReturnKind.ValueTaskOfT => $"new global::System.Threading.Tasks.ValueTask<{m.ResultType}>({choose})",
                         _ => choose,
                     };
-                    var helperBody = m.ResultType is null ? $"await {filtered};" : $"return ({m.ResultType})(await {filtered})!;";
                     var nameList = payload.Count == 0
                         ? "global::System.Array.Empty<string>()"
                         : "new[] { " + string.Join(", ", payload.Select(p => "\"" + p.Name.TrimStart('@') + "\"")) + " }";
@@ -92,11 +90,6 @@ namespace Blazor.AutoGen.Generator
 
                             {{signature}} =>
                                 {{expression}};
-
-                            private async {{taskType}} {{helper}}({{Shared.Parameters(m)}})
-                            {
-                                {{helperBody}}
-                            }
 
                             private static readonly string[] {{names}} = {{nameList}};
                             private static readonly global::System.Uri {{route}} = new("{{m.Route}}", global::System.UriKind.Relative);
@@ -316,6 +309,15 @@ namespace Blazor.AutoGen.Generator
                     }
 
                     // Everything here is per call (context, pipeline, messages), so one RemoteHttp serves concurrent calls.
+                    // The filter path of a method with a result: one shared generic method instead of an async helper per
+                    // proxy method, which keeps the generated code (and the WebAssembly download) small.
+                    public async global::System.Threading.Tasks.Task<TResult> InvokeAsync<TRequest, TResult>(
+                        string interfaceName, string methodName, global::System.Net.Http.HttpMethod method, global::System.Uri route,
+                        string[] parameterNames, object?[] arguments, global::System.Func<object?[], TRequest> buildRequest, bool inQuery,
+                        global::System.Type? resultType, global::System.Threading.CancellationToken cancellationToken) =>
+                        (TResult)(await InvokeAsync(interfaceName, methodName, method, route, parameterNames, arguments, buildRequest, inQuery,
+                            resultType, cancellationToken).ConfigureAwait(false))!;
+
                     // inQuery: buildRequest returns the query string (GET, DELETE) instead of the JSON body object.
                     public global::System.Threading.Tasks.Task<object?> InvokeAsync<TRequest>(
                         string interfaceName, string methodName, global::System.Net.Http.HttpMethod method, global::System.Uri route,

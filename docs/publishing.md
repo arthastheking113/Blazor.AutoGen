@@ -1,7 +1,7 @@
 # Publishing to NuGet
 
 The package is `src/Blazor.AutoGen` (package ID `Blazor.AutoGen`). It contains
-the attributes dll in `lib/netstandard2.0` and the generator in `analyzers/dotnet/cs`, plus
+the attributes dll in `lib/net8.0` and `lib/netstandard2.0` and the generator in `analyzers/dotnet/cs`, plus
 `Blazor.AutoGen.props` in both `build/` and `buildTransitive/` (it makes `BlazorAutoGenEnabled`
 readable by the generator, including in projects that only reference a library using the package).
 
@@ -72,8 +72,8 @@ first.
 
 ## Tags already used
 
-`v0.1.0-preview.1` (published as `InteractiveAutoCodeGen`), then `v0.1.0-preview.2` to `v0.1.0-preview.7`
-(`Blazor.AutoGen`). A tag can only be published once, so the next preview is `v0.1.0-preview.8`.
+`v0.1.0-preview.1` (published as `InteractiveAutoCodeGen`), then `v0.1.0-preview.2` to `v0.1.0-preview.8`
+(`Blazor.AutoGen`). A tag can only be published once, so the next preview is `v0.1.0-preview.9`.
 
 ## The old package ID
 

@@ -8,7 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.7 (2026-11-29), the current preview: the fix under
+- `Blazor.AutoGen` 0.1.0-preview.8 (2026-11-30), the current preview: the changes under
+  "Since 0.1.0-preview.7" below.
+- `Blazor.AutoGen` 0.1.0-preview.7 (2026-11-29): the fix under
   "Since 0.1.0-preview.6" below.
 - `Blazor.AutoGen` 0.1.0-preview.6 (2026-11-29): the changes under
   "Since 0.1.0-preview.5" below.
@@ -20,6 +22,20 @@ The first version. Preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 0.1.0-preview.7:**
+
+- **Smaller WebAssembly download.** Measured against the same app with hand-written clients, the
+  generated client added 11.7 KB (0.39%) to the sample's Brotli download; now 7.1 KB (0.24%):
+  - The package targets `net8.0` as well as `netstandard2.0`, so .NET 8+ apps no longer download
+    the `netstandard.wasm` facade (about 2 KB).
+  - The library is marked trimmable (`Blazor.AutoGen.wasm` 3.8 KB → 2.8 KB).
+  - Proxy methods share one generic helper for the filter path instead of an `async` method each
+    (the proxies 5.3 KB → 3.8 KB). Calls through filters behave and perform the same: 106.2 µs and
+    7.9 KB per call with 2 filters, against 105.9 µs and 7.9 KB before (real Kestrel, within noise).
+- **New: `benchmarks/Size/measure.ps1`** publishes the sample client with generated and with
+  hand-written clients and compares every downloaded file. Results and how to read them are in
+  [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md#download-size-benchmarkssizemeasureps1).
 
 **Since 0.1.0-preview.6:**
 

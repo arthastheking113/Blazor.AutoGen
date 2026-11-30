@@ -104,8 +104,9 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
   diagnostics only. [Adding it to an existing app](#adding-it-to-an-existing-app)
-* **As fast as hand-written code.** Calls are within a few percent of a hand-written client, and
-  the generator stays cached while you type. [Performance](#performance)
+* **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
+  client, the WebAssembly download grows by about 7 KB (0.24%) compared with hand-written clients,
+  and the generator stays cached while you type. [Performance](#performance)
 
 ## The problem
 
@@ -137,7 +138,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.7" />
+<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.8" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -842,6 +843,34 @@ dotnet run -c Release --project benchmarks/Blazor.AutoGen.Benchmarks -- --filter
 ```
 
 Add `--inprocess` for a quicker but noisier run.
+
+**Download size** (what the browser downloads for the WebAssembly app). The sample's `.Client`
+project (11 remote methods in 2 services, 4 pages) was published in Release twice: once with the
+generated proxies, once with `Blazor.AutoGen` removed and hand-written `HttpClient` clients making
+the same calls. Every file in `_framework` was compared:
+
+| Total download | Generated | Hand-written | Difference |
+| --- | ---: | ---: | ---: |
+| Brotli (what servers send) | 3,027,002 B | 3,019,884 B | **+7.1 KB (+0.24%)** |
+| gzip | 3,864,405 B | 3,858,623 B | +5.8 KB (+0.15%) |
+| Uncompressed | 10,004,553 B | 9,990,231 B | +14.3 KB (+0.14%) |
+
+Where the extra 7.1 KB (Brotli) comes from: the generated proxies in your app's DLL (+3.8 KB, which
+includes the filter pipeline and error messages a minimal hand-written client doesn't have),
+`Blazor.AutoGen.wasm` (+2.8 KB: the attributes and filter types), and small shifts in framework
+files (+3.3 KB). `System.Net.Http.Json` is 2.8 KB smaller, because the generated code uses less of it.
+
+Before 0.1.0-preview.8 the difference was +11.7 KB (+0.39%). Three changes cut it by 39%: the
+package targets `net8.0` as well as `netstandard2.0`, so .NET 8+ apps no longer download the
+`netstandard.wasm` facade (2 KB); the library is marked trimmable; and the generated proxies share
+one helper for the filter path instead of an `async` method each, since every `async` method
+compiles to a separate state machine class.
+
+Measure it yourself, for example after changing the emitters:
+
+```powershell
+pwsh benchmarks/Size/measure.ps1
+```
 
 ## Sample
 

@@ -5,7 +5,8 @@
 * [How the tests are set up](#how-the-tests-are-set-up)
 * [What's covered](#whats-covered-404-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
 * [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) ·
-  [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks)
+  [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks) ·
+  [download size](#download-size-benchmarkssizemeasureps1)
 
 ## Running
 
@@ -166,6 +167,60 @@ its own process:
 | Generated, int, 2 filters | 105.9 µs | 7.9 KB |
 | In-process call (server rendering) | 0.0005 µs | 0 |
 
+Re-run after the filter path moved to one shared helper (0.1.0-preview.8, to make the download
+smaller): generated int 104.2 µs / 6.4 KB, record 106.3 µs / 6.8 KB, int with 2 filters
+106.2 µs / 7.9 KB. The same as above within the margin of error.
+
 The same benchmarks also run over the in-memory `TestServer` (`Kestrel = false`). Don't compare
 those numbers: some cases there land in a slower mode from thread scheduling inside `TestServer`.
 [design.md §7](design.md#performance-of-the-generated-code) describes how that was investigated.
+
+### Download size: `benchmarks/Size/measure.ps1`
+
+What the generated code adds to a Blazor WebAssembly download, compared with hand-written clients.
+The script copies `samples/SampleApp.Client` twice:
+
+* **generated:** the sample as it is: `[Remote]` interfaces and the generated proxies.
+* **hand-written:** no `Blazor.AutoGen` at all. The same interfaces without `[Remote]`, and
+  [`HandWrittenClients.cs`](../benchmarks/Size/HandWrittenClients.cs) instead: `HttpClient` clients
+  making the same HTTP calls (same routes, methods, query strings and JSON bodies), the way you'd
+  write them by hand.
+
+Both keep the same models and four pages. The sample's call-log filter is removed from both, since
+a hand-written app has no `IRemoteCallFilter`. Both are published in Release, trimmed as WebAssembly
+apps are, and every file in `_framework` is compared raw, Brotli (`.br`) and gzip (`.gz`).
+
+```powershell
+pwsh benchmarks/Size/measure.ps1               # publishes both, then compares (a few minutes)
+pwsh benchmarks/Size/measure.ps1 -SkipPublish  # compares the last run's output again
+```
+
+Results on .NET 10 (11 remote methods in 2 services):
+
+| Total download | Generated | Hand-written | Difference |
+| --- | ---: | ---: | ---: |
+| Brotli | 3,027,002 B | 3,019,884 B | +7,118 B (+0.24%) |
+| gzip | 3,864,405 B | 3,858,623 B | +5,782 B (+0.15%) |
+| Uncompressed | 10,004,553 B | 9,990,231 B | +14,322 B (+0.14%) |
+
+Files that differ (Brotli bytes):
+
+| File | Generated | Hand-written | Difference |
+| --- | ---: | ---: | ---: |
+| `SampleApp.Client.wasm` (your app, with the proxies) | 23,360 | 19,557 | +3,803 |
+| `Blazor.AutoGen.wasm` | 2,786 | - | +2,786 |
+| `System.Private.CoreLib.wasm` | 587,042 | 584,970 | +2,072 |
+| `System.Net.Http.wasm` | 63,018 | 62,127 | +891 |
+| `System.Text.Json.wasm` | 130,525 | 130,327 | +198 |
+| `System.Runtime.wasm`, `Microsoft.Extensions.DependencyInjection.Abstractions.wasm`, `dotnet.js` | | | +182 |
+| `System.Net.Http.Json.wasm` | 6,334 | 9,148 | −2,814 |
+
+How it got there (Brotli, same app):
+
+| Version | Difference | What changed |
+| --- | ---: | --- |
+| 0.1.0-preview.7 | +11,652 B (+0.39%) | First measurement. `netstandard.wasm` (+1,979 B) was downloaded only because the library targeted `netstandard2.0` alone; `Blazor.AutoGen.wasm` was 3,809 B; the proxies added 5,284 B |
+| 0.1.0-preview.8 | +7,118 B (+0.24%) | The library also targets `net8.0` (no `netstandard.wasm`) and is marked `IsTrimmable` (2,786 B); the proxies share one generic helper for the filter path instead of an `async` method each (+3,803 B) |
+
+Run it after changing the client emitter: the proxies are the part that grows with the number of
+methods.

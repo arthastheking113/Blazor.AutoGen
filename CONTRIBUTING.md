@@ -24,7 +24,7 @@ You need the .NET 10 SDK.
 
 | Path | What it is |
 | --- | --- |
-| `src/Blazor.AutoGen` | The `[Remote]` attribute. This project builds the NuGet package and packs the generator into `analyzers/dotnet/cs`. |
+| `src/Blazor.AutoGen` | The `[Remote]` attribute and filter types (net8.0 and netstandard2.0). This project builds the NuGet package and packs the generator into `analyzers/dotnet/cs`. |
 | `src/Blazor.AutoGen.Generator` | The incremental source generator (netstandard2.0, Roslyn 4.8). |
 | `tests/TestContracts` | A plain shared contracts library. The generator must emit nothing here. |
 | `tests/TestClient` | Plays the `.Client` project: interfaces plus generated proxies. |
@@ -61,6 +61,11 @@ committed; the README's "Where the generated code lives" section explains this f
 * Generated code must compile as C# 12 and use `global::`-qualified names.
 * A new unsupported shape gets a diagnostic (`BAG0xx`), a row in the README table, and an
   `InlineData` case in `GeneratorTests`.
+* Client proxies end up in the browser's download. After changing `ClientEmitter`, run
+  `pwsh benchmarks/Size/measure.ps1` and compare with the numbers in
+  [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md#download-size-benchmarkssizemeasureps1).
+  Prefer shared helpers in `RemoteHttp` over per-method code, and avoid `async` methods per proxy
+  method: each one compiles to its own state machine class.
 * Keep pull requests small and focused, with a test that fails without the change.
 
 By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).
