@@ -173,7 +173,9 @@ namespace Blazor.AutoGen.Generator
                         string.Join(", ", all.Where(o => !ReferenceEquals(o, r)).Select(o => $"'{o.Display}'")), r.Method));
             }
 
-            if (!caps.IsServer) return found;
+            // BAG009 and BAG014 are about the code AddRemoteServices() and MapRemoteServices() would contain; a project that
+            // generates nothing (a test project with two fakes of one interface, say) has nothing to fix.
+            if (!caps.IsServer || !enabled) return found;
 
             foreach (var group in Ambiguous(classInfos.SelectMany(c => c.Implementations)))
                 found.AddRange(group.Select(i => Diag(Diagnostics.MultipleImplementations, i.Location, group.Key)));
@@ -338,16 +340,17 @@ namespace Blazor.AutoGen.Generator
 
         private sealed class Box<T>(T value) { public T Value { get; } = value; }
 
-        private sealed record WireInfo(bool Survives, string? Newtonsoft, string? BrokenOverflow);
+        private sealed record WireInfo(bool Survives, string? Newtonsoft, string? BrokenOverflow, string? Abstract);
 
         private static string Display(ITypeSymbol t) => DisplayCache.GetValue(t, static s => new Box<string>(s.ToDisplayString(TypeFormat))).Value;
 
         private static string TypeOf(ITypeSymbol t) => TypeOfCache.GetValue(t, static s => new Box<string>(s.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))).Value;
 
         private static WireInfo Wire(ITypeSymbol t) => WireCache.GetValue(t, static s => new WireInfo(
-            SurvivesJson(s) && FindDto(s, HasStackMember) is null,
+            SurvivesJson(s) && FindDto(s, HasMemberThatDoesNotSurvive) is null,
             FindDto(s, HasNewtonsoftMember)?.Name,
-            FindDto(s, HasBrokenJsonObjectOverflow)?.Name));
+            FindDto(s, HasBrokenJsonObjectOverflow)?.Name,
+            FindDto(s, IsAbstractWithoutTypeInfo)?.Name));
 
         internal static InterfaceModel? Build(INamedTypeSymbol type, bool withDiagnostics, CancellationToken ct)
         {
@@ -448,6 +451,7 @@ namespace Blazor.AutoGen.Generator
                         if (!isParameter && !wire.Survives) Report(Diagnostics.NotSerializable, at, label);
                         if (wire.Newtonsoft is { } newtonsoft) Report(Diagnostics.NewtonsoftAttributes, at, label, newtonsoft);
                         if (wire.BrokenOverflow is { } overflow) Report(Diagnostics.JsonObjectExtensionData, at, label, overflow);
+                        if (wire.Abstract is { } @abstract) Report(Diagnostics.AbstractType, at, label, @abstract);
                     }
                 }
 
@@ -586,13 +590,24 @@ namespace Blazor.AutoGen.Generator
         /// The first user DTO reachable from <paramref name="type"/> (the type itself, an array element or a generic
         /// argument; framework types are only looked through) for which <paramref name="problem"/> holds.
         /// </summary>
-        private static INamedTypeSymbol? FindDto(ITypeSymbol type, System.Func<INamedTypeSymbol, bool> problem)
+        private static INamedTypeSymbol? FindDto(ITypeSymbol type, System.Func<INamedTypeSymbol, bool> problem) =>
+            FindDto(type, problem, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default), 0);
+
+        // Also walks the public data members of user DTOs (Order.Lines[i].Meta), since a problem there is just as lost
+        // on the wire. The visited set stops cycles (Order.Parent is an Order); the depth cap bounds huge object graphs.
+        private static INamedTypeSymbol? FindDto(ITypeSymbol type, System.Func<INamedTypeSymbol, bool> problem, HashSet<ITypeSymbol> seen, int depth)
         {
-            if (type is IArrayTypeSymbol array) return FindDto(array.ElementType, problem);
+            if (depth > 8 || !seen.Add(type)) return null;
+            if (type is IArrayTypeSymbol array) return FindDto(array.ElementType, problem, seen, depth + 1);
             if (type is not INamedTypeSymbol named) return null;
-            if (named.SpecialType == SpecialType.None && !InFramework(named) && problem(named)) return named;
+            var user = named.SpecialType == SpecialType.None && !InFramework(named);
+            if (user && problem(named)) return named;
             foreach (var argument in named.TypeArguments)
-                if (FindDto(argument, problem) is { } found) return found;
+                if (FindDto(argument, problem, seen, depth + 1) is { } found) return found;
+            if (user && named.TypeKind is TypeKind.Class or TypeKind.Struct)
+                foreach (var member in DataMembers(named))
+                    if (member.DeclaredAccessibility == Accessibility.Public && FindDto(MemberType(member), problem, seen, depth + 1) is { } found)
+                        return found;
             return null;
         }
 
@@ -609,8 +624,18 @@ namespace Blazor.AutoGen.Generator
 
         private static ITypeSymbol MemberType(ISymbol member) => member is IPropertySymbol p ? p.Type : ((IFieldSymbol)member).Type;
 
-        // A DTO property that is a stack: its order reverses on every hop.
-        private static bool HasStackMember(INamedTypeSymbol dto) => DataMembers(dto).Any(m => IsStack(MemberType(m)));
+        // A public DTO member whose value doesn't survive JSON: object, a tuple, a Stream... or a stack, whose order
+        // reverses on every hop.
+        private static bool HasMemberThatDoesNotSurvive(INamedTypeSymbol dto) =>
+            DataMembers(dto).Any(m => IsStack(MemberType(m)) || (m.DeclaredAccessibility == Accessibility.Public && !SurvivesJson(MemberType(m))));
+
+        // An interface or abstract class System.Text.Json can write but not read back, since it can't pick the class to
+        // create. [JsonPolymorphic]/[JsonDerivedType] or a [JsonConverter] on it tells it how.
+        private static bool IsAbstractWithoutTypeInfo(INamedTypeSymbol dto) =>
+            (dto.TypeKind == TypeKind.Interface || (dto.TypeKind == TypeKind.Class && dto.IsAbstract))
+            && !dto.GetAttributes().Any(a => Is(a.AttributeClass, "JsonDerivedTypeAttribute", "System", "Text", "Json", "Serialization")
+                                            || Is(a.AttributeClass, "JsonPolymorphicAttribute", "System", "Text", "Json", "Serialization")
+                                            || Is(a.AttributeClass, "JsonConverterAttribute", "System", "Text", "Json", "Serialization"));
 
         // A Newtonsoft attribute with no System.Text.Json attribute next to it, on the type or one of its members.
         private static bool HasNewtonsoftMember(INamedTypeSymbol dto) => HasNewtonsoft(dto) || dto.GetMembers().Any(HasNewtonsoft);

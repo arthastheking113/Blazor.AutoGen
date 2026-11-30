@@ -97,6 +97,11 @@ public class GeneratorTests
     [InlineData("BAG008", "[Remote] public interface I { Task M(System.Collections.Generic.Stack<int> s); }")]
     [InlineData("BAG008", "[Remote] public interface I { Task<System.Collections.Immutable.ImmutableStack<int>> M(); }")]
     [InlineData("BAG008", "public class Dto { public System.Collections.Concurrent.ConcurrentStack<int>? S { get; set; } } [Remote] public interface I { Task<List<Dto>> M(); }")]
+    [InlineData("BAG008", "public class Inner { public object? X { get; set; } } public class Outer { public Inner? I { get; set; } } [Remote] public interface I { Task M(Outer o); }")] // two levels down
+    [InlineData("BAG008", "public class Dto { public (int, int) Point { get; set; } } [Remote] public interface I { Task<Dto[]> M(); }")]
+    [InlineData("BAG020", "public interface IItem { } [Remote] public interface I { Task<List<IItem>> M(); }")]
+    [InlineData("BAG020", "public abstract class Shape { } [Remote] public interface I { Task M(Shape s); }")]
+    [InlineData("BAG020", "public abstract class Shape { } public class Drawing { public List<Shape> Shapes { get; set; } = new(); } [Remote] public interface I { Task<Drawing> M(); }")]
     [InlineData("BAG015", "public class Dto { [System.Text.Json.Serialization.JsonExtensionData] public System.Text.Json.Nodes.JsonObject? X { get; set; } } [Remote] public interface I { Task M(Dto d); }")]
     [InlineData("BAG009", "[Remote] public interface I { Task M(); } public class A : I { public Task M() => Task.CompletedTask; } public class B : I { public Task M() => Task.CompletedTask; }")]
     [InlineData("BAG016", "[Remote(Method = RemoteHttpMethod.Get)] public interface I { Task M(int a, Dictionary<string, int> d); }")]
@@ -167,6 +172,32 @@ public class GeneratorTests
             [Remote(RemoteHttpMethod.Post)] Task R(int id);
         }
         """, kind));
+
+    [Fact]
+    public void Polymorphic_types_cycles_and_private_members_are_not_reported()
+    {
+        const string source = """
+            [System.Text.Json.Serialization.JsonDerivedType(typeof(Circle), "circle")]
+            public abstract class Shape { }
+            public class Circle : Shape { public double Radius { get; set; } }
+            public class Node { public Node? Parent { get; set; } public List<Node> Children { get; set; } = new(); public Shape? Shape { get; set; } }
+            public class Cached { private object? _cache; public int Value { get; set; } }
+            [Remote] public interface I { Task<Node> M(Node n, Cached c, IReadOnlyList<Shape> shapes); }
+            """;
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public void BlazorAutoGenEnabled_false_drops_the_registration_warning()
+    {
+        // A test project gets the generator through its reference to the server; two fakes of one interface are normal there.
+        const string source = "[Remote] public interface I { Task M(); } public class A : I { public Task M() => Task.CompletedTask; } public class B : I { public Task M() => Task.CompletedTask; }";
+        var driver = CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+            optionsProvider: new BuildProperties(new() { ["build_property.BlazorAutoGenEnabled"] = "false" }));
+        driver.RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);
+        Assert.Empty(diagnostics);
+    }
 
     [Theory]
     [InlineData(ProjectKind.Server)]

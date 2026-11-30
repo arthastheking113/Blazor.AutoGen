@@ -191,7 +191,9 @@ public interface IConformanceService
     Task<Animal> AnimalAsync(Animal value);
     Task<List<Animal>> AnimalsAsync(List<Animal> value);
     Task<Shape> ShapeAsync(Shape value);
+#pragma warning disable BAG008 // kept on purpose: the test documents object members coming back as JsonElement
     Task<Bag> BagAsync(Bag value);
+#pragma warning restore BAG008
     Task<WithOverflow> OverflowAsync(WithOverflow value);
 #pragma warning disable BAG015 // kept on purpose: the test documents the System.Text.Json 10 bug
     Task<WithJsonObjectOverflow> JsonObjectOverflowAsync(WithJsonObjectOverflow value);

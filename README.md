@@ -219,6 +219,9 @@ registrations. These points came out of trying it on a large production app:
   proxies that nothing registers unless the app calls `AddRemoteClients`. Set the same property in
   those projects to leave them out. It works there from 0.1.0-preview.5; earlier versions only
   read it in projects that reference the package directly.
+* **Test projects that reference the server** (with `WebApplicationFactory`, say) get the generator
+  the same way. Set the property there too: they then report no BAG009 for having two fakes of one
+  interface (since 0.1.0-preview.12), and generate nothing.
 
 * **Middleware matched on `/api/*`** doesn't see the endpoints, which live under `/_remote/`.
   That includes IP rate limiting rules such as AspNetCoreRateLimit's `*:/api/*`. Either add the
@@ -833,7 +836,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG005 | Error | A remote interface is not generic |
 | BAG006 | Error | A remote interface declares only methods |
 | BAG007 | Error | A remote interface doesn't inherit other interfaces |
-| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, `Stream`, `IQueryable`, `JObject`/`JArray`). Stacks reverse order on every hop, including stacks inside a DTO |
+| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, `Stream`, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop |
 | BAG009 | Warning | One implementation per interface in the project, otherwise register it yourself |
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
 | BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
@@ -845,6 +848,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG017 | Info | A Get/Find/Delete... method stays POST because a parameter can't go in a query string, or is a collection that could make the URL too long (the name would have made it a GET or DELETE) |
 | BAG018 | Error | The project's target framework has the .NET 8 APIs the generated code needs; otherwise no code is generated (set `BlazorAutoGenEnabled` to false to keep only the diagnostics) |
 | BAG019 | Error (build) | The build uses the .NET 8 SDK / Visual Studio 17.8 or later, which can load the generator. Reported by the package's MSBuild targets, before compiling |
+| BAG020 | Warning | No interface or abstract class without `[JsonDerivedType]` (or a `[JsonConverter]`) is sent, at any depth: System.Text.Json can write one but not read it back |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes.
 
