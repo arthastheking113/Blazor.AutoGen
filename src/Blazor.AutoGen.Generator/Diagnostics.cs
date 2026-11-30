@@ -82,8 +82,13 @@ namespace Blazor.AutoGen.Generator
             "'{0}' starts with '{1}', which RemoteHttpMethods.FromName makes {2}, but parameter '{3}' can't travel in a query string, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
             Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
 
+        public static readonly DiagnosticDescriptor NeedsNet8 = Error("BAG018",
+            "Blazor.AutoGen needs .NET 8 or later",
+            "This project declares or references [Remote] interfaces, but its target framework lacks the .NET 8 APIs the generated {0} code uses ({1} is missing), so no code was generated. Target net8.0 or later, or set <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> to keep only the diagnostics.");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [NeedsNet8.Id] = NeedsNet8,
             [StaysPost.Id] = StaysPost,
             [NotQueryable.Id] = NotQueryable,
             [JsonObjectExtensionData.Id] = JsonObjectExtensionData,

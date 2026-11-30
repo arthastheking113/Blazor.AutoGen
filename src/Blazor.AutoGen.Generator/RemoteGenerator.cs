@@ -25,6 +25,7 @@ namespace Blazor.AutoGen.Generator
         {
             var capabilities = context.CompilationProvider.Select(static (c, _) => new Capabilities(
                 IsServer: IsServer(c),
+                Supported: Missing(c, IsServer(c)) is null,
                 IsClient: c.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.IServiceCollection") is not null
                           && c.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions") is not null
                           && c.GetTypeByMetadataName("System.Net.Http.Json.HttpClientJsonExtensions") is not null,
@@ -77,13 +78,20 @@ namespace Blazor.AutoGen.Generator
                 .WithTrackingName("Classes")
                 .Collect();
 
+            // <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> (made visible by the package's
+            // build props) keeps a project to diagnostics only, e.g. a shared library that declares the interfaces
+            // but also references DI. ExcludeAssets="analyzers" doesn't reliably remove a package's generator.
+            var enabled = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenEnabled", out var v)
+                  && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
+
             // Diagnostics: their own output, joined with the compilation so they get real source locations
             // (squiggles, #pragma suppression). Re-runs on every edit but only reports; emitting code stays cached.
-            var diagnostics = interfaces.Combine(classes).Combine(capabilities)
+            var diagnostics = interfaces.Combine(classes).Combine(capabilities).Combine(enabled)
                 .Select(static (x, _) =>
                 {
-                    var ((models, classInfos), caps) = x;
-                    return new EquatableArray<DiagnosticInfo>(ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps));
+                    var (((models, classInfos), caps), on) = x;
+                    return new EquatableArray<DiagnosticInfo>(ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on));
                 })
                 .Combine(context.CompilationProvider);
 
@@ -91,6 +99,12 @@ namespace Blazor.AutoGen.Generator
             {
                 foreach (var d in x.Left)
                 {
+                    if (d.Id == Diagnostics.NeedsNet8.Id)
+                    {
+                        var isServer = IsServer(x.Right);
+                        spc.ReportDiagnostic(Diagnostic.Create(Diagnostics.NeedsNet8, null, isServer ? "server" : "client", Missing(x.Right, isServer)));
+                        continue;
+                    }
                     var tree = d.Location is null ? null : x.Right.SyntaxTrees.FirstOrDefault(t => t.FilePath == d.Location.Path);
                     var location = tree is not null ? Location.Create(tree, d.Location!.Span) : d.Location?.ToLocation();
                     spc.ReportDiagnostic(Diagnostic.Create(Diagnostics.ById[d.Id], location, d.Arguments.Cast<object>().ToArray()));
@@ -123,17 +137,10 @@ namespace Blazor.AutoGen.Generator
                 })
                 .WithTrackingName("EmitInput");
 
-            // <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> (made visible by the package's
-            // build props) keeps a project to diagnostics only, e.g. a shared library that declares the interfaces
-            // but also references DI. ExcludeAssets="analyzers" doesn't reliably remove a package's generator.
-            var enabled = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
-                !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenEnabled", out var v)
-                  && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
-
             context.RegisterSourceOutput(emitInput.Combine(enabled), static (spc, input) =>
             {
                 var (x, on) = input;
-                if (!on)
+                if (!on || !x.Caps.Supported)
                     return;
                 if (x.Caps.IsServer)
                     spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps));
@@ -145,9 +152,14 @@ namespace Blazor.AutoGen.Generator
         private static DiagnosticInfo Diag(DiagnosticDescriptor descriptor, LocationInfo? location, params string[] args) =>
             new(descriptor.Id, location, new EquatableArray<string>(args));
 
-        private static List<DiagnosticInfo> ProjectDiagnostics(IReadOnlyList<InterfaceModel> models, IReadOnlyList<ClassInfo> classInfos, Capabilities caps)
+        private static List<DiagnosticInfo> ProjectDiagnostics(IReadOnlyList<InterfaceModel> models, IReadOnlyList<ClassInfo> classInfos, Capabilities caps, bool enabled)
         {
             var found = models.SelectMany(m => m.Diagnostics).ToList();
+
+            // Code would be generated here, but the target can't compile it: one error instead of dozens in generated files.
+            // The arguments are filled in where the diagnostic is reported, from the compilation.
+            if (enabled && !caps.Supported && models.Count > 0 && (caps.IsServer || caps.IsClient))
+                found.Add(new DiagnosticInfo(Diagnostics.NeedsNet8.Id, null, default));
             var routes = models.SelectMany(m => m.Routes).ToList();
 
             // Two remote endpoints with the same route and HTTP method (ASP.NET Core compares routes case-insensitively).
@@ -304,6 +316,21 @@ namespace Blazor.AutoGen.Generator
             ServerCache.GetValue(c, static c => new Box<bool>(
                 c.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder") is not null
                 && c.GetTypeByMetadataName("Microsoft.AspNetCore.Http.HttpRequestJsonExtensions") is not null)).Value;
+
+        /// <summary>
+        /// The first .NET 8 API the generated code needs that <paramref name="c"/> lacks, or null when it has them all.
+        /// The client code needs .NET 6 HttpClient APIs; the server code ASP.NET Core 7 route groups, .NET 8 keyed
+        /// service descriptors and System.Text.Json 8.
+        /// </summary>
+        private static string? Missing(Compilation c, bool server)
+        {
+            string[] needed = server
+                ? ["Microsoft.AspNetCore.Routing.RouteGroupBuilder", "Microsoft.Extensions.DependencyInjection.FromKeyedServicesAttribute", "System.Text.Json.Serialization.JsonUnmappedMemberHandlingAttribute"]
+                : ["System.Net.Http.HttpRequestOptions", "System.Net.Http.Headers.HttpHeadersNonValidated"];
+            foreach (var name in needed)
+                if (c.GetTypeByMetadataName(name) is null) return name;
+            return null;
+        }
 
         // Controllers can only clash with remote routes where MVC is referenced.
         private static bool HasMvc(Compilation c) =>

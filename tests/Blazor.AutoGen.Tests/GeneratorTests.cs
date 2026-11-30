@@ -114,6 +114,37 @@ public class GeneratorTests
         Assert.All(diagnostics, d => Assert.Equal(id, d.Id)); // nothing unrelated is reported
     }
 
+    // An older target (netstandard2.0, .NET 6/7) lacks APIs the generated code uses. Simulated by leaving out the
+    // assembly that has them: one BAG018 and no generated code, instead of dozens of errors in generated files.
+    [Theory]
+    [InlineData(ProjectKind.PlainClient, "System.Net.Http.dll", "client", "System.Net.Http.HttpRequestOptions")]
+    [InlineData(ProjectKind.Server, "System.Text.Json.dll", "server", "System.Text.Json.Serialization.JsonUnmappedMemberHandlingAttribute")]
+    public void Targets_without_the_net8_APIs_get_BAG018_and_no_code(ProjectKind kind, string without, string side, string missing)
+    {
+        var references = References(kind).Where(r => Path.GetFileName(r.Display) != without);
+        var compilation = CSharpCompilation.Create("Old", [CSharpSyntaxTree.ParseText(Usings + "[Remote] public interface I { Task M(); }", ParseOptions, path: "Source.cs")],
+            references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        Driver().RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+
+        var error = Assert.Single(diagnostics);
+        Assert.Equal("BAG018", error.Id);
+        Assert.Contains($"generated {side} code", error.GetMessage());
+        Assert.Contains(missing, error.GetMessage());
+        Assert.DoesNotContain(output.SyntaxTrees, t => t.FilePath.EndsWith(".g.cs"));
+    }
+
+    [Fact]
+    public void Disabled_projects_get_no_BAG018()
+    {
+        var references = References(ProjectKind.PlainClient).Where(r => Path.GetFileName(r.Display) != "System.Net.Http.dll");
+        var compilation = CSharpCompilation.Create("Old", [CSharpSyntaxTree.ParseText(Usings + "[Remote] public interface I { Task M(); }", ParseOptions, path: "Source.cs")],
+            references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+                optionsProvider: new BuildProperties(new() { ["build_property.BlazorAutoGenEnabled"] = "false" }))
+            .RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
+        Assert.Empty(diagnostics);
+    }
+
     [Theory]
     [InlineData(ProjectKind.Server)]
     [InlineData(ProjectKind.BlazorWasm)]

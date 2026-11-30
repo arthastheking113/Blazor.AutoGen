@@ -827,6 +827,8 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
 | BAG016 | Error | GET and DELETE parameters are simple values (strings, numbers, bool, char, enums, `Guid`, dates and times, nullable or in an array or list), since they travel in the query string |
 | BAG017 | Info | A Get/Find/Delete... method stays POST because a parameter can't go in a query string (the name would have made it a GET or DELETE) |
+| BAG018 | Error | The project's target framework has the .NET 8 APIs the generated code needs; otherwise no code is generated (set `BlazorAutoGenEnabled` to false to keep only the diagnostics) |
+| BAG019 | Error (build) | The build uses the .NET 8 SDK / Visual Studio 17.8 or later, which can load the generator. Reported by the package's MSBuild targets, before compiling |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes.
 
@@ -989,9 +991,14 @@ the browser's network tab, or the call log at the bottom of the Products page.
 
 * Tested on .NET 10. The generated code only uses APIs from .NET 8 onwards, but .NET 8 and 9
   are not covered by CI yet.
-* The package has a `net8.0` build, which .NET 8, 9 and 10 apps use, and a `netstandard2.0` build
-  for older targets.
-* The generator targets Roslyn 4.8 (Visual Studio 17.8) and later.
+* Projects that generate code (the server and the `.Client` project) must target .NET 8 or later;
+  anything older gets BAG018 instead of code.
+* The package has a `net8.0` build, which .NET 8, 9 and 10 apps use, and a `netstandard2.0` build,
+  so a contracts library for older targets can declare `[Remote]` interfaces. If such a library also
+  references DI and `System.Net.Http.Json`, set `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`
+  in it.
+* The generator needs Roslyn 4.8: the .NET 8 SDK or Visual Studio 17.8 and later. Older tooling
+  gets BAG019 instead of a missing `AddRemoteServices()`.
 
 ## Contributing
 
