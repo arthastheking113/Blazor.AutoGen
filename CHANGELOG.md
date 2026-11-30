@@ -8,7 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.12 (2026-11-30), the current preview: the changes under
+- `Blazor.AutoGen` 0.1.0-preview.13 (2026-11-30), the current preview: the changes under
+  "Since 0.1.0-preview.12" below (**breaking** for apps that link to or embed a GET endpoint from
+  another site: such requests now get 403 unless `refuseCrossSiteRequests: false` is passed).
+- `Blazor.AutoGen` 0.1.0-preview.12 (2026-11-30): the changes under
   "Since 0.1.0-preview.11" below (**breaking**: unknown body parameters are a 400, and name-inferred
   GET/DELETE methods with a collection parameter stay POST; see the entries marked Breaking).
 - `Blazor.AutoGen` 0.1.0-preview.11 (2026-11-30): the same code as
