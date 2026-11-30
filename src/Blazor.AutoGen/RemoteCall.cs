@@ -70,7 +70,8 @@ namespace Blazor.AutoGen
 
         /// <summary>
         /// Template for the HTTP request: change its headers, options, version or URI. Each send copies it into a new
-        /// message with the JSON body built from <see cref="Arguments"/>, so retrying by calling next again is safe.
+        /// message with the JSON body (for GET and DELETE, the query string, added after any query already on the URI)
+        /// built from <see cref="Arguments"/>, so retrying by calling next again is safe.
         /// </summary>
         public HttpRequestMessage Request { get; }
 

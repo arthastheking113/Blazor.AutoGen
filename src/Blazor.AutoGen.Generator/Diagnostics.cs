@@ -54,15 +54,15 @@ namespace Blazor.AutoGen.Generator
 
         public static readonly DiagnosticDescriptor DuplicateRoute = Error("BAG011",
             "Duplicate remote endpoint route",
-            "Route '{0}' of '{1}' is also used by {2}; routes are compared case-insensitively. Give one of them its own route with [Remote(\"...\")].");
+            "{3} route '{0}' of '{1}' is also used by {2}; routes are compared case-insensitively. Give one of them its own route with [Remote(\"...\")], or another HTTP method.");
 
         public static readonly DiagnosticDescriptor ControllerConflict = Error("BAG012",
             "Remote endpoint route conflicts with a controller action",
-            "Route '{0}' of '{1}' is also a POST route of controller action {2}; both would match the same request. Give the remote method its own route with [Remote(\"...\")].");
+            "Route '{0}' of '{1}' is also a {3} route of controller action {2}; both would match the same request. Give the remote method its own route with [Remote(\"...\")].");
 
         public static readonly DiagnosticDescriptor InvalidRoute = Error("BAG013",
             "Remote route must be a literal path",
-            "Route '{0}' of '{1}' must be a non-empty literal path: no {{parameters}}, [tokens], '?', '#', spaces or empty segments (parameters travel in the JSON body)");
+            "Route '{0}' of '{1}' must be a non-empty literal path: no {{parameters}}, [tokens], '?', '#', spaces or empty segments (parameters travel in the JSON body or, for GET and DELETE, the query string)");
 
         public static readonly DiagnosticDescriptor ConventionSuggestion = new("BAG014",
             "Remote endpoints can follow your controller route naming",
@@ -73,8 +73,19 @@ namespace Blazor.AutoGen.Generator
             "[JsonExtensionData] JsonObject is broken in System.Text.Json 10",
             "'{0}' uses type '{1}', whose [JsonExtensionData] property is a JsonObject; System.Text.Json 10 writes it as invalid JSON (fixed in .NET 11). Use Dictionary<string, JsonElement> instead.");
 
+        public static readonly DiagnosticDescriptor NotQueryable = Error("BAG016",
+            "GET and DELETE parameters must be simple values",
+            "Parameter '{0}' of {1} method '{2}' travels in the query string, so it must be a string, number, bool, char, enum, Guid, DateTime, DateTimeOffset, DateOnly, TimeOnly or TimeSpan (nullable allowed), or an array or list of them. Use POST, PUT or PATCH to send it in the JSON body.");
+
+        public static readonly DiagnosticDescriptor StaysPost = new("BAG017",
+            "Remote method stays POST: a parameter can't travel in a query string",
+            "'{0}' starts with '{1}', which RemoteHttpMethods.FromName makes {2}, but parameter '{3}' can't travel in a query string, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
+            Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [StaysPost.Id] = StaysPost,
+            [NotQueryable.Id] = NotQueryable,
             [JsonObjectExtensionData.Id] = JsonObjectExtensionData,
             [DuplicateRoute.Id] = DuplicateRoute,
             [ControllerConflict.Id] = ControllerConflict,

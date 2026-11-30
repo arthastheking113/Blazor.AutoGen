@@ -10,7 +10,7 @@
 
 <p>
     Rendered by <strong>@RendererInfo.Name</strong>. On the server <code>IWeatherService</code> is the real
-    <code>WeatherService</code>; in WebAssembly it is a generated proxy that POSTs to <code>/_remote</code>.
+    <code>WeatherService</code>; in WebAssembly it is a generated proxy that sends <code>GET /_remote/...?days=5</code>.
     Only the interface and the server class were written by hand.
 </p>
 

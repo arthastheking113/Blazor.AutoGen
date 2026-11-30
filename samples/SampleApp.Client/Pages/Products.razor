@@ -1,0 +1,220 @@
+@page "/products"
+@rendermode InteractiveAuto
+@using System.Globalization
+@using SampleApp.Client.Services
+@implements IDisposable
+@inject IProductService ProductService
+@inject CallLog Log
+
+<PageTitle>Products</PageTitle>
+
+<h1>Products</h1>
+
+<p>
+    Rendered by <strong>@RendererInfo.Name</strong>. Every button calls <code>IProductService</code>. In WebAssembly the
+    generated proxy sends each call with the HTTP method its name picks (GET, POST, PUT, PATCH or DELETE), and the log
+    below shows it. On the server the calls run in-process, so there's no HTTP and nothing to log.
+</p>
+
+<div class="row g-2 align-items-center mb-2">
+    <div class="col-auto">
+        <input class="form-control" placeholder="Search by name" @bind="text" aria-label="Search by name" />
+    </div>
+    @foreach (var category in Enum.GetValues<Category>())
+    {
+        <div class="col-auto form-check">
+            <input type="checkbox" class="form-check-input" id="category-@category" checked="@selected.Contains(category)"
+                   @onchange="e => Toggle(category, (bool)e.Value!)" />
+            <label class="form-check-label" for="category-@category">@category</label>
+        </div>
+    }
+</div>
+<div class="d-flex flex-wrap gap-2 mb-3">
+    <button class="btn btn-primary" disabled="@(!RendererInfo.IsInteractive)" @onclick="SearchAsync">Search (GET)</button>
+    <button class="btn btn-outline-primary" disabled="@(!RendererInfo.IsInteractive)" @onclick="FilterAsync">Up to 10.00 (POST, a filter DTO)</button>
+    <button class="btn btn-outline-primary" disabled="@(!RendererInfo.IsInteractive)" @onclick="ListAllAsync">Load all (GET, compressed)</button>
+</div>
+
+<div class="row g-2 align-items-center mb-3">
+    <div class="col-auto"><input class="form-control" placeholder="New product name" @bind="newName" aria-label="New product name" /></div>
+    <div class="col-auto">
+        <select class="form-select" @bind="newCategory" aria-label="New product category">
+            @foreach (var category in Enum.GetValues<Category>())
+            {
+                <option value="@category">@category</option>
+            }
+        </select>
+    </div>
+    <div class="col-auto">
+        <button class="btn btn-success" disabled="@(!RendererInfo.IsInteractive || string.IsNullOrWhiteSpace(newName))" @onclick="CreateAsync">Add (POST)</button>
+    </div>
+</div>
+
+@if (message is not null)
+{
+    <p role="status" class="alert alert-info py-2">@message</p>
+}
+
+@if (Items is null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <p>@Count products in the catalog, @Items.Length shown.</p>
+    <table class="table table-sm align-middle">
+        <thead>
+            <tr><th>#</th><th>Name</th><th>Category</th><th>Price</th><th>Stock</th><th></th></tr>
+        </thead>
+        <tbody>
+            @foreach (var product in Items.Take(50))
+            {
+                <tr>
+                    <td>@product.Id</td>
+                    <td>@product.Name</td>
+                    <td>@product.Category</td>
+                    <td>
+                        <div class="input-group input-group-sm" style="width: 13rem">
+                            <input type="number" step="0.01" min="0" class="form-control" aria-label="Price of @product.Name"
+                                   value="@PriceOf(product).ToString(CultureInfo.InvariantCulture)"
+                                   @onchange="e => SetDraftPrice(product, e.Value as string)" />
+                            <button class="btn btn-outline-secondary" disabled="@(!RendererInfo.IsInteractive)" @onclick="() => SetPriceAsync(product)">Set (PATCH)</button>
+                        </div>
+                    </td>
+                    <td>@product.Stock</td>
+                    <td class="text-nowrap">
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@(!RendererInfo.IsInteractive)" @onclick="() => DetailsAsync(product)">Details (GET)</button>
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@(!RendererInfo.IsInteractive)" @onclick="() => RestockAsync(product)">+1 stock (PUT)</button>
+                        <button class="btn btn-sm btn-outline-danger" disabled="@(!RendererInfo.IsInteractive)" @onclick="() => DeleteAsync(product)">Delete (DELETE)</button>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    @if (Items.Length > 50)
+    {
+        <p><em>First 50 of @Items.Length shown.</em></p>
+    }
+}
+
+<h2 class="h5">HTTP calls made by the generated proxy</h2>
+@if (Log.Entries.Count == 0)
+{
+    <p><em>None yet@(RendererInfo.Name == "WebAssembly" ? "" : ": calls on the server are in-process"). Reload the page once WebAssembly has downloaded to see them.</em></p>
+}
+else
+{
+    <ul class="font-monospace small" aria-label="Call log">
+        @foreach (var entry in Log.Entries)
+        {
+            <li>@entry</li>
+        }
+    </ul>
+}
+
+@code {
+    // Carry the prerendered results into the interactive render, so the page doesn't fetch twice.
+    [PersistentState]
+    public Product[]? Items { get; set; }
+
+    [PersistentState]
+    public int Count { get; set; }
+
+    private string? text;
+    private readonly HashSet<Category> selected = [];
+    private string newName = "";
+    private Category newCategory;
+    private readonly Dictionary<int, decimal> draftPrices = new();
+    private string? message;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Log.Changed += OnLogChanged;
+        if (Items is null)
+        {
+            Items = await ProductService.SearchAsync(null, [], 1, 20);
+            Count = await ProductService.CountAsync();
+        }
+    }
+
+    private void OnLogChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Log.Changed -= OnLogChanged;
+
+    private void Toggle(Category category, bool on)
+    {
+        if (on) selected.Add(category);
+        else selected.Remove(category);
+    }
+
+    private decimal PriceOf(Product product) => draftPrices.GetValueOrDefault(product.Id, product.Price);
+
+    private void SetDraftPrice(Product product, string? value)
+    {
+        if (decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var price)) draftPrices[product.Id] = price;
+    }
+
+    private Task SearchAsync() => Run(RefreshAsync);
+
+    private Task FilterAsync() => Run(async () => Items = await ProductService.FindByFilterAsync(new ProductFilter(text, 10m)));
+
+    private Task ListAllAsync() => Run(async () => Items = await ProductService.ListAllAsync());
+
+    private Task CreateAsync() => Run(async () =>
+    {
+        var created = await ProductService.CreateAsync(new NewProduct(newName, newCategory, 9.99m, 1));
+        message = $"Added #{created.Id} {created.Name}.";
+        newName = "";
+        await RefreshAsync();
+    });
+
+    private Task DetailsAsync(Product product) => Run(async () =>
+    {
+        var found = await ProductService.GetAsync(product.Id);
+        message = found is null ? $"#{product.Id} no longer exists." : $"#{found.Id} {found.Name}: {found.Category}, {found.Price:0.00}, {found.Stock} in stock.";
+    });
+
+    private Task SetPriceAsync(Product product) => Run(async () =>
+    {
+        var updated = await ProductService.SetPriceAsync(product.Id, PriceOf(product));
+        message = updated is null ? $"#{product.Id} no longer exists." : $"#{updated.Id} now costs {updated.Price:0.00}.";
+        draftPrices.Remove(product.Id);
+        await RefreshAsync();
+    });
+
+    private Task RestockAsync(Product product) => Run(async () =>
+    {
+        var updated = await ProductService.UpdateAsync(product with { Stock = product.Stock + 1 });
+        message = $"#{updated.Id} has {updated.Stock} in stock.";
+        await RefreshAsync();
+    });
+
+    private Task DeleteAsync(Product product) => Run(async () =>
+    {
+        message = await ProductService.DeleteAsync(product.Id) ? $"Deleted #{product.Id}." : $"#{product.Id} was already gone.";
+        await RefreshAsync();
+    });
+
+    private async Task RefreshAsync()
+    {
+        Items = await ProductService.SearchAsync(text, selected.ToArray(), 1, 20);
+        Count = await ProductService.CountAsync();
+    }
+
+    private async Task Run(Func<Task> action)
+    {
+        message = null;
+        try
+        {
+            await action();
+        }
+        catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            message = "401: sign in first. [Authorize] on DeleteAsync protects its DELETE endpoint.";
+        }
+        catch (HttpRequestException e)
+        {
+            message = $"The call failed: {e.Message}";
+        }
+    }
+}

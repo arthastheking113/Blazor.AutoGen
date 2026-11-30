@@ -150,14 +150,15 @@ namespace Blazor.AutoGen.Generator
             var found = models.SelectMany(m => m.Diagnostics).ToList();
             var routes = models.SelectMany(m => m.Routes).ToList();
 
-            // Two remote endpoints with the same route (ASP.NET Core compares case-insensitively).
-            foreach (var group in routes.GroupBy(r => Routes.Comparable(r.Route)).Where(g => g.Count() > 1))
+            // Two remote endpoints with the same route and HTTP method (ASP.NET Core compares routes case-insensitively).
+            // The same route with different methods is fine: GET and DELETE of one resource, say.
+            foreach (var group in routes.GroupBy(r => (Routes.Comparable(r.Route), r.Method)).Where(g => g.Count() > 1))
             {
                 var all = group.ToList();
                 var located = all.Where(r => r.Location is not null).ToList();
                 foreach (var r in located.Count > 0 ? located : all.Take(1))
                     found.Add(Diag(Diagnostics.DuplicateRoute, r.Location, r.Route, r.Display,
-                        string.Join(", ", all.Where(o => !ReferenceEquals(o, r)).Select(o => $"'{o.Display}'"))));
+                        string.Join(", ", all.Where(o => !ReferenceEquals(o, r)).Select(o => $"'{o.Display}'")), r.Method));
             }
 
             if (!caps.IsServer) return found;
@@ -165,15 +166,16 @@ namespace Blazor.AutoGen.Generator
             foreach (var group in Ambiguous(classInfos.SelectMany(c => c.Implementations)))
                 found.AddRange(group.Select(i => Diag(Diagnostics.MultipleImplementations, i.Location, group.Key)));
 
-            // A remote endpoint that a POST to a controller action would also match.
+            // A remote endpoint that a controller action would also match: same route, and the action takes that
+            // HTTP method (or any, when it has no verb attribute).
             var controllers = classInfos.Select(c => c.Controller).Where(c => c is not null).Distinct().ToList();
-            var controllerRoutes = controllers.SelectMany(c => c!.PostRoutes).ToLookup(r => Routes.Comparable(r.Route));
+            var controllerRoutes = controllers.SelectMany(c => c!.Routes).ToLookup(r => Routes.Comparable(r.Route));
             foreach (var r in routes)
             {
-                var hits = controllerRoutes[Routes.Comparable(r.Route)].ToList();
+                var hits = controllerRoutes[Routes.Comparable(r.Route)].Where(h => h.Method == "*" || h.Method == r.Method).ToList();
                 if (hits.Count > 0)
                     found.Add(Diag(Diagnostics.ControllerConflict, r.Location ?? hits[0].Location, r.Route, r.Display,
-                        string.Join(", ", hits.Select(h => h.Display).Distinct())));
+                        string.Join(", ", hits.Select(h => h.Display).Distinct()), r.Method));
             }
 
             // Controllers have a naming pattern, remote endpoints don't follow one yet: say exactly what to add.
@@ -353,7 +355,9 @@ namespace Blazor.AutoGen.Generator
 
             // Raw route inputs only; Routes.Finish turns them into routes in a cached pipeline step.
             var interfaceRoute = Routes.Declared(type);
+            var interfaceMethod = typeIsRemote ? Routes.DeclaredMethod(type) : null;
             var convention = Convention.Of(type.ContainingAssembly);
+            var methodsFromName = interfaceMethod is null && Convention.MethodsFromName(type.ContainingAssembly);
 
             var models = new MethodModel[methods.Count];
             var anyRemote = false;
@@ -365,6 +369,24 @@ namespace Blazor.AutoGen.Generator
                 var isRemote = typeIsRemote || methodHasRemote;
                 anyRemote |= isRemote;
                 var (kind, result) = Classify(method.ReturnType);
+                var httpMethod = isRemote ? (methodHasRemote ? Routes.DeclaredMethod(method) : null) ?? interfaceMethod ?? InferMethod(method) : "POST";
+                var inQuery = isRemote && Routes.InQuery(httpMethod);
+
+                // RemoteHttpMethods.FromName: the name decides, but GET and DELETE only when every parameter fits in
+                // a query string. Otherwise the method stays POST, and an info diagnostic says why.
+                string InferMethod(IMethodSymbol m)
+                {
+                    if (!methodsFromName) return "POST";
+                    var (inferred, word) = Convention.FromName(m.Name);
+                    if (!Routes.InQuery(inferred)) return inferred;
+                    foreach (var p in m.Parameters)
+                        if (!IsCancellationToken(p.Type) && Query(p.Type) is null)
+                        {
+                            Report(Diagnostics.StaysPost, p, $"{type.Name}.{m.Name}", word!, inferred, p.Name);
+                            return "POST";
+                        }
+                    return inferred;
+                }
 
                 if (isRemote)
                 {
@@ -375,6 +397,11 @@ namespace Blazor.AutoGen.Generator
                     foreach (var p in parameters)
                     {
                         if (p.RefKind != RefKind.None) Report(Diagnostics.NoRefParameters, p, p.Name);
+                        if (inQuery && !IsCancellationToken(p.Type) && Query(p.Type) is null)
+                        {
+                            Report(Diagnostics.NotQueryable, p, p.Name, httpMethod, display);
+                            continue; // the JSON checks below don't apply to a parameter that can't be sent at all
+                        }
                         var wire = Wire(p.Type);
                         if (!wire.Survives) Report(Diagnostics.NotSerializable, p, $"{display}({p.Name})");
                         CheckWire(wire, method, display, isParameter: true);
@@ -397,7 +424,8 @@ namespace Blazor.AutoGen.Generator
                         Type: Display(p.Type),
                         TypeOf: isRemote ? TypeOf(p.Type) : "",
                         Modifier: Modifier(p.RefKind),
-                        IsCancellationToken: IsCancellationToken(p.Type));
+                        IsCancellationToken: IsCancellationToken(p.Type),
+                        Query: inQuery && !IsCancellationToken(p.Type) ? Query(p.Type) : null);
                 }
 
                 models[index] = new MethodModel(
@@ -413,7 +441,8 @@ namespace Blazor.AutoGen.Generator
                     ResultTypeOf: result is null ? null : TypeOf(result),
                     RefReturn: method.ReturnsByRefReadonly ? "ref readonly " : method.ReturnsByRef ? "ref " : "",
                     TypeParameters: method.IsGenericMethod ? "<" + string.Join(", ", method.TypeParameters.Select(t => t.Name)) + ">" : "",
-                    Parameters: new EquatableArray<ParameterModel>(parameterModels));
+                    Parameters: new EquatableArray<ParameterModel>(parameterModels),
+                    HttpMethod: httpMethod);
             }
 
             if (!anyRemote) return null;
@@ -446,6 +475,57 @@ namespace Blazor.AutoGen.Generator
                 ("ValueTask", 1) => (ReturnKind.ValueTaskOfT, named.TypeArguments[0]),
                 _ => (ReturnKind.Unsupported, null),
             };
+        }
+
+        /// <summary>
+        /// How <paramref name="type"/> travels in a query string, or null when it can't: one simple value (nullable
+        /// allowed), or an array or list of non-nullable simple values. Strings in a collection must not be null.
+        /// </summary>
+        private static QueryInfo? Query(ITypeSymbol type)
+        {
+            if (QueryScalar(type) is { } scalar) return scalar;
+
+            ITypeSymbol? element = null;
+            var collection = "array";
+            if (type is IArrayTypeSymbol { Rank: 1 } array) element = array.ElementType;
+            else if (type is INamedTypeSymbol { Arity: 1 } named)
+            {
+                if (Is(named, "List", "System", "Collections", "Generic")) { element = named.TypeArguments[0]; collection = "list"; }
+                else if (named.Name is "IEnumerable" or "IReadOnlyList" or "IReadOnlyCollection" or "IList" or "ICollection"
+                         && Is(named, named.Name, "System", "Collections", "Generic"))
+                    element = named.TypeArguments[0]; // a T[] is all of these
+            }
+            if (element is null || QueryScalar(element) is not { } item) return null;
+            if (item.Optional && item.Kind != "string") return null; // a null item of int?[] has no query form
+            return item with { Optional = false, Collection = collection };
+        }
+
+        private static QueryInfo? QueryScalar(ITypeSymbol type)
+        {
+            var nullable = false;
+            if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } wrapped)
+            {
+                type = wrapped.TypeArguments[0];
+                nullable = true;
+            }
+            var kind = type.SpecialType switch
+            {
+                SpecialType.System_Boolean => "bool",
+                SpecialType.System_Char => "char",
+                SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16
+                    or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 => "integer",
+                SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal => "float",
+                SpecialType.System_String => "string",
+                SpecialType.System_DateTime => "datetime",
+                _ when type.TypeKind == TypeKind.Enum => "enum",
+                _ when Is(type, "Guid", "System") => "guid",
+                _ when Is(type, "DateTimeOffset", "System") => "datetimeoffset",
+                _ when Is(type, "DateOnly", "System") => "dateonly",
+                _ when Is(type, "TimeOnly", "System") => "timeonly",
+                _ when Is(type, "TimeSpan", "System") => "timespan",
+                _ => null,
+            };
+            return kind is null ? null : new QueryInfo(kind, TypeOf(type), nullable || kind == "string", "");
         }
 
         private static bool SurvivesJson(ITypeSymbol type)

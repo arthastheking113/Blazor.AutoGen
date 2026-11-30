@@ -42,7 +42,7 @@ namespace Blazor.AutoGen.Generator
             for (var t = type; t is not null && classTemplates.Count == 0; t = t.BaseType)
                 classTemplates.AddRange(t.GetAttributes().Where(a => IsMvc(a.AttributeClass, "RouteAttribute")).Select(Template).Where(x => x is not null)!);
 
-            var postRoutes = new List<RouteInfo>();
+            var found = new List<RouteInfo>();
             foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
             {
                 if (method.MethodKind != MethodKind.Ordinary || method.IsStatic || method.IsAbstract
@@ -51,28 +51,31 @@ namespace Blazor.AutoGen.Generator
 
                 var verbs = method.GetAttributes().Where(a => DerivesFrom(a.AttributeClass, "HttpMethodAttribute", "Microsoft.AspNetCore.Mvc.Routing") || IsMvc(a.AttributeClass, "AcceptVerbsAttribute")).ToList();
                 var routes = method.GetAttributes().Where(a => IsMvc(a.AttributeClass, "RouteAttribute")).ToList();
-                var anyVerbAllowsPost = verbs.Count == 0 || verbs.Any(AllowsPost);
+                // A [Route] on the action takes the methods of its verb attributes, or any method when it has none.
+                var routeMethods = verbs.Count == 0 ? Any : verbs.SelectMany(Methods).Distinct().ToList();
 
-                var entries = verbs.Select(v => (Template: Template(v), Post: AllowsPost(v)))
-                    .Concat(routes.Select(r => (Template: Template(r), Post: anyVerbAllowsPost)))
+                var entries = verbs.Select(v => (Template: Template(v), Methods: Methods(v)))
+                    .Concat(routes.Select(r => (Template: Template(r), Methods: (IReadOnlyList<string>)routeMethods)))
                     .ToList();
-                if (entries.Count == 0) entries.Add((null, true)); // action routed only by the class template
+                if (entries.Count == 0) entries.Add((null, Any)); // action routed only by the class template
 
                 var action = Routes.StripAsync(method.Name); // MVC drops "Async" from action names by default
-                foreach (var (template, post) in entries)
+                foreach (var (template, methods) in entries)
                 {
-                    if (!post) continue;
                     foreach (var full in Combine(classTemplates, template))
                     {
                         var route = full.Replace("[controller]", controllerName).Replace("[action]", action);
                         if (route.Contains('[') || route.Contains('{')) continue; // [area] or {parameters}: literal routes win anyway
-                        postRoutes.Add(new RouteInfo(Routes.Trim(route), $"{type.Name}.{method.Name}", LocationInfo.From(method)));
+                        foreach (var httpMethod in methods)
+                            found.Add(new RouteInfo(Routes.Trim(route), $"{type.Name}.{method.Name}", LocationInfo.From(method), httpMethod));
                     }
                 }
             }
 
-            return new ControllerInfo(type.Name, new EquatableArray<string>(classTemplates), new EquatableArray<RouteInfo>(postRoutes), LocationInfo.From(type));
+            return new ControllerInfo(type.Name, new EquatableArray<string>(classTemplates), new EquatableArray<RouteInfo>(found), LocationInfo.From(type));
         }
+
+        private static readonly IReadOnlyList<string> Any = new[] { "*" };
 
         private static IEnumerable<string> Combine(List<string> classTemplates, string? actionTemplate)
         {
@@ -95,12 +98,32 @@ namespace Blazor.AutoGen.Generator
                 : null;
         }
 
-        private static bool AllowsPost(AttributeData attribute)
+        /// <summary>
+        /// The HTTP methods of a verb attribute: [HttpGet] and the others (including your own subclasses of them), or
+        /// the list given to [AcceptVerbs]. A direct subclass of HttpMethodAttribute is unknown here and yields none.
+        /// </summary>
+        private static IReadOnlyList<string> Methods(AttributeData attribute)
         {
-            if (IsMvc(attribute.AttributeClass, "HttpPostAttribute")) return true;
-            if (!IsMvc(attribute.AttributeClass, "AcceptVerbsAttribute")) return false;
-            return attribute.ConstructorArguments.SelectMany(a => a.Kind == TypedConstantKind.Array ? (IEnumerable<TypedConstant>)a.Values : new[] { a })
-                .Any(v => v.Value is string s && s.Equals("POST", System.StringComparison.OrdinalIgnoreCase));
+            if (IsMvc(attribute.AttributeClass, "AcceptVerbsAttribute"))
+                return attribute.ConstructorArguments
+                    .SelectMany(a => a.Kind == TypedConstantKind.Array ? (IEnumerable<TypedConstant>)a.Values : new[] { a })
+                    .Select(v => v.Value as string).Where(v => v is not null).Select(v => v!.ToUpperInvariant()).ToList();
+
+            for (var t = attribute.AttributeClass; t is not null; t = t.BaseType)
+            {
+                if (t.ContainingNamespace?.ToDisplayString() != "Microsoft.AspNetCore.Mvc") continue;
+                switch (t.Name)
+                {
+                    case "HttpGetAttribute": return new[] { "GET" };
+                    case "HttpPostAttribute": return new[] { "POST" };
+                    case "HttpPutAttribute": return new[] { "PUT" };
+                    case "HttpPatchAttribute": return new[] { "PATCH" };
+                    case "HttpDeleteAttribute": return new[] { "DELETE" };
+                    case "HttpHeadAttribute": return new[] { "HEAD" };
+                    case "HttpOptionsAttribute": return new[] { "OPTIONS" };
+                }
+            }
+            return System.Array.Empty<string>();
         }
     }
 }

@@ -99,6 +99,12 @@ public class GeneratorTests
     [InlineData("BAG008", "public class Dto { public System.Collections.Concurrent.ConcurrentStack<int>? S { get; set; } } [Remote] public interface I { Task<List<Dto>> M(); }")]
     [InlineData("BAG015", "public class Dto { [System.Text.Json.Serialization.JsonExtensionData] public System.Text.Json.Nodes.JsonObject? X { get; set; } } [Remote] public interface I { Task M(Dto d); }")]
     [InlineData("BAG009", "[Remote] public interface I { Task M(); } public class A : I { public Task M() => Task.CompletedTask; } public class B : I { public Task M() => Task.CompletedTask; }")]
+    [InlineData("BAG016", "[Remote(Method = RemoteHttpMethod.Get)] public interface I { Task M(int a, Dictionary<string, int> d); }")]
+    [InlineData("BAG016", "public record P(int X); public interface I { [Remote(RemoteHttpMethod.Delete)] Task M(P p); }")]
+    [InlineData("BAG016", "[Remote(RemoteHttpMethod.Get)] public interface I { Task M(int?[] a); }")]            // a null item has no query form
+    [InlineData("BAG016", "[Remote(RemoteHttpMethod.Get)] public interface I { Task M(int[][] a); }")]
+    [InlineData("BAG016", "[Remote(RemoteHttpMethod.Get)] public interface I { Task M(object o); }")]           // not also BAG008
+    [InlineData("BAG016", "[Remote(RemoteHttpMethod.Get)] public interface I { Task M(HashSet<int> s); }")]
     public void Reports_unsupported_shapes(string id, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);
@@ -107,6 +113,29 @@ public class GeneratorTests
         Assert.All(matching, d => Assert.Equal("Source.cs", d.Location.GetLineSpan().Path));
         Assert.All(diagnostics, d => Assert.Equal(id, d.Id)); // nothing unrelated is reported
     }
+
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    [InlineData(ProjectKind.PlainClient)]
+    public void Every_supported_query_parameter_shape_and_HTTP_method_compiles_cleanly(ProjectKind kind) => RunClean(Compile("""
+        public enum E { A }
+        [Remote(RemoteHttpMethod.Get)]
+        public interface I
+        {
+            Task<int> M(string s, string? ns, bool b, char c, sbyte sb, byte by, short sh, ushort us, int i, uint ui, long l, ulong ul,
+                float f, double d, decimal m, Guid g, DateTime dt, DateTimeOffset dto, DateOnly @do, TimeOnly t, TimeSpan ts, E e,
+                int? ni, E? ne, DateOnly? nd, CancellationToken ct);
+            Task N(int[] a, List<string> b, IEnumerable<E> c, IReadOnlyList<Guid> d, IReadOnlyCollection<long> e, IList<DateOnly> f,
+                ICollection<bool> g, string[] @class, List<string>? h);
+            Task O();
+            [Remote(RemoteHttpMethod.Delete)] ValueTask<string?> D(int id, CancellationToken ct);
+            [Remote(RemoteHttpMethod.Delete)] ValueTask Clear();
+            [Remote(RemoteHttpMethod.Put)] Task<Dictionary<string, int>> P(Dictionary<string, int> body);
+            [Remote(RemoteHttpMethod.Patch)] Task Q(int id, List<List<int>> nested);
+            [Remote(RemoteHttpMethod.Post)] Task R(int id);
+        }
+        """, kind));
 
     [Theory]
     [InlineData(ProjectKind.Server)]
@@ -317,6 +346,29 @@ public class GeneratorTests
 
         var tree = compilation.SyntaxTrees.Single();
         var edited = tree.WithChangedText(Microsoft.CodeAnalysis.Text.SourceText.From(tree.ToString().Replace("Task.FromResult(context)", "Task.FromResult(request)")));
+        driver = driver.RunGenerators(compilation.ReplaceSyntaxTree(tree, edited));
+        AssertCached(driver);
+    }
+
+    [Fact]
+    public void Query_methods_and_methods_named_by_convention_are_cached_too()
+    {
+        var compilation = Compile("""
+            [assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]
+            public enum E { A }
+            [Remote] public interface I { Task<int> GetAsync(int id, E? e, string[] tags); Task DeleteAsync(Guid id); Task UpdateAsync(I2 x); }
+            public record I2(int X);
+            public class Impl : I
+            {
+                public Task<int> GetAsync(int id, E? e, string[] tags) => Task.FromResult(id);
+                public Task DeleteAsync(Guid id) => Task.CompletedTask;
+                public Task UpdateAsync(I2 x) => Task.CompletedTask;
+            }
+            """, ProjectKind.Server);
+        var driver = Driver().RunGenerators(compilation);
+
+        var tree = compilation.SyntaxTrees.Single();
+        var edited = tree.WithChangedText(Microsoft.CodeAnalysis.Text.SourceText.From(tree.ToString().Replace("Task.FromResult(id)", "Task.FromResult(id + 1)")));
         driver = driver.RunGenerators(compilation.ReplaceSyntaxTree(tree, edited));
         AssertCached(driver);
     }

@@ -41,8 +41,15 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
 
 builder.Services.AddSingleton<IEmailSender<ApplicationUser>, IdentityNoOpEmailSender>();
 
-// Generated: registers WeatherService as IWeatherService (and every other [Remote] implementation).
-builder.Services.AddRemoteServices();
+// Generated: registers WeatherService and ProductService (every [Remote] implementation in this project).
+// compressResponses: remote responses of 1 KB or more go out Brotli- or gzip-compressed (Products > Load all).
+// Safe here because no response mixes a secret with text a user typed; read the README's "Smaller responses"
+// section before turning it on in your app.
+builder.Services.AddRemoteServices(compressResponses: true);
+
+// The Products page shows the HTTP calls the WebAssembly proxies make. The server renders the page too, so it
+// needs the log, but calls made here are in-process and never reach it.
+builder.Services.AddScoped<SampleApp.Client.Services.CallLog>();
 
 var app = builder.Build();
 
@@ -65,7 +72,8 @@ app.UseAntiforgery();
 
 app.MapStaticAssets();
 
-// Generated: POST /_remote/{interface}/{method} endpoints the WebAssembly proxies call.
+// Generated: the endpoints the WebAssembly proxies call, each with its HTTP method:
+// /_remote/SampleApp.Client.Services.IWeatherService/... and api/products/...
 app.MapRemoteServices();
 
 app.MapRazorComponents<App>()

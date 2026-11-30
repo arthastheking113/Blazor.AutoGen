@@ -23,13 +23,18 @@ namespace Blazor.AutoGen.Generator
                         /// <param name="services">The service collection.</param>
                         /// <param name="configureJson">Adjusts the wire JSON options. The endpoints deliberately ignore the app-wide
                         /// ConfigureHttpJsonOptions / MVC (Newtonsoft) settings; pass the same method to the client's AddRemoteClients().</param>
+                        /// <param name="compressResponses">Compresses remote endpoint responses of 1 KB or more with Brotli (or gzip,
+                        /// when that's all the client accepts), for clients that send Accept-Encoding. Only these endpoints are
+                        /// affected, over HTTPS too. Off by default: over HTTPS, compressing a response that contains both a secret and
+                        /// text an attacker controls can leak the secret (BREACH). See the README's "Smaller responses" section.</param>
                         public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRemoteServices(
                             this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services,
-                            global::System.Action<global::System.Text.Json.JsonSerializerOptions>? configureJson = null)
+                            global::System.Action<global::System.Text.Json.JsonSerializerOptions>? configureJson = null,
+                            bool compressResponses = false)
                         {
                             var json = NewJson();
                             configureJson?.Invoke(json);
-                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json));
+                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json, compressResponses));
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
@@ -38,7 +43,8 @@ namespace Blazor.AutoGen.Generator
                         }
 
                         /// <summary>
-                        /// Maps one POST endpoint under /_remote for every [Remote] method. Attributes on the interface
+                        /// Maps one endpoint for every [Remote] method, at its route and with its HTTP method (POST unless
+                        /// [Remote(Method = ...)] says otherwise). Attributes on the interface
                         /// and its methods (such as [Authorize]) become endpoint metadata. Returns the route group so
                         /// you can add conventions to all of them, for example .RequireAuthorization().
                         /// </summary>
@@ -60,9 +66,12 @@ namespace Blazor.AutoGen.Generator
                 var implementation = implementations.TryGetValue(i.Fqn, out var cls) ? $"typeof({cls})" : "null";
                 foreach (var m in i.Methods.Where(m => m.IsRemote))
                 {
+                    var map = m.HttpMethod == "POST"
+                        ? $"MapPost(group, \"{m.Route}\", "
+                        : $"MapMethods(group, \"{m.Route}\", new[] {{ \"{m.HttpMethod}\" }}, ";
                     sb.AppendLine($$"""
                                     global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(
-                                        global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.MapPost(group, "{{m.Route}}", (global::Microsoft.AspNetCore.Http.RequestDelegate){{Handler(i, m)}}),
+                                        global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.{{map}}(global::Microsoft.AspNetCore.Http.RequestDelegate){{Handler(i, m)}}),
                                         Metadata(type_{{i.SafeName}}, "{{m.Name}}", {{ParameterTypes(m)}}, {{implementation}}));
                         """);
                 }
@@ -91,20 +100,80 @@ namespace Blazor.AutoGen.Generator
 
                         private sealed class WireJson
                         {
-                            public WireJson(global::System.Text.Json.JsonSerializerOptions options) { Options = options; }
+                            public WireJson(global::System.Text.Json.JsonSerializerOptions options, bool compress) { Options = options; Compress = compress; }
                             public global::System.Text.Json.JsonSerializerOptions Options { get; }
+                            public bool Compress { get; }
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
-                        private static readonly global::System.Text.Json.JsonSerializerOptions DefaultJson = NewJson();
+                        private static readonly WireJson DefaultWire = new(NewJson(), false);
 
                         // The same defaults ASP.NET Core uses for minimal APIs: web settings, and no escaping of non-ASCII text,
                         // since responses are not embedded in HTML.
                         private static global::System.Text.Json.JsonSerializerOptions NewJson() =>
                             new(global::System.Text.Json.JsonSerializerDefaults.Web) { Encoder = global::System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-                        private static global::System.Text.Json.JsonSerializerOptions Json(global::Microsoft.AspNetCore.Http.HttpContext context) =>
-                            global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(context.RequestServices)?.Options ?? DefaultJson;
+                        private static WireJson Wire(global::Microsoft.AspNetCore.Http.HttpContext context) =>
+                            global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(context.RequestServices) ?? DefaultWire;
+
+                        private static global::System.Threading.Tasks.Task WriteAsync<T>(global::Microsoft.AspNetCore.Http.HttpContext context, T value, WireJson wire) =>
+                            wire.Compress
+                                ? WriteCompressedAsync(context, global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes<T>(value, wire.Options))
+                                : global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync<T>(context.Response, value, wire.Options, context.RequestAborted);
+
+                        // AddRemoteServices(compressResponses: true). Small bodies aren't worth it: compression has a fixed cost
+                        // and can even make a few bytes larger.
+                        private const int MinimumCompressedSize = 1024;
+
+                        private static async global::System.Threading.Tasks.Task WriteCompressedAsync(global::Microsoft.AspNetCore.Http.HttpContext context, byte[] json)
+                        {
+                            var response = context.Response;
+                            response.ContentType = "application/json; charset=utf-8";
+                            global::Microsoft.AspNetCore.Http.HeaderDictionaryExtensions.Append(response.Headers, "Vary", "Accept-Encoding"); // caches must not give a compressed body to a client that can't read it
+                            var encoding = json.Length < MinimumCompressedSize ? null : ChooseEncoding(context.Request.Headers.AcceptEncoding);
+                            if (encoding is null)
+                            {
+                                response.ContentLength = json.Length;
+                                await response.Body.WriteAsync(json, context.RequestAborted);
+                                return;
+                            }
+                            using var buffer = new global::System.IO.MemoryStream(json.Length / 4);
+                            using (global::System.IO.Stream compressor = encoding == "br"
+                                       ? new global::System.IO.Compression.BrotliStream(buffer, global::System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true)
+                                       : new global::System.IO.Compression.GZipStream(buffer, global::System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                                compressor.Write(json, 0, json.Length);
+                            response.Headers.ContentEncoding = encoding;
+                            response.ContentLength = buffer.Length;
+                            await response.Body.WriteAsync(new global::System.ReadOnlyMemory<byte>(buffer.GetBuffer(), 0, (int)buffer.Length), context.RequestAborted);
+                        }
+
+                        // "br" when accepted, else "gzip", else null. Honors q=0 ("br;q=0" means not br).
+                        private static string? ChooseEncoding(global::Microsoft.Extensions.Primitives.StringValues acceptEncoding)
+                        {
+                            string? found = null;
+                            foreach (var header in acceptEncoding)
+                            {
+                                if (header is null) continue;
+                                foreach (var item in header.Split(','))
+                                {
+                                    var parts = item.Split(';');
+                                    var name = parts[0].Trim();
+                                    var refused = false;
+                                    for (var i = 1; i < parts.Length; i++)
+                                    {
+                                        var parameter = parts[i].Trim();
+                                        if (parameter.StartsWith("q=", global::System.StringComparison.OrdinalIgnoreCase)
+                                            && double.TryParse(parameter.Substring(2), global::System.Globalization.NumberStyles.Float, global::System.Globalization.CultureInfo.InvariantCulture, out var q)
+                                            && q <= 0)
+                                            refused = true;
+                                    }
+                                    if (refused) continue;
+                                    if (string.Equals(name, "br", global::System.StringComparison.OrdinalIgnoreCase)) return "br";
+                                    if (string.Equals(name, "gzip", global::System.StringComparison.OrdinalIgnoreCase)) found = "gzip";
+                                }
+                            }
+                            return found;
+                        }
 
                         private static async global::System.Threading.Tasks.Task<T?> ReadAsync<T>(global::Microsoft.AspNetCore.Http.HttpContext context, global::System.Text.Json.JsonSerializerOptions json)
                             where T : class
@@ -176,18 +245,21 @@ namespace Blazor.AutoGen.Generator
 
         private static void EmitHandler(StringBuilder sb, InterfaceModel i, MethodModel m)
         {
+            if (Routes.InQuery(m.HttpMethod))
+            {
+                EmitQueryHandler(sb, i, m);
+                return;
+            }
             var request = Handler(i, m) + "_Request";
             var args = string.Join(", ", m.Parameters.Select(p => p.IsCancellationToken ? "context.RequestAborted" : "request." + p.Name));
-            var invoke = $"service.{m.Name}({args})";
-            var respond = m.ResultType is null
-                ? $"await {invoke};\n            context.Response.StatusCode = 204;"
-                : $"var result = await {invoke};\n            await global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync<{m.ResultType}>(context.Response, result, json, context.RequestAborted);";
+            var respond = Respond(m, args);
 
             sb.AppendLine($$"""
 
                         private static async global::System.Threading.Tasks.Task {{Handler(i, m)}}(global::Microsoft.AspNetCore.Http.HttpContext context)
                         {
-                            var json = Json(context);
+                            var wire = Wire(context);
+                            var json = wire.Options;
                             var request = await ReadAsync<{{request}}>(context, json);
                             if (request is null) return;
                             SetUser(context);
@@ -200,6 +272,93 @@ namespace Blazor.AutoGen.Generator
                 {{Shared.Properties(m, "            ")}}
                         }
                 """);
+        }
+
+        private static string Respond(MethodModel m, string args)
+        {
+            var invoke = $"service.{m.Name}({args})";
+            return m.ResultType is null
+                ? $"await {invoke};\n            context.Response.StatusCode = 204;"
+                : $"var result = await {invoke};\n            await WriteAsync<{m.ResultType}>(context, result, wire);";
+        }
+
+        /// <summary>
+        /// GET and DELETE: each parameter is read from the query string (names compared case-insensitively) and parsed
+        /// with the invariant culture, the inverse of the client's formatting. A missing required value, a value that
+        /// doesn't parse, or a repeated single value answers 400. A missing optional value is null; a missing
+        /// collection is empty.
+        /// </summary>
+        private static void EmitQueryHandler(StringBuilder sb, InterfaceModel i, MethodModel m)
+        {
+            const string BadRequest = "{ context.Response.StatusCode = 400; return; }";
+            var lines = new List<string> { "var __query = context.Request.Query;" };
+            var args = new List<string>();
+            var parameters = m.Parameters.AsSpan();
+            for (var n = 0; n < parameters.Length; n++)
+            {
+                var p = parameters[n];
+                if (p.IsCancellationToken) { args.Add("context.RequestAborted"); continue; }
+                var q = p.Query!;
+                var key = p.Name.TrimStart('@');
+                var raw = $"__s{n}";
+                var value = $"__p{n}";
+                lines.Add($"var {raw} = __query[\"{key}\"];");
+                if (q.Collection.Length > 0)
+                {
+                    lines.Add($"var __a{n} = new {q.Element}[{raw}.Count];");
+                    lines.Add(q.Kind == "string"
+                        ? $"for (var __j = 0; __j < __a{n}.Length; __j++) __a{n}[__j] = {raw}[__j]!;"
+                        : $"for (var __j = 0; __j < __a{n}.Length; __j++) if (!{TryParse(q, $"{raw}[__j]", $"out __a{n}[__j]")}) {BadRequest}");
+                    lines.Add(q.Collection == "list"
+                        ? $"var {value} = new global::System.Collections.Generic.List<{q.Element}>(__a{n});"
+                        : $"var {value} = __a{n};");
+                }
+                else if (q.Kind == "string")
+                {
+                    lines.Add($"if ({raw}.Count > 1) {BadRequest}");
+                    lines.Add($"var {value} = {raw}.Count == 1 ? {raw}[0] : null;");
+                }
+                else if (q.Optional)
+                {
+                    lines.Add($"if ({raw}.Count > 1) {BadRequest}");
+                    lines.Add($"{q.Element}? {value} = null;");
+                    lines.Add($"if ({raw}.Count == 1) {{ if (!{TryParse(q, $"{raw}[0]", $"out var __t{n}")}) {BadRequest} {value} = __t{n}; }}");
+                }
+                else
+                    lines.Add($"if ({raw}.Count != 1 || !{TryParse(q, $"{raw}[0]", $"out var {value}")}) {BadRequest}");
+                // A string parameter declared non-nullable still gets null when the client sent none, as over JSON.
+                args.Add(q.Kind == "string" && q.Collection.Length == 0 ? value + "!" : value);
+            }
+
+            sb.AppendLine($$"""
+
+                        private static async global::System.Threading.Tasks.Task {{Handler(i, m)}}(global::Microsoft.AspNetCore.Http.HttpContext context)
+                        {
+                            var wire = Wire(context);
+                """);
+            foreach (var line in lines)
+                sb.AppendLine("            " + line);
+            sb.AppendLine($$"""
+                            SetUser(context);
+                            var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
+                            {{Respond(m, string.Join(", ", args))}}
+                        }
+                """);
+        }
+
+        private static string TryParse(QueryInfo q, string input, string output)
+        {
+            const string Styles = "global::System.Globalization.DateTimeStyles";
+            return q.Kind switch
+            {
+                "integer" => $"{q.Element}.TryParse({input}, global::System.Globalization.NumberStyles.Integer, {Shared.Invariant}, {output})",
+                "float" => $"{q.Element}.TryParse({input}, global::System.Globalization.NumberStyles.Float, {Shared.Invariant}, {output})",
+                "enum" => $"global::System.Enum.TryParse<{q.Element}>({input}, true, {output})",
+                "datetime" => $"{q.Element}.TryParse({input}, {Shared.Invariant}, {Styles}.RoundtripKind, {output})",
+                "datetimeoffset" or "dateonly" or "timeonly" => $"{q.Element}.TryParse({input}, {Shared.Invariant}, {Styles}.None, {output})",
+                "timespan" => $"{q.Element}.TryParse({input}, {Shared.Invariant}, {output})",
+                _ => $"{q.Element}.TryParse({input}, {output})", // bool, char, Guid
+            };
         }
     }
 }

@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\TestContracts\TestContracts.csproj" />
+    <ProjectReference Include="..\TestNamedContracts\TestNamedContracts.csproj" />
     <ProjectReference Include="..\..\src\Blazor.AutoGen\Blazor.AutoGen.csproj" />
     <ProjectReference Include="..\..\src\Blazor.AutoGen.Generator\Blazor.AutoGen.Generator.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />

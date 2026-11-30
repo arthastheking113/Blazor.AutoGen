@@ -5,28 +5,61 @@ using Microsoft.CodeAnalysis;
 
 namespace Blazor.AutoGen.Generator
 {
-    /// <summary>The assembly-level [RemoteConvention], read from the assembly that declares the interface.</summary>
+    /// <summary>The route part of the assembly-level [RemoteConvention], read from the assembly that declares the interface.</summary>
     internal sealed record Convention(string Template, int Casing, bool StripAsync)
     {
         public const int AsIs = 0, Lower = 1, Kebab = 2;
 
-        public static Convention? Of(IAssemblySymbol? assembly)
+        private static AttributeData? Find(IAssemblySymbol? assembly)
         {
             if (assembly is null) return null;
             foreach (var a in assembly.GetAttributes())
-            {
-                if (a.AttributeClass is not { Name: "RemoteConventionAttribute", ContainingNamespace: { Name: "AutoGen", ContainingNamespace: { Name: "Blazor", ContainingNamespace.IsGlobalNamespace: true } } }) continue;
-                var template = a.ConstructorArguments.Length > 0 ? a.ConstructorArguments[0].Value as string : null;
-                int casing = AsIs;
-                var strip = true;
-                foreach (var named in a.NamedArguments)
-                {
-                    if (named.Key == "Casing" && named.Value.Value is int c) casing = c;
-                    if (named.Key == "StripAsyncSuffix" && named.Value.Value is bool b) strip = b;
-                }
-                return new Convention(template ?? "", casing, strip);
-            }
+                if (a.AttributeClass is { Name: "RemoteConventionAttribute", ContainingNamespace: { Name: "AutoGen", ContainingNamespace: { Name: "Blazor", ContainingNamespace.IsGlobalNamespace: true } } })
+                    return a;
             return null;
+        }
+
+        /// <summary>The route convention; null without the attribute or when it has no template (default routes).</summary>
+        public static Convention? Of(IAssemblySymbol? assembly)
+        {
+            if (Find(assembly) is not { } a || a.ConstructorArguments.Length == 0 || a.ConstructorArguments[0].Value is not string template)
+                return null;
+            int casing = AsIs;
+            var strip = true;
+            foreach (var named in a.NamedArguments)
+            {
+                if (named.Key == "Casing" && named.Value.Value is int c) casing = c;
+                if (named.Key == "StripAsyncSuffix" && named.Value.Value is bool b) strip = b;
+            }
+            return new Convention(template, casing, strip);
+        }
+
+        /// <summary>[RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]: infer HTTP methods from method names.</summary>
+        public static bool MethodsFromName(IAssemblySymbol? assembly)
+        {
+            if (Find(assembly) is not { } a) return false;
+            foreach (var named in a.NamedArguments)
+                if (named.Key == "HttpMethods" && named.Value.Value is int value) return value == 1;
+            return false;
+        }
+
+        // First word of the method name -> HTTP method, for RemoteHttpMethods.FromName.
+        private static readonly (string Word, string Method)[] Words =
+        {
+            ("Get", "GET"), ("Find", "GET"), ("List", "GET"), ("Search", "GET"), ("Count", "GET"), ("Fetch", "GET"), ("Load", "GET"),
+            ("Delete", "DELETE"), ("Remove", "DELETE"),
+            ("Update", "PUT"), ("Replace", "PUT"),
+            ("Patch", "PATCH"),
+        };
+
+        /// <summary>The HTTP method a name asks for, and the word that decided it; POST and null when no word matches.</summary>
+        public static (string Method, string? Word) FromName(string name)
+        {
+            foreach (var (word, method) in Words)
+                if (name.StartsWith(word, System.StringComparison.Ordinal)
+                    && (name.Length == word.Length || char.IsUpper(name[word.Length]) || char.IsDigit(name[word.Length]) || name[word.Length] == '_'))
+                    return (method, word);
+            return ("POST", null);
         }
     }
 
@@ -65,7 +98,7 @@ namespace Blazor.AutoGen.Generator
                     var isOverload = overloaded.Contains(m.Name);
                     route = Method(model.RouteName, model.TypeName, model.InterfaceRoute, model.Convention, m.Name, m.DeclaredRoute, isOverload ? payload : null);
                     var label = isOverload ? $"{model.TypeName}.{m.Name}({string.Join(", ", payload)})" : $"{model.TypeName}.{m.Name}";
-                    if (IsValidLiteral(route)) routes.Add(new RouteInfo(route, label, m.Location));
+                    if (IsValidLiteral(route)) routes.Add(new RouteInfo(route, label, m.Location, m.HttpMethod));
                     else Invalid(route, label, m.Location);
                 }
                 methods.Add(m with { Key = key, Route = route });
@@ -81,18 +114,52 @@ namespace Blazor.AutoGen.Generator
             };
         }
 
+        private static bool IsRemote(AttributeData a) =>
+            a.AttributeClass is { Name: "RemoteAttribute", ContainingNamespace: { Name: "AutoGen", ContainingNamespace: { Name: "Blazor", ContainingNamespace.IsGlobalNamespace: true } } };
+
         /// <summary>Route of an interface or method from [Remote("...")] or [Remote(Route = "...")]; null when not set.</summary>
         public static string? Declared(ISymbol symbol)
         {
             foreach (var a in symbol.GetAttributes())
             {
-                if (a.AttributeClass is not { Name: "RemoteAttribute", ContainingNamespace: { Name: "AutoGen", ContainingNamespace: { Name: "Blazor", ContainingNamespace.IsGlobalNamespace: true } } }) continue;
-                if (a.ConstructorArguments.Length > 0 && a.ConstructorArguments[0].Value is string fromCtor) return fromCtor;
+                if (!IsRemote(a)) continue;
+                foreach (var argument in a.ConstructorArguments)
+                    if (argument.Value is string fromCtor) return fromCtor;
                 foreach (var named in a.NamedArguments)
                     if (named.Key == "Route" && named.Value.Value is string fromProperty) return fromProperty;
             }
             return null;
         }
+
+        /// <summary>
+        /// HTTP method of an interface or method from [Remote(RemoteHttpMethod.Get)] or [Remote(Method = ...)];
+        /// null when not set, so a method without one falls back to its interface's.
+        /// </summary>
+        public static string? DeclaredMethod(ISymbol symbol)
+        {
+            foreach (var a in symbol.GetAttributes())
+            {
+                if (!IsRemote(a)) continue;
+                foreach (var argument in a.ConstructorArguments)
+                    if (argument.Kind == TypedConstantKind.Enum && argument.Value is int fromCtor) return HttpMethod(fromCtor);
+                foreach (var named in a.NamedArguments)
+                    if (named.Key == "Method" && named.Value.Value is int fromProperty) return HttpMethod(fromProperty);
+            }
+            return null;
+        }
+
+        /// <summary>RemoteHttpMethod values, in declaration order. An undefined value (a cast int) means POST.</summary>
+        private static string HttpMethod(int value) => value switch
+        {
+            1 => "GET",
+            2 => "PUT",
+            3 => "PATCH",
+            4 => "DELETE",
+            _ => "POST",
+        };
+
+        /// <summary>GET and DELETE carry their parameters in the query string; the others in a JSON body.</summary>
+        public static bool InQuery(string httpMethod) => httpMethod is "GET" or "DELETE";
 
         public static string Trim(string route) => route.Trim().TrimStart('~').Trim('/');
 

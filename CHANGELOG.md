@@ -8,7 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.5 (2026-11-29), the current preview: the fix under
+- `Blazor.AutoGen` 0.1.0-preview.6 (2026-11-29), the current preview: the changes under
+  "Since 0.1.0-preview.5" below.
+- `Blazor.AutoGen` 0.1.0-preview.5 (2026-11-29): the fix under
   "Since 0.1.0-preview.4" below.
 - `Blazor.AutoGen` 0.1.0-preview.4 (2026-11-29): the changes listed under
   "Since 0.1.0-preview.3" below.
@@ -16,6 +18,40 @@ The first version. Preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 0.1.0-preview.5:**
+
+- **New: GET, PUT, PATCH and DELETE endpoints.** `[Remote(Method = RemoteHttpMethod.Get)]`, or
+  `[Remote(RemoteHttpMethod.Delete, "route")]`, on an interface (the default for its methods) or a
+  method. POST stays the default. PUT and PATCH send the parameters as a JSON body like POST; GET
+  and DELETE send them in the query string, formatted with the invariant culture so they round-trip
+  exactly (dates in ISO 8601, `DateTime` keeps its `Kind`, enums by name, collections as repeated
+  names). A missing or unparsable value gets 400, another HTTP method 405. Filters see the method
+  and their argument changes reach the query string.
+- **New error:** BAG016 for a GET or DELETE parameter that can't travel in a query string (a DTO, a
+  dictionary, `int?[]`...).
+- **New, opt-in: HTTP methods from method names.**
+  `[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]` makes Get, Find, List,
+  Search, Count, Fetch and Load methods GET, Delete and Remove DELETE, Update and Replace PUT, and
+  Patch PATCH. GET and DELETE need every parameter to fit in a query string; otherwise the method
+  stays POST and the new info diagnostic BAG017 says why. An explicit `Method` always wins.
+  `RemoteConvention` has a new parameterless constructor for using this without a route template.
+- BAG011 now allows the same route for different HTTP methods, and BAG012 checks controller actions
+  per HTTP method (`[HttpGet]`, `[HttpPut]`, `[HttpPatch]`, `[HttpDelete]`, `[AcceptVerbs]`, and
+  actions with no verb, which take any) instead of only POST.
+- **New, opt-in: response compression.** `AddRemoteServices(compressResponses: true)` compresses
+  remote endpoint responses of 1 KB or more with Brotli, or gzip, for clients that send
+  `Accept-Encoding`; only those endpoints, over HTTPS too, with `Vary: Accept-Encoding`. Off by
+  default because of BREACH; the README's "Smaller responses" section covers the risk, when to use
+  it, and why there's no automatic single-letter property naming.
+- **Sample:** a Products page backed by `IProductService` covers every scenario: GET with query
+  parameters, POST with a DTO, PUT, PATCH, DELETE behind `[Authorize]`, methods from names (the
+  Weather page's calls are now GETs too), compressed responses, and an `IRemoteCallFilter` that logs
+  each call's HTTP method. Checked in a browser running the WebAssembly app.
+- 86 new tests (394 in total), including every supported query type over real HTTP, raw requests
+  as other clients would send them, filters on GET, `[Authorize]` on GET and DELETE, a contracts
+  library using `RemoteHttpMethods.FromName` across projects, and compression with filters and
+  custom JSON options.
 
 **Since 0.1.0-preview.4:**
 
@@ -137,11 +173,13 @@ All diagnostics point at real source locations, so `#pragma warning disable` and
 | BAG008 | Warning | Type won't survive JSON: `object`, `dynamic`, tuples, stacks (order reverses on every hop, including inside a DTO), `Stream`, `IQueryable`, `JObject`/`JArray` |
 | BAG009 | Warning | Several implementations in one project; register one yourself |
 | BAG010 | Warning | DTO relies on Newtonsoft.Json attributes with no System.Text.Json counterpart |
-| BAG011 | Error | Two remote endpoints share a route (case-insensitive, across projects) |
-| BAG012 | Error | Remote endpoint has the same route as a POST-capable controller action |
+| BAG011 | Error | Two remote endpoints share a route and HTTP method (case-insensitive, across projects) |
+| BAG012 | Error | Remote endpoint has the same route as a controller action that accepts the same HTTP method |
 | BAG013 | Error | Route isn't a literal path |
 | BAG014 | Info | Controllers follow a route pattern; suggests the matching `RemoteConvention` line |
 | BAG015 | Warning | `[JsonExtensionData] JsonObject` is written as invalid JSON by System.Text.Json 10 (fixed in .NET 11) |
+| BAG016 | Error | A GET or DELETE parameter isn't a simple value, so it can't travel in the query string |
+| BAG017 | Info | With `RemoteHttpMethods.FromName`, a method whose name asks for GET or DELETE stays POST because a parameter can't travel in the query string |
 
 BAG003 ("remote method can't be overloaded") existed during development and was retired when
 overloads got their own routes.
@@ -152,7 +190,7 @@ overloads got their own routes.
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md).
 - `samples/SampleApp`: the stock `dotnet new blazor -int Auto -au Individual` template, with
   Weather backed by `IWeatherService`. It shows both render paths and the `[Authorize]` method.
-- 308 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
+- 394 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
 - GitHub Actions CI: build, test and pack on every push and pull request. Pushing a `v*` tag
   publishes to nuget.org ([docs/publishing.md](docs/publishing.md)).
 - `Directory.Build.props` treats warnings as errors in every project, the samples included.
@@ -213,7 +251,7 @@ An optimization pass, profiled with `dotnet-trace` and measured with BenchmarkDo
 
 ### Known gaps
 
-- Every endpoint is a POST; routes can't contain `{parameters}`.
+- Routes can't contain `{parameters}`; GET and DELETE take simple query parameters only.
 - Streaming (`IAsyncEnumerable`), file upload and download, and class-first authoring aren't
   supported.
 - Apps that turn off reflection-based System.Text.Json aren't supported.

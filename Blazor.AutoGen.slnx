@@ -14,5 +14,6 @@
     <Project Path="tests/Blazor.AutoGen.Tests/Blazor.AutoGen.Tests.csproj" />
     <Project Path="tests/TestClient/TestClient.csproj" />
     <Project Path="tests/TestContracts/TestContracts.csproj" />
+    <Project Path="tests/TestNamedContracts/TestNamedContracts.csproj" />
   </Folder>
 </Solution>

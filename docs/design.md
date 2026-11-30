@@ -51,7 +51,7 @@ src/Blazor.AutoGen.Generator/    incremental source generator (netstandard2.0, R
   Controllers.cs                         reads MVC controller attribute routes
   ClientEmitter.cs / ServerEmitter.cs    generated code
   Model.cs                               equatable pipeline model
-  Diagnostics.cs                         BAG001-BAG015
+  Diagnostics.cs                         BAG001-BAG017
 samples/SampleApp, SampleApp.Client      stock Interactive Auto + Individual auth template using the generator
 tests/TestContracts                      plain contracts library (must generate nothing; has a RemoteConvention)
 tests/TestClient                         plays the .Client project: interfaces + generated proxies
@@ -74,7 +74,7 @@ everything else is generated code. Inside the repo, projects reference the gener
    ───────────────────────────────────┤──────────────────────────────────────────────
    DI → WeatherService (the real one) │  DI → generated WeatherService proxy
    no HTTP                            │    → IRemoteCallFilter pipeline
-                                      │    → HttpClient POST {route}  (JSON body)
+                                      │    → HttpClient POST {route}  (JSON body; GET/DELETE: query string)
                                       │         ↓
                                       │  generated endpoint (minimal API, RequestDelegate)
                                       │    → auth middleware (endpoint metadata)
@@ -219,6 +219,31 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 10. **One package, no runtime helper library.** The filter types need a home both sides can
     reference, so they live in the attributes assembly. Everything else is generated, so there's no
     version skew between a runtime library and the generator.
+11. **GET and DELETE use the query string; everything else a JSON body.** A GET body is
+    undefined in HTTP and dropped by some proxies and clients, and a DELETE body is often ignored, so
+    those methods carry their parameters in the query string. That limits them to values with an
+    exact, culture-independent text form (BAG016 enforces it at build time), formatted by the client
+    and parsed by the server with the invariant culture. Route parameters (`{id}`) were left out:
+    they would need route-template matching on both sides, and the query string already covers the
+    same calls.
+12. **HTTP methods from names are opt-in, and decided by parameter types.** Turning it on by
+    default would change the method of every `Get...`/`Delete...` endpoint in existing apps on
+    upgrade, and a WebAssembly app cached in a browser would get 405 until it reloads. It is also a
+    security choice: with cookie authentication another site can make a browser send a GET, so a
+    method named like a read that changes data must not become a GET without the author deciding.
+    GET and DELETE are chosen only when every parameter fits in a query string, rather than by a
+    parameter count, because that is what actually makes a GET possible; otherwise the method stays
+    POST and BAG017 says why. `Update` maps to PUT, not PATCH: such methods send the whole object,
+    which is what PUT means. The setting lives on `RemoteConvention`, in the assembly that declares
+    the interfaces, so the client and the server always agree.
+13. **Compression, not short property names, and opt-in.** Measured on a list of 100 orders, gzip
+    alone makes the JSON 82% smaller, and single-letter names on top save another 4%. Automatic
+    short names would also have to be derived from property order, so a WebAssembly app cached
+    from before a DTO change would put values into the wrong properties without any error. The
+    generated endpoints compress their own responses rather than requiring `UseResponseCompression()`,
+    so the rest of the app is unaffected, and the option is off by default because compressing
+    secrets next to attacker-controlled text over HTTPS is the BREACH attack. Responses under 1 KB
+    are sent as they are.
 
 ## 7. Investigations and findings
 
@@ -347,7 +372,21 @@ What changed for 0.1.0-preview.4:
 
 ## 8. Verification that was done
 
-- **Tests:** 308 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
+- **HTTP methods and compression in the sample (0.1.0-preview.6):** the sample ran locally and its
+  Products and Weather pages were used in a browser after WebAssembly took over. Every call went
+  out with the method its name or attribute gives: `GET .../SearchAsync?text=blue&categories=Office&categories=Art&page=1&pageSize=20`,
+  `GET .../GetAsync?id=1`, `POST .../FindByFilterAsync`, `POST .../CreateAsync`, `PUT .../UpdateAsync`,
+  `PATCH api/products/price`, `DELETE .../DeleteAsync?id=1` (401 while signed out) and the Weather
+  page's `GET .../GetForecastAsync?days=5`. The 240-product list came back with
+  `Content-Encoding: br`, 2,360 bytes for 16,985 bytes of JSON; the small count response was sent
+  as is, both with `Vary: Accept-Encoding`. Signing in to try an authorized DELETE wasn't done there
+  (it would need a new account in the committed sample database); the tests cover it.
+  Found on the way: a request with the wrong HTTP method gets the template's status-code page
+  (404 HTML for GET, 400 antiforgery for POST) instead of 405, because routing's 405 isn't an
+  endpoint the generated group can mark with `SkipStatusCodePages`. The generated clients never
+  send the wrong method.
+
+- **Tests:** 394 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.
@@ -387,7 +426,7 @@ What changed for 0.1.0-preview.4:
 
 ## 9. Not done yet
 
-- Every endpoint is a POST; routes can't contain `{parameters}`.
+- Routes can't contain `{parameters}`; GET and DELETE take simple query parameters only.
 - Streaming, file upload and download, and class-first authoring aren't supported.
 - Blazor Hybrid: iOS and Mac Catalyst builds weren't run (they need a Mac), and trimmed Release
   builds aren't tested. NativeAOT isn't supported (reflection-based System.Text.Json).

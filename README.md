@@ -9,7 +9,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 308 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 394 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -17,13 +17,14 @@ and the DI registrations.
 **Contents:**
 * **Getting started:** [The problem](#the-problem) · [Quick start](#quick-start) ·
   [Adding it to an existing app](#adding-it-to-an-existing-app) ·
-  [Opt in per method](#opt-in-per-method) · [Routes](#routes)
+  [Opt in per method](#opt-in-per-method) · [Routes](#routes) · [HTTP methods](#http-methods)
 * **Auth and HTTP:** [Authorization and the current user](#authorization-and-the-current-user) ·
   [Your own HttpClient](#your-own-httpclient) ·
   [.NET MAUI Blazor Hybrid](#net-maui-blazor-hybrid-and-wpf--winforms) ·
   [Intercepting calls](#intercepting-calls-iremotecallfilter) ·
   [Cookies and token refresh](#cookies-and-token-refresh) · [Thread safety](#thread-safety)
 * **JSON and DI:** [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it) ·
+  [Smaller responses](#smaller-responses-compression-opt-in) ·
   [Registering services yourself](#registering-services-yourself)
 * **Reference:** [How it works](#how-it-works) · [Rules the generator checks](#rules-the-generator-checks) ·
   [Limitations](#limitations-v01) · [Performance](#performance) · [Sample](#sample) ·
@@ -59,7 +60,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.5" />
+<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.6" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -99,7 +100,7 @@ builder.Services.AddRemoteClients();
 
 // Server Program.cs
 builder.Services.AddRemoteServices();   // registers WeatherService as IWeatherService
-app.MapRemoteServices();                // maps POST /_remote/... endpoints
+app.MapRemoteServices();                // maps the /_remote/... endpoints
 ```
 
 **5. Inject the interface anywhere.**
@@ -182,7 +183,8 @@ public interface IOrderService
 ## Routes
 
 By default each method is `POST _remote/{Namespace.IInterface}/{Method}`. You can name routes
-per interface, per method, or for a whole project:
+per interface, per method, or for a whole project, and choose the HTTP method (see
+[HTTP methods](#http-methods)):
 
 ```csharp
 [Remote("api/orders")]                        // the whole interface under api/orders
@@ -208,6 +210,8 @@ public interface IOrderService
   is the method name without `Async`, as MVC does for actions. `[controller]` and `[action]`
   work as aliases.
 * `Casing` is `AsIs`, `LowerCase` or `KebabCase`, and `StripAsyncSuffix = false` keeps `Async`.
+* `HttpMethods = RemoteHttpMethods.FromName` picks GET, PUT, PATCH or DELETE from method names; see
+  [HTTP methods](#choosing-the-http-method-from-the-method-name-opt-in).
 * Interface and method routes still override the convention.
 
 The server generator reads your MVC controllers. When they follow a pattern and the remote
@@ -227,19 +231,110 @@ route, renaming a parameter changes the URL.
 
 **Duplicates are build errors.** These all fail the build, pointing at the method to fix:
 
-* **BAG011:** two remote endpoints with the same route, compared case-insensitively and ignoring
-  a trailing `/`, as ASP.NET Core does. This includes interfaces from other projects and overloads
-  whose parameter names match.
-* **BAG012:** a remote endpoint with the same route as a POST-capable action on one of your
-  controllers. The check understands `[Route]` (including an inherited one), `[HttpPost]`,
-  `[AcceptVerbs]`, `[controller]`/`[action]` tokens, absolute `~/` and `/` templates and
-  `[NonAction]`/`[NonController]`.
+* **BAG011:** two remote endpoints with the same route and HTTP method, routes compared
+  case-insensitively and ignoring a trailing `/`, as ASP.NET Core does. This includes interfaces
+  from other projects and overloads whose parameter names match.
+* **BAG012:** a remote endpoint with the same route as an action on one of your controllers that
+  accepts the same HTTP method. The check understands `[Route]` (including an inherited one),
+  `[HttpGet]`, `[HttpPost]`, `[HttpPut]`, `[HttpPatch]`, `[HttpDelete]`, `[AcceptVerbs]`, actions
+  with no verb attribute (they take any method), `[controller]`/`[action]` tokens, absolute `~/`
+  and `/` templates and `[NonAction]`/`[NonController]`.
 * **BAG013:** a route that isn't a literal path.
 
 > **Name clash:** MVC has its own `[Remote]` attribute, for remote validation. In a file that
 > imports both `Microsoft.AspNetCore.Mvc` and `Blazor.AutoGen`, `[Remote]` is ambiguous
 > (CS0104). Interfaces usually live in `.Client`, which doesn't use MVC. If yours don't, add
 > `using RemoteAttribute = Blazor.AutoGen.RemoteAttribute;` to that file.
+
+## HTTP methods
+
+Endpoints are POST unless you say otherwise. Set `Method` on `[Remote]`, on the interface (the
+default for its methods) or on a method (which wins):
+
+```csharp
+[Remote("api/products", Method = RemoteHttpMethod.Get)]  // every method is a GET unless it says otherwise
+public interface IProductService
+{
+    Task<Product[]> SearchAsync(string? text, int page, Category[] categories);
+    // GET api/products/SearchAsync?text=pen&page=2&categories=Office&categories=Art
+
+    [Remote(RemoteHttpMethod.Get, "item")]    Task<Product?> GetAsync(int id);              // GET    api/products/item?id=5
+    [Remote(RemoteHttpMethod.Delete, "item")] Task DeleteAsync(int id);                     // DELETE api/products/item?id=5
+    [Remote(RemoteHttpMethod.Put, "item")]    Task SaveAsync(int id, Product product);      // PUT    api/products/item, JSON body
+    [Remote(RemoteHttpMethod.Patch, "item")]  Task RenameAsync(int id, string name);        // PATCH  api/products/item, JSON body
+    [Remote(Method = RemoteHttpMethod.Post)]  Task<int> ImportAsync(Product[] products);    // POST, JSON body
+}
+```
+
+**Where the parameters go:**
+
+| Method | Parameters | Parameter types |
+| --- | --- | --- |
+| POST (default), PUT, PATCH | one JSON object in the body, as before | anything System.Text.Json can send |
+| GET, DELETE | the query string, one `name=value` per parameter | simple values only, see below |
+
+**GET and DELETE parameters** must be a `string`, `bool`, `char`, any integer type, `float`,
+`double`, `decimal`, an enum, `Guid`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly` or
+`TimeSpan`. Nullable versions are allowed, and so are arrays and lists of the non-nullable ones
+(`T[]`, `List<T>`, `IEnumerable<T>`, `IReadOnlyList<T>`, `IReadOnlyCollection<T>`, `IList<T>`,
+`ICollection<T>`). Anything else is a build error (**BAG016**) that tells you to use POST, PUT or
+PATCH.
+
+How values travel, so that other clients (a browser, curl, another service) can call the endpoints
+too:
+
+* Values use the invariant culture and come back exactly: numbers as `1234.5`, dates and times in
+  ISO 8601 (`2026-11-29`, `13:45:30.1234567`, `DateTime` keeps its `Kind`), `TimeSpan` as
+  `-3.00:00:00`, enums by name (`Blue`, flags as `Read, Write`; a number is accepted too).
+* Names are the parameter names, compared case-insensitively. Values are URL-encoded.
+* A `null` value is left out and arrives as `null`. An empty string stays an empty string.
+* A collection repeats its name once per item: `ids=1&ids=2`. A `null` or empty collection
+  arrives as an empty one, and a `null` string inside a collection throws `ArgumentException` on
+  the client before anything is sent.
+* A missing required value, a value that doesn't parse, or a single-value parameter given twice
+  gets **400**. Calling an endpoint with another HTTP method gets **405**.
+
+`IRemoteCallFilter`s work the same for every method: `context.Request.Method` tells them which one,
+and changes to `context.Arguments` end up in the query string. A query the filter adds to
+`context.Request.RequestUri` is kept, and the arguments are appended after it.
+
+Keep query strings short. Servers and proxies limit URL length (Kestrel allows a request line of
+8 KB by default), so send long lists or large text with POST.
+
+Different methods can share a route, like `item` above. **BAG011** only fails the build for two
+endpoints with the same route *and* method, and **BAG012** checks controllers per method.
+
+### Choosing the HTTP method from the method name (opt-in)
+
+One line in the project that declares the interfaces (usually `.Client`) lets the method names
+decide:
+
+```csharp
+[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]
+// add a template too to change the routes: RemoteConvention("api/[service]/[method]", HttpMethods = ...)
+```
+
+| Name starts with | HTTP method |
+| --- | --- |
+| `Get`, `Find`, `List`, `Search`, `Count`, `Fetch`, `Load` | GET, if every parameter fits in a query string |
+| `Delete`, `Remove` | DELETE, with the same condition |
+| `Update`, `Replace` | PUT |
+| `Patch` | PATCH |
+| anything else (`Create`, `Add`, `Save`, `Send`...) | POST |
+
+* A word only counts when the name continues with an uppercase letter, a digit or `_`, or ends
+  there: `GetAsync` and `ListAll` match, `Getaway` and `Listen` don't.
+* `GetOrdersAsync(OrderFilter filter)` stays POST, because the filter can't go in a query string.
+  The build reports **BAG017** (info) on that parameter, so it's never a mystery why.
+* A `Method` on the method or on its interface always wins over the name.
+* It's off by default, so upgrading never changes your endpoints. Turning it on changes the HTTP
+  method of every matching endpoint: deploy the server and the WebAssembly app together, as for
+  any route change.
+
+> **Check before turning it on:** with cookie authentication, a browser sends cookies along with a
+> GET that another site starts (a link or a redirect). A method named like a read but that changes
+> data, such as `GetOrCreateCartAsync`, would become something another site can trigger. Give such
+> methods `[Remote(Method = RemoteHttpMethod.Post)]`, or another name.
 
 ## Authorization and the current user
 
@@ -444,6 +539,78 @@ public class OrderDto
 
 `JObject` and `JArray` parameters or results are flagged too (BAG008).
 
+## Smaller responses: compression (opt-in)
+
+Repeated property names make up much of a JSON list, and compression removes them almost
+entirely. Measured on a list of orders with 3 line items each:
+
+| | 1 order | 100 orders |
+| --- | ---: | ---: |
+| JSON as sent | 383 B | 37,761 B |
+| gzip | 236 B | 6,654 B (82% smaller) |
+| single-letter property names, no compression | 245 B | 23,961 B (37% smaller) |
+| single-letter names + gzip | 177 B | 6,359 B (only 4% less than gzip alone) |
+
+**Turn it on** in the server's `Program.cs`:
+
+```csharp
+builder.Services.AddRemoteServices(compressResponses: true);
+```
+
+* Only the remote endpoints' responses are compressed, not the rest of your app.
+* Responses of 1 KB or more are compressed with Brotli, or gzip when that's all the client
+  accepts (`Accept-Encoding`, honoring `q=0`). Smaller ones are sent as they are, because
+  compression has a fixed cost and can make a few bytes larger. Every response gets
+  `Vary: Accept-Encoding`, so caches keep the two versions apart.
+* A client that doesn't send `Accept-Encoding` gets plain JSON, so nothing breaks.
+* If your app also uses `UseResponseCompression()` or a compressing proxy, responses aren't
+  compressed twice: those skip a response that already has a `Content-Encoding`.
+
+**Clients:**
+
+* **Blazor WebAssembly:** nothing to do. The browser asks for compression and decompresses.
+* **MAUI, WPF, WinForms and other .NET clients:** .NET's `HttpClient` doesn't decompress by
+  default, so it never asks for a compressed response. Turn it on in the `HttpClient` you pass:
+
+  ```csharp
+  builder.Services.AddRemoteClients(sp => new HttpClient(
+      new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All })
+      { BaseAddress = new Uri("https://api.example.com/") });
+  ```
+
+**Risks:**
+
+* **BREACH (HTTPS):** an attacker who can put text into a response that also contains a secret,
+  and can watch the compressed size of many requests, can guess the secret byte by byte. That's
+  why ASP.NET Core's own response compression is off for HTTPS by default. A risky response
+  combines a secret (a token, an API key, a session or CSRF value) with something an attacker
+  controls, such as echoed search text or another user's comment. Order lists and catalogs are
+  not risky.
+* **CPU:** compression costs server CPU on every large response. Brotli runs at its fastest level
+  here, which keeps that small, but measure on a busy server.
+
+**Recommendation:**
+
+1. If a reverse proxy, CDN or load balancer in front of the app already compresses responses, use
+   that and leave this off.
+2. Otherwise turn it on when remote calls return lists or other large results, especially for
+   WebAssembly users on mobile connections.
+3. Leave it off, or give those methods their own non-compressed endpoint, if responses carry
+   secrets next to user-controlled text (see BREACH above).
+
+**Other ways to make responses smaller:**
+
+* **Leave out nulls:** pass
+  `configureJson: o => o.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull` to both
+  `AddRemoteServices` and `AddRemoteClients`.
+* **Short names where it matters:** `[JsonPropertyName("n")]` on a large DTO works on both sides
+  today, and you choose the names, so they never change on their own.
+* **Why there's no automatic single-letter naming:** the names would have to come from property
+  order. During a deploy, a browser can still run last week's WebAssembly app against the new
+  server. If a DTO gained a property in the middle, the letters shift and a value silently lands
+  in the wrong property, with no error. With real names, a mismatch just leaves a property empty.
+  As the table shows, it would also save only about 4% once compression is on.
+
 ## Registering services yourself
 
 `AddRemoteServices()` uses `TryAddScoped`, so an interface you've already registered keeps your
@@ -456,15 +623,16 @@ The generator runs in both projects and decides what to emit from what the proje
 
 | Project references | Generated (all `internal`) |
 | --- | --- |
-| ASP.NET Core (Blazor Web App server, Web API) | `MapRemoteServices()`, `AddRemoteServices()`, one `POST /_remote/{Namespace.IInterface}/{Method}` handler per remote method |
+| ASP.NET Core (Blazor Web App server, Web API) | `MapRemoteServices()`, `AddRemoteServices()`, one handler per remote method at `/_remote/{Namespace.IInterface}/{Method}`, POST unless the method says otherwise |
 | Blazor WebAssembly / `.Client` project | a proxy class per interface and `AddRemoteClients()`, defaulting to the app's base address |
 | Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
 
 Interfaces can live in the `.Client` project or in a shared class library that both projects
-reference. Parameters are sent as one JSON object in the request body, and the result comes back
-as JSON. `CancellationToken` parameters are passed through and not sent.
+reference. Parameters are sent as one JSON object in the request body (for GET and DELETE, in the
+query string), and the result comes back as JSON. `CancellationToken` parameters are passed through
+and not sent.
 
 ## Rules the generator checks
 
@@ -479,11 +647,13 @@ as JSON. `CancellationToken` parameters are passed through and not sent.
 | BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, `Stream`, `IQueryable`, `JObject`/`JArray`). Stacks reverse order on every hop, including stacks inside a DTO |
 | BAG009 | Warning | One implementation per interface in the project, otherwise register it yourself |
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
-| BAG011 | Error | No two remote endpoints share a route (compared case-insensitively, as ASP.NET Core does), across projects too |
-| BAG012 | Error | No remote endpoint has the same route as a POST-capable controller action in the server project |
+| BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
+| BAG012 | Error | No remote endpoint has the same route as a controller action that accepts the same HTTP method, in the server project |
 | BAG013 | Error | Routes are literal paths: no `{parameters}`, leftover `[tokens]`, `?`, `#`, spaces or empty segments |
 | BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
 | BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
+| BAG016 | Error | GET and DELETE parameters are simple values (strings, numbers, bool, char, enums, `Guid`, dates and times, nullable or in an array or list), since they travel in the query string |
+| BAG017 | Info | With `RemoteHttpMethods.FromName`, a Get/Find/Delete... method stays POST because a parameter can't go in a query string |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes.
 
@@ -498,8 +668,8 @@ severity settings both work.
   component, as in the sample.
 * On the server, a circuit keeps scoped services alive for its whole lifetime. Prefer
   `IDbContextFactory<T>` over injecting a `DbContext` directly.
-* Routes are literal paths and every endpoint is a POST; route parameters and other HTTP verbs
-  aren't supported yet.
+* Routes are literal paths; route parameters such as `{id}` aren't supported. GET and DELETE
+  parameters travel in the query string instead, and must be simple values (BAG016).
 * Controller conflicts (BAG012) are checked for attribute-routed controllers in the server
   project. Conventionally routed controllers, minimal APIs you map yourself, and endpoints from
   other assemblies aren't checked; ASP.NET Core reports those collisions at request time.
@@ -555,15 +725,26 @@ Add `--inprocess` for a quicker but noisier run.
 ## Sample
 
 [`samples/SampleApp`](samples/SampleApp) is the stock `dotnet new blazor -int Auto -au Individual`
-template, with the Weather page moved to the `.Client` project and backed by `IWeatherService`.
+template, with the Weather page moved to the `.Client` project and backed by `IWeatherService`, and a
+Products page backed by `IProductService` that covers every scenario in this README:
+
+| Scenario | Where |
+| --- | --- |
+| HTTP methods from method names (`RemoteHttpMethods.FromName`) | `SampleApp.Client/Services/RemoteSetup.cs`; Weather's `Get...` methods are GETs |
+| GET with query parameters, including an enum array and an optional string | Products: **Search**, **Details** |
+| POST with a DTO body (explicit, since a DTO can't go in a query string) | Products: **Up to 10.00** |
+| POST, PUT, PATCH (explicit `Method`, custom route) and DELETE | Products: **Add**, **+1 stock**, **Set**, **Delete** |
+| `[Authorize]` on a DELETE endpoint | Products: **Delete** while signed out answers 401 |
+| Response compression (`compressResponses: true`) | `SampleApp/Program.cs`; Products: **Load all** comes back Brotli-compressed |
+| An `IRemoteCallFilter` | `SampleApp.Client/Services/CallLog.cs` logs each call's HTTP method on the Products page |
 
 ```powershell
 dotnet run --project samples/SampleApp --launch-profile http
 ```
 
-Open `/weather`. The page shows whether it's rendered by Server or WebAssembly (the first visit
-uses Server while WebAssembly downloads). Use **Reload** and **Who am I?**, and watch
-`/_remote` in the browser's network tab.
+Open `/weather` or `/products`. Each page shows whether it's rendered by Server or WebAssembly
+(the first visit uses Server while WebAssembly downloads, so reload once). Use the buttons and watch
+the browser's network tab, or the call log at the bottom of the Products page.
 
 ## Requirements
 

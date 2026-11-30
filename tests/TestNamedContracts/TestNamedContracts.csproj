@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A contracts library that opts into RemoteHttpMethods.FromName: its method names pick GET, PUT,
+       PATCH and DELETE, and the projects that reference it must compute the same methods. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Blazor.AutoGen\Blazor.AutoGen.csproj" />
+    <ProjectReference Include="..\..\src\Blazor.AutoGen.Generator\Blazor.AutoGen.Generator.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

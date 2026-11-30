@@ -18,6 +18,16 @@ namespace Blazor.AutoGen
     ///     [Remote("/api/v2/orders/export")]  // leading '/': absolute, ignores the interface route
     ///     Task&lt;byte[]&gt; ExportAsync();
     /// }
+    ///
+    /// [Remote("api/products", Method = RemoteHttpMethod.Get)] // every method is a GET unless it says otherwise
+    /// public interface IProductService
+    /// {
+    ///     Task&lt;Product[]&gt; SearchAsync(string? text, int page); // GET api/products/SearchAsync?text=...&amp;page=2
+    ///     [Remote(RemoteHttpMethod.Put)]
+    ///     Task SaveAsync(Product product);                       // PUT, product in the JSON body
+    ///     [Remote(RemoteHttpMethod.Delete, "remove")]
+    ///     Task RemoveAsync(Guid id);                             // DELETE api/products/remove?id=...
+    /// }
     /// </code>
     /// </example>
     [AttributeUsage(AttributeTargets.Interface | AttributeTargets.Method, Inherited = false)]
@@ -29,23 +39,63 @@ namespace Blazor.AutoGen
         /// <summary>Sets the route: a prefix on an interface, the endpoint itself on a method.</summary>
         public RemoteAttribute(string route) => Route = route;
 
+        /// <summary>Uses the default route with the given HTTP method.</summary>
+        public RemoteAttribute(RemoteHttpMethod method) => Method = method;
+
+        /// <summary>Sets the HTTP method and the route.</summary>
+        public RemoteAttribute(RemoteHttpMethod method, string route)
+        {
+            Method = method;
+            Route = route;
+        }
+
         /// <summary>
         /// On an interface: the route prefix for all of its methods. On a method: the endpoint route, relative to
         /// the interface's route, or absolute when it starts with '/'. Literal paths only, no {parameters}.
         /// </summary>
         public string? Route { get; set; }
+
+        /// <summary>
+        /// The HTTP method of the endpoint. <see cref="RemoteHttpMethod.Post"/> (the default),
+        /// <see cref="RemoteHttpMethod.Put"/> and <see cref="RemoteHttpMethod.Patch"/> send the parameters as a JSON
+        /// body. <see cref="RemoteHttpMethod.Get"/> and <see cref="RemoteHttpMethod.Delete"/> send them in the query
+        /// string, so each parameter must be a string, number, bool, char, enum, Guid, DateTime, DateTimeOffset,
+        /// DateOnly, TimeOnly or TimeSpan (nullable allowed), or an array or list of them.
+        /// On an interface it is the default for its methods; a method that sets its own wins.
+        /// </summary>
+        public RemoteHttpMethod Method { get; set; }
+    }
+
+    /// <summary>The HTTP method of a remote endpoint. See <see cref="RemoteAttribute.Method"/>.</summary>
+    public enum RemoteHttpMethod
+    {
+        /// <summary>POST, parameters in a JSON body. The default.</summary>
+        Post,
+        /// <summary>GET, parameters in the query string.</summary>
+        Get,
+        /// <summary>PUT, parameters in a JSON body.</summary>
+        Put,
+        /// <summary>PATCH, parameters in a JSON body.</summary>
+        Patch,
+        /// <summary>DELETE, parameters in the query string.</summary>
+        Delete,
     }
 
     /// <summary>
-    /// Route naming for every [Remote] interface declared in this assembly, for example to match your MVC
-    /// controllers. Put it in the project that declares the interfaces (usually the .Client project), so the
-    /// client and the server compute the same URLs.
+    /// Route naming and HTTP methods for every [Remote] interface declared in this assembly, for example to match
+    /// your MVC controllers. Put it in the project that declares the interfaces (usually the .Client project), so
+    /// the client and the server compute the same URLs and methods.
     /// </summary>
     /// <example><c>[assembly: RemoteConvention("api/[service]/[method]", Casing = RemoteRouteCasing.KebabCase)]</c>
-    /// turns <c>IWeatherService.GetForecastAsync</c> into <c>POST api/weather/get-forecast</c>.</example>
+    /// turns <c>IWeatherService.GetForecastAsync</c> into <c>POST api/weather/get-forecast</c>.
+    /// <c>[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]</c> keeps the default routes and
+    /// makes it <c>GET _remote/MyApp.IWeatherService/GetForecastAsync?...</c>.</example>
     [AttributeUsage(AttributeTargets.Assembly, Inherited = false)]
     public sealed class RemoteConventionAttribute : Attribute
     {
+        /// <summary>Keeps the default routes; use it to set only <see cref="HttpMethods"/>.</summary>
+        public RemoteConventionAttribute() { }
+
         /// <summary>
         /// <paramref name="template"/> may use [service] (the interface name without the leading I and a trailing
         /// "Service") and [method] (the method name, without a trailing "Async" unless <see cref="StripAsyncSuffix"/>
@@ -53,14 +103,40 @@ namespace Blazor.AutoGen
         /// </summary>
         public RemoteConventionAttribute(string template) => Template = template;
 
-        /// <summary>The route template, for example <c>api/[service]/[method]</c>.</summary>
-        public string Template { get; }
+        /// <summary>The route template, for example <c>api/[service]/[method]</c>; null keeps the default routes.</summary>
+        public string? Template { get; }
 
-        /// <summary>How [service], [method] and method routes are cased. Default: as written.</summary>
+        /// <summary>How [service], [method] and method routes are cased. Default: as written. Needs a template.</summary>
         public RemoteRouteCasing Casing { get; set; }
 
-        /// <summary>Drop a trailing "Async" from method names, as ASP.NET Core MVC does for actions. Default: true.</summary>
+        /// <summary>
+        /// Drop a trailing "Async" from method names, as ASP.NET Core MVC does for actions. Default: true. Needs a
+        /// template.
+        /// </summary>
         public bool StripAsyncSuffix { get; set; } = true;
+
+        /// <summary>
+        /// How methods without a <see cref="RemoteAttribute.Method"/> (on the method or its interface) get their
+        /// HTTP method. Default: <see cref="RemoteHttpMethods.Post"/>.
+        /// </summary>
+        public RemoteHttpMethods HttpMethods { get; set; }
+    }
+
+    /// <summary>See <see cref="RemoteConventionAttribute.HttpMethods"/>.</summary>
+    public enum RemoteHttpMethods
+    {
+        /// <summary>Every method is POST unless it says otherwise.</summary>
+        Post,
+
+        /// <summary>
+        /// The method name decides, by its first word: Get, Find, List, Search, Count, Fetch and Load are GET;
+        /// Delete and Remove are DELETE; Update and Replace are PUT; Patch is PATCH; anything else is POST.
+        /// A word only counts when the name continues with an uppercase letter, digit or underscore, or ends there (GetAsync, not
+        /// Getaway). GET and DELETE need every parameter to fit in a query string; otherwise the method stays POST
+        /// and the build reports BAG017 (info) saying why. Only use this when no Get/Find/List... method changes
+        /// data: with cookie authentication, another site can make a browser send a GET.
+        /// </summary>
+        FromName,
     }
 
     /// <summary>Casing applied by <see cref="RemoteConventionAttribute"/>.</summary>

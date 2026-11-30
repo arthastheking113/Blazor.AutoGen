@@ -46,14 +46,23 @@ namespace Blazor.AutoGen.Generator
         string? ResultTypeOf, // T without nullable reference annotations, for typeof(T)
         string RefReturn,    // "", "ref " or "ref readonly "
         string TypeParameters, // "" or "<T, U>" (non-remote methods only)
-        EquatableArray<ParameterModel> Parameters);
+        EquatableArray<ParameterModel> Parameters,
+        string HttpMethod = "POST"); // POST, GET, PUT, PATCH or DELETE
 
-    internal sealed record ParameterModel(string Name, string Type, string TypeOf, string Modifier, bool IsCancellationToken);
+    internal sealed record ParameterModel(string Name, string Type, string TypeOf, string Modifier, bool IsCancellationToken, QueryInfo? Query = null);
 
-    internal sealed record RouteInfo(string Route, string Display, LocationInfo? Location);
+    /// <summary>How a GET or DELETE parameter travels in the query string.</summary>
+    /// <param name="Kind">string, bool, char, integer, float, guid, enum, datetime, datetimeoffset, dateonly, timeonly or timespan.</param>
+    /// <param name="Element">The value type without nullable annotations, e.g. int or global::System.Guid.</param>
+    /// <param name="Optional">The value may be absent: Nullable&lt;T&gt; or string.</param>
+    /// <param name="Collection">"" for one value, "array" for T[] and the interfaces it implements, "list" for List&lt;T&gt;.</param>
+    internal sealed record QueryInfo(string Kind, string Element, bool Optional, string Collection);
 
-    /// <summary>An MVC controller in this project: its class route templates and the routes that accept POST.</summary>
-    internal sealed record ControllerInfo(string Name, EquatableArray<string> ClassTemplates, EquatableArray<RouteInfo> PostRoutes, LocationInfo? Location);
+    /// <param name="Method">The HTTP method: POST, GET, PUT, PATCH, DELETE, HEAD or OPTIONS; "*" for a controller action that takes any.</param>
+    internal sealed record RouteInfo(string Route, string Display, LocationInfo? Location, string Method);
+
+    /// <summary>An MVC controller in this project: its class route templates and its attribute routes, one per HTTP method.</summary>
+    internal sealed record ControllerInfo(string Name, EquatableArray<string> ClassTemplates, EquatableArray<RouteInfo> Routes, LocationInfo? Location);
 
     internal sealed record ClassInfo(EquatableArray<ImplementationModel> Implementations, ControllerInfo? Controller);
 
