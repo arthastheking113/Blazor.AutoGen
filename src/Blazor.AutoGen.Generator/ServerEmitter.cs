@@ -27,14 +27,19 @@ namespace Blazor.AutoGen.Generator
                         /// when that's all the client accepts), for clients that send Accept-Encoding. Only these endpoints are
                         /// affected, over HTTPS too. Off by default: over HTTPS, compressing a response that contains both a secret and
                         /// text an attacker controls can leak the secret (BREACH). See the README's "Smaller responses" section.</param>
+                        /// <param name="refuseCrossSiteRequests">GET and DELETE endpoints answer 403 to a request the browser marks as
+                        /// cross-site that isn't a CORS fetch (a link, form, img or script on another site), so another site can't
+                        /// make a signed-in user's browser call them (CSRF). On by default. Turn it off only if other sites must reach
+                        /// these endpoints with plain links or embeds, and no GET or DELETE method changes data.</param>
                         public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRemoteServices(
                             this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services,
                             global::System.Action<global::System.Text.Json.JsonSerializerOptions>? configureJson = null,
-                            bool compressResponses = false)
+                            bool compressResponses = false,
+                            bool refuseCrossSiteRequests = true)
                         {
                             var json = NewJson();
                             configureJson?.Invoke(json);
-                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json, compressResponses, services));
+                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json, compressResponses, refuseCrossSiteRequests, services));
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
@@ -60,6 +65,10 @@ namespace Blazor.AutoGen.Generator
                 sb.AppendLine("            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(group, new global::Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute());");
 
             sb.AppendLine("            var registered = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(endpoints.ServiceProvider)?.Services;");
+            // Without AddRemoteServices() the registrations can't be read: a class registered by hand (from another project, say)
+            // would silently lose its [Authorize], leaving the endpoints open. One warning for the app, not one per interface.
+            if (interfaces.Count > 0)
+                sb.AppendLine("            if (registered is null) Warn(endpoints.ServiceProvider, \"AddRemoteServices() was not called, so the classes registered for remote interfaces are unknown and attributes such as [Authorize] on them may not be read. Call AddRemoteServices(), or put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()).\");");
             var implementations = registrations.ToDictionary(r => r.InterfaceFqn, r => r.ClassFqn);
             foreach (var i in interfaces)
             {
@@ -138,7 +147,7 @@ namespace Blazor.AutoGen.Generator
                                 Warn(provider, "{Interface} is not registered in DI, so every call to its remote endpoints fails with 500. Register an implementation, for example services.AddScoped<IMyService, MyService>().", contract);
                                 return declared;
                             }
-                            if (services is null) return declared;
+                            if (services is null) return declared; // MapRemoteServices() has already warned
                             for (var i = services.Count - 1; i >= 0; i--) // the last registration is the one DI resolves
                             {
                                 var descriptor = services[i];
@@ -150,29 +159,31 @@ namespace Blazor.AutoGen.Generator
                             return declared;
                         }
 
-                        private static void Warn(global::System.IServiceProvider provider, string message, global::System.Type contract)
+                        private static void Warn(global::System.IServiceProvider provider, string message, global::System.Type? contract = null)
                         {
                             if (global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>(provider) is { } loggers)
-                                global::Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(loggers.CreateLogger("Blazor.AutoGen"), message, contract.FullName);
+                                global::Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(loggers.CreateLogger("Blazor.AutoGen"), message, contract is null ? global::System.Array.Empty<object?>() : new object?[] { contract.FullName });
                         }
 
                         private sealed class WireJson
                         {
-                            public WireJson(global::System.Text.Json.JsonSerializerOptions options, bool compress,
+                            public WireJson(global::System.Text.Json.JsonSerializerOptions options, bool compress, bool refuseCrossSite,
                                 global::Microsoft.Extensions.DependencyInjection.IServiceCollection? services)
                             {
                                 Options = options;
                                 Compress = compress;
+                                RefuseCrossSite = refuseCrossSite;
                                 Services = services;
                             }
                             public global::System.Text.Json.JsonSerializerOptions Options { get; }
                             public bool Compress { get; }
+                            public bool RefuseCrossSite { get; }
                             // The app's registrations, read once by MapRemoteServices() to find each contract's implementation.
                             public global::Microsoft.Extensions.DependencyInjection.IServiceCollection? Services { get; }
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
-                        private static readonly WireJson DefaultWire = new(NewJson(), false, null);
+                        private static readonly WireJson DefaultWire = new(NewJson(), false, true, null);
 
                         // The same defaults ASP.NET Core uses for minimal APIs: web settings, and no escaping of non-ASCII text,
                         // since responses are not embedded in HTML.
@@ -203,14 +214,31 @@ namespace Blazor.AutoGen.Generator
                                 await response.Body.WriteAsync(json, context.RequestAborted);
                                 return;
                             }
-                            using var buffer = new global::System.IO.MemoryStream(json.Length / 4);
-                            using (global::System.IO.Stream compressor = encoding == "br"
-                                       ? new global::System.IO.Compression.BrotliStream(buffer, global::System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true)
-                                       : new global::System.IO.Compression.GZipStream(buffer, global::System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
-                                compressor.Write(json, 0, json.Length);
-                            response.Headers.ContentEncoding = encoding;
-                            response.ContentLength = buffer.Length;
-                            await response.Body.WriteAsync(new global::System.ReadOnlyMemory<byte>(buffer.GetBuffer(), 0, (int)buffer.Length), context.RequestAborted);
+                            // Compressed into a pooled buffer big enough for the worst case, so a large response doesn't allocate
+                            // (and grow) a second array per request. Gzip's bound is zlib's deflateBound plus its 18-byte wrapper.
+                            var bound = encoding == "br"
+                                ? global::System.IO.Compression.BrotliEncoder.GetMaxCompressedLength(json.Length)
+                                : json.Length + (json.Length >> 3) + (json.Length >> 6) + 64;
+                            var rented = global::System.Buffers.ArrayPool<byte>.Shared.Rent(bound);
+                            try
+                            {
+                                int length;
+                                using (var buffer = new global::System.IO.MemoryStream(rented, 0, rented.Length, writable: true))
+                                {
+                                    using (global::System.IO.Stream compressor = encoding == "br"
+                                               ? new global::System.IO.Compression.BrotliStream(buffer, global::System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true)
+                                               : new global::System.IO.Compression.GZipStream(buffer, global::System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                                        compressor.Write(json, 0, json.Length);
+                                    length = (int)buffer.Position;
+                                }
+                                response.Headers.ContentEncoding = encoding;
+                                response.ContentLength = length;
+                                await response.Body.WriteAsync(new global::System.ReadOnlyMemory<byte>(rented, 0, length), context.RequestAborted);
+                            }
+                            finally
+                            {
+                                global::System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+                            }
                         }
 
                         // "br" when accepted, else "gzip", else null. Honors q=0 ("br;q=0" means not br).
@@ -269,8 +297,20 @@ namespace Blazor.AutoGen.Generator
                         {
                             context.Response.StatusCode = status;
                             return global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync(context.Response,
-                                new global::Microsoft.AspNetCore.Mvc.ProblemDetails { Status = status, Title = status == 415 ? "Unsupported Media Type" : "Bad Request", Detail = detail },
+                                new global::Microsoft.AspNetCore.Mvc.ProblemDetails { Status = status, Title = status switch { 415 => "Unsupported Media Type", 403 => "Forbidden", _ => "Bad Request" }, Detail = detail },
                                 (global::System.Text.Json.JsonSerializerOptions?)null, "application/problem+json", context.RequestAborted);
+                        }
+
+                        // Fetch Metadata: browsers say where a request comes from. The generated client calls with fetch(), whose mode is
+                        // cors or same-origin; a link, form, <img> or <script> on another site is navigate or no-cors. Refusing those keeps
+                        // another site from making the user's browser call a GET or DELETE endpoint with the user's cookies (CSRF; JSON
+                        // bodies already protect the other methods). Requests without the headers (non-browser clients, old browsers) and
+                        // ones the user made directly (Sec-Fetch-Site: none, such as typing the URL) pass.
+                        private static bool CrossSiteNonCors(global::Microsoft.AspNetCore.Http.HttpContext context)
+                        {
+                            var headers = context.Request.Headers;
+                            var site = headers["Sec-Fetch-Site"];
+                            return (site == "cross-site" || site == "same-site") && headers["Sec-Fetch-Mode"] != "cors";
                         }
 
                         // A charset ASP.NET Core cannot decode passes HasJsonContentType but makes ReadFromJsonAsync throw
@@ -370,7 +410,11 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         private static void EmitQueryHandler(StringBuilder sb, InterfaceModel i, MethodModel m)
         {
-            var lines = new List<string> { "var __query = context.Request.Query;" };
+            var lines = new List<string>
+            {
+                "if (wire.RefuseCrossSite && CrossSiteNonCors(context)) { await Problem(context, 403, \"Cross-site requests must use fetch with CORS; links, forms and embedded resources from another site are refused.\"); return; }",
+                "var __query = context.Request.Query;",
+            };
             var args = new List<string>();
             var parameters = m.Parameters.AsSpan();
             for (var n = 0; n < parameters.Length; n++)

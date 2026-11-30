@@ -171,13 +171,14 @@ namespace Blazor.AutoGen.Generator
 
         public static bool IsAbsolute(string route) => route.TrimStart().StartsWith("/") || route.TrimStart().StartsWith("~/");
 
-        /// <summary>A literal path: no {parameters}, leftover [tokens], query, spaces or empty segments.</summary>
+        /// <summary>A literal path: no {parameters}, leftover [tokens], query, spaces, quotes or empty segments.</summary>
         public static bool IsValidLiteral(string route)
         {
             var trimmed = Trim(route);
             if (trimmed.Length == 0 || trimmed.Contains("//")) return false;
             foreach (var c in trimmed)
-                if (c is '{' or '}' or '[' or ']' or '?' or '#' or '\\' || char.IsWhiteSpace(c)) return false;
+                // '"' and '\' would also break the C# string literals the route is generated into.
+                if (c is '{' or '}' or '[' or ']' or '?' or '#' or '\\' or '"' || char.IsWhiteSpace(c)) return false;
             return true;
         }
 

@@ -85,6 +85,10 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   implementation, with Identity cookies, JWT bearer or any scheme. Signed-out calls get 401, not
   a redirect, and your service sees the user through `AuthenticationStateProvider`.
   [Authorization](#authorization-and-the-current-user)
+* **CSRF protection for GET and DELETE** (new, on by default). A link, form, `<img>` or `<script>`
+  on another site gets 403 instead of calling the endpoint with the user's cookies; the generated
+  client and CORS fetches pass. `AddRemoteServices(refuseCrossSiteRequests: false)` turns it off.
+  [HTTP methods](#http-methods)
 * **Call filters.** `IRemoteCallFilter` wraps every proxy call like middleware: change arguments,
   add headers, retry, short-circuit, log. [Intercepting calls](#intercepting-calls-iremotecallfilter),
   [Logging errors](#logging-errors)
@@ -143,7 +147,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.12" />
+<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.13" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -406,6 +410,15 @@ endpoints with the same route *and* method, and **BAG012** checks controllers pe
 > a GET that another site starts (a link or a redirect). A method named like a read but that changes
 > data, such as `GetOrCreateCartAsync`, becomes something another site can trigger. Give such
 > methods `[Remote(Method = RemoteHttpMethod.Post)]`, or another name.
+>
+> GET and DELETE endpoints also refuse those requests themselves (since 0.1.0-preview.13): a request
+> a browser marks as cross-site (`Sec-Fetch-Site: cross-site` or `same-site`) that isn't a CORS
+> `fetch` (`Sec-Fetch-Mode` other than `cors`) gets **403**. The generated client, CORS fetches from
+> your other origins, a URL typed into the address bar and non-browser clients still get through.
+> Browsers without Fetch Metadata headers (older than 2023) aren't covered, so the advice above still
+> stands. If other sites must reach these endpoints with plain links or embeds, and no GET or DELETE
+> method changes data, turn the check off with
+> `builder.Services.AddRemoteServices(refuseCrossSiteRequests: false)`.
 
 With nothing to set up, the first word of each method's name picks its HTTP method:
 
@@ -471,9 +484,11 @@ controllers. C# doesn't allow `[Authorize]` on an interface itself, so put it on
 implementation class instead. Attributes on the implementation are read from the class that is
 actually registered for the interface when `MapRemoteServices()` runs, so a class in another project
 or one you register yourself works too (since 0.1.0-preview.12). Two cases fall back to the class
-the generator found in the server project: a registration made with a factory (the app logs a
-warning), and an app that doesn't call `AddRemoteServices()`. In those, put the attributes on the
-interface methods or the route group instead.
+the generator found in the server project: a registration made with a factory, and an app that
+doesn't call `AddRemoteServices()`. The app logs a warning at startup for both: one for each
+interface registered with a factory, and a single one for the app when `AddRemoteServices()` wasn't
+called (since 0.1.0-preview.13). In those, put the attributes on the interface methods or the route
+group instead.
 
 **What's tested** (`tests/Blazor.AutoGen.Tests/AuthTests.cs`):
 
@@ -820,7 +835,12 @@ builder.Services.AddRemoteServices(compressResponses: true);
 `AddRemoteServices()` uses `TryAddScoped`, so an interface you've already registered keeps your
 registration. You can also skip `AddRemoteServices()` and register services yourself; the
 endpoints resolve the interface from DI. `MapRemoteServices()` logs a warning at startup for each
-`[Remote]` interface that nothing registered, since every call to it would fail with 500.
+`[Remote]` interface that nothing registered, since every call to it would fail with 500. Without
+`AddRemoteServices()` it also logs one warning (since 0.1.0-preview.13): it can't tell which class you
+registered, so `[Authorize]` on that class may not be read. Put such attributes on the interface
+methods or the route group instead (see [Authorization and the current user](#authorization-and-the-current-user)).
+GET and DELETE endpoints always refuse cross-site requests that aren't CORS fetches in that case:
+turning the check off takes `AddRemoteServices(refuseCrossSiteRequests: false)`.
 
 ## How it works
 
@@ -895,7 +915,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
 | BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
 | BAG012 | Error | No remote endpoint has the same route as a controller action that accepts the same HTTP method, in the server project |
-| BAG013 | Error | Routes are literal paths: no `{parameters}`, leftover `[tokens]`, `?`, `#`, spaces or empty segments |
+| BAG013 | Error | Routes are literal paths: no `{parameters}`, leftover `[tokens]`, `?`, `#`, `"`, `\`, spaces or empty segments |
 | BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
 | BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
 | BAG016 | Error | GET and DELETE parameters are simple values (strings, numbers, bool, char, enums, `Guid`, dates and times, nullable or in an array or list), since they travel in the query string |

@@ -194,6 +194,7 @@ public class RouteTests
     [InlineData("[Remote] public interface I { [Remote(\"a b\")] Task GoAsync(); }")]
     [InlineData("[Remote] public interface I { [Remote(\"a?b=1\")] Task GoAsync(); }")]
     [InlineData("[Remote] public interface I { [Remote(\"a//b\")] Task GoAsync(); }")]
+    [InlineData("[Remote] public interface I { [Remote(\"a\\\"b\")] Task GoAsync(); }")] // a quote would break the generated string literal
     public void Routes_must_be_literal_paths(string source) =>
         Assert.Contains(Diagnostics(source), d => d.Id == "BAG013" && d.Severity == DiagnosticSeverity.Error);
 

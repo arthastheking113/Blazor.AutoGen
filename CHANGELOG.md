@@ -8,7 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.12 (2026-11-30), the current preview: the changes under
+- `Blazor.AutoGen` 0.1.0-preview.13 (2026-11-30), the current preview: the changes under
+  "Since 0.1.0-preview.12" below (**breaking** for apps that link to or embed a GET endpoint from
+  another site: such requests now get 403 unless `refuseCrossSiteRequests: false` is passed).
+- `Blazor.AutoGen` 0.1.0-preview.12 (2026-11-30): the changes under
   "Since 0.1.0-preview.11" below (**breaking**: unknown body parameters are a 400, and name-inferred
   GET/DELETE methods with a collection parameter stay POST; see the entries marked Breaking).
 - `Blazor.AutoGen` 0.1.0-preview.11 (2026-11-30): the same code as
@@ -31,6 +34,24 @@ The first version. Preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 0.1.0-preview.12:**
+
+- **Security: GET and DELETE endpoints refuse cross-site requests that aren't CORS fetches** (403
+  with problem details), using the browser's Fetch Metadata headers. A link, form, `<img>` or
+  `<script>` on another site can no longer make a signed-in user's browser call a GET endpoint
+  that changes data (CSRF: `SameSite=Lax` cookies still go with a cross-site link). The generated
+  client, CORS fetches, typed URLs and non-browser clients are unaffected.
+  `AddRemoteServices(refuseCrossSiteRequests: false)` turns the check off.
+- **Security: `MapRemoteServices()` warns when `AddRemoteServices()` wasn't called** (once at
+  startup, not per interface). Without it the class registered for an interface is unknown, so
+  `[Authorize]` on a class registered by hand could be missed with nothing in the log.
+- **Fixed: a route containing `"` broke the build** with errors in generated code. BAG013 now
+  reports it, as it does for `\`.
+- **Faster compression:** with `compressResponses: true`, large responses are compressed into a
+  pooled buffer instead of a new, growing `MemoryStream` per request.
+- The sample's open product writes are bounded (1,000 products, 100-character names, PUT only for
+  existing products), and the CI workflows pin their actions to commit SHAs with a read-only token.
 
 **Since 0.1.0-preview.11:**
 

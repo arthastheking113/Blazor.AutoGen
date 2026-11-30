@@ -294,6 +294,59 @@ public sealed class HttpMethodTests : IAsyncLifetime
 
     // ---- Raw HTTP: what other clients (curl, a browser) see ----
 
+    // Fetch Metadata (CSRF): a SameSite=Lax cookie still goes with a link from another site, so a GET or DELETE endpoint
+    // refuses cross-site requests that aren't CORS fetches. The generated client (fetch, mode cors) and non-browser clients pass.
+    [Theory]
+    [InlineData("GET", "cross-site", "navigate", HttpStatusCode.Forbidden)]   // a link or redirect on another site
+    [InlineData("GET", "cross-site", "no-cors", HttpStatusCode.Forbidden)]    // <img src> / <script src>
+    [InlineData("GET", "same-site", "navigate", HttpStatusCode.Forbidden)]    // a sibling subdomain
+    [InlineData("DELETE", "cross-site", "no-cors", HttpStatusCode.Forbidden)]
+    [InlineData("GET", "cross-site", "cors", HttpStatusCode.OK)]              // a CORS fetch: CORS decides
+    [InlineData("GET", "same-origin", "cors", HttpStatusCode.OK)]             // the generated client in the browser
+    [InlineData("GET", "same-origin", "navigate", HttpStatusCode.OK)]
+    [InlineData("GET", "none", "navigate", HttpStatusCode.OK)]                // the user typed the URL
+    [InlineData("GET", null, null, HttpStatusCode.OK)]                        // curl, HttpClient, old browsers
+    public async Task Cross_site_requests_that_are_not_CORS_fetches_are_refused(string method, string? site, string? mode, HttpStatusCode expected)
+    {
+        using var request = new HttpRequestMessage(new HttpMethod(method), method == "GET" ? "/api/items/item?id=5" : "/api/items/item?id=0");
+        if (site is not null) request.Headers.Add("Sec-Fetch-Site", site);
+        if (mode is not null) request.Headers.Add("Sec-Fetch-Mode", mode);
+
+        var response = await _app.GetTestClient().SendAsync(request);
+
+        Assert.Equal(expected, response.StatusCode);
+        if (expected == HttpStatusCode.Forbidden)
+        {
+            Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+            Assert.Contains("Cross-site requests must use fetch with CORS", await response.Content.ReadAsStringAsync());
+        }
+    }
+
+    [Fact]
+    public async Task AddRemoteServices_refuseCrossSiteRequests_false_turns_the_check_off()
+    {
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(refuseCrossSiteRequests: false));
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/items/item?id=5");
+        request.Headers.Add("Sec-Fetch-Site", "cross-site");
+        request.Headers.Add("Sec-Fetch-Mode", "navigate");
+
+        var response = await app.GetTestClient().SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("\"get 5\"", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task A_refused_cross_site_request_never_reaches_the_service()
+    {
+        ItemsService.Cleared = false;
+        using var request = new HttpRequestMessage(HttpMethod.Delete, "/api/items/all");
+        request.Headers.Add("Sec-Fetch-Site", "cross-site");
+        request.Headers.Add("Sec-Fetch-Mode", "navigate");
+        Assert.Equal(HttpStatusCode.Forbidden, (await _app.GetTestClient().SendAsync(request)).StatusCode);
+        Assert.False(ItemsService.Cleared);
+    }
+
     [Theory]
     [InlineData("GET", "/api/items/CountAsync", HttpStatusCode.OK, "3")]
     [InlineData("GET", "/api/items/item?ID=5", HttpStatusCode.OK, "\"get 5\"")]            // names are case-insensitive
