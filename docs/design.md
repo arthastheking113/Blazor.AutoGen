@@ -75,7 +75,7 @@ everything else is generated code. Inside the repo, projects reference the gener
    ───────────────────────────────────┤──────────────────────────────────────────────
    DI → WeatherService (the real one) │  DI → generated WeatherService proxy
    no HTTP                            │    → IRemoteCallFilter pipeline
-                                      │    → HttpClient POST {route}  (JSON body; GET/DELETE: query string)
+                                      │    → HttpClient {method} {route}  (GET/DELETE: query string; else JSON body)
                                       │         ↓
                                       │  generated endpoint (minimal API, RequestDelegate)
                                       │    → auth middleware (endpoint metadata)
@@ -167,14 +167,19 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   `TryAddScoped<IFoo, Foo>` for each implementation found in the project. An interface with
   several implementations is skipped and gets BAG009.
 - **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` and, on .NET 10+,
-  `DisableCookieRedirect()`. It then maps `MapPost(route, (RequestDelegate)handler)` for each
-  remote method with `.WithMetadata(...)`, and returns the group.
+  `DisableCookieRedirect()`. It then maps each remote method with `MapPost(route, (RequestDelegate)handler)`,
+  or `MapMethods(route, ["GET"], ...)` for other HTTP methods, with `.WithMetadata(...)`. Each route
+  also gets a lowest-priority endpoint that answers other methods with 405 and `Allow`. It returns
+  the group.
 - **Each handler:**
-  1. Answers 415 unless the request is JSON, and 400 for malformed or `null` JSON.
+  1. Reads the parameters: for POST, PUT and PATCH from the JSON body (415 unless it's JSON, 400
+     for malformed or `null` JSON); for GET and DELETE from the query string, parsed with the
+     invariant culture (400 for a missing, unparsable or repeated value).
   2. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
      `AuthenticationStateProvider` is one.
   3. Resolves the **interface** from DI, so your own registrations and decorators win.
-  4. Calls the method and writes the result as JSON, or answers 204 for methods without one.
+  4. Calls the method and writes the result as JSON (Brotli- or gzip-compressed when
+     `compressResponses` is on and the client accepts it), or answers 204 for methods without one.
 - **Metadata** comes from reflection at startup, so attribute subclasses and properties
   (`Roles`, `Policy`, `AuthenticationSchemes`) are preserved exactly. The sources:
   - the interface,

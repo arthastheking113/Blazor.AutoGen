@@ -309,11 +309,11 @@
 <span class="k">internal sealed class</span> <span class="t">WeatherServiceProxy</span>(<span class="t">HttpClient</span> client)
     : <span class="t">IWeatherService</span>
 {
+    <span class="c">// "Get..." makes it a GET; days goes in the query string.</span>
     <span class="k">public async</span> <span class="t">Task</span>&lt;<span class="t">WeatherForecast</span>[]&gt; <span class="m">GetForecastAsync</span>(<span class="k">int</span> days)
     {
-        <span class="k">using var</span> message = <span class="k">new</span> <span class="t">HttpRequestMessage</span>(<span class="t">HttpMethod</span>.Post,
-            <span class="s">"_remote/MyApp.IWeatherService/GetForecastAsync"</span>)
-        { Content = <span class="t">JsonContent</span>.<span class="m">Create</span>(<span class="k">new</span> { days }) };
+        <span class="k">using var</span> message = <span class="k">new</span> <span class="t">HttpRequestMessage</span>(<span class="t">HttpMethod</span>.Get,
+            <span class="s">"_remote/MyApp.IWeatherService/GetForecastAsync?days="</span> + days);
 
         <span class="k">using var</span> response = <span class="k">await</span> client.<span class="m">SendAsync</span>(message);
         response.<span class="m">EnsureSuccessStatusCode</span>();
@@ -327,8 +327,8 @@
     <span class="k">public static</span> <span class="t">RouteGroupBuilder</span> <span class="m">MapRemoteServices</span>(<span class="k">this</span> <span class="t">IEndpointRouteBuilder</span> app)
     {
         <span class="k">var</span> group = app.<span class="m">MapGroup</span>(<span class="s">""</span>);
-        group.<span class="m">MapPost</span>(<span class="s">"_remote/MyApp.IWeatherService/GetForecastAsync"</span>, ...);
-        group.<span class="m">MapPost</span>(<span class="s">"_remote/MyApp.IWeatherService/GetSignedInUserAsync"</span>, ...)
+        group.<span class="m">MapGet</span>(<span class="s">"_remote/MyApp.IWeatherService/GetForecastAsync"</span>, ...);
+        group.<span class="m">MapGet</span>(<span class="s">"_remote/MyApp.IWeatherService/GetSignedInUserAsync"</span>, ...)
              .<span class="m">RequireAuthorization</span>();   <span class="c">// from [Authorize]</span>
         <span class="k">return</span> group;
     }
@@ -358,7 +358,7 @@
           <li><span class="n">1</span><span><code>IWeatherService</code> interface</span></li>
           <li><span class="n">2</span><span><code>WeatherService</code> server implementation</span></li>
           <li><span class="n">3</span><span><code>WeatherClient</code> with <code>HttpClient</code> calls</span></li>
-          <li><span class="n">4</span><span><code>MapPost(...)</code> endpoint per method</span></li>
+          <li><span class="n">4</span><span><code>MapGet</code> / <code>MapPost(...)</code> endpoint per method</span></li>
           <li><span class="n">5</span><span>DI registrations in two <code>Program.cs</code> files</span></li>
         </ul>
       </div>
@@ -443,7 +443,7 @@ builder.Services.<span class="m">AddRemoteClients</span>();
 
 <span class="c">// Server Program.cs</span>
 builder.Services.<span class="m">AddRemoteServices</span>();   <span class="c">// registers WeatherService as IWeatherService</span>
-app.<span class="m">MapRemoteServices</span>();                <span class="c">// maps POST /_remote/... endpoints</span>
+app.<span class="m">MapRemoteServices</span>();                <span class="c">// maps the /_remote/... endpoints</span>
 
 <span class="c">// Any component</span>
 <span class="a">@rendermode</span> InteractiveAuto
@@ -479,7 +479,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
       <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div>
         <h3>Every HTTP method</h3>
-        <p>GET, POST, PUT, PATCH and DELETE with <code>[Remote(Method = ...)]</code>. GET and DELETE send exact, culture-proof query strings.</p>
+        <p>GET, POST, PUT, PATCH and DELETE, picked from the method name or set with <code>[Remote(Method = ...)]</code>. GET and DELETE send exact, culture-proof query strings.</p>
       </div>
       <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg></div>
@@ -666,7 +666,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
   // Render-mode call path
   const notes = {
     server: 'Prerendering and Interactive Server resolve <code>WeatherService</code> straight from DI. A direct method call, no HTTP, no serialization.',
-    wasm: 'In the browser, DI hands the component the generated proxy. It calls the generated endpoint over HTTP (POST by default, or GET, PUT, PATCH or DELETE), which calls your <code>WeatherService</code> on the server with the signed-in user.'
+    wasm: 'In the browser, DI hands the component the generated proxy. It calls the generated endpoint over HTTP with the method its name picks (a GET for <code>GetForecastAsync</code>), which calls your <code>WeatherService</code> on the server with the signed-in user.'
   };
   document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
     const mode = b.dataset.mode;
