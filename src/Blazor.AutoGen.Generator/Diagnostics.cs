@@ -78,8 +78,8 @@ namespace Blazor.AutoGen.Generator
             "Parameter '{0}' of {1} method '{2}' travels in the query string, so it must be a string, number, bool, char, enum, Guid, DateTime, DateTimeOffset, DateOnly, TimeOnly or TimeSpan (nullable allowed), or an array or list of them. Use POST, PUT or PATCH to send it in the JSON body.");
 
         public static readonly DiagnosticDescriptor StaysPost = new("BAG017",
-            "Remote method stays POST: a parameter can't travel in a query string",
-            "'{0}' starts with '{1}', which RemoteHttpMethods.FromName makes {2}, but parameter '{3}' can't travel in a query string, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
+            "Remote method stays POST: a parameter doesn't belong in a query string",
+            "'{0}' starts with '{1}', which RemoteHttpMethods.FromName makes {2}, but parameter '{3}' {4}, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
             Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
 
         public static readonly DiagnosticDescriptor NeedsNet8 = Error("BAG018",

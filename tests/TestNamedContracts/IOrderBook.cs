@@ -12,7 +12,7 @@ public interface IOrderBook
 {
     Task<Entry?> GetAsync(int id);                          // GET
     Task<Entry[]> FindByName(string name);                  // GET
-    Task<Entry[]> ListAsync(int[] ids);                     // GET, a collection in the query string
+    Task<Entry[]> ListAsync(int[] ids);                     // stays POST: a long collection could overflow the URL (BAG017)
     Task<Entry[]> SearchAsync(string? text, int page);      // GET
     Task<int> CountAsync();                                 // GET, no parameters
     Task<Entry[]> GetByFilterAsync(EntryFilter filter);     // stays POST: a DTO can't go in a query string (BAG017)

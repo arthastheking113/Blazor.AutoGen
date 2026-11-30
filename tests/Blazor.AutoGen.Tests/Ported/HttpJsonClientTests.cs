@@ -77,6 +77,17 @@ public class HttpJsonClientTests
         Assert.Equal(Daneel, person);
     }
 
+    // Not ported: an HTML page with 200 (a login page, a SPA fallback) means the call never reached its endpoint.
+    [Fact]
+    public async Task An_HTML_page_is_reported_as_a_missed_endpoint_not_a_JSON_error()
+    {
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            Calculator(HttpStatusCode.OK, "<!DOCTYPE html><html></html>"u8.ToArray(), "text/html; charset=utf-8").FindAsync("x").AsTask());
+        Assert.Equal(HttpStatusCode.OK, error.StatusCode);
+        Assert.Contains("TestClient.ICalculator.FindAsync got 200 OK with text/html, not JSON", error.Message);
+        Assert.Contains("MapRemoteServices()", error.Message);
+    }
+
     // TestGetFromJsonQuotedCharSetAsync and TestGetFromJsonAsyncTextPlainUtf16Async
     [Theory]
     [InlineData("application/json; charset=\"utf-8\"", "utf-8")]

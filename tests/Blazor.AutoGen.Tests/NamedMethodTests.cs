@@ -68,9 +68,6 @@ public sealed class NamedMethodTests : IAsyncLifetime
         Assert.Equal("ada", (await _book.FindByName("ada")).Single().Name);
         Assert.Equal($"GET {Route}FindByName?name=ada", Last);
 
-        Assert.Equal([1, 2], (await _book.ListAsync([1, 2])).Select(e => e.Id));
-        Assert.Equal($"GET {Route}ListAsync?ids=1&ids=2", Last);
-
         Assert.Equal(new Entry(3, "(none)", 0), (await _book.SearchAsync(null, 3)).Single());
         Assert.Equal($"GET {Route}SearchAsync?page=3", Last);
 
@@ -83,6 +80,15 @@ public sealed class NamedMethodTests : IAsyncLifetime
     {
         Assert.Equal(new Entry(0, "x", 2), (await _book.GetByFilterAsync(new EntryFilter("x", 2))).Single());
         Assert.Equal($"POST {Route}GetByFilterAsync +body", Last);
+    }
+
+    [Fact]
+    public async Task A_read_word_with_a_collection_parameter_stays_POST()
+    {
+        // A collection would fit in a query string, but a long one would overflow the URL. Only an explicit
+        // [Remote(Method = RemoteHttpMethod.Get)] sends it there.
+        Assert.Equal([1, 2], (await _book.ListAsync([1, 2])).Select(e => e.Id));
+        Assert.Equal($"POST {Route}ListAsync +body", Last);
     }
 
     [Fact]

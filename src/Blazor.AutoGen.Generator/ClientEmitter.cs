@@ -301,6 +301,7 @@ namespace Blazor.AutoGen.Generator
                         };
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
                         if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name).ConfigureAwait(false);
+                        EnsureJson(response, method.InterfaceName, method.Name);
                         return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
                             response.Content, _json, cancellationToken).ConfigureAwait(false))!;
                     }
@@ -323,6 +324,7 @@ namespace Blazor.AutoGen.Generator
                         using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, WithQuery(method.Route, query));
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
                         if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name).ConfigureAwait(false);
+                        EnsureJson(response, method.InterfaceName, method.Name);
                         return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
                             response.Content, _json, cancellationToken).ConfigureAwait(false))!;
                     }
@@ -347,6 +349,19 @@ namespace Blazor.AutoGen.Generator
                         if (query.Length == 0) return route;
                         var original = route.OriginalString;
                         return new global::System.Uri(original + (original.IndexOf('?') < 0 ? "?" : "&") + query, global::System.UriKind.RelativeOrAbsolute);
+                    }
+
+                    // A success that is an HTML page (a login or fallback page, a proxy's answer) means the request never reached
+                    // its endpoint. Say so, instead of a JsonException about '<'. Other media types are read as JSON, as
+                    // System.Net.Http.Json does.
+                    private static void EnsureJson(global::System.Net.Http.HttpResponseMessage response, string interfaceName, string name)
+                    {
+                        var media = response.Content.Headers.ContentType?.MediaType;
+                        if (!string.Equals(media, "text/html", global::System.StringComparison.OrdinalIgnoreCase))
+                            return;
+                        throw new global::System.Net.Http.HttpRequestException(
+                            $"Remote call {interfaceName}.{name} got {(int)response.StatusCode} {response.StatusCode} with {media}, not JSON, so the request probably didn't reach its remote endpoint: a login page, a fallback page or a proxy answered. Check that the server calls MapRemoteServices() and that the HttpClient's BaseAddress points at it.",
+                            null, response.StatusCode);
                     }
 
                     // Only runs when a call failed, so the message costs nothing on success. A problem details body
@@ -423,9 +438,9 @@ namespace Blazor.AutoGen.Generator
 
                         using var response = await _client.SendAsync(message, context.CancellationToken).ConfigureAwait(false);
                         if (!response.IsSuccessStatusCode) throw await FailureAsync(response, context.InterfaceName, context.MethodName).ConfigureAwait(false);
-                        return context.ResultType is null
-                            ? null
-                            : await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync(
+                        if (context.ResultType is null) return null;
+                        EnsureJson(response, context.InterfaceName, context.MethodName);
+                        return await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync(
                                 response.Content, context.ResultType, _json, context.CancellationToken).ConfigureAwait(false);
                     }
                 }

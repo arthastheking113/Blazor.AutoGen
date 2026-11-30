@@ -69,7 +69,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   [HTTP methods](#http-methods)
 * **HTTP methods from method names** (new, on by default). `GetAsync` is a GET, `DeleteAsync` a
   DELETE, `UpdateAsync` a PUT and `PatchAsync` a PATCH with nothing to set up; a method stays POST
-  when its parameters can't go in a query string, and one line turns it off.
+  when its parameters can't go in a query string or include a collection, and one line turns it off.
   [Methods from names](#choosing-the-http-method-from-the-method-name-the-default)
 * **Correct HTTP errors.** 400 for bad input, 415 for a body that isn't JSON, and 405 with an
   `Allow` header for the wrong HTTP method (new), even in apps that turn errors into HTML pages.
@@ -407,7 +407,7 @@ With nothing to set up, the first word of each method's name picks its HTTP meth
 
 | Name starts with | HTTP method |
 | --- | --- |
-| `Get`, `Find`, `List`, `Search`, `Count`, `Fetch`, `Load` | GET, if every parameter fits in a query string |
+| `Get`, `Find`, `List`, `Search`, `Count`, `Fetch`, `Load` | GET, if every parameter is a single simple value |
 | `Delete`, `Remove` | DELETE, with the same condition |
 | `Update`, `Replace` | PUT |
 | `Patch` | PATCH |
@@ -417,6 +417,10 @@ With nothing to set up, the first word of each method's name picks its HTTP meth
   there: `GetAsync` and `ListAll` match, `Getaway` and `Listen` don't.
 * `GetOrdersAsync(OrderFilter filter)` stays POST, because the filter can't go in a query string.
   The build reports **BAG017** (info) on that parameter, so it's never a mystery why.
+* `GetByIdsAsync(List<Guid> ids)` stays POST too (since 0.1.0-preview.12), also with BAG017. A
+  collection fits in a query string, but a few hundred ids make the URL longer than servers accept
+  (Kestrel's limit is 8 KB), and that would only fail with real data. Set
+  `[Remote(Method = RemoteHttpMethod.Get)]` on the method if its lists are always short.
 * A `Method` on the method or on its interface always wins over the name.
 * **Turning it off:** one line in the project that declares the interfaces (usually `.Client`)
   makes every method POST unless it says otherwise, as before 0.1.0-preview.9:
@@ -429,6 +433,18 @@ With nothing to set up, the first word of each method's name picks its HTTP meth
   GET, PUT, PATCH or DELETE. Deploy the server and the WebAssembly app together, as for any route
   change (a WebAssembly app still cached in a browser gets 405 until it reloads), or add the line
   above to keep POST.
+* **PUT, PATCH or DELETE get 405 or 403 in production but work locally?** Something in front of the
+  app refuses those methods. On IIS that's usually the WebDAV module; remove it in `web.config`:
+
+  ```xml
+  <system.webServer>
+    <modules><remove name="WebDAVModule" /></modules>
+    <handlers><remove name="WebDAV" /></handlers>
+  </system.webServer>
+  ```
+
+  Some firewalls and corporate proxies also allow only GET and POST. If you can't change them, use
+  the line above to keep every method POST.
 
 ## Authorization and the current user
 
@@ -826,7 +842,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
 | BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
 | BAG016 | Error | GET and DELETE parameters are simple values (strings, numbers, bool, char, enums, `Guid`, dates and times, nullable or in an array or list), since they travel in the query string |
-| BAG017 | Info | A Get/Find/Delete... method stays POST because a parameter can't go in a query string (the name would have made it a GET or DELETE) |
+| BAG017 | Info | A Get/Find/Delete... method stays POST because a parameter can't go in a query string, or is a collection that could make the URL too long (the name would have made it a GET or DELETE) |
 | BAG018 | Error | The project's target framework has the .NET 8 APIs the generated code needs; otherwise no code is generated (set `BlazorAutoGenEnabled` to false to keep only the diagnostics) |
 | BAG019 | Error (build) | The build uses the .NET 8 SDK / Visual Studio 17.8 or later, which can load the generator. Reported by the package's MSBuild targets, before compiling |
 

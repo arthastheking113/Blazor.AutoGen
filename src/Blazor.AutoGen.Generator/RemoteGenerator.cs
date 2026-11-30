@@ -407,11 +407,20 @@ namespace Blazor.AutoGen.Generator
                     var (inferred, word) = Convention.FromName(m.Name);
                     if (!Routes.InQuery(inferred)) return inferred;
                     foreach (var p in m.Parameters)
-                        if (!IsCancellationToken(p.Type) && Query(p.Type) is null)
+                    {
+                        if (IsCancellationToken(p.Type)) continue;
+                        // A collection fits in a query string, but a long one makes the URL longer than servers accept
+                        // (Kestrel: 8 KB). Only an explicit [Remote(Method = Get)] sends one there.
+                        var reason = Query(p.Type) switch
                         {
-                            Report(Diagnostics.StaysPost, p, $"{type.Name}.{m.Name}", word!, inferred, p.Name);
-                            return "POST";
-                        }
+                            null => "can't travel in a query string",
+                            { Collection.Length: > 0 } => "is a collection, and a long one would make the URL longer than servers accept",
+                            _ => null,
+                        };
+                        if (reason is null) continue;
+                        Report(Diagnostics.StaysPost, p, $"{type.Name}.{m.Name}", word!, inferred, p.Name, reason);
+                        return "POST";
+                    }
                     return inferred;
                 }
 
