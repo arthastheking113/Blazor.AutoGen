@@ -3,7 +3,7 @@
 **Contents:**
 * [Running](#running)
 * [How the tests are set up](#how-the-tests-are-set-up)
-* [What's covered](#whats-covered-394-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
+* [What's covered](#whats-covered-404-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
 * [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) ·
   [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks)
 
@@ -62,7 +62,7 @@ Route tests compile every source as both server and client and assert that the r
 generated files are identical. Test sources must compile cleanly, so a broken test source can't
 silently pass.
 
-## What's covered: 394 tests
+## What's covered: 404 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |
@@ -84,6 +84,7 @@ silently pass.
 | `HttpMethodTests` | 31 | Over HTTP: GET overloads keep their routes; keyword parameter names travel without `@`; cancelling a GET; 300 GETs at once through one proxy; `[Authorize]` and roles on GET and DELETE (401, 403, the signed-in user reaches the service); every scalar query type round-trips exactly (all integer types at their limits, `float`, `double`, `decimal` scale, `char`, URL-unsafe and non-ASCII text), under a `de-DE` current culture too; dates and times keep ticks, offsets and `DateTime.Kind`; flags and undefined enums; null optional values left out and empty strings kept; collections as repeated names, null and empty collections, a null string item refused before sending; GET, DELETE, PUT, PATCH and POST on one route each reach their own method, with a body only for PUT, PATCH and POST; DELETE without a result is 204; filters change query arguments and add to the URI; raw requests: case-insensitive names, enums by name or number, 400 for missing, unparsable or repeated values, 405 for another method (HEAD included), 415 for PUT without JSON |
 | `CompressionTests` | 16 | Through the filter pipeline; with the same `WhenWritingNull` options on both sides (nulls really left out); `AddRemoteServices(compressResponses: true)`: Brotli preferred, gzip otherwise, `q=0` honored, nothing for `deflate`-only or no `Accept-Encoding`; always `Vary: Accept-Encoding` and a `Content-Length`; a large response at least 4 times smaller and identical after decoding; raw compressed bytes decode to the same JSON and content type; under 1 KB sent as is; GET endpoints too; off by default; no double compression next to `UseResponseCompression()` |
 | `NamedMethodTests` | 10 | `RemoteHttpMethods.FromName` declared in a separate contracts library (`tests/TestNamedContracts`), over HTTP: Get/Find/List/Search/Count become GETs with query strings, Delete/Remove DELETE, Update/Replace PUT, Patch PATCH; a DTO parameter, an unmatched word (`Getaway`) and an explicit method stay POST; the server maps each endpoint with the method the client uses (405 for the others) |
+| `MethodNotAllowedTests` | 10 | With an error-page middleware (like the template's `UseStatusCodePagesWithReExecute`) and an endpoint of the app's own on a remote route: the wrong method gets 405, the right `Allow` list (four methods on one route, case-insensitive routes) and no error page, for POST, HEAD, PUT, DELETE and OPTIONS; the right method still reaches the endpoint; the app's own GET wins on its path; 400 and 415 still skip the error page; other paths still get it |
 
 Sample-app checks were done by hand in a browser; see [design.md §8](design.md#8-verification-that-was-done).
 

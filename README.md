@@ -9,7 +9,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 394 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 404 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -60,7 +60,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.6" />
+<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.7" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -292,7 +292,10 @@ too:
   arrives as an empty one, and a `null` string inside a collection throws `ArgumentException` on
   the client before anything is sent.
 * A missing required value, a value that doesn't parse, or a single-value parameter given twice
-  gets **400**. Calling an endpoint with another HTTP method gets **405**.
+  gets **400**. Calling an endpoint with another HTTP method gets **405** with an `Allow` header
+  listing the methods the route takes, also in apps that turn errors into pages with
+  `UseStatusCodePagesWithReExecute`, as the Blazor template does. Your own endpoints on the same path
+  (a controller's GET, say) still win for their methods.
 
 `IRemoteCallFilter`s work the same for every method: `context.Request.Method` tells them which one,
 and changes to `context.Arguments` end up in the query string. A query the filter adds to

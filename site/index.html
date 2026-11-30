@@ -267,7 +267,7 @@
 <header class="hero" id="top">
   <div class="wrap">
     <div>
-      <div class="badge"><b>v0.1.0-preview.6</b> C# source generator for Blazor</div>
+      <div class="badge"><b>v0.1.0-preview.7</b> C# source generator for Blazor</div>
       <h1>Write Blazor <span class="hl">Interactive Auto</span> services once.</h1>
       <p class="lead">You write an interface and one server implementation. The generator writes the WebAssembly <code>HttpClient</code> proxy, the API endpoints and the DI registrations, at compile time.</p>
       <div class="cta">
@@ -281,7 +281,7 @@
       <div class="meta">
         <span><svg class="i"><use href="#i-check"/></svg>MIT licensed</span>
         <span><svg class="i"><use href="#i-check"/></svg>.NET 10</span>
-        <span><svg class="i"><use href="#i-check"/></svg>394 tests</span>
+        <span><svg class="i"><use href="#i-check"/></svg>404 tests</span>
         <span><svg class="i"><use href="#i-check"/></svg>MAUI Hybrid</span>
       </div>
     </div>
@@ -417,7 +417,7 @@
 <pre class="pane" id="p1" role="tabpanel"><span class="c">&lt;!-- Server.csproj and Client.csproj.
      Source generators don't flow through project references,
      so each project gets its own reference. --&gt;</span>
-&lt;<span class="t">PackageReference</span> <span class="a">Include</span>=<span class="s">"Blazor.AutoGen"</span> <span class="a">Version</span>=<span class="s">"0.1.0-preview.6"</span> /&gt;</pre>
+&lt;<span class="t">PackageReference</span> <span class="a">Include</span>=<span class="s">"Blazor.AutoGen"</span> <span class="a">Version</span>=<span class="s">"0.1.0-preview.7"</span> /&gt;</pre>
 <pre class="pane" id="p2" role="tabpanel" hidden><span class="c">// MyApp.Client/IWeatherService.cs</span>
 <span class="k">using</span> Blazor.AutoGen;
 <span class="k">using</span> Microsoft.AspNetCore.Authorization;
@@ -519,7 +519,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
       <div class="stat"><div class="v"><em>1–3</em>%</div><div class="l">time overhead vs. a hand-written HttpClient call and endpoint</div></div>
       <div class="stat"><div class="v"><em>0</em> B</div><div class="l">allocated by in-process calls during server rendering</div></div>
       <div class="stat"><div class="v"><em>0.2</em> ms</div><div class="l">per IDE keystroke with 10 remote interfaces</div></div>
-      <div class="stat"><div class="v"><em>394</em></div><div class="l">tests across auth, JSON, concurrency, HttpClient and routing</div></div>
+      <div class="stat"><div class="v"><em>404</em></div><div class="l">tests across auth, JSON, concurrency, HttpClient and routing</div></div>
     </div>
     <div class="card bench reveal" id="bench">
       <h3>Mean time per call (µs), lower is better</h3>

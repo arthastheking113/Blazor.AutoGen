@@ -77,8 +77,34 @@ namespace Blazor.AutoGen.Generator
                 }
             }
 
+            // A request with another HTTP method gets 405 and an Allow header from an endpoint in the group, so the
+            // group's conventions apply (SkipStatusCodePages above). Routing's own 405 isn't in the group, and an app
+            // with UseStatusCodePagesWithReExecute (the Blazor template) would turn it into its error page. The
+            // endpoint takes any method at the lowest priority: the remote endpoint and any endpoint of yours on the
+            // same path (a controller's GET, say) still win for their methods.
+            foreach (var route in interfaces.SelectMany(i => i.Methods).Where(m => m.IsRemote)
+                         .GroupBy(m => Routes.Comparable(m.Route)).OrderBy(g => g.Key, System.StringComparer.Ordinal))
+            {
+                var allow = string.Join(", ", route.Select(m => m.HttpMethod).Distinct().OrderBy(x => x, System.StringComparer.Ordinal));
+                sb.AppendLine($$"""
+                                MethodNotAllowed(group, "{{route.First().Route}}", "{{allow}}");
+                    """);
+            }
+
             sb.AppendLine("""
                             return group;
+                        }
+
+                        private static void MethodNotAllowed(global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder group, string route, string allow)
+                        {
+                            var endpoint = global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.Map(group, route, context =>
+                            {
+                                context.Response.StatusCode = 405;
+                                context.Response.Headers.Allow = allow;
+                                return global::System.Threading.Tasks.Task.CompletedTask;
+                            });
+                            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithDisplayName(endpoint, "405 " + route);
+                            endpoint.Add(static b => ((global::Microsoft.AspNetCore.Routing.RouteEndpointBuilder)b).Order = int.MaxValue);
                         }
 
                         // Endpoint metadata = attributes on the interface method, plus the implementation class and

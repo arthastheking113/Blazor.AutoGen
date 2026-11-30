@@ -272,6 +272,7 @@ What came up while building, in order, and what was done about it:
 | The sample app (stock template) calls `UseStatusCodePagesWithReExecute("/not-found")` | Every empty error response from a remote endpoint (415, 400, 500) was re-run through the not-found Razor page and became 400 + HTML. In-memory tests without that middleware couldn't see it | The route group gets `SkipStatusCodePagesAttribute` (`ISkipStatusCodePagesMetadata`); a regression test adds the middleware |
 | A test stub ignored its cancellation token, and `HttpClient.Timeout` waits for the handler | The test hung (a test bug, not a library bug) | Stub fixed. Real handlers honour the token |
 | *Production-app trial:* the interfaces live in a Razor class library that also references DI | The library got proxies nobody calls, shipped to the browser. `ExcludeAssets="analyzers"` doesn't remove the generator | `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`; tested |
+| *Sample, preview.6:* a request with the wrong HTTP method got the Blazor template's status-code page (404 HTML for GET, 400 antiforgery for POST) | Routing's own 405 isn't an endpoint of the generated group, so `SkipStatusCodePages` didn't apply and `UseStatusCodePagesWithReExecute` re-ran the request as the error page | `MapRemoteServices` maps a lowest-priority, any-method endpoint per remote route in the group that answers 405 with `Allow`; the app's own endpoints on the same path still win |
 | *Production-app trial:* the MAUI app references that library, not the package | The generator ran there too and emitted unused proxies; `BlazorAutoGenEnabled` set in the MAUI project was ignored, because the props that expose it were only in `build/`. `PrivateAssets="analyzers"` on the library didn't stop the generator either | 0.1.0-preview.5 packs the props in `buildTransitive/` too. Checked with a library + app pair: the switch now works in the app, and without it the app still generates as before |
 | *Production-app trial:* `AddRemoteClients()` uses `TryAddScoped` | The hand-written client registered earlier in `Program.cs` kept winning, so the proxy would never run | Documented in the README ("Adding it to an existing app") |
 | *Production-app trial:* the app's IP rate limits match `*:/api/*` | `/_remote/*` endpoints weren't rate limited | Documented: add the rules for `/_remote/*`, or move the endpoints under `/api/` with `RemoteConvention` |
@@ -381,12 +382,13 @@ What changed for 0.1.0-preview.4:
   `Content-Encoding: br`, 2,360 bytes for 16,985 bytes of JSON; the small count response was sent
   as is, both with `Vary: Accept-Encoding`. Signing in to try an authorized DELETE wasn't done there
   (it would need a new account in the committed sample database); the tests cover it.
-  Found on the way: a request with the wrong HTTP method gets the template's status-code page
+  Found on the way: a request with the wrong HTTP method got the template's status-code page
   (404 HTML for GET, 400 antiforgery for POST) instead of 405, because routing's 405 isn't an
-  endpoint the generated group can mark with `SkipStatusCodePages`. The generated clients never
-  send the wrong method.
+  endpoint the generated group can mark with `SkipStatusCodePages`. Fixed after preview.6 (see
+  section 7) and checked again in the sample: POST to a GET endpoint, GET to a POST endpoint and
+  DELETE to the PATCH route all answer 405 with the right `Allow` header and no body.
 
-- **Tests:** 394 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
+- **Tests:** 404 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

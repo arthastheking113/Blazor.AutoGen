@@ -8,7 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.6 (2026-11-29), the current preview: the changes under
+- `Blazor.AutoGen` 0.1.0-preview.7 (2026-11-29), the current preview: the fix under
+  "Since 0.1.0-preview.6" below.
+- `Blazor.AutoGen` 0.1.0-preview.6 (2026-11-29): the changes under
   "Since 0.1.0-preview.5" below.
 - `Blazor.AutoGen` 0.1.0-preview.5 (2026-11-29): the fix under
   "Since 0.1.0-preview.4" below.
@@ -18,6 +20,18 @@ The first version. Preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 0.1.0-preview.6:**
+
+- **Fixed: the wrong HTTP method now gets 405 with an `Allow` header.** In an app with
+  `UseStatusCodePagesWithReExecute` (the Blazor template), routing's 405 was replaced by the error
+  page: a 404 HTML page for a GET, or a 400 antiforgery error for a POST, because routing's 405 isn't
+  an endpoint of the generated group and so didn't get its `SkipStatusCodePages`. `MapRemoteServices`
+  now maps, for each remote route, a lowest-priority endpoint in the group that answers 405 for any
+  other method. Endpoints of your own on the same path still win for their methods. The generated
+  clients never sent the wrong method, so only other callers (curl, other services) saw it.
+- 10 new tests (404 in total), with an error-page middleware and an endpoint of the app's own on a
+  remote route. Checked in the sample app in a browser.
 
 **Since 0.1.0-preview.5:**
 
@@ -190,7 +204,7 @@ overloads got their own routes.
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md).
 - `samples/SampleApp`: the stock `dotnet new blazor -int Auto -au Individual` template, with
   Weather backed by `IWeatherService`. It shows both render paths and the `[Authorize]` method.
-- 394 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
+- 404 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
 - GitHub Actions CI: build, test and pack on every push and pull request. Pushing a `v*` tag
   publishes to nuget.org ([docs/publishing.md](docs/publishing.md)).
 - `Directory.Build.props` treats warnings as errors in every project, the samples included.
