@@ -189,7 +189,7 @@ public class GeneratorTests
             public abstract class Shape { }
             public class Circle : Shape { public double Radius { get; set; } }
             public class Node { public Node? Parent { get; set; } public List<Node> Children { get; set; } = new(); public Shape? Shape { get; set; } }
-            public class Cached { private object? _cache; public int Value { get; set; } }
+            public class Cached { private object? _cache; public int Value { get; set; } [System.Text.Json.Serialization.JsonIgnore] public object? Tag { get; set; } public object this[int i] => i; }
             [Remote] public interface I { Task<Node> M(Node n, Cached c, IReadOnlyList<Shape> shapes); }
             """;
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);

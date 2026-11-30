@@ -321,7 +321,7 @@ namespace Blazor.AutoGen.Generator
 
         /// <summary>
         /// The first .NET 8 API the generated code needs that <paramref name="c"/> lacks, or null when it has them all.
-        /// The client code needs .NET 6 HttpClient APIs; the server code ASP.NET Core 7 route groups, .NET 8 keyed
+        /// The client code needs .NET 7 HttpClient APIs; the server code ASP.NET Core 7 route groups, .NET 8 keyed
         /// service descriptors and System.Text.Json 8.
         /// </summary>
         private static string? Missing(Compilation c, bool server)
@@ -608,7 +608,7 @@ namespace Blazor.AutoGen.Generator
                 if (FindDto(argument, problem, seen, depth + 1) is { } found) return found;
             if (user && named.TypeKind is TypeKind.Class or TypeKind.Struct)
                 foreach (var member in DataMembers(named))
-                    if (member.DeclaredAccessibility == Accessibility.Public && FindDto(MemberType(member), problem, seen, depth + 1) is { } found)
+                    if (OnTheWire(member) && FindDto(MemberType(member), problem, seen, depth + 1) is { } found)
                         return found;
             return null;
         }
@@ -629,7 +629,14 @@ namespace Blazor.AutoGen.Generator
         // A public DTO member whose value doesn't survive JSON: object, a tuple, a Stream... or a stack, whose order
         // reverses on every hop.
         private static bool HasMemberThatDoesNotSurvive(INamedTypeSymbol dto) =>
-            DataMembers(dto).Any(m => IsStack(MemberType(m)) || (m.DeclaredAccessibility == Accessibility.Public && !SurvivesJson(MemberType(m))));
+            DataMembers(dto).Any(m => IsStack(MemberType(m)) || (OnTheWire(m) && !SurvivesJson(MemberType(m))));
+
+        // A member System.Text.Json writes by default: public, not an indexer, not [JsonIgnore] (Condition = Always or unset).
+        private static bool OnTheWire(ISymbol member) =>
+            member.DeclaredAccessibility == Accessibility.Public
+            && member is not IPropertySymbol { IsIndexer: true }
+            && !member.GetAttributes().Any(a => Is(a.AttributeClass, "JsonIgnoreAttribute", "System", "Text", "Json", "Serialization")
+                && (a.NamedArguments.FirstOrDefault(n => n.Key == "Condition").Value.Value is null or 1)); // JsonIgnoreCondition.Always
 
         // An interface or abstract class System.Text.Json can write but not read back, since it can't pick the class to
         // create. [JsonPolymorphic]/[JsonDerivedType] or a [JsonConverter] on it tells it how.

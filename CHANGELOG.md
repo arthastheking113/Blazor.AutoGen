@@ -50,7 +50,8 @@ The first version. Preview builds are on NuGet:
   info), since a long list makes the URL longer than servers accept. `[Remote(Method =
   RemoteHttpMethod.Get)]` keeps one in the query string.
 - **An HTML page in answer to a call** (a login or fallback page, a proxy) is reported as a call that
-  missed its endpoint, instead of a `JsonException` about `'<'`.
+  missed its endpoint, instead of a `JsonException` about `'<'` or, for a method without a result,
+  a call that silently did nothing.
 - **BAG018 (error): targets without the .NET 8 APIs** the generated code uses get one diagnostic and
   no code, instead of a dozen compile errors in generated files (for example a netstandard2.0 library
   that references DI and `System.Net.Http.Json`).
@@ -60,7 +61,8 @@ The first version. Preview builds are on NuGet:
 - **BAG020 (warning): interfaces and abstract classes** without `[JsonDerivedType]` or a
   `[JsonConverter]`, which System.Text.Json can write but not read back.
 - **BAG008, BAG010 and BAG015 look inside DTOs**, at any depth: an `object`, tuple or stack property
-  of a DTO is now reported too. Projects that build with warnings as errors may see new warnings.
+  of a DTO is now reported too (members with `[JsonIgnore]` and indexers are skipped). Projects that
+  build with warnings as errors may see new warnings.
 - **`BlazorAutoGenEnabled=false` drops BAG009 and BAG014**, which are about code the project no
   longer generates (for example two fakes of one interface in a test project).
 - **GET responses carry `Cache-Control: no-store`.**

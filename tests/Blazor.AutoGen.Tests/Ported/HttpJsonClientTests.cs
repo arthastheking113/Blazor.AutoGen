@@ -88,6 +88,39 @@ public class HttpJsonClientTests
         Assert.Contains("MapRemoteServices()", error.Message);
     }
 
+    // A method without a result would otherwise treat the page as success and silently do nothing.
+    [Fact]
+    public async Task An_HTML_page_fails_a_call_without_a_result_too()
+    {
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            Calculator(HttpStatusCode.OK, "<!DOCTYPE html><html></html>"u8.ToArray(), "text/html").ResetAsync());
+        Assert.Contains("TestClient.ICalculator.ResetAsync got 200 OK with text/html, not JSON", error.Message);
+    }
+
+    // A problem details body the client can't read still gives the status code: bad JSON, or options from configureJson
+    // (a source-generated resolver) with no metadata for the problem type, which throws NotSupportedException.
+    [Theory]
+    [InlineData("{not json", false)]
+    [InlineData("""{"detail":"x"}""", true)]
+    public async Task An_unreadable_problem_body_keeps_the_status_code(string body, bool resolverWithoutProblem)
+    {
+        var handler = new StubHandler((_, _) => Task.FromResult(Respond(HttpStatusCode.BadRequest, Encoding.UTF8.GetBytes(body), "application/problem+json")));
+        var http = new HttpClient(handler) { BaseAddress = new Uri("http://stub/") };
+        var calculator = new ServiceCollection()
+            .AddTestClients(_ => http, resolverWithoutProblem ? o => o.TypeInfoResolver = new WithoutProblem() : null)
+            .BuildServiceProvider().GetRequiredService<ICalculator>();
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => calculator.ResetAsync());
+        Assert.Equal(HttpStatusCode.BadRequest, error.StatusCode);
+        Assert.EndsWith("failed: 400 BadRequest.", error.Message);
+    }
+
+    private sealed class WithoutProblem : System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver
+    {
+        private readonly System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver _inner = new();
+        public System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type, System.Text.Json.JsonSerializerOptions options) =>
+            type.Name == "Problem" ? null : _inner.GetTypeInfo(type, options);
+    }
+
     // TestGetFromJsonQuotedCharSetAsync and TestGetFromJsonAsyncTextPlainUtf16Async
     [Theory]
     [InlineData("application/json; charset=\"utf-8\"", "utf-8")]
