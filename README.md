@@ -9,7 +9,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 409 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 429 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -101,7 +101,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 16 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 19 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
