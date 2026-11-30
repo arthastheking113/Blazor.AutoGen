@@ -831,18 +831,36 @@ implementations and controllers needs. Client projects and shared libraries skip
 
 | | Mean | Allocated |
 | --- | ---: | ---: |
-| Hand-written minimal API endpoint + `HttpClient`, int | 103.0 µs | 6.2 KB |
-| Generated endpoint + proxy, int | 104.8 µs | 6.4 KB |
-| Hand-written, record | 105.3 µs | 6.5 KB |
-| Generated, record | 106.7 µs | 6.8 KB |
-| Generated, int, with 2 filters | 105.9 µs | 7.9 KB |
+| Hand-written minimal API endpoint + `HttpClient`, int | 100.9 µs | 6.2 KB |
+| Generated endpoint + proxy, int | 102.8 µs | 6.3 KB |
+| Hand-written, record | 105.9 µs | 6.5 KB |
+| Generated, record | 106.5 µs | 6.8 KB |
+| Generated, int, with 2 filters | 104.2 µs | 7.8 KB |
 | In-process call (server rendering) | 0.0005 µs | 0 |
 
-Generated calls are within 1–3% of hand-written code in time and 2–4% in allocations. Without
+Measured on 0.1.0-preview.10, hand-written and generated in the same run. Generated calls are within
+1–2% of hand-written code in time and 2–4% in allocations. Without
 filters they take a fast path that does the same work as hand-written code. The benchmarks also
 run over the in-memory `TestServer`. Don't use those numbers to compare: some cases there take twice as long
 because of thread scheduling inside `TestServer`, even though CPU profiles show the same work
 (see the comments in `RuntimeBenchmarks.cs`).
+
+**Why the generated types are sealed classes, not structs.** The proxy, the request classes,
+`RemoteHttp` and the per-method descriptors are all `sealed` classes. Structs wouldn't make calls
+faster:
+
+* `JsonContent.Create<T>` stores the request as `object`, so a struct request would be boxed onto
+  the heap anyway, which is the allocation a struct is meant to avoid.
+* Generic code such as `CallAsync<TRequest, TResult>` is compiled once for all reference types but
+  once per struct type, so struct requests would grow the WebAssembly download with every method.
+* The request object is about 30 bytes of the 6.3 KB a call allocates, and a call takes about
+  100 µs, mostly network and JSON. Removing it would change the result by well under 1%.
+* The descriptors are created once and kept in `static readonly` fields; as structs they could be
+  copied on every call.
+
+`sealed` itself changes little here: components call the proxy through its interface, which is
+dispatched the same way either way. What's left between generated and hand-written calls (1–2%) is
+the work for filters and error handling, not how the types are declared.
 
 ```powershell
 dotnet run -c Release --project benchmarks/Blazor.AutoGen.Benchmarks -- --filter *

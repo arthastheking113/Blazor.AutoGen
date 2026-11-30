@@ -266,6 +266,14 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     `Namespace.IInterface.Method`), error labels are built only on failure, and request classes use
     fields. With 311 methods that took the extra download from 28.1 KB to 17.9 KB (Brotli) and from
     250 KB to 110 KB uncompressed: about 38 bytes per method over a minimal hand-written client.
+15. **Sealed classes, not structs, for the generated types.** A request struct would be boxed by
+    `JsonContent.Create<T>`, which stores the value as `object`, so it saves no allocation. Every
+    struct type would also get its own compiled copy of the generic `CallAsync<TRequest, TResult>`
+    and `InvokeAsync` code, where reference types share one, growing the download per method. The
+    request object is about 30 bytes of the 6.3 KB a call allocates, in a call of about 100 µs. The
+    descriptors are created once and read from `static readonly` fields, where a struct could be
+    copied on every read. `sealed` costs nothing and is used throughout, though calls go through the
+    interface and gain little from it.
 
 ## 7. Investigations and findings
 
