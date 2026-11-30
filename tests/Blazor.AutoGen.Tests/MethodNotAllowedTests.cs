@@ -67,8 +67,13 @@ public sealed class MethodNotAllowedTests : IAsyncLifetime
     [Fact]
     public async Task Other_errors_of_remote_endpoints_still_skip_the_error_page()
     {
-        Assert.Equal((HttpStatusCode.BadRequest, "", ""), await Send("GET", "/api/items/item?id=abc"));
-        Assert.Equal((HttpStatusCode.UnsupportedMediaType, "", ""), await Send("PUT", "/api/items/item"));
+        // Problem details from the endpoint, not the app's error page.
+        var (status, _, body) = await Send("GET", "/api/items/item?id=abc");
+        Assert.Equal(HttpStatusCode.BadRequest, status);
+        Assert.Contains("Query parameter 'id'", body);
+        (status, _, body) = await Send("PUT", "/api/items/item");
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, status);
+        Assert.Contains("must be JSON", body);
     }
 
     [Fact]

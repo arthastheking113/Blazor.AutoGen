@@ -23,6 +23,7 @@ and the DI registrations.
   [Your own HttpClient](#your-own-httpclient) ·
   [.NET MAUI Blazor Hybrid](#net-maui-blazor-hybrid-and-wpf--winforms) ·
   [Intercepting calls](#intercepting-calls-iremotecallfilter) ·
+  [Returning errors](#returning-errors-to-the-client) ·
   [Cookies and token refresh](#cookies-and-token-refresh) · [Thread safety](#thread-safety)
 * **JSON and DI:** [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it) ·
   [Smaller responses](#smaller-responses-compression-opt-in) ·
@@ -72,7 +73,8 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   [Methods from names](#choosing-the-http-method-from-the-method-name-the-default)
 * **Correct HTTP errors.** 400 for bad input, 415 for a body that isn't JSON, and 405 with an
   `Allow` header for the wrong HTTP method (new), even in apps that turn errors into HTML pages.
-  [HTTP methods](#http-methods)
+  400 and 415 come as problem details saying what was wrong, and the client puts the `detail` of any
+  problem details response into its exception message (new). [Returning errors](#returning-errors-to-the-client)
 * **Smaller responses** (new, opt-in). `AddRemoteServices(compressResponses: true)` sends large
   responses Brotli- or gzip-compressed, about 80% smaller for typical lists.
   [Smaller responses](#smaller-responses-compression-opt-in)
@@ -239,6 +241,10 @@ registrations. These points came out of trying it on a large production app:
   }
   ```
 
+* **Renaming a parameter is a breaking change for installed clients.** Parameters travel by name.
+  A client built before the rename (a cached WebAssembly bundle, a MAUI app) sends the old name and
+  gets a 400 whose message names it, instead of the server silently getting `null` or `0` (since
+  0.1.0-preview.12). Keep parameter names stable once a client has shipped.
 * **Pin the routes of overloads once a client has shipped.** An overload's default route ends in
   its parameter names, so renaming a parameter moves the endpoint, and installed apps (MAUI, a
   cached WebAssembly bundle) get 404. Give each overload a fixed route with `[Remote("...")]` (see
@@ -567,6 +573,40 @@ builder.Services.AddRemoteClients();
 
 Use a `DelegatingHandler` for plain HTTP concerns. Use a filter when you need to know which
 method is being called or want to work with the typed arguments and result.
+
+## Returning errors to the client
+
+When a call fails, the proxy throws `HttpRequestException` with `StatusCode` set. If the response is
+problem details (`application/problem+json`, RFC 9457), the message ends with its `detail` (or its
+`title`), at most 1,000 characters:
+
+```text
+Remote call MyApp.Client.IOrderService.SaveAsync failed: 409 Conflict. Order 42 was changed by someone else.
+```
+
+The endpoints send problem details for the errors they detect themselves: a body that isn't valid
+JSON, an unknown parameter, a missing or malformed query value. For your own errors, use ASP.NET
+Core's exception handling, which applies to the remote endpoints like any other:
+
+```csharp
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<BusinessErrorHandler>();
+// ...
+app.UseExceptionHandler();
+
+sealed class BusinessErrorHandler(IProblemDetailsService problems) : IExceptionHandler
+{
+    public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken ct)
+    {
+        if (exception is not ConcurrencyException) return false;   // your own exception type
+        context.Response.StatusCode = StatusCodes.Status409Conflict;
+        return await problems.TryWriteAsync(new() { HttpContext = context, ProblemDetails = { Detail = exception.Message } });
+    }
+}
+```
+
+Only map exceptions whose message is meant for users. An unhandled exception stays a 500, and in
+production `AddProblemDetails()` doesn't put its message in the response.
 
 ## Cookies and token refresh
 

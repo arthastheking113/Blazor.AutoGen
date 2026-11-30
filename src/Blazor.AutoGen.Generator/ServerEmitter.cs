@@ -246,20 +246,31 @@ namespace Blazor.AutoGen.Generator
                         {
                             if (!global::Microsoft.AspNetCore.Http.HttpRequestJsonExtensions.HasJsonContentType(context.Request) || !KnownCharset(context.Request.ContentType))
                             {
-                                context.Response.StatusCode = 415;
+                                await Problem(context, 415, "The request body must be JSON (Content-Type: application/json).");
                                 return null;
                             }
                             try
                             {
                                 var request = await global::Microsoft.AspNetCore.Http.HttpRequestJsonExtensions.ReadFromJsonAsync<T>(context.Request, json, context.RequestAborted);
-                                if (request is null) context.Response.StatusCode = 400;
+                                if (request is null) await Problem(context, 400, "The request body is empty or null.");
                                 return request;
                             }
-                            catch (global::System.Text.Json.JsonException)
+                            catch (global::System.Text.Json.JsonException e)
                             {
-                                context.Response.StatusCode = 400;
+                                // The message names the JSON path and what was expected there: the caller's own input, safe to echo.
+                                await Problem(context, 400, e.Message);
                                 return null;
                             }
+                        }
+
+                        // Errors the endpoint itself detects (bad JSON, a missing query value) as RFC 9457 problem details, so
+                        // the generated client can say what was wrong. The client reads "detail" into its exception message.
+                        private static global::System.Threading.Tasks.Task Problem(global::Microsoft.AspNetCore.Http.HttpContext context, int status, string detail)
+                        {
+                            context.Response.StatusCode = status;
+                            return global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync(context.Response,
+                                new global::Microsoft.AspNetCore.Mvc.ProblemDetails { Status = status, Title = status == 415 ? "Unsupported Media Type" : "Bad Request", Detail = detail },
+                                (global::System.Text.Json.JsonSerializerOptions?)null, "application/problem+json", context.RequestAborted);
                         }
 
                         // A charset ASP.NET Core cannot decode passes HasJsonContentType but makes ReadFromJsonAsync throw
@@ -333,6 +344,9 @@ namespace Blazor.AutoGen.Generator
                             {{respond}}
                         }
 
+                        // A member the class doesn't have (a renamed parameter, sent by a client built before the rename) is a 400,
+                        // not a silent default value.
+                        [global::System.Text.Json.Serialization.JsonUnmappedMemberHandling(global::System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
                         private sealed class {{request}}
                         {
                 {{Shared.Properties(m, "            ")}}
@@ -356,7 +370,6 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         private static void EmitQueryHandler(StringBuilder sb, InterfaceModel i, MethodModel m)
         {
-            const string BadRequest = "{ context.Response.StatusCode = 400; return; }";
             var lines = new List<string> { "var __query = context.Request.Query;" };
             var args = new List<string>();
             var parameters = m.Parameters.AsSpan();
@@ -366,6 +379,14 @@ namespace Blazor.AutoGen.Generator
                 if (p.IsCancellationToken) { args.Add("context.RequestAborted"); continue; }
                 var q = p.Query!;
                 var key = p.Name.TrimStart('@');
+                // The 400's detail says which parameter was wrong and what it must be.
+                var valid = q.Kind == "string" ? "" : $" and be a valid {(q.Kind is "integer" or "float" ? "number" : q.Kind)}";
+                var problem = q.Collection.Length > 0
+                    ? $"Query parameter '{key}' has an item that isn't a valid {(q.Kind is "integer" or "float" ? "number" : q.Kind)}."
+                    : q.Optional
+                        ? $"Query parameter '{key}' must appear at most once{valid}."
+                        : $"Query parameter '{key}' is required, must appear once{valid}.";
+                var BadRequest = $"{{ await Problem(context, 400, \"{problem}\"); return; }}";
                 var raw = $"__s{n}";
                 var value = $"__p{n}";
                 lines.Add($"var {raw} = __query[\"{key}\"];");

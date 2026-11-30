@@ -100,6 +100,38 @@ public sealed class RoundTripTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Problem_details_from_your_exception_handler_reach_the_caller()
+    {
+        await using var app = await StartAsync(
+            b => b.Services.AddProblemDetails().AddExceptionHandler<ConflictHandler>(),
+            pipeline: a => a.UseExceptionHandler());
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => app.Client<IAdvancedService>().FailAsync("name already taken"));
+        Assert.Equal(HttpStatusCode.Conflict, error.StatusCode);
+        Assert.Equal("Remote call TestClient.IAdvancedService.FailAsync failed: 409 Conflict. name already taken", error.Message);
+    }
+
+    [Fact]
+    public async Task Errors_the_endpoint_detects_say_what_was_wrong()
+    {
+        var http = _app.GetTestClient();
+        var response = await http.PostAsync("/_remote/TestClient.IAdvancedService/EchoNullAsync", Json("""{"renamed":"x"}"""));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("renamed", await response.Content.ReadAsStringAsync());
+    }
+
+    private sealed class ConflictHandler(Microsoft.AspNetCore.Http.IProblemDetailsService problems) : Microsoft.AspNetCore.Diagnostics.IExceptionHandler
+    {
+        public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken cancellationToken)
+        {
+            if (exception is not InvalidOperationException) return false;
+            context.Response.StatusCode = 409;
+            return await problems.TryWriteAsync(new() { HttpContext = context, ProblemDetails = { Status = 409, Detail = exception.Message } });
+        }
+    }
+
+    [Fact]
     public async Task Cancelling_on_the_client_cancels_the_call()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));

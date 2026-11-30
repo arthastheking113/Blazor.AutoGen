@@ -352,9 +352,14 @@ public sealed class SystemTextJsonConformanceTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, strict.StatusCode);
     }
 
+    // Unknown members of your own DTOs are ignored, as System.Text.Json does by default. An unknown parameter is a
+    // 400: it is almost always a parameter renamed since the client was built, which would otherwise arrive as null.
     [Fact]
-    public async Task Unmapped_members_are_ignored_by_default() =>
-        Assert.Equal(HttpStatusCode.OK, (await Post("NullableAsync", """{"value":{"nonNullable":"a","unknown":{"deep":[1]}},"extra":1}""")).Status);
+    public async Task Unmapped_members_of_DTOs_are_ignored_but_unknown_parameters_are_rejected()
+    {
+        Assert.Equal(HttpStatusCode.OK, (await Post("NullableAsync", """{"value":{"nonNullable":"a","unknown":{"deep":[1]}}}""")).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post("NullableAsync", """{"value":{"nonNullable":"a"},"extra":1}""")).Status);
+    }
 
     // ---- JsonElement / JsonNode ----
 

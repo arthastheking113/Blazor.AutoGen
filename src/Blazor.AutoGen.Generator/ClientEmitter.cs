@@ -300,7 +300,7 @@ namespace Blazor.AutoGen.Generator
                             Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json),
                         };
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, method.InterfaceName, method.Name);
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name).ConfigureAwait(false);
                         return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
                             response.Content, _json, cancellationToken).ConfigureAwait(false))!;
                     }
@@ -313,7 +313,7 @@ namespace Blazor.AutoGen.Generator
                             Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json),
                         };
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, method.InterfaceName, method.Name);
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name).ConfigureAwait(false);
                     }
 
                     // GET and DELETE: the arguments are in the query string and there is no body.
@@ -322,7 +322,7 @@ namespace Blazor.AutoGen.Generator
                     {
                         using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, WithQuery(method.Route, query));
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, method.InterfaceName, method.Name);
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name).ConfigureAwait(false);
                         return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
                             response.Content, _json, cancellationToken).ConfigureAwait(false))!;
                     }
@@ -332,7 +332,7 @@ namespace Blazor.AutoGen.Generator
                     {
                         using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, WithQuery(method.Route, query));
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, method.InterfaceName, method.Name);
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name).ConfigureAwait(false);
                     }
 
                     public static void Append(global::System.Text.StringBuilder query, string name, string value)
@@ -349,12 +349,29 @@ namespace Blazor.AutoGen.Generator
                         return new global::System.Uri(original + (original.IndexOf('?') < 0 ? "?" : "&") + query, global::System.UriKind.RelativeOrAbsolute);
                     }
 
-                    // The call's name is only put together when it failed.
-                    private static void EnsureSuccess(global::System.Net.Http.HttpResponseMessage response, string interfaceName, string name)
+                    // Only runs when a call failed, so the message costs nothing on success. A problem details body
+                    // (RFC 9457, what ASP.NET Core's AddProblemDetails() and the generated endpoints send) adds its
+                    // detail, or else its title, to the message.
+                    private static async global::System.Threading.Tasks.Task<global::System.Net.Http.HttpRequestException> FailureAsync(
+                        global::System.Net.Http.HttpResponseMessage response, string interfaceName, string name)
                     {
-                        if (!response.IsSuccessStatusCode)
-                            throw new global::System.Net.Http.HttpRequestException(
-                                $"Remote call {interfaceName}.{name} failed: {(int)response.StatusCode} {response.StatusCode}.", null, response.StatusCode);
+                        var message = $"Remote call {interfaceName}.{name} failed: {(int)response.StatusCode} {response.StatusCode}.";
+                        if (response.Content.Headers.ContentType?.MediaType == "application/problem+json")
+                        {
+                            try
+                            {
+                                using var problem = global::System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStreamAsync().ConfigureAwait(false));
+                                if (problem.RootElement.ValueKind == global::System.Text.Json.JsonValueKind.Object
+                                    && ((problem.RootElement.TryGetProperty("detail", out var text) && text.ValueKind == global::System.Text.Json.JsonValueKind.String)
+                                        || (problem.RootElement.TryGetProperty("title", out text) && text.ValueKind == global::System.Text.Json.JsonValueKind.String)))
+                                {
+                                    var detail = text.GetString()!;
+                                    message += " " + (detail.Length > 1000 ? detail.Substring(0, 1000) + "..." : detail);
+                                }
+                            }
+                            catch (global::System.Text.Json.JsonException) { } // an unreadable body never hides the status code
+                        }
+                        return new global::System.Net.Http.HttpRequestException(message, null, response.StatusCode);
                     }
 
                     // The filter path of a method with a result: one shared generic method, not an async helper per proxy
@@ -405,7 +422,7 @@ namespace Blazor.AutoGen.Generator
                             message.Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json);
 
                         using var response = await _client.SendAsync(message, context.CancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, context.InterfaceName, context.MethodName);
+                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, context.InterfaceName, context.MethodName).ConfigureAwait(false);
                         return context.ResultType is null
                             ? null
                             : await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync(
