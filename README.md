@@ -86,7 +86,8 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   a redirect, and your service sees the user through `AuthenticationStateProvider`.
   [Authorization](#authorization-and-the-current-user)
 * **Call filters.** `IRemoteCallFilter` wraps every proxy call like middleware: change arguments,
-  add headers, retry, short-circuit, log. [Intercepting calls](#intercepting-calls-iremotecallfilter)
+  add headers, retry, short-circuit, log. [Intercepting calls](#intercepting-calls-iremotecallfilter),
+  [Logging errors](#logging-errors)
 * **Your own `HttpClient`.** Named `IHttpClientFactory` clients, `DelegatingHandler`s, Polly,
   timeouts and token refresh work as they are. [Your own HttpClient](#your-own-httpclient),
   [Cookies and token refresh](#cookies-and-token-refresh)
@@ -631,6 +632,54 @@ sealed class BusinessErrorHandler(IProblemDetailsService problems) : IExceptionH
 
 Only map exceptions whose message is meant for users. An unhandled exception stays a 500, and in
 production `AddProblemDetails()` doesn't put its message in the response.
+
+## Logging errors
+
+There is no logging setting of its own: hook in whatever logger you already use (`ILogger`,
+Serilog, Application Insights, Sentry) at the point you care about.
+
+**Client.** A filter sees every failed call, with the method name and arguments:
+
+```csharp
+public sealed class LogErrorsFilter(ILogger<LogErrorsFilter> log) : IRemoteCallFilter
+{
+    public async Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next)
+    {
+        try { return await next(context); }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // HttpRequestException.StatusCode and the problem details' detail (in the message) are on e
+            log.LogError(e, "Remote call {Interface}.{Method} failed", context.InterfaceName, context.MethodName);
+            throw;
+        }
+    }
+}
+
+builder.Services.AddScoped<IRemoteCallFilter, LogErrorsFilter>();
+```
+
+Register it first so it also sees errors thrown by later filters.
+
+**Server.** The remote endpoints are ordinary minimal-API endpoints, so ASP.NET Core already logs
+unhandled exceptions, and an `IExceptionHandler` (above) can log before it answers. To log only
+the remote endpoints, add an endpoint filter to the group `MapRemoteServices()` returns:
+
+```csharp
+app.MapRemoteServices().AddEndpointFilter(async (context, next) =>
+{
+    try { return await next(context); }
+    catch (Exception e)
+    {
+        context.HttpContext.RequestServices.GetRequiredService<ILogger<Program>>()
+            .LogError(e, "Remote endpoint {Path} failed", context.HttpContext.Request.Path);
+        throw;
+    }
+});
+```
+
+The library's own setup warnings (an interface missing from DI, a factory registration) are
+logged under the category `Blazor.AutoGen`, so `Logging:LogLevel:Blazor.AutoGen` in
+`appsettings.json` controls them.
 
 ## Cookies and token refresh
 
