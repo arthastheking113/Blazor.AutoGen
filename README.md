@@ -27,7 +27,9 @@ and the DI registrations.
 * **JSON and DI:** [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it) ·
   [Smaller responses](#smaller-responses-compression-opt-in) ·
   [Registering services yourself](#registering-services-yourself)
-* **Reference:** [How it works](#how-it-works) · [Rules the generator checks](#rules-the-generator-checks) ·
+* **Reference:** [How it works](#how-it-works) ·
+  [Where the generated code lives](#where-the-generated-code-lives-and-why-it-isnt-in-git) ·
+  [Rules the generator checks](#rules-the-generator-checks) ·
   [Limitations](#limitations-v01) · [Performance](#performance) · [Sample](#sample) ·
   [Requirements](#requirements) · [Contributing](#contributing) · [License](#license)
 
@@ -41,6 +43,9 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **One contract, both sides.** You write an interface and a server class. The generator writes
   the WebAssembly `HttpClient` proxy, the API endpoints and the DI registrations for both
   projects. [Quick start](#quick-start)
+* **Nothing generated to commit.** The generated code is produced by the compiler on every build
+  and never lands in your repository; your IDE shows it read-only.
+  [Where the generated code lives](#where-the-generated-code-lives-and-why-it-isnt-in-git)
 * **Same code in every render mode.** On the server, components get your real service
   in-process; in WebAssembly they get the proxy. The component doesn't change.
   [How it works](#how-it-works)
@@ -708,6 +713,47 @@ Interfaces can live in the `.Client` project or in a shared class library that b
 reference. Parameters are sent as one JSON object in the request body (for GET and DELETE, in the
 query string), and the result comes back as JSON. `CancellationToken` parameters are passed through
 and not sent.
+
+### Where the generated code lives (and why it isn't in git)
+
+Only what you write is in your repository: the `[Remote]` interface and the server class. The
+proxy, the endpoints and the registrations (`Blazor.AutoGen.Client.g.cs` and
+`Blazor.AutoGen.Server.g.cs`) are never written to your project. A source generator runs inside
+the C# compiler on every build and hands its output to the compiler in memory, so it's compiled
+straight into your app's DLL.
+
+That means there's nothing to keep in sync and nothing to commit: change the interface, and the
+next build (or the IDE, as you type) regenerates everything.
+
+**Seeing the generated code:**
+
+* **In the IDE:** in Visual Studio, Solution Explorer → your project → **Dependencies** →
+  **Analyzers** → **Blazor.AutoGen.Generator** → **RemoteGenerator**. In Rider, **Dependencies** →
+  **Source Generators**. You can also press F12 on `AddRemoteClients()` or `MapRemoteServices()`.
+  The files are read-only.
+* **On disk**, to read or diff it between versions:
+
+  ```powershell
+  dotnet build -p:EmitCompilerGeneratedFiles=true
+  ```
+
+  The files land under `obj/<Configuration>/<TargetFramework>/generated/Blazor.AutoGen.Generator/`.
+  `obj/` is build output, and the standard .NET `.gitignore` already leaves it out.
+
+**Should you commit it?** We recommend not to: the compiler regenerates it on every build, so a
+committed copy is only a stale duplicate. If your team wants it in git anyway, for example to see
+generated changes in code review, write it to a folder of its own and keep that folder out of the
+compilation, or the code is compiled twice and the build fails with duplicate definitions:
+
+```xml
+<PropertyGroup>
+  <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+  <CompilerGeneratedFilesOutputPath>Generated</CompilerGeneratedFilesOutputPath>
+</PropertyGroup>
+<ItemGroup>
+  <Compile Remove="Generated/**" />
+</ItemGroup>
+```
 
 ## Rules the generator checks
 

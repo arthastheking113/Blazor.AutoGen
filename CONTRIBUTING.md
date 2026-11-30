@@ -47,7 +47,8 @@ Run them before and after any change to `RemoteGenerator.cs` or the emitters. If
 dotnet build tests/Blazor.AutoGen.Tests --no-incremental -p:EmitCompilerGeneratedFiles=true
 ```
 
-The output goes to `obj/Debug/net10.0/generated/` in each test project.
+The output goes to `obj/Debug/net10.0/generated/` in each test project. It's build output, never
+committed; the README's "Where the generated code lives" section explains this for users.
 
 ## Guidelines
 

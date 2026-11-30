@@ -131,6 +131,7 @@
   .files { list-style: none; padding: 0; margin: 18px 0 0; display: grid; gap: 8px; }
   .files li { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 8px; background: var(--bg-deep); border: 1px solid var(--border); font-size: 15px; }
   .files li code { background: none; border: 0; padding: 0; }
+  .card .note { margin: 16px 0 0; font-size: 14px; color: var(--fg-muted); }
   .files .n { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; background: var(--muted); font: 600 12px var(--mono); color: var(--fg-muted); flex: none; }
   .files li.auto { border-style: dashed; border-color: rgba(34, 197, 94, .4); color: var(--accent); }
   .files li.auto .n { background: var(--accent-soft); color: var(--accent); }
@@ -370,6 +371,7 @@
           <li class="auto"><span class="n"><svg class="i"><use href="#i-check"/></svg></span>Endpoints, generated</li>
           <li class="auto"><span class="n"><svg class="i"><use href="#i-check"/></svg></span>DI registrations, generated</li>
         </ul>
+        <p class="note">Only the first two are in your repository. The compiler generates the rest on every build, so there's nothing to commit or keep in sync.</p>
       </div>
     </div>
   </div>
@@ -390,7 +392,7 @@
       <div class="diagram" aria-live="polite">
         <div class="node on" data-in="server wasm"><small>Component</small><b>@inject IWeatherService</b><span>Razor, @rendermode InteractiveAuto</span></div>
         <svg class="arrow off" data-in="wasm" viewBox="0 0 64 24" aria-hidden="true"><line x1="4" y1="12" x2="54" y2="12" stroke="currentColor" stroke-width="2"/><path d="M52 6l8 6-8 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-        <div class="node off" data-in="wasm"><small>Generated</small><b>WeatherServiceProxy</b><span>POST /_remote/... as JSON</span></div>
+        <div class="node off" data-in="wasm"><small>Generated</small><b>WeatherServiceProxy</b><span>HTTP to /_remote/..., JSON back</span></div>
         <svg class="arrow off" data-in="wasm" viewBox="0 0 64 24" aria-hidden="true"><line x1="4" y1="12" x2="54" y2="12" stroke="currentColor" stroke-width="2"/><path d="M52 6l8 6-8 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
         <div class="node on" data-in="server wasm"><small>Your code</small><b>WeatherService</b><span>Database, files, secrets</span></div>
       </div>
@@ -456,7 +458,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
     <div class="center reveal">
       <div class="eyebrow">features</div>
       <h2>Everything a hand-written client does.</h2>
-      <p class="lead">Generated code is plain, <code>internal</code> C# you can read in your IDE. It plugs into the ASP.NET Core features you already use.</p>
+      <p class="lead">Generated code is plain, <code>internal</code> C# you can read in your IDE, rebuilt by the compiler every time, so none of it lands in your repository. It plugs into the ASP.NET Core features you already use.</p>
     </div>
     <div class="grid reveal">
       <div class="feat">
@@ -516,8 +518,8 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
       </div>
       <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-9 4 18 3-9h4"/></svg></div>
-        <h3>Incremental and cached</h3>
-        <p>Generated output is cached between edits, so your IDE stays fast even with 100 remote interfaces.</p>
+        <h3>Built fresh, never committed</h3>
+        <p>The compiler generates the code on every build and caches it between edits, so your IDE stays fast even with 100 remote interfaces. Nothing generated goes into git.</p>
       </div>
     </div>
   </div>
@@ -657,7 +659,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
   // Render-mode call path
   const notes = {
     server: 'Prerendering and Interactive Server resolve <code>WeatherService</code> straight from DI. A direct method call, no HTTP, no serialization.',
-    wasm: 'In the browser, DI hands the component the generated proxy. It POSTs JSON to the generated endpoint, which calls your <code>WeatherService</code> on the server with the signed-in user.'
+    wasm: 'In the browser, DI hands the component the generated proxy. It calls the generated endpoint over HTTP (POST by default, or GET, PUT, PATCH or DELETE), which calls your <code>WeatherService</code> on the server with the signed-in user.'
   };
   document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
     const mode = b.dataset.mode;
