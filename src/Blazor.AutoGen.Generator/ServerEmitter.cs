@@ -34,7 +34,7 @@ namespace Blazor.AutoGen.Generator
                         {
                             var json = NewJson();
                             configureJson?.Invoke(json);
-                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json, compressResponses));
+                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json, compressResponses, services));
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
@@ -59,11 +59,14 @@ namespace Blazor.AutoGen.Generator
             if (caps.HasSkipStatusCodePages) // UseStatusCodePagesWithReExecute (in the Blazor template) must not turn API errors into HTML pages
                 sb.AppendLine("            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(group, new global::Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute());");
 
+            sb.AppendLine("            var registered = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(endpoints.ServiceProvider)?.Services;");
             var implementations = registrations.ToDictionary(r => r.InterfaceFqn, r => r.ClassFqn);
             foreach (var i in interfaces)
             {
                 sb.AppendLine($"            var type_{i.SafeName} = typeof({i.Fqn});");
-                var implementation = implementations.TryGetValue(i.Fqn, out var cls) ? $"typeof({cls})" : "null";
+                var declared = implementations.TryGetValue(i.Fqn, out var cls) ? $"typeof({cls})" : "null";
+                var implementation = $"impl_{i.SafeName}";
+                sb.AppendLine($"            var {implementation} = Implementation(endpoints.ServiceProvider, registered, type_{i.SafeName}, {declared});");
                 foreach (var m in i.Methods.Where(m => m.IsRemote))
                 {
                     var map = m.HttpMethod == "POST"
@@ -123,16 +126,53 @@ namespace Blazor.AutoGen.Generator
                             return metadata.ToArray();
                         }
 
+                        // The class the app actually registered for the contract, so its attributes ([Authorize]...) become
+                        // endpoint metadata even when it lives in another project or was registered by hand. Falls back to the
+                        // class this project declares when the registrations can't be read (no AddRemoteServices(), a factory).
+                        private static global::System.Type? Implementation(global::System.IServiceProvider provider,
+                            global::Microsoft.Extensions.DependencyInjection.IServiceCollection? services, global::System.Type contract, global::System.Type? declared)
+                        {
+                            if (global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>(provider) is { } check
+                                && !check.IsService(contract))
+                            {
+                                Warn(provider, "{Interface} is not registered in DI, so every call to its remote endpoints fails with 500. Register an implementation, for example services.AddScoped<IMyService, MyService>().", contract);
+                                return declared;
+                            }
+                            if (services is null) return declared;
+                            for (var i = services.Count - 1; i >= 0; i--) // the last registration is the one DI resolves
+                            {
+                                var descriptor = services[i];
+                                if (descriptor.ServiceType != contract || descriptor.IsKeyedService) continue;
+                                if ((descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType()) is { } type) return type;
+                                Warn(provider, "{Interface} is registered with a factory, so attributes such as [Authorize] on its implementation class are not read. Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()).", contract);
+                                return declared;
+                            }
+                            return declared;
+                        }
+
+                        private static void Warn(global::System.IServiceProvider provider, string message, global::System.Type contract)
+                        {
+                            if (global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>(provider) is { } loggers)
+                                global::Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(loggers.CreateLogger("Blazor.AutoGen"), message, contract.FullName);
+                        }
 
                         private sealed class WireJson
                         {
-                            public WireJson(global::System.Text.Json.JsonSerializerOptions options, bool compress) { Options = options; Compress = compress; }
+                            public WireJson(global::System.Text.Json.JsonSerializerOptions options, bool compress,
+                                global::Microsoft.Extensions.DependencyInjection.IServiceCollection? services)
+                            {
+                                Options = options;
+                                Compress = compress;
+                                Services = services;
+                            }
                             public global::System.Text.Json.JsonSerializerOptions Options { get; }
                             public bool Compress { get; }
+                            // The app's registrations, read once by MapRemoteServices() to find each contract's implementation.
+                            public global::Microsoft.Extensions.DependencyInjection.IServiceCollection? Services { get; }
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
-                        private static readonly WireJson DefaultWire = new(NewJson(), false);
+                        private static readonly WireJson DefaultWire = new(NewJson(), false, null);
 
                         // The same defaults ASP.NET Core uses for minimal APIs: web settings, and no escaping of non-ASCII text,
                         // since responses are not embedded in HTML.

@@ -442,9 +442,12 @@ extra for the generator.
 
 `[AllowAnonymous]` works in any of these places and wins over the others, just as it does for
 controllers. C# doesn't allow `[Authorize]` on an interface itself, so put it on the
-implementation class instead. Attributes on the implementation are read from the class that
-`AddRemoteServices()` finds. If you register a different implementation yourself, put the
-attributes on the interface methods or the route group instead.
+implementation class instead. Attributes on the implementation are read from the class that is
+actually registered for the interface when `MapRemoteServices()` runs, so a class in another project
+or one you register yourself works too (since 0.1.0-preview.12). Two cases fall back to the class
+the generator found in the server project: a registration made with a factory (the app logs a
+warning), and an app that doesn't call `AddRemoteServices()`. In those, put the attributes on the
+interface methods or the route group instead.
 
 **What's tested** (`tests/Blazor.AutoGen.Tests/AuthTests.cs`):
 
@@ -703,7 +706,8 @@ builder.Services.AddRemoteServices(compressResponses: true);
 
 `AddRemoteServices()` uses `TryAddScoped`, so an interface you've already registered keeps your
 registration. You can also skip `AddRemoteServices()` and register services yourself; the
-endpoints resolve the interface from DI.
+endpoints resolve the interface from DI. `MapRemoteServices()` logs a warning at startup for each
+`[Remote]` interface that nothing registered, since every call to it would fail with 500.
 
 ## How it works
 
