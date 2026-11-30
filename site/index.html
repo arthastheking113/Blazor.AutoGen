@@ -464,7 +464,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
       <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
         <h3>Your auth, unchanged</h3>
-        <p><code>[Authorize]</code>, roles, policies, cookies, Identity and JWT bearer all work. Signed-out calls get a 401, never a redirect.</p>
+        <p><code>[Authorize]</code>, roles, policies, cookies, Identity and JWT bearer all work. Signed-out calls get a 401, never a redirect, and GET and DELETE endpoints refuse cross-site requests (CSRF).</p>
       </div>
       <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg></div>

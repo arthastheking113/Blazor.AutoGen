@@ -51,14 +51,33 @@ public class ProductService : IProductService
     public Task<Product[]> FindByFilterAsync(ProductFilter filter) =>
         Task.FromResult(Matching(filter.Text, []).Where(p => p.Price <= filter.MaxPrice).Take(20).ToArray());
 
+    // Anyone may add and edit products so the demo works without signing in. Writes are still bounded: the catalog is
+    // shared and in memory, so an open endpoint must not let one client grow it without limit. A real app would put
+    // [Authorize] on these methods, as DeleteAsync has.
+    private const int MaxProducts = 1_000;
+    private const int MaxNameLength = 100;
+
     public Task<Product> CreateAsync(NewProduct product)
     {
-        var created = new Product(Interlocked.Increment(ref _lastId), product.Name.Trim(), product.Category, product.Price, product.Stock);
+        if (Catalog.Count >= MaxProducts) throw new InvalidOperationException($"The demo catalog is full ({MaxProducts} products).");
+        var created = new Product(Interlocked.Increment(ref _lastId), CleanName(product.Name), product.Category, product.Price, product.Stock);
         Catalog[created.Id] = created;
         return Task.FromResult(created);
     }
 
-    public Task<Product> UpdateAsync(Product product) => Task.FromResult(Catalog[product.Id] = product);
+    // Only an existing product: a PUT with a new id would otherwise add products past MaxProducts.
+    public Task<Product> UpdateAsync(Product product)
+    {
+        if (!Catalog.ContainsKey(product.Id)) throw new KeyNotFoundException($"Product #{product.Id} doesn't exist.");
+        return Task.FromResult(Catalog[product.Id] = product with { Name = CleanName(product.Name) });
+    }
+
+    private static string CleanName(string? name)
+    {
+        var trimmed = name?.Trim();
+        if (string.IsNullOrEmpty(trimmed)) throw new ArgumentException("A product needs a name.", nameof(name));
+        return trimmed.Length > MaxNameLength ? trimmed[..MaxNameLength] : trimmed;
+    }
 
     public Task<Product?> SetPriceAsync(int id, decimal price) =>
         Task.FromResult(Catalog.TryGetValue(id, out var product) ? Catalog[id] = product with { Price = price } : null);

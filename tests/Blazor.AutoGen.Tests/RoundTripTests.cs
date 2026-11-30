@@ -199,7 +199,37 @@ public class HostingVariationTests
         app.MapRemoteServices();
 
         Assert.Contains(logs.Messages, m => m.Contains("TestClient.IAccountService is not registered"));
-        Assert.DoesNotContain(logs.Messages, m => m.Contains("TestClient.ICalculator"));
+        Assert.DoesNotContain(logs.Messages, m => m.Contains("TestClient.ICalculator is not registered"));
+    }
+
+    // Without AddRemoteServices() the registered class is unknown, so [Authorize] on a class registered by hand could be
+    // missed and its endpoints left open. That must not happen silently.
+    [Fact]
+    public async Task MapRemoteServices_warns_when_AddRemoteServices_was_not_called()
+    {
+        var logs = new ListLogger();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders().AddProvider(logs);
+        builder.Services.AddScoped<ILockedService, LockedService>();
+        await using var app = builder.Build();
+        app.MapRemoteServices();
+
+        Assert.Contains(logs.Messages, m => m.Contains("AddRemoteServices() was not called") && m.Contains("TestClient.ILockedService"));
+    }
+
+    [Fact]
+    public async Task MapRemoteServices_does_not_warn_about_attributes_when_AddRemoteServices_was_called()
+    {
+        var logs = new ListLogger();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders().AddProvider(logs);
+        builder.Services.AddRemoteServices();
+        await using var app = builder.Build();
+        app.MapRemoteServices();
+
+        Assert.DoesNotContain(logs.Messages, m => m.Contains("AddRemoteServices() was not called"));
     }
 
     private sealed class ListLogger : Microsoft.Extensions.Logging.ILoggerProvider, Microsoft.Extensions.Logging.ILogger

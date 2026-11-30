@@ -104,6 +104,23 @@ public class CompressionTests
         Assert.Equal("gzip", handler.Seen.Single().Encoding);
     }
 
+    // Random bytes (base64 in JSON) barely compress: the worst case for the pooled buffer's size bound.
+    [Theory]
+    [InlineData("br")]
+    [InlineData("gzip")]
+    public async Task Incompressible_responses_round_trip(string encoding)
+    {
+        await using var app = await StartCompressedAsync();
+        var handler = new Decompressing(encoding);
+        var data = new byte[300_000];
+        new Random(7).NextBytes(data);
+
+        var echoed = await app.ClientServices(httpClient: _ => Clients.Over(app, handler)).GetRequiredService<IAdvancedService>().EchoBytesAsync(data);
+
+        Assert.Equal(data, echoed);
+        Assert.Equal(encoding, handler.Seen.Single().Encoding);
+    }
+
     [Fact]
     public async Task It_is_off_by_default()
     {

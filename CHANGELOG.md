@@ -32,6 +32,23 @@ The first version. Preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
+**Since 0.1.0-preview.12:**
+
+- **Security: GET and DELETE endpoints refuse cross-site requests that aren't CORS fetches** (403
+  with problem details), using the browser's Fetch Metadata headers. A link, form, `<img>` or
+  `<script>` on another site can no longer make a signed-in user's browser call a GET endpoint
+  that changes data (CSRF: `SameSite=Lax` cookies still go with a cross-site link). The generated
+  client, CORS fetches, typed URLs and non-browser clients are unaffected.
+- **Security: `MapRemoteServices()` warns when `AddRemoteServices()` wasn't called.** Without it the
+  class registered for an interface is unknown, so `[Authorize]` on a class registered by hand could
+  be missed with nothing in the log.
+- **Fixed: a route containing `"` broke the build** with errors in generated code. BAG013 now
+  reports it, as it does for `\`.
+- **Faster compression:** with `compressResponses: true`, large responses are compressed into a
+  pooled buffer instead of a new, growing `MemoryStream` per request.
+- The sample's open product writes are bounded (1,000 products, 100-character names, PUT only for
+  existing products), and the CI workflows pin their actions to commit SHAs with a read-only token.
+
 **Since 0.1.0-preview.11:**
 
 - **Fixed: `[Authorize]` on an implementation the generator can't see was ignored.** When the
