@@ -15,6 +15,7 @@ and the DI registrations.
 * [Changelog](CHANGELOG.md).
 
 **Contents:**
+* **Overview:** [Features](#features)
 * **Getting started:** [The problem](#the-problem) · [Quick start](#quick-start) ·
   [Adding it to an existing app](#adding-it-to-an-existing-app) ·
   [Opt in per method](#opt-in-per-method) · [Routes](#routes) · [HTTP methods](#http-methods)
@@ -29,6 +30,77 @@ and the DI registrations.
 * **Reference:** [How it works](#how-it-works) · [Rules the generator checks](#rules-the-generator-checks) ·
   [Limitations](#limitations-v01) · [Performance](#performance) · [Sample](#sample) ·
   [Requirements](#requirements) · [Contributing](#contributing) · [License](#license)
+
+## Features
+
+Everything below is generated at build time from your `[Remote]` interfaces. Features marked
+**new** arrived in 0.1.0-preview.6 or later; **opt-in** ones are off until you turn them on.
+
+**Write the service once**
+
+* **One contract, both sides.** You write an interface and a server class. The generator writes
+  the WebAssembly `HttpClient` proxy, the API endpoints and the DI registrations for both
+  projects. [Quick start](#quick-start)
+* **Same code in every render mode.** On the server, components get your real service
+  in-process; in WebAssembly they get the proxy. The component doesn't change.
+  [How it works](#how-it-works)
+* **Server-only methods stay server-only.** Put `[Remote]` on single methods instead of the
+  interface; the others get no endpoint and throw if called from WebAssembly.
+  [Opt in per method](#opt-in-per-method)
+* **Contracts anywhere.** Interfaces can live in the `.Client` project or a shared library, and
+  the projects that reference them generate the code. [How it works](#how-it-works)
+* **Every Blazor host.** WebAssembly, .NET MAUI, WPF and WinForms Blazor Hybrid, and any .NET app
+  with DI. [Blazor Hybrid](#net-maui-blazor-hybrid-and-wpf--winforms)
+
+**HTTP the way you want it**
+
+* **Routes your way.** Default `_remote/...` routes, a route per interface or method, or one
+  `RemoteConvention` line that matches your controllers' naming. Overloads get their own routes.
+  [Routes](#routes)
+* **Every HTTP method** (new). `[Remote(Method = RemoteHttpMethod.Get)]` and Put, Patch, Delete.
+  POST, PUT and PATCH send a JSON body; GET and DELETE send the parameters in the query string,
+  formatted so they arrive exactly as sent (dates, enums, decimals, arrays and lists).
+  [HTTP methods](#http-methods)
+* **HTTP methods from method names** (new, opt-in). One line makes `GetAsync` a GET, `DeleteAsync`
+  a DELETE, `UpdateAsync` a PUT and `PatchAsync` a PATCH, and keeps a method POST when its
+  parameters can't go in a query string.
+  [Methods from names](#choosing-the-http-method-from-the-method-name-opt-in)
+* **Correct HTTP errors.** 400 for bad input, 415 for a body that isn't JSON, and 405 with an
+  `Allow` header for the wrong HTTP method (new), even in apps that turn errors into HTML pages.
+  [HTTP methods](#http-methods)
+* **Smaller responses** (new, opt-in). `AddRemoteServices(compressResponses: true)` sends large
+  responses Brotli- or gzip-compressed, about 80% smaller for typical lists.
+  [Smaller responses](#smaller-responses-compression-opt-in)
+
+**Security and the request pipeline**
+
+* **Your auth, unchanged.** `[Authorize]`, roles and policies on the interface or the
+  implementation, with Identity cookies, JWT bearer or any scheme. Signed-out calls get 401, not
+  a redirect, and your service sees the user through `AuthenticationStateProvider`.
+  [Authorization](#authorization-and-the-current-user)
+* **Call filters.** `IRemoteCallFilter` wraps every proxy call like middleware: change arguments,
+  add headers, retry, short-circuit, log. [Intercepting calls](#intercepting-calls-iremotecallfilter)
+* **Your own `HttpClient`.** Named `IHttpClientFactory` clients, `DelegatingHandler`s, Polly,
+  timeouts and token refresh work as they are. [Your own HttpClient](#your-own-httpclient),
+  [Cookies and token refresh](#cookies-and-token-refresh)
+* **Cancellation.** A `CancellationToken` parameter cancels the HTTP call on the client and
+  becomes `RequestAborted` on the server. [How it works](#how-it-works)
+
+**JSON**
+
+* **JSON you control.** System.Text.Json on the wire, separate from your app's JSON settings, and
+  configured once for both sides. Newtonsoft-based MVC controllers can live next to it.
+  [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it)
+
+**Safety and speed**
+
+* **Mistakes fail the build.** 16 diagnostics point at the exact line: duplicate routes,
+  clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
+  a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
+* **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
+  diagnostics only. [Adding it to an existing app](#adding-it-to-an-existing-app)
+* **As fast as hand-written code.** Calls are within a few percent of a hand-written client, and
+  the generator stays cached while you type. [Performance](#performance)
 
 ## The problem
 

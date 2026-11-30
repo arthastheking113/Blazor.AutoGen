@@ -475,6 +475,21 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
         <p>Name routes per interface or method, or match your controllers project-wide with <code>RemoteConvention</code>.</p>
       </div>
       <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div>
+        <h3>Every HTTP method</h3>
+        <p>GET, POST, PUT, PATCH and DELETE with <code>[Remote(Method = ...)]</code>. GET and DELETE send exact, culture-proof query strings.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg></div>
+        <h3>Methods from names</h3>
+        <p>Opt in once and <code>GetAsync</code> becomes a GET, <code>UpdateAsync</code> a PUT, <code>DeleteAsync</code> a DELETE. Wrong methods get a proper 405.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/><path d="m9 9 6 6M15 9l-6 6"/></svg></div>
+        <h3>Smaller responses</h3>
+        <p>Opt in with <code>compressResponses: true</code> and large results go out Brotli-compressed, about 80% smaller.</p>
+      </div>
+      <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></div>
         <h3>Mistakes fail the build</h3>
         <p>Duplicate routes, controller clashes and DTOs that won't survive JSON are compiler diagnostics, not runtime surprises.</p>
@@ -542,6 +557,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>Two remote endpoints on the same route, across projects too</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>A remote route that clashes with a controller action</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>DTOs that only Newtonsoft can read, which break once WebAssembly takes over</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>GET and DELETE parameters that can't travel in a query string</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg><code>#pragma</code> and <code>.editorconfig</code> severities work as usual</li>
       </ul>
       <a class="btn" href="https://github.com/arthastheking113/Blazor.AutoGen#rules-the-generator-checks">See all rules <svg class="i"><use href="#i-arrow"/></svg></a>
@@ -551,6 +567,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
 <pre><span class="err">error BAG011</span>: Two remote endpoints share a route
 <span class="err">error BAG012</span>: Remote route matches a controller action
 <span class="warn">warning BAG010</span>: DTO relies on Newtonsoft [JsonProperty]
+<span class="err">error BAG016</span>: GET parameter can't go in a query string
 <span class="warn">warning BAG008</span>: Parameter type can't be sent as JSON
 <span class="info">info BAG014</span>: Your controllers use a route pattern;
   add [assembly: RemoteConvention("api/[service]/[method]")]</pre>
