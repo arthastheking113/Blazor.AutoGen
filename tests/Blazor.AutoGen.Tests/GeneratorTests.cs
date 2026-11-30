@@ -173,6 +173,14 @@ public class GeneratorTests
         }
         """, kind));
 
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    public void Interfaces_whose_names_differ_only_in_dots_and_underscores_both_generate(ProjectKind kind) => RunClean(Compile("""
+        namespace My_App { [Remote] public interface IFoo { Task<int> M(); } }
+        namespace My { [Remote] public interface App_IFoo { Task<int> M(); } }
+        """, kind));
+
     [Fact]
     public void Polymorphic_types_cycles_and_private_members_are_not_reported()
     {

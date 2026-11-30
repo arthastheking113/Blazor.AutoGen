@@ -317,6 +317,13 @@ public sealed class HttpMethodTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task GET_answers_are_not_stored_by_caches()
+    {
+        var response = await _app.GetTestClient().GetAsync("/api/items/CountAsync");
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+    }
+
+    [Fact]
     public async Task Put_and_patch_read_a_JSON_body_like_POST()
     {
         Assert.Equal((HttpStatusCode.OK, "\"put 5 pen 2\""), await Send(HttpMethod.Put, "/api/items/item", """{"id":5,"item":{"name":"pen","quantity":2}}"""));

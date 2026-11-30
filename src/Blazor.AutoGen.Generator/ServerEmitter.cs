@@ -425,6 +425,9 @@ namespace Blazor.AutoGen.Generator
                 """);
             foreach (var line in lines)
                 sb.AppendLine("            " + line);
+            // GET answers may hold one user's data; without this a shared cache could keep them (browsers mostly don't).
+            if (m.HttpMethod == "GET")
+                sb.AppendLine("            context.Response.Headers.CacheControl = \"no-store\";");
             sb.AppendLine($$"""
                             SetUser(context);
                             var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);

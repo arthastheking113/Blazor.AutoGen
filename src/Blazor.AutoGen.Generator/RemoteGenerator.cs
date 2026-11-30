@@ -490,7 +490,9 @@ namespace Blazor.AutoGen.Generator
             return new InterfaceModel(
                 Fqn: type.ToDisplayString(TypeFormat),
                 RouteName: fullName,
-                SafeName: fullName.Replace('.', '_'),
+                // '_' becomes "_1" before '.' becomes '_', so My_App.IFoo and My.App_IFoo stay apart (an identifier
+                // never starts with a digit, so "_1" can't come from a dot).
+                SafeName: fullName.Replace("_", "_1").Replace('.', '_'),
                 HasErrors: hasErrors,
                 Methods: new EquatableArray<MethodModel>(models),
                 Diagnostics: diagnostics.Count == 0 ? default : new EquatableArray<DiagnosticInfo>(diagnostics),

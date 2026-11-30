@@ -514,6 +514,11 @@ builder.Services.AddRemoteClients(httpClient: sp => sp.GetRequiredService<HttpCl
 Default headers, `Timeout`, `DelegatingHandler`s (Polly, logging, auth) and a base address with a
 path (`https://host/api/v2/`) all apply. Tests in `HttpClientTests.cs` cover each of these.
 
+The default client is a plain `new HttpClient()` per DI scope, which never gets disposed. That's
+right in WebAssembly, where the browser does the networking and there is one scope. In a long-running
+process with many scopes, pass an `IHttpClientFactory` client as above, so connections are pooled
+and DNS changes are picked up.
+
 ## .NET MAUI Blazor Hybrid (and WPF / WinForms)
 
 A hybrid app runs your Razor components in a native WebView, so its UI is shared with the web app
