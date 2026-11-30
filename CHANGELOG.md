@@ -8,7 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.11 (2026-11-30), the current preview: the same code as
+- `Blazor.AutoGen` 0.1.0-preview.12 (2026-11-30), the current preview: the changes under
+  "Since 0.1.0-preview.11" below (**breaking**: unknown body parameters are a 400, and name-inferred
+  GET/DELETE methods with a collection parameter stay POST; see the entries marked Breaking).
+- `Blazor.AutoGen` 0.1.0-preview.11 (2026-11-30): the same code as
   preview.10, with the documentation under "Since 0.1.0-preview.10" below in the package's README.
 - `Blazor.AutoGen` 0.1.0-preview.10 (2026-11-30): the changes under
   "Since 0.1.0-preview.9" below (a smaller generated client).
