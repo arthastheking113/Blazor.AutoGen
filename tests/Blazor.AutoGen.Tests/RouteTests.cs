@@ -24,7 +24,11 @@ public class RouteTests
         Regex.Matches(Generated(output, "Server.g.cs"), "Map(?:Post|Methods)\\(group, \"([^\"]*)\"").Select(m => m.Groups[1].Value).Order().ToList();
 
     private static List<string> ClientRoutes(Compilation output) =>
-        Regex.Matches(Generated(output, "Client.g.cs"), "Uri \\w+_Route = new\\(\"([^\"]*)\"").Select(m => m.Groups[1].Value).Order().ToList();
+        Regex.Matches(Generated(output, "Client.g.cs"), "RemoteMethod<[^>]+> __m\\d+ = new\\(\\s*\"([^\"]*)\"").Select(m => m.Groups[1].Value).Order().ToList();
+
+    /// <summary>The HTTP method the generated client sends for <paramref name="route"/>: GET, POST...</summary>
+    private static string ClientMethod(string client, string route) =>
+        Regex.Match(client, "= new\\(\\s*\"" + Regex.Escape(route) + "\", global::System\\.Net\\.Http\\.HttpMethod\\.(\\w+)").Groups[1].Value.ToUpperInvariant();
 
     /// <summary>Client and server compute the same routes, they are the expected ones, and everything compiles.</summary>
     private static void AssertRoutes(string source, params string[] expected)
@@ -288,11 +292,9 @@ public class RouteTests
         Assert.Contains("MapPost(group, \"_remote/App.IA/D\"", server);
         Assert.Contains("MapPost(group, \"_remote/App.IB/E\"", server);
 
-        Assert.Contains("QueryAsync(global::System.Net.Http.HttpMethod.Get, A_Route", client);
-        Assert.Contains("QueryAsync(global::System.Net.Http.HttpMethod.Delete, B_Route", client);
-        Assert.Contains("CallAsync<D_Request>(global::System.Net.Http.HttpMethod.Post, D_Route", client);
-        Assert.Contains("CallAsync<F_Request>(global::System.Net.Http.HttpMethod.Put, F_Route", client);
-        Assert.Contains("CallAsync<G_Request>(global::System.Net.Http.HttpMethod.Patch, G_Route", client);
+        foreach (var (route, method) in new[] { ("_remote/App.IA/A", "GET"), ("_remote/App.IA/B", "DELETE"), ("_remote/App.IA/x", "GET"),
+                     ("_remote/App.IA/D", "POST"), ("_remote/App.IB/E", "POST"), ("_remote/App.IB/f", "PUT"), ("_remote/App.IB/g", "PATCH") })
+            Assert.Equal(method, ClientMethod(client, route));
     }
 
     // ---- HTTP methods from names (opt-in) ----
@@ -346,10 +348,8 @@ public class RouteTests
             AssertMapped(server, "_remote/App.IShop/" + name, method);
 
         var client = Generated(Run(source, ProjectKind.BlazorWasm).Output, "Client.g.cs"); // the client agrees
-        Assert.Contains("QueryAsync<global::App.Item?>(global::System.Net.Http.HttpMethod.Get, GetAsync_Route", client);
-        Assert.Contains("QueryAsync(global::System.Net.Http.HttpMethod.Delete, DeleteAsync_Route", client);
-        Assert.Contains("CallAsync<UpdateAsync_Request>(global::System.Net.Http.HttpMethod.Put, UpdateAsync_Route", client);
-        Assert.Contains("CallAsync<GetOrCreateAsync_Request, global::App.Item>(global::System.Net.Http.HttpMethod.Post", client);
+        foreach (var (name, method) in new[] { ("GetAsync", "GET"), ("DeleteAsync", "DELETE"), ("UpdateAsync", "PUT"), ("GetOrCreateAsync", "POST") })
+            Assert.Equal(method, ClientMethod(client, "_remote/App.IShop/" + name));
     }
 
     [Theory]
@@ -368,7 +368,7 @@ public class RouteTests
         {
             var route = convention.Contains("[service]") ? "api/Shop/" + name.Replace("Async", "") : "_remote/App.IShopService/" + name;
             AssertMapped(server, route, method);
-            Assert.Contains($"global::System.Net.Http.HttpMethod.{method[0]}{method.Substring(1).ToLowerInvariant()}, {name}_Route", client); // the client agrees
+            Assert.Equal(method, ClientMethod(client, route)); // the client agrees
         }
     }
 
@@ -430,7 +430,7 @@ public class RouteTests
         var output = GeneratorTests.Compile("namespace Host { public class Unused { } }", kind, extra: [MetadataReference.CreateFromImage(image.ToArray())]);
         GeneratorTests.Driver().RunGeneratorsAndUpdateCompilation(output, out var generated, out _);
         if (kind == ProjectKind.Server) AssertMapped(Generated(generated, "Server.g.cs"), "_remote/Shared.IShared/GetAsync", "GET");
-        else Assert.Contains("QueryAsync<int>(global::System.Net.Http.HttpMethod.Get, GetAsync_Route", Generated(generated, "Client.g.cs"));
+        else Assert.Equal("GET", ClientMethod(Generated(generated, "Client.g.cs"), "_remote/Shared.IShared/GetAsync"));
     }
 
     [Fact]

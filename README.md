@@ -105,9 +105,9 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
   diagnostics only. [Adding it to an existing app](#adding-it-to-an-existing-app)
 * **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
-  client, the WebAssembly download grows by about 7 KB (0.24%) compared with hand-written clients
-  (about 73 bytes per extra method),
-  and the generator stays cached while you type. [Performance](#performance)
+  client, the WebAssembly download grows by about 6 KB (0.21%) compared with hand-written clients
+  (about 38 bytes per extra method), and the generator stays cached while you type.
+  [Performance](#performance)
 
 ## The problem
 
@@ -853,44 +853,40 @@ Add `--inprocess` for a quicker but noisier run.
 **Download size** (what the browser downloads for the WebAssembly app). The sample's `.Client`
 project (11 remote methods in 2 services, 4 pages) was published in Release twice: once with the
 generated proxies, once with `Blazor.AutoGen` removed and hand-written `HttpClient` clients making
-the same calls. Every file in `_framework` was compared:
+the same calls. Every file in `_framework` was compared, then the same with 100 and 300 more
+methods added to both apps (a mix of get by id, search, create, update and delete):
 
-| Total download | Generated | Hand-written | Difference |
-| --- | ---: | ---: | ---: |
-| Brotli (what servers send) | 3,027,002 B | 3,019,884 B | **+7.1 KB (+0.24%)** |
-| gzip | 3,864,405 B | 3,858,623 B | +5.8 KB (+0.15%) |
-| Uncompressed | 10,004,553 B | 9,990,231 B | +14.3 KB (+0.14%) |
+| Remote methods | Generated (Brotli) | Hand-written (Brotli) | Difference (Brotli) | Difference (uncompressed) |
+| ---: | ---: | ---: | ---: | ---: |
+| 11 | 3,026,410 B | 3,020,023 B | **+6.4 KB (+0.21%)** | +9.7 KB (+0.10%) |
+| 111 | 3,033,587 B | 3,023,461 B | +10.1 KB (+0.33%) | +40.4 KB (+0.40%) |
+| 311 | 3,043,982 B | 3,026,041 B | +17.9 KB (+0.59%) | +110.1 KB (+1.10%) |
 
-Where the extra 7.1 KB (Brotli) comes from: the generated proxies in your app's DLL (+3.8 KB, which
-includes the filter pipeline and error messages a minimal hand-written client doesn't have),
-`Blazor.AutoGen.wasm` (+2.8 KB: the attributes and filter types), and small shifts in framework
-files (+3.3 KB). `System.Net.Http.Json` is 2.8 KB smaller, because the generated code uses less of it.
+Brotli is what servers send; uncompressed is what the browser holds after unpacking. Each method
+costs about **38 bytes** more than a hand-written one after Brotli (334 bytes uncompressed). The
+generated proxy carries what the minimal hand-written client in this comparison doesn't: the filter
+pipeline, parameter names for filters, typed request classes and exact query formatting. The fixed
+part, about 6 KB, is `Blazor.AutoGen.wasm` (2.7 KB: the attributes and filter types), the shared
+helpers in your app's DLL, and small shifts in framework files.
 
-Before 0.1.0-preview.8 the difference was +11.7 KB (+0.39%). Three changes cut it by 39%: the
-package targets `net8.0` as well as `netstandard2.0`, so .NET 8+ apps no longer download the
-`netstandard.wasm` facade (2 KB); the library is marked trimmable; and the generated proxies share
-one helper for the filter path instead of an `async` method each, since every `async` method
-compiles to a separate state machine class.
+How it got smaller:
 
-**With more methods.** The same comparison with 100 more methods added to both apps (111 in
-total, a mix of get by id, search, create, update and delete):
-
-| Remote methods | Generated (Brotli) | Hand-written (Brotli) | Difference |
-| ---: | ---: | ---: | ---: |
-| 11 | 3,027,002 B | 3,019,884 B | +7.1 KB (+0.24%) |
-| 111 | 3,037,683 B | 3,023,259 B | +14.4 KB (+0.48%) |
-
-So each method costs about 73 bytes more than a hand-written one after Brotli (about 710 bytes
-uncompressed): roughly 107 bytes per generated method against 33 bytes for a hand-written client
-that routes every call through shared helpers. The generated proxy carries what that minimal
-client doesn't: the filter pipeline, parameter names for filters, typed request classes and exact
-query formatting. A large app with 300 methods would download about 28 KB more.
+* **0.1.0-preview.8** (11 methods: 11.7 KB → 7.1 KB): the package targets `net8.0` as well as
+  `netstandard2.0`, so .NET 8+ apps no longer download the `netstandard.wasm` facade; the library is
+  marked trimmable; and the proxies share one helper for the filter path instead of an `async`
+  method each, since every `async` method compiles to a separate state machine class.
+* **0.1.0-preview.10** (311 methods: 28.1 KB → 17.9 KB, 250 KB → 110 KB uncompressed): each method
+  gets one descriptor holding its route, HTTP method, names and filter builder, instead of three
+  fields, a cached lambda and ten arguments at every call; proxy methods are plain public methods,
+  so their stored names aren't `Namespace.IInterface.Method`; error messages are put together only
+  when a call fails, instead of storing a label per method; and request classes use fields instead
+  of auto-properties.
 
 Measure it yourself, for example after changing the emitters:
 
 ```powershell
 pwsh benchmarks/Size/measure.ps1                     # the sample's 11 methods
-pwsh benchmarks/Size/measure.ps1 -ExtraMethods 100   # plus 100 more
+pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300   # plus 300 more
 ```
 
 ## Sample

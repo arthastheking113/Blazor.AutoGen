@@ -171,6 +171,11 @@ Re-run after the filter path moved to one shared helper (0.1.0-preview.8, to mak
 smaller): generated int 104.2 µs / 6.4 KB, record 106.3 µs / 6.8 KB, int with 2 filters
 106.2 µs / 7.9 KB. The same as above within the margin of error.
 
+Re-run after the per-method descriptors (0.1.0-preview.10): hand-written int 100.9 µs / 6.2 KB,
+generated int 102.8 µs / 6.3 KB, hand-written record 105.9 µs / 6.5 KB, generated record
+106.5 µs / 6.8 KB, int with 2 filters 104.2 µs / 7.8 KB. Generated calls stay within 2% of
+hand-written ones.
+
 The same benchmarks also run over the in-memory `TestServer` (`Kestrel = false`). Don't compare
 those numbers: some cases there land in a slower mode from thread scheduling inside `TestServer`.
 [design.md §7](design.md#performance-of-the-generated-code) describes how that was investigated.
@@ -196,46 +201,39 @@ pwsh benchmarks/Size/measure.ps1 -ExtraMethods 100   # adds 100 methods to both 
 pwsh benchmarks/Size/measure.ps1 -SkipPublish        # compares the last run's output again
 ```
 
-Results on .NET 10 (11 remote methods in 2 services):
+Results on .NET 10 (0.1.0-preview.10):
 
-| Total download | Generated | Hand-written | Difference |
-| --- | ---: | ---: | ---: |
-| Brotli | 3,027,002 B | 3,019,884 B | +7,118 B (+0.24%) |
-| gzip | 3,864,405 B | 3,858,623 B | +5,782 B (+0.15%) |
-| Uncompressed | 10,004,553 B | 9,990,231 B | +14,322 B (+0.14%) |
+| Remote methods | Generated (Brotli) | Hand-written (Brotli) | Difference (Brotli) | Difference (gzip) | Difference (uncompressed) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 11 | 3,026,410 B | 3,020,023 B | +6,387 B (+0.21%) | +4,768 B (+0.12%) | +9,714 B (+0.10%) |
+| 111 | 3,033,587 B | 3,023,461 B | +10,126 B (+0.33%) | +11,932 B (+0.31%) | +40,434 B (+0.40%) |
+| 311 | 3,043,982 B | 3,026,041 B | +17,941 B (+0.59%) | +27,771 B (+0.72%) | +110,066 B (+1.10%) |
 
-Files that differ (Brotli bytes):
+Only one file grows with the number of methods: the app's own `SampleApp.Client.wasm` (Brotli:
+22,686 B generated against 19,686 B hand-written at 11 methods; 40,248 B against 25,611 B at 311). Each extra method costs 38.5 bytes more than a hand-written one after Brotli
+(about 60 against 20 bytes in the app's `.wasm`) and 334 bytes uncompressed. `Blazor.AutoGen.wasm`
+is 2.7 KB; `System.Net.Http.Json.wasm` is 2.9 KB smaller with the generated code, other framework
+files 3.6 KB bigger, whatever the number of methods.
 
-| File | Generated | Hand-written | Difference |
-| --- | ---: | ---: | ---: |
-| `SampleApp.Client.wasm` (your app, with the proxies) | 23,360 | 19,557 | +3,803 |
-| `Blazor.AutoGen.wasm` | 2,786 | - | +2,786 |
-| `System.Private.CoreLib.wasm` | 587,042 | 584,970 | +2,072 |
-| `System.Net.Http.wasm` | 63,018 | 62,127 | +891 |
-| `System.Text.Json.wasm` | 130,525 | 130,327 | +198 |
-| `System.Runtime.wasm`, `Microsoft.Extensions.DependencyInjection.Abstractions.wasm`, `dotnet.js` | | | +182 |
-| `System.Net.Http.Json.wasm` | 6,334 | 9,148 | −2,814 |
+How it got there (Brotli difference, same apps):
 
-How it got there (Brotli, same app):
+| Version | 11 methods | 311 methods | What changed |
+| --- | ---: | ---: | --- |
+| 0.1.0-preview.7 | +11,652 B | | First measurement. `netstandard.wasm` (+1,979 B) was downloaded only because the library targeted `netstandard2.0` alone; `Blazor.AutoGen.wasm` was 3,809 B |
+| 0.1.0-preview.8 | +7,118 B | +28,055 B (+249,842 B uncompressed) | The library also targets `net8.0` and is marked `IsTrimmable`; the proxies share one generic helper for the filter path instead of an `async` method each |
+| 0.1.0-preview.10 | +6,387 B | +17,941 B (+110,066 B uncompressed) | One descriptor per method (route, HTTP method, names, filter builder) instead of three fields, a cached lambda and ten arguments per call; public methods instead of explicit interface implementations, whose stored names repeat `Namespace.IInterface.`; no per-method label string; request classes with `[JsonInclude]` fields instead of auto-properties; short private member names |
 
-| Version | Difference | What changed |
-| --- | ---: | --- |
-| 0.1.0-preview.7 | +11,652 B (+0.39%) | First measurement. `netstandard.wasm` (+1,979 B) was downloaded only because the library targeted `netstandard2.0` alone; `Blazor.AutoGen.wasm` was 3,809 B; the proxies added 5,284 B |
-| 0.1.0-preview.8 | +7,118 B (+0.24%) | The library also targets `net8.0` (no `netstandard.wasm`) and is marked `IsTrimmable` (2,786 B); the proxies share one generic helper for the filter path instead of an `async` method each (+3,803 B) |
+Before preview.10, a breakdown of the 311-method assembly showed where the extra 247 KB
+(uncompressed) went: 44 KB of method names (explicit interface implementations store
+`Namespace.IInterface.Method`, and the filter lambdas repeated it), 36 KB of per-method label
+strings, 20 KB of names of per-method fields, 53 KB of proxy method code (about 10 arguments for
+the filter path at each call) and 11 KB of static setup code; plus 1,065 extra fields and 1,110
+extra attributes, mostly from auto-properties and lambda caches.
 
-**Per method:** `-ExtraMethods 100` adds an `IBulkService` with 100 methods to both apps, cycling
+**Per method:** `-ExtraMethods N` adds an `IBulkService` with N methods to both apps, cycling
 through get by id (GET), search (GET with a query), create (POST), update (PUT) and delete (DELETE).
 The hand-written copy gets a client that makes the same calls through shared helpers, the compact
 way you'd write it by hand.
-
-| Remote methods | Generated (Brotli) | Hand-written (Brotli) | Difference | Uncompressed difference |
-| ---: | ---: | ---: | ---: | ---: |
-| 11 | 3,027,002 B | 3,019,884 B | +7,118 B (+0.24%) | +14,322 B |
-| 111 | 3,037,683 B | 3,023,259 B | +14,424 B (+0.48%) | +85,490 B |
-
-The 100 methods cost 7,306 bytes more than hand-written ones after Brotli (73 per method; 712
-uncompressed). The app's own `.wasm` grows by 10,659 B with generated proxies and 3,261 B with the
-hand-written client (about 107 and 33 bytes per method); every other file stays the same.
 
 Run it after changing the client emitter: the proxies are the part that grows with the number of
 methods.

@@ -260,9 +260,12 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     marked trimmable; and the proxies keep per-method code to expressions. The filter path goes
     through one shared generic helper rather than an `async` method per proxy method, because each
     `async` method compiles to its own state machine class. Together that took the extra download
-    from 11.7 KB to 7.1 KB (Brotli) for the sample's 11 methods. With 100 more methods it's 14.4 KB
-    (0.48%): about 73 bytes per method over a hand-written client, which buys the filter pipeline,
-    typed request classes and exact query formatting.
+    from 11.7 KB to 7.1 KB (Brotli) for the sample's 11 methods. In 0.1.0-preview.10 each method's
+    constants (route, HTTP method, names, filter builder) moved into one descriptor object, proxy
+    methods became plain public methods (an explicit implementation stores the name as
+    `Namespace.IInterface.Method`), error labels are built only on failure, and request classes use
+    fields. With 311 methods that took the extra download from 28.1 KB to 17.9 KB (Brotli) and from
+    250 KB to 110 KB uncompressed: about 38 bytes per method over a minimal hand-written client.
 
 ## 7. Investigations and findings
 
@@ -291,6 +294,7 @@ What came up while building, in order, and what was done about it:
 | The sample app (stock template) calls `UseStatusCodePagesWithReExecute("/not-found")` | Every empty error response from a remote endpoint (415, 400, 500) was re-run through the not-found Razor page and became 400 + HTML. In-memory tests without that middleware couldn't see it | The route group gets `SkipStatusCodePagesAttribute` (`ISkipStatusCodePagesMetadata`); a regression test adds the middleware |
 | A test stub ignored its cancellation token, and `HttpClient.Timeout` waits for the handler | The test hung (a test bug, not a library bug) | Stub fixed. Real handlers honour the token |
 | *Production-app trial:* the interfaces live in a Razor class library that also references DI | The library got proxies nobody calls, shipped to the browser. `ExcludeAssets="analyzers"` doesn't remove the generator | `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`; tested |
+| *Download size, preview.9:* with 311 methods the generated client added 28.1 KB (Brotli) and 250 KB uncompressed | A breakdown of the assembly: 44 KB of method names (explicit implementations store `Namespace.IInterface.Method`), 36 KB of per-method label strings, 20 KB of per-method field names, 53 KB of call-site code passing ~10 arguments for the filter path, and 1,000+ extra fields and attributes from lambda caches and auto-properties | One descriptor per method, public methods, labels built on failure, request classes with fields, short private names. Now 17.9 KB and 110 KB; speed unchanged |
 | *Download size, preview.7:* the generated client added 11.7 KB (0.39%) to the sample's Brotli download compared with hand-written clients | 2 KB was `netstandard.wasm`, downloaded only because the library targeted `netstandard2.0` alone; most of the proxies' 5.3 KB were the per-method `async` filter helpers, each a state machine class | Added a `net8.0` target and `IsTrimmable`; one shared generic helper for the filter path. Now 7.1 KB (0.24%); `benchmarks/Size/measure.ps1` measures it |
 | *Sample, preview.6:* a request with the wrong HTTP method got the Blazor template's status-code page (404 HTML for GET, 400 antiforgery for POST) | Routing's own 405 isn't an endpoint of the generated group, so `SkipStatusCodePages` didn't apply and `UseStatusCodePagesWithReExecute` re-ran the request as the error page | `MapRemoteServices` maps a lowest-priority, any-method endpoint per remote route in the group that answers 405 with `Allow`; the app's own endpoints on the same path still win |
 | *Production-app trial:* the MAUI app references that library, not the package | The generator ran there too and emitted unused proxies; `BlazorAutoGenEnabled` set in the MAUI project was ignored, because the props that expose it were only in `build/`. `PrivateAssets="analyzers"` on the library didn't stop the generator either | 0.1.0-preview.5 packs the props in `buildTransitive/` too. Checked with a library + app pair: the switch now works in the app, and without it the app still generates as before |

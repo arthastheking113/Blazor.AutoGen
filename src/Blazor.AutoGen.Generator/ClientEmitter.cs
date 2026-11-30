@@ -10,6 +10,7 @@ namespace Blazor.AutoGen.Generator
         {
             var sb = new StringBuilder();
             sb.AppendLine(Shared.Header);
+            sb.AppendLine("#pragma warning disable CS8618 // request fields are always set by the proxy");
             sb.AppendLine("namespace Blazor.AutoGen.Generated");
             sb.AppendLine("{");
             sb.Append(RemoteHttp);
@@ -17,24 +18,28 @@ namespace Blazor.AutoGen.Generator
             foreach (var i in interfaces)
             {
                 var proxy = i.SafeName + "_RemoteClient";
+                // Generated members have short names (__m0, __R0...): every name is stored in the assembly the
+                // browser downloads, once per method. Comments name the method each one belongs to.
                 sb.AppendLine($$"""
 
                     [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
                     internal sealed class {{proxy}} : {{i.Fqn}}
                     {
-                        private readonly global::Blazor.AutoGen.Generated.RemoteHttp _http;
+                        private readonly global::Blazor.AutoGen.Generated.RemoteHttp __http;
 
-                        public {{proxy}}(global::Blazor.AutoGen.Generated.RemoteHttp http) { _http = http; }
+                        public {{proxy}}(global::Blazor.AutoGen.Generated.RemoteHttp http) { __http = http; }
+
+                        private const string __i = "{{i.RouteName}}";
                 """);
 
+                var n = 0;
                 foreach (var m in i.Methods)
                 {
-                    var signature = $"{m.RefReturn}{m.ReturnType} {i.Fqn}.{m.Name}{m.TypeParameters}({Shared.Parameters(m)})";
                     if (!m.IsRemote)
                     {
                         sb.AppendLine($$"""
 
-                                {{signature}} =>
+                                {{m.RefReturn}}{{m.ReturnType}} {{i.Fqn}}.{{m.Name}}{{m.TypeParameters}}({{Shared.Parameters(m)}}) =>
                                     throw new global::System.NotSupportedException("{{i.RouteName}}.{{m.Name}} is not [Remote]; it can only be called on the server.");
                         """);
                         continue;
@@ -42,57 +47,62 @@ namespace Blazor.AutoGen.Generator
 
                     var payload = Shared.Payload(m).ToList();
                     var inQuery = Routes.InQuery(m.HttpMethod);
-                    var request = m.Key + "_Request";
-                    var query = m.Key + "_Query";
-                    var names = m.Key + "_Parameters";
+                    var method = $"__m{n}";
+                    var request = $"__R{n}";
+                    var query = $"__q{n}";
+                    var build = $"__b{n}";
+                    var requestType = inQuery ? "string" : request;
                     var ct = m.Parameters.FirstOrDefault(p => p.IsCancellationToken)?.Name ?? "default";
                     var arguments = payload.Count == 0
                         ? "global::System.Array.Empty<object?>()"
                         : "new object?[] { " + string.Join(", ", payload.Select(p => p.Name)) + " }";
                     var resultType = m.ResultTypeOf is null ? "null" : $"typeof({m.ResultTypeOf})";
-                    var route = m.Key + "_Route";
-                    var verb = Shared.HttpMethod(m.HttpMethod);
-                    var label = $"\"{i.RouteName}.{m.Name}\"";
+                    var names = string.Join(",", payload.Select(p => p.Name.TrimStart('@')));
                     // Body methods build a typed request object; query methods build the query string (no '?').
-                    var build = inQuery
-                        ? $"{query}({string.Join(", ", payload.Select((p, n) => $"({p.Type})__args[{n}]!"))})"
-                        : $"new {request} {{ {string.Join(", ", payload.Select((p, n) => $"{p.Name} = ({p.Type})__args[{n}]!"))} }}";
                     var typed = inQuery
                         ? $"{query}({string.Join(", ", payload.Select(p => p.Name))})"
-                        : "new " + request + " { " + string.Join(", ", payload.Select(p => $"{p.Name} = {p.Name}")) + " }";
+                        : $"new {request} {{ {string.Join(", ", payload.Select(p => $"{p.Name} = {p.Name}"))} }}";
+                    var fromArguments = inQuery
+                        ? $"{query}({string.Join(", ", payload.Select((p, k) => $"({p.Type})a[{k}]!"))})"
+                        : $"new {request} {{ {string.Join(", ", payload.Select((p, k) => $"{p.Name} = ({p.Type})a[{k}]!"))} }}";
                     // Fast path (no filters): typed request and typed read, like hand-written code; no boxing, no context.
-                    var call = inQuery ? "QueryAsync" : "CallAsync";
-                    var typeArguments = (inQuery, m.ResultType) switch
+                    var fast = (inQuery, m.ResultType) switch
                     {
-                        (true, null) => "",
-                        (true, _) => $"<{m.ResultType}>",
-                        (false, null) => $"<{request}>",
-                        (false, _) => $"<{request}, {m.ResultType}>",
+                        (true, null) => $"this.__http.QueryAsync({method}, {typed}, {ct})",
+                        (true, _) => $"this.__http.QueryAsync<{m.ResultType}>({method}, {typed}, {ct})",
+                        (false, null) => $"this.__http.CallAsync({method}, {typed}, {ct})",
+                        (false, _) => $"this.__http.CallAsync<{request}, {m.ResultType}>({method}, {typed}, {ct})",
                     };
-                    var fast = $"this._http.{call}{typeArguments}({verb}, {route}, {label}, {typed}, {ct})";
-                    // Filter path: the shared InvokeAsync helpers, not an async method per proxy method. Each async method
-                    // compiles to a state machine class, which is most of a proxy's size in a WebAssembly download.
-                    var invokeTypes = m.ResultType is null ? "" : $"<{(inQuery ? "string" : request)}, {m.ResultType}>";
-                    var filtered = $"this._http.InvokeAsync{invokeTypes}(\"{i.RouteName}\", \"{m.Name}\", {verb}, {route}, {names}, {arguments}, static __args => {build}, {(inQuery ? "true" : "false")}, {resultType}, {ct})";
-                    // The proxy method is not async either: it hands back the chosen path's task directly.
-                    var choose = $"this._http.HasFilters ? {filtered} : {fast}";
+                    // Filter path: the shared InvokeAsync helpers with the method's descriptor.
+                    var filtered = m.ResultType is null
+                        ? $"this.__http.InvokeAsync({method}, {arguments}, {ct})"
+                        : $"this.__http.InvokeAsync<{requestType}, {m.ResultType}>({method}, {arguments}, {ct})";
+                    // The proxy method is not async: it hands back the chosen path's task directly.
+                    var choose = $"this.__http.HasFilters ? {filtered} : {fast}";
                     var expression = m.Kind switch
                     {
                         ReturnKind.ValueTask => $"new global::System.Threading.Tasks.ValueTask({choose})",
                         ReturnKind.ValueTaskOfT => $"new global::System.Threading.Tasks.ValueTask<{m.ResultType}>({choose})",
                         _ => choose,
                     };
-                    var nameList = payload.Count == 0
-                        ? "global::System.Array.Empty<string>()"
-                        : "new[] { " + string.Join(", ", payload.Select(p => "\"" + p.Name.TrimStart('@') + "\"")) + " }";
+                    // A public method implements the interface method implicitly, so its stored name is just the method
+                    // name. Explicit implementation (stored as Namespace.IInterface.Method) only where a public member
+                    // with that name could clash.
+                    var signature = ImplementImplicitly(m.Name, proxy)
+                        ? $"public {m.ReturnType} {m.Name}({Shared.Parameters(m)})"
+                        : $"{m.ReturnType} {i.Fqn}.{m.Name}({Shared.Parameters(m)})";
 
                     sb.AppendLine($$"""
 
+                            // {{m.Name}}: {{m.HttpMethod}} {{m.Route}}
                             {{signature}} =>
                                 {{expression}};
 
-                            private static readonly string[] {{names}} = {{nameList}};
-                            private static readonly global::System.Uri {{route}} = new("{{m.Route}}", global::System.UriKind.Relative);
+                            private static readonly global::Blazor.AutoGen.Generated.RemoteMethod<{{requestType}}> {{method}} = new(
+                                "{{m.Route}}", {{Shared.HttpMethod(m.HttpMethod)}}, __i, "{{m.Name}}", "{{names}}",
+                                new global::System.Func<object?[], {{requestType}}>({{build}}), {{(inQuery ? "true" : "false")}}, {{resultType}});
+
+                            private static {{requestType}} {{build}}(object?[] a) => {{fromArguments}};
                     """);
                     if (inQuery)
                         EmitQuery(sb, query, payload);
@@ -101,9 +111,10 @@ namespace Blazor.AutoGen.Generator
 
                                 private sealed class {{request}}
                                 {
-                        {{Shared.Properties(m, "            ")}}
+                        {{RequestFields(payload)}}
                                 }
                         """);
+                    n++;
                 }
                 sb.AppendLine("    }");
             }
@@ -165,6 +176,16 @@ namespace Blazor.AutoGen.Generator
             return sb.ToString();
         }
 
+        // Members an implicit implementation could clash with: object's, the proxy's own, and the generated ones (__...).
+        private static bool ImplementImplicitly(string name, string proxy) =>
+            name is not ("ToString" or "Equals" or "GetHashCode" or "GetType" or "Finalize" or "MemberwiseClone" or "ReferenceEquals")
+            && name != proxy && !name.StartsWith("__");
+
+        // Fields, not auto-properties: a property compiles to a getter, a setter and a backing field, each with its own
+        // metadata and attributes. [JsonInclude] makes System.Text.Json write the fields.
+        private static string RequestFields(IReadOnlyList<ParameterModel> payload) =>
+            string.Join("\n", payload.Select(p => $"            [global::System.Text.Json.Serialization.JsonInclude] public {p.Type} {p.Name};"));
+
         /// <summary>
         /// The query string of a GET or DELETE call, without the '?': name=value pairs in parameter order, values
         /// formatted with the invariant culture in a form the server parses back exactly (dates as ISO 8601 "O",
@@ -224,6 +245,33 @@ namespace Blazor.AutoGen.Generator
         };
 
         private const string RemoteHttp = """
+                // Everything a remote method's calls need that doesn't change between calls, created once per method.
+                [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
+                internal sealed class RemoteMethod<TRequest>
+                {
+                    public readonly global::System.Uri Route;
+                    public readonly global::System.Net.Http.HttpMethod Method;
+                    public readonly string InterfaceName;
+                    public readonly string Name;
+                    public readonly string[] ParameterNames;
+                    public readonly global::System.Func<object?[], TRequest> Build; // from the arguments, for the filter path
+                    public readonly bool InQuery;                                   // GET, DELETE: Build makes the query string
+                    public readonly global::System.Type? ResultType;
+
+                    public RemoteMethod(string route, global::System.Net.Http.HttpMethod method, string interfaceName, string name,
+                        string parameterNames, global::System.Func<object?[], TRequest> build, bool inQuery, global::System.Type? resultType)
+                    {
+                        Route = new global::System.Uri(route, global::System.UriKind.Relative);
+                        Method = method;
+                        InterfaceName = interfaceName;
+                        Name = name;
+                        ParameterNames = parameterNames.Length == 0 ? global::System.Array.Empty<string>() : parameterNames.Split(',');
+                        Build = build;
+                        InQuery = inQuery;
+                        ResultType = resultType;
+                    }
+                }
+
                 [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
                 internal sealed class RemoteHttp
                 {
@@ -244,47 +292,47 @@ namespace Blazor.AutoGen.Generator
                     public bool HasFilters => _filters.Length != 0;
 
                     // Fast path, used when no IRemoteCallFilter is registered: one message, typed body, typed read.
-                    public async global::System.Threading.Tasks.Task<TResult> CallAsync<TRequest, TResult>(global::System.Net.Http.HttpMethod method,
-                        global::System.Uri route, string name, TRequest request, global::System.Threading.CancellationToken cancellationToken)
+                    public async global::System.Threading.Tasks.Task<TResult> CallAsync<TRequest, TResult>(
+                        RemoteMethod<TRequest> method, TRequest request, global::System.Threading.CancellationToken cancellationToken)
                     {
-                        using var message = new global::System.Net.Http.HttpRequestMessage(method, route)
+                        using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, method.Route)
                         {
                             Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json),
                         };
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, name);
+                        EnsureSuccess(response, method.InterfaceName, method.Name);
                         return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
                             response.Content, _json, cancellationToken).ConfigureAwait(false))!;
                     }
 
-                    public async global::System.Threading.Tasks.Task CallAsync<TRequest>(global::System.Net.Http.HttpMethod method,
-                        global::System.Uri route, string name, TRequest request, global::System.Threading.CancellationToken cancellationToken)
+                    public async global::System.Threading.Tasks.Task CallAsync<TRequest>(
+                        RemoteMethod<TRequest> method, TRequest request, global::System.Threading.CancellationToken cancellationToken)
                     {
-                        using var message = new global::System.Net.Http.HttpRequestMessage(method, route)
+                        using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, method.Route)
                         {
                             Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json),
                         };
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, name);
+                        EnsureSuccess(response, method.InterfaceName, method.Name);
                     }
 
                     // GET and DELETE: the arguments are in the query string and there is no body.
-                    public async global::System.Threading.Tasks.Task<TResult> QueryAsync<TResult>(global::System.Net.Http.HttpMethod method,
-                        global::System.Uri route, string name, string query, global::System.Threading.CancellationToken cancellationToken)
+                    public async global::System.Threading.Tasks.Task<TResult> QueryAsync<TResult>(
+                        RemoteMethod<string> method, string query, global::System.Threading.CancellationToken cancellationToken)
                     {
-                        using var message = new global::System.Net.Http.HttpRequestMessage(method, WithQuery(route, query));
+                        using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, WithQuery(method.Route, query));
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, name);
+                        EnsureSuccess(response, method.InterfaceName, method.Name);
                         return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
                             response.Content, _json, cancellationToken).ConfigureAwait(false))!;
                     }
 
-                    public async global::System.Threading.Tasks.Task QueryAsync(global::System.Net.Http.HttpMethod method,
-                        global::System.Uri route, string name, string query, global::System.Threading.CancellationToken cancellationToken)
+                    public async global::System.Threading.Tasks.Task QueryAsync(
+                        RemoteMethod<string> method, string query, global::System.Threading.CancellationToken cancellationToken)
                     {
-                        using var message = new global::System.Net.Http.HttpRequestMessage(method, WithQuery(route, query));
+                        using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, WithQuery(method.Route, query));
                         using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, name);
+                        EnsureSuccess(response, method.InterfaceName, method.Name);
                     }
 
                     public static void Append(global::System.Text.StringBuilder query, string name, string value)
@@ -301,34 +349,29 @@ namespace Blazor.AutoGen.Generator
                         return new global::System.Uri(original + (original.IndexOf('?') < 0 ? "?" : "&") + query, global::System.UriKind.RelativeOrAbsolute);
                     }
 
-                    private static void EnsureSuccess(global::System.Net.Http.HttpResponseMessage response, string name)
+                    // The call's name is only put together when it failed.
+                    private static void EnsureSuccess(global::System.Net.Http.HttpResponseMessage response, string interfaceName, string name)
                     {
                         if (!response.IsSuccessStatusCode)
                             throw new global::System.Net.Http.HttpRequestException(
-                                $"Remote call {name} failed: {(int)response.StatusCode} {response.StatusCode}.", null, response.StatusCode);
+                                $"Remote call {interfaceName}.{name} failed: {(int)response.StatusCode} {response.StatusCode}.", null, response.StatusCode);
                     }
 
-                    // Everything here is per call (context, pipeline, messages), so one RemoteHttp serves concurrent calls.
-                    // The filter path of a method with a result: one shared generic method instead of an async helper per
-                    // proxy method, which keeps the generated code (and the WebAssembly download) small.
+                    // The filter path of a method with a result: one shared generic method, not an async helper per proxy
+                    // method, which keeps the generated code (and the WebAssembly download) small.
                     public async global::System.Threading.Tasks.Task<TResult> InvokeAsync<TRequest, TResult>(
-                        string interfaceName, string methodName, global::System.Net.Http.HttpMethod method, global::System.Uri route,
-                        string[] parameterNames, object?[] arguments, global::System.Func<object?[], TRequest> buildRequest, bool inQuery,
-                        global::System.Type? resultType, global::System.Threading.CancellationToken cancellationToken) =>
-                        (TResult)(await InvokeAsync(interfaceName, methodName, method, route, parameterNames, arguments, buildRequest, inQuery,
-                            resultType, cancellationToken).ConfigureAwait(false))!;
+                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken) =>
+                        (TResult)(await InvokeAsync(method, arguments, cancellationToken).ConfigureAwait(false))!;
 
-                    // inQuery: buildRequest returns the query string (GET, DELETE) instead of the JSON body object.
+                    // Everything here is per call (context, pipeline, messages), so one RemoteHttp serves concurrent calls.
                     public global::System.Threading.Tasks.Task<object?> InvokeAsync<TRequest>(
-                        string interfaceName, string methodName, global::System.Net.Http.HttpMethod method, global::System.Uri route,
-                        string[] parameterNames, object?[] arguments, global::System.Func<object?[], TRequest> buildRequest, bool inQuery,
-                        global::System.Type? resultType, global::System.Threading.CancellationToken cancellationToken)
+                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken)
                     {
-                        var template = new global::System.Net.Http.HttpRequestMessage(method, route);
+                        var template = new global::System.Net.Http.HttpRequestMessage(method.Method, method.Route);
                         var context = new global::Blazor.AutoGen.RemoteCallContext(
-                            interfaceName, methodName, parameterNames, arguments, resultType, template, _services, cancellationToken);
+                            method.InterfaceName, method.Name, method.ParameterNames, arguments, method.ResultType, template, _services, cancellationToken);
 
-                        global::Blazor.AutoGen.RemoteCallDelegate pipeline = c => SendAsync(c, buildRequest, inQuery);
+                        global::Blazor.AutoGen.RemoteCallDelegate pipeline = c => SendAsync(c, method);
                         for (var i = _filters.Length - 1; i >= 0; i--)
                         {
                             var filter = _filters[i];
@@ -339,13 +382,13 @@ namespace Blazor.AutoGen.Generator
                     }
 
                     private async global::System.Threading.Tasks.Task<object?> SendAsync<TRequest>(
-                        global::Blazor.AutoGen.RemoteCallContext context, global::System.Func<object?[], TRequest> buildRequest, bool inQuery)
+                        global::Blazor.AutoGen.RemoteCallContext context, RemoteMethod<TRequest> method)
                     {
                         // A fresh message per send (copied from the template) so filters can retry. The arguments are
                         // read here, after the filters ran, so a filter's changes to them are what gets sent.
                         var template = context.Request;
-                        var request = buildRequest(context.Arguments);
-                        var uri = inQuery && template.RequestUri is not null ? WithQuery(template.RequestUri, (string)(object)request!) : template.RequestUri;
+                        var request = method.Build(context.Arguments);
+                        var uri = method.InQuery && template.RequestUri is not null ? WithQuery(template.RequestUri, (string)(object)request!) : template.RequestUri;
                         using var message = new global::System.Net.Http.HttpRequestMessage(template.Method, uri)
                         {
                             Version = template.Version,
@@ -358,11 +401,11 @@ namespace Blazor.AutoGen.Generator
                         if (options.Count > 0)
                             foreach (var option in options)
                                 ((global::System.Collections.Generic.IDictionary<string, object?>)message.Options)[option.Key] = option.Value;
-                        if (!inQuery)
+                        if (!method.InQuery)
                             message.Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json);
 
                         using var response = await _client.SendAsync(message, context.CancellationToken).ConfigureAwait(false);
-                        EnsureSuccess(response, context.InterfaceName + "." + context.MethodName);
+                        EnsureSuccess(response, context.InterfaceName, context.MethodName);
                         return context.ResultType is null
                             ? null
                             : await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync(

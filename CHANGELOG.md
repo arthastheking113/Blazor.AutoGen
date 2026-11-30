@@ -25,6 +25,26 @@ The first version. Preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
+**Since 0.1.0-preview.9:**
+
+- **Smaller generated client, about 45% less per method.** With 311 remote methods the generated
+  client added 28.1 KB to the Brotli download over hand-written clients (250 KB uncompressed); now
+  17.9 KB (110 KB). For the sample's 11 methods: 7.1 KB → 6.4 KB (+0.21%). Each method costs about 38
+  bytes after Brotli instead of 70. How:
+  - Each method's route, HTTP method, parameter names and filter builder live in one descriptor
+    object, created once, instead of three static fields, a cached lambda and ten arguments at
+    every call.
+  - Proxy methods are plain public methods. As explicit interface implementations their stored
+    names were `Namespace.IInterface.Method` (explicit implementation is kept only where a name
+    could clash, such as `ToString`).
+  - Error messages are put together when a call fails, instead of storing a label per method.
+  - Request classes use `[JsonInclude]` fields instead of auto-properties.
+  - Generated private members have short names (`__m0`, `__R0`), with a comment naming the method.
+  Behaviour, wire format and speed are unchanged: all tests pass, and calls take 102.8 µs (int) and
+  106.5 µs (record) against 100.9 µs and 105.9 µs hand-written.
+- `benchmarks/Size/measure.ps1 -ExtraMethods 300`: results for 11, 111 and 311 methods are in
+  [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md#download-size-benchmarkssizemeasureps1).
+
 **Since 0.1.0-preview.8:**
 
 - **Breaking: method names pick the HTTP method by default.** `RemoteHttpMethods.FromName` is now

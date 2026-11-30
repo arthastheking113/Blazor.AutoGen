@@ -64,8 +64,10 @@ committed; the README's "Where the generated code lives" section explains this f
 * Client proxies end up in the browser's download. After changing `ClientEmitter`, run
   `pwsh benchmarks/Size/measure.ps1` and compare with the numbers in
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md#download-size-benchmarkssizemeasureps1).
-  Prefer shared helpers in `RemoteHttp` over per-method code, and avoid `async` methods per proxy
-  method: each one compiles to its own state machine class.
+  Prefer shared helpers in `RemoteHttp` over per-method code; put per-method constants in the
+  method's `RemoteMethod` descriptor rather than in new fields or call arguments; avoid `async`
+  methods and lambdas per proxy method (each compiles to its own class or cached field); and keep
+  generated private names short, since every name is stored in the downloaded assembly.
 * Keep pull requests small and focused, with a test that fails without the change.
 
 By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).
