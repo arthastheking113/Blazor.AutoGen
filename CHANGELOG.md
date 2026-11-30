@@ -8,7 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.10 (2026-11-30), the current preview: the changes under
+- `Blazor.AutoGen` 0.1.0-preview.11 (2026-11-30), the current preview: the same code as
+  preview.10, with the documentation under "Since 0.1.0-preview.10" below in the package's README.
+- `Blazor.AutoGen` 0.1.0-preview.10 (2026-11-30): the changes under
   "Since 0.1.0-preview.9" below (a smaller generated client).
 - `Blazor.AutoGen` 0.1.0-preview.9 (2026-11-30): the changes under
   "Since 0.1.0-preview.8" below (**breaking**: method names pick the HTTP method by default).
@@ -26,6 +28,13 @@ The first version. Preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 0.1.0-preview.10:**
+
+- Documentation only; the code is unchanged. The README and the design doc explain why the generated
+  types are sealed classes rather than structs, and the README and landing page show the preview.10
+  benchmark run, hand-written and generated in the same run (int 100.9 vs 102.8 µs, record 105.9 vs
+  106.5 µs).
 
 **Since 0.1.0-preview.9:**
 
