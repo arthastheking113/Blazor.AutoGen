@@ -34,13 +34,16 @@ namespace Blazor.AutoGen.Generator
             return new Convention(template, casing, strip);
         }
 
-        /// <summary>[RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]: infer HTTP methods from method names.</summary>
+        /// <summary>
+        /// Whether method names pick the HTTP method: the default, unless the declaring assembly says
+        /// [RemoteConvention(HttpMethods = RemoteHttpMethods.Post)].
+        /// </summary>
         public static bool MethodsFromName(IAssemblySymbol? assembly)
         {
-            if (Find(assembly) is not { } a) return false;
+            if (Find(assembly) is not { } a) return true;
             foreach (var named in a.NamedArguments)
-                if (named.Key == "HttpMethods" && named.Value.Value is int value) return value == 1;
-            return false;
+                if (named.Key == "HttpMethods" && named.Value.Value is int value) return value != 0;
+            return true;
         }
 
         // First word of the method name -> HTTP method, for RemoteHttpMethods.FromName.

@@ -8,7 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.8 (2026-11-30), the current preview: the changes under
+- `Blazor.AutoGen` 0.1.0-preview.9 (2026-11-30), the current preview: the changes under
+  "Since 0.1.0-preview.8" below (**breaking**: method names pick the HTTP method by default).
+- `Blazor.AutoGen` 0.1.0-preview.8 (2026-11-30): the changes under
   "Since 0.1.0-preview.7" below.
 - `Blazor.AutoGen` 0.1.0-preview.7 (2026-11-29): the fix under
   "Since 0.1.0-preview.6" below.
@@ -22,6 +24,22 @@ The first version. Preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 0.1.0-preview.8:**
+
+- **Breaking: method names pick the HTTP method by default.** `RemoteHttpMethods.FromName` is now
+  the default: `Get...`/`Find...`/`List...`/`Search...`/`Count...`/`Fetch...`/`Load...` methods are
+  GETs (when every parameter fits in a query string), `Delete...`/`Remove...` DELETEs,
+  `Update...`/`Replace...` PUTs and `Patch...` PATCHes. Their endpoints change from POST on upgrade:
+  deploy the server and the WebAssembly app together, or keep the old behaviour with
+  `[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]`. A `Method` on `[Remote]`
+  still wins. Check that no read-named method changes data: with cookie authentication, another site
+  can make a browser send a GET.
+- **Size with 100 more methods:** `benchmarks/Size/measure.ps1 -ExtraMethods 100` adds 100 methods
+  to both apps. With 111 methods the generated client adds 14.4 KB (0.48%) to the Brotli download
+  over hand-written clients, about 73 bytes per method.
+- 5 new tests (409 in total) for the default and the opt-out; the `TestNamedContracts` library now
+  has no `RemoteConvention`, so its runtime tests cover the default across projects.
 
 **Since 0.1.0-preview.7:**
 
@@ -60,7 +78,7 @@ The first version. Preview builds are on NuGet:
   and their argument changes reach the query string.
 - **New error:** BAG016 for a GET or DELETE parameter that can't travel in a query string (a DTO, a
   dictionary, `int?[]`...).
-- **New, opt-in: HTTP methods from method names.**
+- **New, opt-in (on by default since 0.1.0-preview.9): HTTP methods from method names.**
   `[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]` makes Get, Find, List,
   Search, Count, Fetch and Load methods GET, Delete and Remove DELETE, Update and Replace PUT, and
   Patch PATCH. GET and DELETE need every parameter to fit in a query string; otherwise the method
@@ -209,7 +227,7 @@ All diagnostics point at real source locations, so `#pragma warning disable` and
 | BAG014 | Info | Controllers follow a route pattern; suggests the matching `RemoteConvention` line |
 | BAG015 | Warning | `[JsonExtensionData] JsonObject` is written as invalid JSON by System.Text.Json 10 (fixed in .NET 11) |
 | BAG016 | Error | A GET or DELETE parameter isn't a simple value, so it can't travel in the query string |
-| BAG017 | Info | With `RemoteHttpMethods.FromName`, a method whose name asks for GET or DELETE stays POST because a parameter can't travel in the query string |
+| BAG017 | Info | A method whose name asks for GET or DELETE stays POST because a parameter can't travel in the query string |
 
 BAG003 ("remote method can't be overloaded") existed during development and was retired when
 overloads got their own routes.
@@ -220,7 +238,7 @@ overloads got their own routes.
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md).
 - `samples/SampleApp`: the stock `dotnet new blazor -int Auto -au Individual` template, with
   Weather backed by `IWeatherService`. It shows both render paths and the `[Authorize]` method.
-- 404 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
+- 409 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
 - GitHub Actions CI: build, test and pack on every push and pull request. Pushing a `v*` tag
   publishes to nuget.org ([docs/publishing.md](docs/publishing.md)).
 - `Directory.Build.props` treats warnings as errors in every project, the samples included.

@@ -21,7 +21,7 @@ public class RouteTests
         output.SyntaxTrees.Single(t => t.FilePath.EndsWith(suffix)).ToString();
 
     private static List<string> ServerRoutes(Compilation output) =>
-        Regex.Matches(Generated(output, "Server.g.cs"), "MapPost\\(group, \"([^\"]*)\"").Select(m => m.Groups[1].Value).Order().ToList();
+        Regex.Matches(Generated(output, "Server.g.cs"), "Map(?:Post|Methods)\\(group, \"([^\"]*)\"").Select(m => m.Groups[1].Value).Order().ToList();
 
     private static List<string> ClientRoutes(Compilation output) =>
         Regex.Matches(Generated(output, "Client.g.cs"), "Uri \\w+_Route = new\\(\"([^\"]*)\"").Select(m => m.Groups[1].Value).Order().ToList();
@@ -199,7 +199,8 @@ public class RouteTests
 
     // ---- Controller conflicts ----
 
-    private const string Remote = "namespace App { [Remote] public interface IOrderService { [Remote(\"/api/orders/list\")] Task ListAsync(); } }";
+    // POST explicitly: "List" would make it a GET, and these tests are about POST controller actions.
+    private const string Remote = "namespace App { [Remote] public interface IOrderService { [Remote(\"/api/orders/list\", Method = RemoteHttpMethod.Post)] Task ListAsync(); } }";
 
     [Theory]
     [InlineData("[ApiController, Route(\"api/[controller]\")] public class OrdersController : ControllerBase { [HttpPost(\"list\")] public IActionResult List() => Ok(); }")]
@@ -349,6 +350,26 @@ public class RouteTests
         Assert.Contains("QueryAsync(global::System.Net.Http.HttpMethod.Delete, DeleteAsync_Route", client);
         Assert.Contains("CallAsync<UpdateAsync_Request>(global::System.Net.Http.HttpMethod.Put, UpdateAsync_Route", client);
         Assert.Contains("CallAsync<GetOrCreateAsync_Request, global::App.Item>(global::System.Net.Http.HttpMethod.Post", client);
+    }
+
+    [Theory]
+    [InlineData("", "GET", "DELETE", "PUT")]                                                                 // the default
+    [InlineData("[assembly: RemoteConvention(\"api/[service]/[method]\")]", "GET", "DELETE", "PUT")]       // a template alone keeps it
+    [InlineData("[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]", "GET", "DELETE", "PUT")]
+    [InlineData("[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]", "POST", "POST", "POST")] // the opt-out
+    [InlineData("[assembly: RemoteConvention(\"api/[service]/[method]\", HttpMethods = RemoteHttpMethods.Post)]", "POST", "POST", "POST")]
+    public void Method_names_pick_the_HTTP_method_by_default_and_HttpMethods_Post_turns_it_off(string convention, string get, string delete, string update)
+    {
+        var source = convention + "\nnamespace App { [Remote] public interface IShopService { Task<int> GetAsync(int id); Task DeleteAsync(int id); Task UpdateAsync(int id); } }";
+        Assert.DoesNotContain(Diagnostics(source), d => d.Severity >= DiagnosticSeverity.Warning);
+        var server = Generated(Run(source, ProjectKind.Server).Output, "Server.g.cs");
+        var client = Generated(Run(source, ProjectKind.BlazorWasm).Output, "Client.g.cs");
+        foreach (var (name, method) in new[] { ("GetAsync", get), ("DeleteAsync", delete), ("UpdateAsync", update) })
+        {
+            var route = convention.Contains("[service]") ? "api/Shop/" + name.Replace("Async", "") : "_remote/App.IShopService/" + name;
+            AssertMapped(server, route, method);
+            Assert.Contains($"global::System.Net.Http.HttpMethod.{method[0]}{method.Substring(1).ToLowerInvariant()}, {name}_Route", client); // the client agrees
+        }
     }
 
     [Fact]

@@ -9,7 +9,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 404 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 409 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -66,10 +66,10 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   POST, PUT and PATCH send a JSON body; GET and DELETE send the parameters in the query string,
   formatted so they arrive exactly as sent (dates, enums, decimals, arrays and lists).
   [HTTP methods](#http-methods)
-* **HTTP methods from method names** (new, opt-in). One line makes `GetAsync` a GET, `DeleteAsync`
-  a DELETE, `UpdateAsync` a PUT and `PatchAsync` a PATCH, and keeps a method POST when its
-  parameters can't go in a query string.
-  [Methods from names](#choosing-the-http-method-from-the-method-name-opt-in)
+* **HTTP methods from method names** (new, on by default). `GetAsync` is a GET, `DeleteAsync` a
+  DELETE, `UpdateAsync` a PUT and `PatchAsync` a PATCH with nothing to set up; a method stays POST
+  when its parameters can't go in a query string, and one line turns it off.
+  [Methods from names](#choosing-the-http-method-from-the-method-name-the-default)
 * **Correct HTTP errors.** 400 for bad input, 415 for a body that isn't JSON, and 405 with an
   `Allow` header for the wrong HTTP method (new), even in apps that turn errors into HTML pages.
   [HTTP methods](#http-methods)
@@ -105,7 +105,8 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
   diagnostics only. [Adding it to an existing app](#adding-it-to-an-existing-app)
 * **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
-  client, the WebAssembly download grows by about 7 KB (0.24%) compared with hand-written clients,
+  client, the WebAssembly download grows by about 7 KB (0.24%) compared with hand-written clients
+  (about 73 bytes per extra method),
   and the generator stays cached while you type. [Performance](#performance)
 
 ## The problem
@@ -138,7 +139,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.8" />
+<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.9" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -260,7 +261,8 @@ public interface IOrderService
 
 ## Routes
 
-By default each method is `POST _remote/{Namespace.IInterface}/{Method}`. You can name routes
+By default each method is `_remote/{Namespace.IInterface}/{Method}`, with the HTTP method its name
+picks (see [HTTP methods](#http-methods)). You can name routes
 per interface, per method, or for a whole project, and choose the HTTP method (see
 [HTTP methods](#http-methods)):
 
@@ -288,8 +290,8 @@ public interface IOrderService
   is the method name without `Async`, as MVC does for actions. `[controller]` and `[action]`
   work as aliases.
 * `Casing` is `AsIs`, `LowerCase` or `KebabCase`, and `StripAsyncSuffix = false` keeps `Async`.
-* `HttpMethods = RemoteHttpMethods.FromName` picks GET, PUT, PATCH or DELETE from method names; see
-  [HTTP methods](#choosing-the-http-method-from-the-method-name-opt-in).
+* `HttpMethods = RemoteHttpMethods.Post` makes every method POST unless it says otherwise, instead of
+  letting method names pick; see [HTTP methods](#choosing-the-http-method-from-the-method-name-the-default).
 * Interface and method routes still override the convention.
 
 The server generator reads your MVC controllers. When they follow a pattern and the remote
@@ -326,8 +328,10 @@ route, renaming a parameter changes the URL.
 
 ## HTTP methods
 
-Endpoints are POST unless you say otherwise. Set `Method` on `[Remote]`, on the interface (the
-default for its methods) or on a method (which wins):
+By default each method's name picks its HTTP method: `GetAsync` is a GET, `DeleteAsync` a DELETE,
+`UpdateAsync` a PUT, anything without a matching word a POST
+([details below](#choosing-the-http-method-from-the-method-name-the-default)). To choose yourself, set `Method` on `[Remote]`, on the
+interface (the default for its methods) or on a method (which wins):
 
 ```csharp
 [Remote("api/products", Method = RemoteHttpMethod.Get)]  // every method is a GET unless it says otherwise
@@ -385,15 +389,14 @@ Keep query strings short. Servers and proxies limit URL length (Kestrel allows a
 Different methods can share a route, like `item` above. **BAG011** only fails the build for two
 endpoints with the same route *and* method, and **BAG012** checks controllers per method.
 
-### Choosing the HTTP method from the method name (opt-in)
+### Choosing the HTTP method from the method name (the default)
 
-One line in the project that declares the interfaces (usually `.Client`) lets the method names
-decide:
+> **Check your read-named methods:** with cookie authentication, a browser sends cookies along with
+> a GET that another site starts (a link or a redirect). A method named like a read but that changes
+> data, such as `GetOrCreateCartAsync`, becomes something another site can trigger. Give such
+> methods `[Remote(Method = RemoteHttpMethod.Post)]`, or another name.
 
-```csharp
-[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]
-// add a template too to change the routes: RemoteConvention("api/[service]/[method]", HttpMethods = ...)
-```
+With nothing to set up, the first word of each method's name picks its HTTP method:
 
 | Name starts with | HTTP method |
 | --- | --- |
@@ -408,14 +411,17 @@ decide:
 * `GetOrdersAsync(OrderFilter filter)` stays POST, because the filter can't go in a query string.
   The build reports **BAG017** (info) on that parameter, so it's never a mystery why.
 * A `Method` on the method or on its interface always wins over the name.
-* It's off by default, so upgrading never changes your endpoints. Turning it on changes the HTTP
-  method of every matching endpoint: deploy the server and the WebAssembly app together, as for
-  any route change.
+* **Turning it off:** one line in the project that declares the interfaces (usually `.Client`)
+  makes every method POST unless it says otherwise, as before 0.1.0-preview.9:
 
-> **Check before turning it on:** with cookie authentication, a browser sends cookies along with a
-> GET that another site starts (a link or a redirect). A method named like a read but that changes
-> data, such as `GetOrCreateCartAsync`, would become something another site can trigger. Give such
-> methods `[Remote(Method = RemoteHttpMethod.Post)]`, or another name.
+  ```csharp
+  [assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]
+  ```
+
+* **Upgrading from 0.1.0-preview.8 or earlier:** endpoints of matching methods change from POST to
+  GET, PUT, PATCH or DELETE. Deploy the server and the WebAssembly app together, as for any route
+  change (a WebAssembly app still cached in a browser gets 405 until it reloads), or add the line
+  above to keep POST.
 
 ## Authorization and the current user
 
@@ -704,7 +710,7 @@ The generator runs in both projects and decides what to emit from what the proje
 
 | Project references | Generated (all `internal`) |
 | --- | --- |
-| ASP.NET Core (Blazor Web App server, Web API) | `MapRemoteServices()`, `AddRemoteServices()`, one handler per remote method at `/_remote/{Namespace.IInterface}/{Method}`, POST unless the method says otherwise |
+| ASP.NET Core (Blazor Web App server, Web API) | `MapRemoteServices()`, `AddRemoteServices()`, one handler per remote method at `/_remote/{Namespace.IInterface}/{Method}`, with the HTTP method its name or `[Remote]` gives |
 | Blazor WebAssembly / `.Client` project | a proxy class per interface and `AddRemoteClients()`, defaulting to the app's base address |
 | Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
@@ -775,7 +781,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
 | BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
 | BAG016 | Error | GET and DELETE parameters are simple values (strings, numbers, bool, char, enums, `Guid`, dates and times, nullable or in an array or list), since they travel in the query string |
-| BAG017 | Info | With `RemoteHttpMethods.FromName`, a Get/Find/Delete... method stays POST because a parameter can't go in a query string |
+| BAG017 | Info | A Get/Find/Delete... method stays POST because a parameter can't go in a query string (the name would have made it a GET or DELETE) |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes.
 
@@ -866,10 +872,25 @@ package targets `net8.0` as well as `netstandard2.0`, so .NET 8+ apps no longer 
 one helper for the filter path instead of an `async` method each, since every `async` method
 compiles to a separate state machine class.
 
+**With more methods.** The same comparison with 100 more methods added to both apps (111 in
+total, a mix of get by id, search, create, update and delete):
+
+| Remote methods | Generated (Brotli) | Hand-written (Brotli) | Difference |
+| ---: | ---: | ---: | ---: |
+| 11 | 3,027,002 B | 3,019,884 B | +7.1 KB (+0.24%) |
+| 111 | 3,037,683 B | 3,023,259 B | +14.4 KB (+0.48%) |
+
+So each method costs about 73 bytes more than a hand-written one after Brotli (about 710 bytes
+uncompressed): roughly 107 bytes per generated method against 33 bytes for a hand-written client
+that routes every call through shared helpers. The generated proxy carries what that minimal
+client doesn't: the filter pipeline, parameter names for filters, typed request classes and exact
+query formatting. A large app with 300 methods would download about 28 KB more.
+
 Measure it yourself, for example after changing the emitters:
 
 ```powershell
-pwsh benchmarks/Size/measure.ps1
+pwsh benchmarks/Size/measure.ps1                     # the sample's 11 methods
+pwsh benchmarks/Size/measure.ps1 -ExtraMethods 100   # plus 100 more
 ```
 
 ## Sample
@@ -880,7 +901,7 @@ Products page backed by `IProductService` that covers every scenario in this REA
 
 | Scenario | Where |
 | --- | --- |
-| HTTP methods from method names (`RemoteHttpMethods.FromName`) | `SampleApp.Client/Services/RemoteSetup.cs`; Weather's `Get...` methods are GETs |
+| HTTP methods from method names (the default) | Weather's `Get...` methods are GETs; `SampleApp.Client/Services/RemoteSetup.cs` shows how to turn it off |
 | GET with query parameters, including an enum array and an optional string | Products: **Search**, **Details** |
 | POST with a DTO body (explicit, since a DTO can't go in a query string) | Products: **Up to 10.00** |
 | POST, PUT, PATCH (explicit `Method`, custom route) and DELETE | Products: **Add**, **+1 stock**, **Set**, **Delete** |

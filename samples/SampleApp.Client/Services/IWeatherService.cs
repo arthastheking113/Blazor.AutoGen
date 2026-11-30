@@ -9,8 +9,8 @@ public record WeatherForecast(DateOnly Date, int TemperatureC, string? Summary)
 }
 
 // The only contract you write. The generator turns it into an HttpClient proxy here
-// and endpoints in the server project. Both methods start with "Get", and RemoteSetup.cs turns on
-// RemoteHttpMethods.FromName, so both are GETs: GET /_remote/SampleApp.Client.Services.IWeatherService/GetForecastAsync?days=5
+// and endpoints in the server project. Both methods start with "Get", so both are GETs:
+// GET /_remote/SampleApp.Client.Services.IWeatherService/GetForecastAsync?days=5
 [Remote]
 public interface IWeatherService
 {

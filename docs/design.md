@@ -227,11 +227,13 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     and parsed by the server with the invariant culture. Route parameters (`{id}`) were left out:
     they would need route-template matching on both sides, and the query string already covers the
     same calls.
-12. **HTTP methods from names are opt-in, and decided by parameter types.** Turning it on by
-    default would change the method of every `Get...`/`Delete...` endpoint in existing apps on
-    upgrade, and a WebAssembly app cached in a browser would get 405 until it reloads. It is also a
-    security choice: with cookie authentication another site can make a browser send a GET, so a
-    method named like a read that changes data must not become a GET without the author deciding.
+12. **HTTP methods from names, on by default, decided by parameter types.** It shipped opt-in in
+    0.1.0-preview.6 and became the default in 0.1.0-preview.9, while the package is still a preview
+    and a changed default costs least. The cost: on upgrade every `Get...`/`Delete...` endpoint
+    changes method, so a WebAssembly app cached in a browser gets 405 until it reloads, and with
+    cookie authentication another site can make a browser send a GET, so a method named like a read
+    that changes data needs `[Remote(Method = RemoteHttpMethod.Post)]`. The README puts that warning
+    first, and `RemoteConvention(HttpMethods = RemoteHttpMethods.Post)` brings back POST everywhere.
     GET and DELETE are chosen only when every parameter fits in a query string, rather than by a
     parameter count, because that is what actually makes a GET possible; otherwise the method stays
     POST and BAG017 says why. `Update` maps to PUT, not PATCH: such methods send the whole object,
@@ -253,7 +255,9 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     marked trimmable; and the proxies keep per-method code to expressions. The filter path goes
     through one shared generic helper rather than an `async` method per proxy method, because each
     `async` method compiles to its own state machine class. Together that took the extra download
-    from 11.7 KB to 7.1 KB (Brotli) for the sample's 11 methods.
+    from 11.7 KB to 7.1 KB (Brotli) for the sample's 11 methods. With 100 more methods it's 14.4 KB
+    (0.48%): about 73 bytes per method over a hand-written client, which buys the filter pipeline,
+    typed request classes and exact query formatting.
 
 ## 7. Investigations and findings
 
@@ -399,7 +403,7 @@ What changed for 0.1.0-preview.4:
   section 7) and checked again in the sample: POST to a GET endpoint, GET to a POST endpoint and
   DELETE to the PATCH route all answer 405 with the right `Allow` header and no body.
 
-- **Tests:** 404 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
+- **Tests:** 409 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

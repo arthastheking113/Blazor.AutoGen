@@ -1,7 +1,8 @@
 using Blazor.AutoGen;
 
-// Every [Remote] interface in this assembly follows the same naming as a typical API controller.
-[assembly: RemoteConvention("api/[service]/[method]", Casing = RemoteRouteCasing.KebabCase)]
+// Every [Remote] interface in this assembly follows the same naming as a typical API controller, and stays POST
+// (these tests check POST routes; method names picking the HTTP method is tested by TestNamedContracts).
+[assembly: RemoteConvention("api/[service]/[method]", Casing = RemoteRouteCasing.KebabCase, HttpMethods = RemoteHttpMethods.Post)]
 
 namespace TestContracts;
 

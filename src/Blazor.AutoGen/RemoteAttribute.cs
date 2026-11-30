@@ -88,8 +88,8 @@ namespace Blazor.AutoGen
     /// </summary>
     /// <example><c>[assembly: RemoteConvention("api/[service]/[method]", Casing = RemoteRouteCasing.KebabCase)]</c>
     /// turns <c>IWeatherService.GetForecastAsync</c> into <c>POST api/weather/get-forecast</c>.
-    /// <c>[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]</c> keeps the default routes and
-    /// makes it <c>GET _remote/MyApp.IWeatherService/GetForecastAsync?...</c>.</example>
+    /// <c>[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]</c> keeps the default routes and makes
+    /// every method POST unless it says otherwise.</example>
     [AttributeUsage(AttributeTargets.Assembly, Inherited = false)]
     public sealed class RemoteConventionAttribute : Attribute
     {
@@ -117,15 +117,18 @@ namespace Blazor.AutoGen
 
         /// <summary>
         /// How methods without a <see cref="RemoteAttribute.Method"/> (on the method or its interface) get their
-        /// HTTP method. Default: <see cref="RemoteHttpMethods.Post"/>.
+        /// HTTP method. Default: <see cref="RemoteHttpMethods.FromName"/>.
         /// </summary>
-        public RemoteHttpMethods HttpMethods { get; set; }
+        public RemoteHttpMethods HttpMethods { get; set; } = RemoteHttpMethods.FromName;
     }
 
     /// <summary>See <see cref="RemoteConventionAttribute.HttpMethods"/>.</summary>
     public enum RemoteHttpMethods
     {
-        /// <summary>Every method is POST unless it says otherwise.</summary>
+        /// <summary>
+        /// Every method is POST unless it says otherwise: the behaviour before 0.1.0-preview.9. Use it to keep
+        /// endpoints from changing, or when Get/Find/List... methods may change data.
+        /// </summary>
         Post,
 
         /// <summary>
@@ -133,8 +136,9 @@ namespace Blazor.AutoGen
         /// Delete and Remove are DELETE; Update and Replace are PUT; Patch is PATCH; anything else is POST.
         /// A word only counts when the name continues with an uppercase letter, digit or underscore, or ends there (GetAsync, not
         /// Getaway). GET and DELETE need every parameter to fit in a query string; otherwise the method stays POST
-        /// and the build reports BAG017 (info) saying why. Only use this when no Get/Find/List... method changes
-        /// data: with cookie authentication, another site can make a browser send a GET.
+        /// and the build reports BAG017 (info) saying why. The default. Give any Get/Find/List... method that changes
+        /// data [Remote(Method = RemoteHttpMethod.Post)]: with cookie authentication, another site can make a
+        /// browser send a GET.
         /// </summary>
         FromName,
     }

@@ -12,23 +12,33 @@
     app has no IRemoteCallFilter. Both are published in Release (trimmed, as WebAssembly apps are), and every file
     the browser downloads from _framework is compared: raw, Brotli (.br) and gzip (.gz).
 
+    -ExtraMethods N adds an IBulkService with N more methods to both copies, cycling through five common shapes:
+    get by id (GET), search (GET with a query), create (POST), update (PUT) and delete (DELETE). The hand-written
+    copy gets a client that makes the same calls through shared helpers, the compact way you'd write it by hand.
+    Comparing a run with and without it gives the cost per method.
+
 .EXAMPLE
     pwsh benchmarks/Size/measure.ps1
+
+.EXAMPLE
+    pwsh benchmarks/Size/measure.ps1 -ExtraMethods 100
 
 .EXAMPLE
     pwsh benchmarks/Size/measure.ps1 -SkipPublish   # compare the last run's output again
 #>
 param(
     [string]$WorkDir = (Join-Path ([System.IO.Path]::GetTempPath()) 'blazor-autogen-size'),
+    [int]$ExtraMethods = 0,
     [switch]$SkipPublish
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $client = Join-Path $repo 'samples\SampleApp.Client'
+$generated = Join-Path $WorkDir 'generated'
+$hand = Join-Path $WorkDir 'hand-written'
 
-function Copy-Client([string]$name) {
-    $target = Join-Path $WorkDir $name
+function Copy-Client([string]$target) {
     New-Item -ItemType Directory -Force $target | Out-Null
     Get-ChildItem $client -Force | Where-Object { $_.Name -notin 'bin', 'obj' } | Copy-Item -Destination $target -Recurse -Force
     # The call-log filter is demo code and needs IRemoteCallFilter; keep the CallLog class the page uses.
@@ -37,19 +47,81 @@ function Copy-Client([string]$name) {
     $text = $text -replace 'using Blazor\.AutoGen;\r?\n', ''
     $text = $text -replace '(?s)\r?\n/// <summary>An IRemoteCallFilter.*$', "`n"
     Set-Content $callLog $text -NoNewline
-    return $target
 }
 
-$generated = Join-Path $WorkDir 'generated'
-$hand = Join-Path $WorkDir 'hand-written'
-if (-not $SkipPublish) {
-if (Test-Path $WorkDir) { Remove-Item -Recurse -Force $WorkDir }
+# IBulkService: $count methods in five shapes. With the sample's RemoteHttpMethods.FromName, the names pick
+# GET, POST, PUT and DELETE.
+function Get-BulkInterface([int]$count, [bool]$remote) {
+    $methods = for ($i = 1; $i -le $count; $i++) {
+        switch ($i % 5) {
+            1 { "    Task<BulkItem?> GetItem${i}Async(int id);" }
+            2 { "    Task<BulkItem[]> SearchItems${i}Async(string? text, int page);" }
+            3 { "    Task<BulkItem> CreateItem${i}Async(BulkItem item);" }
+            4 { "    Task<BulkItem> UpdateItem${i}Async(BulkItem item);" }
+            0 { "    Task<bool> DeleteItem${i}Async(int id);" }
+        }
+    }
+    $attribute = if ($remote) { "using Blazor.AutoGen;`n`n" } else { '' }
+    $remoteLine = if ($remote) { "[Remote(`"api/bulk`")]`n" } else { '' }
+    return "${attribute}namespace SampleApp.Client.Services;`n`npublic record BulkItem(int Id, string Name, decimal Price);`n`n${remoteLine}public interface IBulkService`n{`n$($methods -join "`n")`n}`n"
+}
 
-# Generated: the sample, with absolute project references so it builds from the work folder.
-$generated = Copy-Client 'generated'
-$csproj = Join-Path $generated 'SampleApp.Client.csproj'
-(Get-Content $csproj -Raw).Replace('..\..\src\', (Join-Path $repo 'src') + '\') | Set-Content $csproj -NoNewline
-@'
+function Get-BulkClient([int]$count) {
+    $methods = for ($i = 1; $i -le $count; $i++) {
+        switch ($i % 5) {
+            1 { "    public Task<BulkItem?> GetItem${i}Async(int id) => http.GetFromJsonAsync<BulkItem?>(Base + `"GetItem${i}Async?id=`" + id.ToString(CultureInfo.InvariantCulture));" }
+            2 { "    public Task<BulkItem[]> SearchItems${i}Async(string? text, int page) => SearchAsync(`"SearchItems${i}Async`", text, page);" }
+            3 { "    public Task<BulkItem> CreateItem${i}Async(BulkItem item) => SendAsync<BulkItem>(HttpMethod.Post, `"CreateItem${i}Async`", item);" }
+            4 { "    public Task<BulkItem> UpdateItem${i}Async(BulkItem item) => SendAsync<BulkItem>(HttpMethod.Put, `"UpdateItem${i}Async`", item);" }
+            0 { "    public Task<bool> DeleteItem${i}Async(int id) => DeleteAsync(`"DeleteItem${i}Async`", id);" }
+        }
+    }
+    return @"
+using System.Globalization;
+using System.Net.Http.Json;
+
+namespace SampleApp.Client.Services;
+
+public sealed class BulkClient(HttpClient http) : IBulkService
+{
+    private const string Base = "api/bulk/";
+
+$($methods -join "`n")
+
+    private async Task<BulkItem[]> SearchAsync(string path, string? text, int page)
+    {
+        var query = (text is null ? "" : "text=" + Uri.EscapeDataString(text) + "&") + "page=" + page.ToString(CultureInfo.InvariantCulture);
+        return (await http.GetFromJsonAsync<BulkItem[]>(Base + path + "?" + query))!;
+    }
+
+    private async Task<T> SendAsync<T>(HttpMethod method, string path, BulkItem item)
+    {
+        using var request = new HttpRequestMessage(method, Base + path) { Content = JsonContent.Create(new ItemBody(item)) };
+        using var response = await http.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<T>())!;
+    }
+
+    private async Task<bool> DeleteAsync(string path, int id)
+    {
+        using var response = await http.DeleteAsync(Base + path + "?id=" + id.ToString(CultureInfo.InvariantCulture));
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<bool>();
+    }
+
+    private sealed record ItemBody(BulkItem Item);
+}
+"@
+}
+
+if (-not $SkipPublish) {
+    if (Test-Path $WorkDir) { Remove-Item -Recurse -Force $WorkDir }
+
+    # Generated: the sample, with absolute project references so it builds from the work folder.
+    Copy-Client $generated
+    $csproj = Join-Path $generated 'SampleApp.Client.csproj'
+    (Get-Content $csproj -Raw).Replace('..\..\src\', (Join-Path $repo 'src') + '\') | Set-Content $csproj -NoNewline
+    @'
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 using SampleApp.Client.Services;
 
@@ -62,19 +134,26 @@ builder.Services.AddScoped<CallLog>();
 await builder.Build().RunAsync();
 '@ | Set-Content (Join-Path $generated 'Program.cs')
 
-# Hand-written: no Blazor.AutoGen reference, no [Remote], hand-written clients instead.
-$hand = Copy-Client 'hand-written'
-$csproj = Join-Path $hand 'SampleApp.Client.csproj'
-(Get-Content $csproj -Raw) -replace '(?s)\s*<!-- From NuGet.*?</ItemGroup>', '' | Set-Content $csproj -NoNewline
-Remove-Item (Join-Path $hand 'Services\RemoteSetup.cs')
-foreach ($file in 'IWeatherService.cs', 'IProductService.cs') {
-    $path = Join-Path $hand "Services\$file"
-    $text = (Get-Content $path -Raw) -replace 'using Blazor\.AutoGen;\r?\n', ''
-    $text = $text -replace '(?m)^\s*\[Remote[^\]]*\]\s*\r?\n', ''
-    Set-Content $path $text -NoNewline
-}
-Copy-Item (Join-Path $PSScriptRoot 'HandWrittenClients.cs') (Join-Path $hand 'Services')
-@'
+    # Hand-written: no Blazor.AutoGen reference, no [Remote], hand-written clients instead.
+    Copy-Client $hand
+    $csproj = Join-Path $hand 'SampleApp.Client.csproj'
+    (Get-Content $csproj -Raw) -replace '(?s)\s*<!-- From NuGet.*?</ItemGroup>', '' | Set-Content $csproj -NoNewline
+    Remove-Item (Join-Path $hand 'Services\RemoteSetup.cs')
+    foreach ($file in 'IWeatherService.cs', 'IProductService.cs') {
+        $path = Join-Path $hand "Services\$file"
+        $text = (Get-Content $path -Raw) -replace 'using Blazor\.AutoGen;\r?\n', ''
+        $text = $text -replace '(?m)^\s*\[Remote[^\]]*\]\s*\r?\n', ''
+        Set-Content $path $text -NoNewline
+    }
+    Copy-Item (Join-Path $PSScriptRoot 'HandWrittenClients.cs') (Join-Path $hand 'Services')
+    $bulkRegistration = ''
+    if ($ExtraMethods -gt 0) {
+        Get-BulkInterface $ExtraMethods $true | Set-Content (Join-Path $generated 'Services\IBulkService.cs') -NoNewline
+        Get-BulkInterface $ExtraMethods $false | Set-Content (Join-Path $hand 'Services\IBulkService.cs') -NoNewline
+        Get-BulkClient $ExtraMethods | Set-Content (Join-Path $hand 'Services\BulkClient.cs') -NoNewline
+        $bulkRegistration = 'builder.Services.AddScoped<IBulkService, BulkClient>();'
+    }
+    @"
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 using SampleApp.Client.Services;
@@ -86,15 +165,16 @@ builder.Services.AddAuthenticationStateDeserialization();
 builder.Services.AddScoped(sp => new HttpClient { BaseAddress = new Uri(sp.GetRequiredService<NavigationManager>().BaseUri) });
 builder.Services.AddScoped<IWeatherService, WeatherClient>();
 builder.Services.AddScoped<IProductService, ProductClient>();
+$bulkRegistration
 builder.Services.AddScoped<CallLog>();
 await builder.Build().RunAsync();
-'@ | Set-Content (Join-Path $hand 'Program.cs')
+"@ | Set-Content (Join-Path $hand 'Program.cs')
 
-foreach ($dir in $generated, $hand) {
-    Write-Host "Publishing $(Split-Path $dir -Leaf)..."
-    dotnet publish (Join-Path $dir 'SampleApp.Client.csproj') -c Release -o (Join-Path $dir 'out') --nologo -v quiet --disable-build-servers
-    if ($LASTEXITCODE -ne 0) { throw "Publishing $dir failed." }
-}
+    foreach ($dir in $generated, $hand) {
+        Write-Host "Publishing $(Split-Path $dir -Leaf)..."
+        dotnet publish (Join-Path $dir 'SampleApp.Client.csproj') -c Release -o (Join-Path $dir 'out') --nologo -v quiet --disable-build-servers
+        if ($LASTEXITCODE -ne 0) { throw "Publishing $dir failed." }
+    }
 }
 
 function Get-Framework([string]$dir) {

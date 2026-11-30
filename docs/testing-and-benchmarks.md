@@ -3,7 +3,7 @@
 **Contents:**
 * [Running](#running)
 * [How the tests are set up](#how-the-tests-are-set-up)
-* [What's covered](#whats-covered-404-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
+* [What's covered](#whats-covered-409-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
 * [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) ·
   [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks) ·
   [download size](#download-size-benchmarkssizemeasureps1)
@@ -63,7 +63,7 @@ Route tests compile every source as both server and client and assert that the r
 generated files are identical. Test sources must compile cleanly, so a broken test source can't
 silently pass.
 
-## What's covered: 404 tests
+## What's covered: 409 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |
@@ -79,12 +79,12 @@ silently pass.
 | `ConcurrencyTests` | 4 | 500 parallel calls through one proxy; shared filter rewriting arguments under interleaving; 200 scopes starting at once (cold JSON options); 500 requests from 20 users, each sees only their own identity |
 | `JsonTests` | 6 | App-wide `ConfigureHttpJsonOptions` doesn't change the wire; MVC with Newtonsoft (snake_case) and remote endpoints in one app sharing DTOs; one shared configure method for both sides; one-sided config → 400; exact `decimal` and dictionary values; Newtonsoft-only DTO works in-process but fails over HTTP |
 | `GeneratorTests` | 58 | Query methods and convention-named methods stay cached across body edits; every diagnostic BAG001–BAG010 and BAG016 at a real source location; every supported GET/DELETE parameter shape and every HTTP method compiles cleanly for server, WebAssembly and plain clients; `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps diagnostics and generates nothing; valid shapes report nothing; each `ProjectKind` gets the right file and it compiles with no warnings; Blazor Hybrid and plain DI clients must pass an `HttpClient` (compile error CS7036 otherwise), WebAssembly defaults to the base address; nullable-disabled projects; interfaces from a referenced assembly (server, Blazor client, plain client); invalid referenced interfaces skipped; BAG010 rules (Newtonsoft-only vs both attributes, in arrays and generic arguments); `JObject`/`JArray`; real locations; **caching**: unrelated and method-body edits don't regenerate |
-| `RouteTests` | 71 | HTTP methods from the method, then the interface, then POST; `RemoteHttpMethods.FromName` for every word (and names that only look like one: `Getaway`, `Listen`), with default routes and with a template, read from the assembly that declares the interface, staying POST with BAG017 when a parameter can't go in a query string, and losing to an explicit method; the same route with different methods is fine and with the same method is BAG011; controller conflicts per HTTP method (`[HttpGet]`, `[HttpPut]`, `[AcceptVerbs]`, `[Route]` with and without verbs, `[HttpHead]`); default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form (including a controller marked only by a base class's `[Controller]`, and partial controllers with the attributes on the other part) and the non-conflicts; checks only run on the server; BAG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
+| `RouteTests` | 76 | Method names pick the HTTP method by default, also with a route template, and `HttpMethods = RemoteHttpMethods.Post` turns it off (server and client agree); HTTP methods from the method, then the interface, then the name; `RemoteHttpMethods.FromName` for every word (and names that only look like one: `Getaway`, `Listen`), with default routes and with a template, read from the assembly that declares the interface, staying POST with BAG017 when a parameter can't go in a query string, and losing to an explicit method; the same route with different methods is fine and with the same method is BAG011; controller conflicts per HTTP method (`[HttpGet]`, `[HttpPut]`, `[AcceptVerbs]`, `[Route]` with and without verbs, `[HttpHead]`); default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form (including a controller marked only by a base class's `[Controller]`, and partial controllers with the attributes on the other part) and the non-conflicts; checks only run on the server; BAG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
 | `RouteRuntimeTests` | 14 | Over HTTP: overloads reach their own implementation; every declared route answers (including case-insensitive); relative and absolute method routes; the contracts library's kebab convention; default routes are gone once a route is declared; controllers and remote endpoints share `api/` |
 | `RouteHostingTests` | 2 | `RequireAuthorization()` covers custom routes; custom routes under a parent group |
 | `HttpMethodTests` | 31 | Over HTTP: GET overloads keep their routes; keyword parameter names travel without `@`; cancelling a GET; 300 GETs at once through one proxy; `[Authorize]` and roles on GET and DELETE (401, 403, the signed-in user reaches the service); every scalar query type round-trips exactly (all integer types at their limits, `float`, `double`, `decimal` scale, `char`, URL-unsafe and non-ASCII text), under a `de-DE` current culture too; dates and times keep ticks, offsets and `DateTime.Kind`; flags and undefined enums; null optional values left out and empty strings kept; collections as repeated names, null and empty collections, a null string item refused before sending; GET, DELETE, PUT, PATCH and POST on one route each reach their own method, with a body only for PUT, PATCH and POST; DELETE without a result is 204; filters change query arguments and add to the URI; raw requests: case-insensitive names, enums by name or number, 400 for missing, unparsable or repeated values, 405 for another method (HEAD included), 415 for PUT without JSON |
 | `CompressionTests` | 16 | Through the filter pipeline; with the same `WhenWritingNull` options on both sides (nulls really left out); `AddRemoteServices(compressResponses: true)`: Brotli preferred, gzip otherwise, `q=0` honored, nothing for `deflate`-only or no `Accept-Encoding`; always `Vary: Accept-Encoding` and a `Content-Length`; a large response at least 4 times smaller and identical after decoding; raw compressed bytes decode to the same JSON and content type; under 1 KB sent as is; GET endpoints too; off by default; no double compression next to `UseResponseCompression()` |
-| `NamedMethodTests` | 10 | `RemoteHttpMethods.FromName` declared in a separate contracts library (`tests/TestNamedContracts`), over HTTP: Get/Find/List/Search/Count become GETs with query strings, Delete/Remove DELETE, Update/Replace PUT, Patch PATCH; a DTO parameter, an unmatched word (`Getaway`) and an explicit method stay POST; the server maps each endpoint with the method the client uses (405 for the others) |
+| `NamedMethodTests` | 10 | The default, from a separate contracts library with no `RemoteConvention` (`tests/TestNamedContracts`), over HTTP: Get/Find/List/Search/Count become GETs with query strings, Delete/Remove DELETE, Update/Replace PUT, Patch PATCH; a DTO parameter, an unmatched word (`Getaway`) and an explicit method stay POST; the server maps each endpoint with the method the client uses (405 for the others) |
 | `MethodNotAllowedTests` | 10 | With an error-page middleware (like the template's `UseStatusCodePagesWithReExecute`) and an endpoint of the app's own on a remote route: the wrong method gets 405, the right `Allow` list (four methods on one route, case-insensitive routes) and no error page, for POST, HEAD, PUT, DELETE and OPTIONS; the right method still reaches the endpoint; the app's own GET wins on its path; 400 and 415 still skip the error page; other paths still get it |
 
 Sample-app checks were done by hand in a browser; see [design.md §8](design.md#8-verification-that-was-done).
@@ -191,8 +191,9 @@ a hand-written app has no `IRemoteCallFilter`. Both are published in Release, tr
 apps are, and every file in `_framework` is compared raw, Brotli (`.br`) and gzip (`.gz`).
 
 ```powershell
-pwsh benchmarks/Size/measure.ps1               # publishes both, then compares (a few minutes)
-pwsh benchmarks/Size/measure.ps1 -SkipPublish  # compares the last run's output again
+pwsh benchmarks/Size/measure.ps1                     # publishes both, then compares (a few minutes)
+pwsh benchmarks/Size/measure.ps1 -ExtraMethods 100   # adds 100 methods to both apps
+pwsh benchmarks/Size/measure.ps1 -SkipPublish        # compares the last run's output again
 ```
 
 Results on .NET 10 (11 remote methods in 2 services):
@@ -221,6 +222,20 @@ How it got there (Brotli, same app):
 | --- | ---: | --- |
 | 0.1.0-preview.7 | +11,652 B (+0.39%) | First measurement. `netstandard.wasm` (+1,979 B) was downloaded only because the library targeted `netstandard2.0` alone; `Blazor.AutoGen.wasm` was 3,809 B; the proxies added 5,284 B |
 | 0.1.0-preview.8 | +7,118 B (+0.24%) | The library also targets `net8.0` (no `netstandard.wasm`) and is marked `IsTrimmable` (2,786 B); the proxies share one generic helper for the filter path instead of an `async` method each (+3,803 B) |
+
+**Per method:** `-ExtraMethods 100` adds an `IBulkService` with 100 methods to both apps, cycling
+through get by id (GET), search (GET with a query), create (POST), update (PUT) and delete (DELETE).
+The hand-written copy gets a client that makes the same calls through shared helpers, the compact
+way you'd write it by hand.
+
+| Remote methods | Generated (Brotli) | Hand-written (Brotli) | Difference | Uncompressed difference |
+| ---: | ---: | ---: | ---: | ---: |
+| 11 | 3,027,002 B | 3,019,884 B | +7,118 B (+0.24%) | +14,322 B |
+| 111 | 3,037,683 B | 3,023,259 B | +14,424 B (+0.48%) | +85,490 B |
+
+The 100 methods cost 7,306 bytes more than hand-written ones after Brotli (73 per method; 712
+uncompressed). The app's own `.wasm` grows by 10,659 B with generated proxies and 3,261 B with the
+hand-written client (about 107 and 33 bytes per method); every other file stays the same.
 
 Run it after changing the client emitter: the proxies are the part that grows with the number of
 methods.

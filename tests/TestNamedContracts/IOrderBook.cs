@@ -1,7 +1,6 @@
 using Blazor.AutoGen;
 
-// No route template: default routes, HTTP methods from the method names.
-[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]
+// No RemoteConvention: default routes, and method names pick the HTTP method (the default).
 
 namespace TestNamedContracts;
 
