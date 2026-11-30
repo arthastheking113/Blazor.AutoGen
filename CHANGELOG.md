@@ -39,9 +39,9 @@ The first version. Preview builds are on NuGet:
   `<script>` on another site can no longer make a signed-in user's browser call a GET endpoint
   that changes data (CSRF: `SameSite=Lax` cookies still go with a cross-site link). The generated
   client, CORS fetches, typed URLs and non-browser clients are unaffected.
-- **Security: `MapRemoteServices()` warns when `AddRemoteServices()` wasn't called.** Without it the
-  class registered for an interface is unknown, so `[Authorize]` on a class registered by hand could
-  be missed with nothing in the log.
+- **Security: `MapRemoteServices()` warns when `AddRemoteServices()` wasn't called** (once at
+  startup, not per interface). Without it the class registered for an interface is unknown, so
+  `[Authorize]` on a class registered by hand could be missed with nothing in the log.
 - **Fixed: a route containing `"` broke the build** with errors in generated code. BAG013 now
   reports it, as it does for `\`.
 - **Faster compression:** with `compressResponses: true`, large responses are compressed into a

@@ -479,8 +479,10 @@ implementation class instead. Attributes on the implementation are read from the
 actually registered for the interface when `MapRemoteServices()` runs, so a class in another project
 or one you register yourself works too (since 0.1.0-preview.12). Two cases fall back to the class
 the generator found in the server project: a registration made with a factory, and an app that
-doesn't call `AddRemoteServices()`. The app logs a warning at startup for both (for the second since
-0.1.0-preview.13). In those, put the attributes on the interface methods or the route group instead.
+doesn't call `AddRemoteServices()`. The app logs a warning at startup for both: one for each
+interface registered with a factory, and a single one for the app when `AddRemoteServices()` wasn't
+called (since 0.1.0-preview.13). In those, put the attributes on the interface methods or the route
+group instead.
 
 **What's tested** (`tests/Blazor.AutoGen.Tests/AuthTests.cs`):
 
@@ -827,7 +829,10 @@ builder.Services.AddRemoteServices(compressResponses: true);
 `AddRemoteServices()` uses `TryAddScoped`, so an interface you've already registered keeps your
 registration. You can also skip `AddRemoteServices()` and register services yourself; the
 endpoints resolve the interface from DI. `MapRemoteServices()` logs a warning at startup for each
-`[Remote]` interface that nothing registered, since every call to it would fail with 500.
+`[Remote]` interface that nothing registered, since every call to it would fail with 500. Without
+`AddRemoteServices()` it also logs one warning (since 0.1.0-preview.13): it can't tell which class you
+registered, so `[Authorize]` on that class may not be read. Put such attributes on the interface
+methods or the route group instead (see [Authorization and the current user](#authorization-and-the-current-user)).
 
 ## How it works
 
