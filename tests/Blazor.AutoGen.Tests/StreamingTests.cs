@@ -238,6 +238,24 @@ public sealed class StreamingTests : IAsyncLifetime
         Assert.True(error is ObjectDisposedException or IOException, error.ToString());
     }
 
+    [Fact]
+    public async Task A_stream_a_filter_wraps_keeps_its_response()
+    {
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter, RetryAndWrap>()).GetRequiredService<IStreamingService>();
+        await using var stream = await service.DownloadAsync("hello");
+        Assert.IsType<BufferedStream>(stream);
+        Assert.Equal("hello", await new StreamReader(stream).ReadToEndAsync());
+    }
+
+    private sealed class RetryAndWrap : IRemoteCallFilter
+    {
+        public async Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next)
+        {
+            await next(context); // dropped: its response is disposed
+            return new BufferedStream((Stream)(await next(context))!);
+        }
+    }
+
     private sealed class Retry : IRemoteCallFilter
     {
         public object? Dropped;

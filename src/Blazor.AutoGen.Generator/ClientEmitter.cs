@@ -676,8 +676,9 @@ namespace Blazor.AutoGen.Generator
                         return (TResult)(await ReadStream(response, _json, cancellationToken).ConfigureAwait(false))!;
                     }
 
-                    // The filter path of Task<Stream>. A response whose stream isn't the call's result (a filter retried, or
-                    // replaced the result) is disposed; the result's own stream ends its response.
+                    // The filter path of Task<Stream>. A response whose stream isn't the call's result (a filter retried) is
+                    // disposed; the result's own stream ends its response. When the result is none of them (a filter wrapped
+                    // the stream, for progress or decompression), the last response is kept: the wrapper most likely reads it.
                     public async global::System.Threading.Tasks.Task<TResult> InvokeStreamAsync<TRequest, TResult>(
                         RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken)
                     {
@@ -691,8 +692,12 @@ namespace Blazor.AutoGen.Generator
                         finally
                         {
                             lock (owned)
-                                foreach (var (response, stream) in owned)
-                                    if (!ReferenceEquals(stream, result)) response.Dispose();
+                            {
+                                var keep = owned.FindIndex(o => ReferenceEquals(o.Result, result));
+                                if (keep < 0 && result is not null) keep = owned.Count - 1;
+                                for (var i = 0; i < owned.Count; i++)
+                                    if (i != keep) owned[i].Response.Dispose();
+                            }
                         }
                     }
 
