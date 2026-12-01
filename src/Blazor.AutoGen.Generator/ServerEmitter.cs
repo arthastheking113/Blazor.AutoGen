@@ -233,15 +233,19 @@ namespace Blazor.AutoGen.Generator
                             if (items is not null)
                             {
                                 await using var enumerator = items.GetAsyncEnumerator(context.RequestAborted);
+                                var flushed = 0L;
                                 while (true)
                                 {
                                     var next = enumerator.MoveNextAsync();
-                                    if (!next.IsCompleted)
+                                    // Also every 16 KB, so a producer that never waits doesn't buffer the whole response
+                                    // (and the pipe's backpressure slows it down to the client's pace).
+                                    if (!next.IsCompleted || writer.BytesCommitted + writer.BytesPending - flushed > 16384)
                                     {
                                         writer.Flush();
                                         // A space ends the last token: without it a reader can't tell 1 from the start of 12.
                                         global::System.Buffers.BuffersExtensions.Write(body, " "u8);
                                         await body.FlushAsync(context.RequestAborted);
+                                        flushed = writer.BytesCommitted;
                                     }
                                     if (!await next) break;
                                     global::System.Text.Json.JsonSerializer.Serialize(writer, enumerator.Current, info);

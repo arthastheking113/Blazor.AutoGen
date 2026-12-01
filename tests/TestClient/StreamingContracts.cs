@@ -22,6 +22,7 @@ public interface IStreamingService
     [Remote(RemoteHttpMethod.Get, "numbers/{count}")] IAsyncEnumerable<int> NumbersAsync(int count);
     IAsyncEnumerable<int> UntilReleasedAsync();   // yields 1, then waits until the test releases it
     IAsyncEnumerable<int>? NullItemsAsync();
+    IAsyncEnumerable<int> RangeAsync(int count);  // produced without ever waiting
 
     Task<Stream> DownloadAsync(string text);
     ValueTask<Stream?> NothingAsync();

@@ -52,6 +52,12 @@ public class StreamingService : IStreamingService
 
     public IAsyncEnumerable<int>? NullItemsAsync() => null;
 
+    public async IAsyncEnumerable<int> RangeAsync(int count)
+    {
+        await Task.CompletedTask;
+        for (var i = 0; i < count; i++) yield return i;
+    }
+
     public Task<Stream> DownloadAsync(string text) => Task.FromResult<Stream>(new MemoryStream(Encoding.UTF8.GetBytes(text)));
     public ValueTask<Stream?> NothingAsync() => new((Stream?)null);
 
@@ -169,6 +175,18 @@ public sealed class StreamingTests : IAsyncLifetime
             Assert.Equal([1, 2, 3, 4], numbers);
 
             await foreach (var _ in service.NullItemsAsync()!) Assert.Fail("a null sequence arrives empty");
+        }
+    }
+
+    [Fact]
+    public async Task A_producer_that_never_waits_is_flushed_in_pieces_and_still_reads_back()
+    {
+        // ~600 KB of numbers written without a pause: flushed every 16 KB, a space between pieces.
+        foreach (var service in Clients<IStreamingService>())
+        {
+            var expected = 0;
+            await foreach (var n in service.RangeAsync(100_000)) Assert.Equal(expected++, n);
+            Assert.Equal(100_000, expected);
         }
     }
 
