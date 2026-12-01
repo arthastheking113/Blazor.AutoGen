@@ -57,8 +57,8 @@ The first version. Preview builds are on NuGet:
   System.Text.Json metadata and everything else goes through `JsonTypeInfo`, so a client with a
   source-generated context runs with reflection off. The generated client is checked by the trim and
   AOT analyzers, and CI publishes and runs a NativeAOT client (`tests/AotSmoke`). The endpoints'
-  own problem details are written without reflection too. Cost: about 23 more bytes per method in
-  the WebAssembly download (Brotli; about 82 instead of 59), and 1.7 KB fixed. Helpers for streaming,
+  own problem details are written without reflection too. Cost: about 21 more bytes per method in
+  the WebAssembly download (Brotli; about 80 instead of 59), and 1.7 KB fixed. Helpers for streaming,
   files and route parameters are generated only when used.
 - **.NET 8 and 9 in CI:** the whole suite runs on .NET 8, 9 and 10
   (`dotnet test -p:TestTargetFramework=net8.0`). That found two problems, now fixed:

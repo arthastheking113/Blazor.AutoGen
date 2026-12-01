@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 492 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 493 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -125,7 +125,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
   diagnostics only. [Adding it to an existing app](#adding-it-to-an-existing-app)
 * **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
-  client. In the WebAssembly download the generated code costs about 9 KB plus 82 bytes per method:
+  client. In the WebAssembly download the generated code costs about 9 KB plus 80 bytes per method:
   a little more than the leanest hand-written client, and less than one-`async`-method-per-call
   clients once an app has about 105 methods. The generator stays cached while you type.
   [Performance](#performance)
@@ -1170,23 +1170,23 @@ apps (a mix of get by id, search, create, update and delete). Generated minus ha
 
 | Remote methods | vs minimal (Brotli) | vs typical (Brotli) | vs minimal (uncompressed) | vs typical (uncompressed) |
 | ---: | ---: | ---: | ---: | ---: |
-| 11 | +9.2 KB (+0.30%) | +10.3 KB (+0.34%) | +16.4 KB (+0.16%) | +17.4 KB (+0.17%) |
-| 111 | +15.4 KB (+0.51%) | **−0.7 KB (−0.02%)** | +57.8 KB (+0.58%) | **−84.5 KB (−0.83%)** |
+| 11 | +9.5 KB (+0.31%) | +10.7 KB (+0.35%) | +16.9 KB (+0.17%) | +17.9 KB (+0.18%) |
+| 111 | +15.7 KB (+0.52%) | **−0.5 KB (−0.02%)** | +58.4 KB (+0.58%) | **−84.0 KB (−0.83%)** |
 
 Brotli is what servers send; uncompressed is what the browser holds after unpacking. Per method
-after Brotli, the generated code costs about **82 bytes**, the minimal style about 20 and the typical
-style about **184**: every `async` method compiles to its own state machine class. The generated code
+after Brotli, the generated code costs about **80 bytes**, the minimal style about 20 and the typical
+style about **185**: every `async` method compiles to its own state machine class. The generated code
 has a fixed cost of about 9 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it: the attributes and filter
 types), so it's a little bigger than either style in a small app and **smaller than the typical style
-from about 105 methods on**. The minimal style stays smaller, by about 62 bytes per method, but has
+from about 105 methods on**. The minimal style stays smaller, by about 60 bytes per method, but has
 none of the filter pipeline, typed request classes, exact query formatting or reflection-free JSON
 metadata the generated proxy carries.
 
 How it changed:
 
-* **After 0.1.0-preview.13** (111 methods: +11.4 KB → +15.4 KB vs minimal): each request type now
+* **After 0.1.0-preview.13** (111 methods: +11.4 KB → +15.7 KB vs minimal): each request type now
   carries its own System.Text.Json metadata, so the client needs no reflection (NativeAOT); that is
-  about 23 bytes per method. The helpers for streaming, downloads, uploads and route parameters are
+  about 21 bytes per method. The helpers for streaming, downloads, uploads and route parameters are
   generated only when a method uses them, so apps without those features don't download them.
 
 * **0.1.0-preview.8** (11 methods: 11.7 KB → 7.1 KB): the package targets `net8.0` as well as

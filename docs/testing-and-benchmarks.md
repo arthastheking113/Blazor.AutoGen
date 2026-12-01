@@ -3,7 +3,7 @@
 **Contents:**
 * [Running](#running)
 * [How the tests are set up](#how-the-tests-are-set-up)
-* [What's covered](#whats-covered-492-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-144-tests)
+* [What's covered](#whats-covered-493-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-144-tests)
 * [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) ·
   [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks) ·
   [download size](#download-size-benchmarkssizemeasureps1)
@@ -84,7 +84,7 @@ the native binary against a canned `HttpListener` server: a GET with a route val
 POST body, an `IAsyncEnumerable<T>` and a `Task<Stream>`, all with reflection off. `tests/TestClient`
 is built with `IsAotCompatible`, so any trim or AOT warning in the generated client fails the build.
 
-## What's covered: 492 tests
+## What's covered: 493 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |
@@ -106,7 +106,7 @@ is built with `IsAotCompatible`, so any trim or AOT warning in the generated cli
 | `HttpMethodTests` | 43 | Over HTTP: GET overloads keep their routes; keyword parameter names travel without `@`; cancelling a GET; 300 GETs at once through one proxy; `[Authorize]` and roles on GET and DELETE (401, 403, the signed-in user reaches the service); every scalar query type round-trips exactly (all integer types at their limits, `float`, `double`, `decimal` scale, `char`, URL-unsafe and non-ASCII text), under a `de-DE` current culture too; dates and times keep ticks, offsets and `DateTime.Kind`; flags and undefined enums; null optional values left out and empty strings kept; collections as repeated names, null and empty collections, a null string item refused before sending; GET, DELETE, PUT, PATCH and POST on one route each reach their own method, with a body only for PUT, PATCH and POST; DELETE without a result is 204; filters change query arguments and add to the URI; raw requests: case-insensitive names, enums by name or number, 400 problem details naming the parameter for missing, unparsable or repeated values, `Cache-Control: no-store` on GET, 405 for another method (HEAD included), 415 for PUT without JSON |
 | `CompressionTests` | 18 | Through the filter pipeline; with the same `WhenWritingNull` options on both sides (nulls really left out); `AddRemoteServices(compressResponses: true)`: Brotli preferred, gzip otherwise, `q=0` honored, nothing for `deflate`-only or no `Accept-Encoding`; always `Vary: Accept-Encoding` and a `Content-Length`; a large response at least 4 times smaller and identical after decoding; raw compressed bytes decode to the same JSON and content type; under 1 KB sent as is; GET endpoints too; off by default; no double compression next to `UseResponseCompression()` |
 | `NamedMethodTests` | 11 | The default, from a separate contracts library with no `RemoteConvention` (`tests/TestNamedContracts`), over HTTP: Get/Find/List/Search/Count become GETs with query strings, Delete/Remove DELETE, Update/Replace PUT, Patch PATCH; a DTO or collection parameter, an unmatched word (`Getaway`) and an explicit method stay POST; the server maps each endpoint with the method the client uses (405 for the others) |
-| `StreamingTests` | 23 | Over HTTP: route values fill the path (with constraints, escaping, case-insensitive names) and the rest travels as before; values that can't be a segment throw before sending; route values parsed or refused on the server; a filter changing a route argument changes the path. `IAsyncEnumerable<T>`: items arrive before the server has produced them all, a producer that never waits is flushed every 16 KB, one that fails before its first item is a 500, one slow to start gets its headers after a second, nothing is sent until enumeration starts, a filter's null is no items, and responses a filter drops are disposed. `Task<Stream>`: the response body, 204 for null, dropped responses disposed, a stream a filter wraps keeps its responses. Uploads: `Stream` and `IBrowserFile` as multipart, the caller's stream left open, a resend rewinds a seekable stream and refuses one that can't seek, no client header → 403. Calls with only source-generated JSON metadata (reflection off) |
+| `StreamingTests` | 24 | Over HTTP: route values fill the path (with constraints, escaping, case-insensitive names) and the rest travels as before; values that can't be a segment throw before sending; route values parsed or refused on the server; a filter changing a route argument changes the path. `IAsyncEnumerable<T>`: items arrive before the server has produced them all, a producer that never waits is flushed every 16 KB, one that fails before its first item is a 500, one slow to start gets its headers after a second, a producer is disposed (its `finally` runs) when the client leaves mid-stream, nothing is sent until enumeration starts, a filter's null is no items, and responses a filter drops are disposed. `Task<Stream>`: the response body, 204 for null, dropped responses disposed, a stream a filter wraps keeps its responses. Uploads: `Stream` and `IBrowserFile` as multipart, the caller's stream left open, a resend rewinds a seekable stream and refuses one that can't seek, no client header → 403. Calls with only source-generated JSON metadata (reflection off) |
 | `MethodNotAllowedTests` | 10 | With an error-page middleware (like the template's `UseStatusCodePagesWithReExecute`) and an endpoint of the app's own on a remote route: the wrong method gets 405, the right `Allow` list (four methods on one route, case-insensitive routes) and no error page, for POST, HEAD, PUT, DELETE and OPTIONS; the right method still reaches the endpoint; the app's own GET wins on its path; 400 and 415 still skip the error page; other paths still get it |
 
 Sample-app checks were done by hand in a browser; see [design.md §8](design.md#8-verification-that-was-done).
@@ -234,25 +234,28 @@ pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300   # adds 300 methods to all t
 pwsh benchmarks/Size/measure.ps1 -SkipPublish        # compares the last run's output again
 ```
 
-Results on .NET 10 (0.1.0-preview.13):
+Results on .NET 10 (after 0.1.0-preview.13: reflection-free JSON metadata, route parameters, streaming and files):
 
 | Remote methods | Generated (Brotli) | Minimal (Brotli) | Typical (Brotli) | Generated vs minimal | Generated vs typical |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 11 | 3,027,555 B | 3,020,035 B | 3,018,902 B | +7,520 B (+0.25%) | +8,653 B (+0.29%) |
-| 111 | 3,034,827 B | 3,023,380 B | 3,039,754 B | +11,447 B (+0.38%) | −4,927 B (−0.16%) |
-| 311 | 3,045,333 B | 3,026,007 B | 3,073,951 B | +19,326 B (+0.64%) | −28,618 B (−0.93%) |
+| 11 | 3,029,450 B | 3,019,974 B | 3,018,799 B | +9,476 B (+0.31%) | +10,651 B (+0.35%) |
+| 111 | 3,039,129 B | 3,023,383 B | 3,039,600 B | +15,746 B (+0.52%) | −471 B (−0.02%) |
+| 311 | 3,053,518 B | 3,026,190 B | 3,074,319 B | +27,328 B (+0.90%) | −20,801 B (−0.68%) |
 
-Uncompressed, generated against minimal: +13,298 B, +44,018 B, +113,650 B; against typical:
-+14,322 B, −98,318 B, −337,934 B (−3.22%). gzip: against minimal +6,124 B, +13,546 B, +29,425 B;
-against typical +8,431 B, −19,395 B, −71,145 B.
+Uncompressed, generated against minimal: +16,882 B, +58,354 B, +150,002 B; against typical:
++17,906 B, −83,982 B, −301,582 B (−2.88%). gzip: against minimal +7,947 B, +19,099 B, +41,527 B;
+against typical +10,248 B, −13,829 B, −59,035 B.
 
 Only one file grows with the number of methods: the app's own `SampleApp.Client.wasm`. Brotli, at
-11 and 311 methods: generated 23,702 B and 41,478 B, minimal 19,709 B and 25,586 B, typical
-20,737 B and 75,789 B. Per extra method, after Brotli: **59 bytes generated, 20 minimal, 184
+11 and 311 methods: generated 26,380 B and 50,423 B, minimal 19,649 B and 25,754 B, typical
+20,639 B and 76,188 B. Per extra method, after Brotli: **80 bytes generated, 20 minimal, 185
 typical** (every `async` method compiles to its own state machine class, and each request DTO is a
-record with its own members). The generated code's fixed cost is about 7 KB (`Blazor.AutoGen.wasm`
-is 2.7 KB of it; `System.Net.Http.Json.wasm` is 2.8 KB smaller with the generated code, other
-framework files 3.6 KB bigger), so it breaks even with the typical style at about 80 methods.
+record with its own members; the generated request types carry their own JSON metadata). The
+generated code's fixed cost is about 9 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it;
+`System.Net.Http.Json.wasm` is 3.9 KB smaller with the generated code, other framework files 3.9 KB
+bigger), so it breaks even with the typical style at about 105 methods. The helpers for streaming,
+downloads, uploads and route parameters are generated only when a method uses them; the sample uses
+none of them.
 
 How the generated code got there (Brotli difference against the minimal style, same apps):
 
@@ -263,6 +266,7 @@ How the generated code got there (Brotli difference against the minimal style, s
 | 0.1.0-preview.10 | +6,387 B | +17,941 B (+110,066 B uncompressed) | One descriptor per method (route, HTTP method, names, filter builder) instead of three fields, a cached lambda and ten arguments per call; public methods instead of explicit interface implementations, whose stored names repeat `Namespace.IInterface.`; no per-method label string; request classes with `[JsonInclude]` fields instead of auto-properties; short private member names |
 | 0.1.0-preview.12 | +7,524 B | +19,004 B (+113,138 B uncompressed) | Grows: failed calls read the `detail` of a problem details body (through the serializer already in use; `JsonDocument` cost another 0.6 KB), and an HTML answer gets its own message. Fixed cost only; the cost per method is unchanged |
 | 0.1.0-preview.13 | +7,520 B | +19,326 B (+113,650 B uncompressed) | Unchanged: the same as preview.12 within a few hundred bytes (59 bytes per method instead of 58) |
+| After 0.1.0-preview.13 | +9,476 B | +27,328 B (+150,002 B uncompressed) | Grows: each request type carries its own System.Text.Json metadata so the client runs with reflection off (NativeAOT), about 21 bytes per method, and the JSON metadata helpers and resolver add about 1.7 KB fixed. Streaming, upload, download and route helpers are only generated when used |
 
 Before preview.10, a breakdown of the 311-method assembly showed where the extra 247 KB
 (uncompressed) went: 44 KB of method names (explicit interface implementations store
