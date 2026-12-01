@@ -59,6 +59,15 @@ public class StreamingService : IStreamingService
         for (var i = 0; i < count; i++) yield return i;
     }
 
+    public async IAsyncEnumerable<int> FailsFirstAsync()
+    {
+        await Task.Delay(10);
+        throw new InvalidOperationException("no items for you");
+#pragma warning disable CS0162
+        yield break;
+#pragma warning restore CS0162
+    }
+
     public Task<Stream> DownloadAsync(string text) => Task.FromResult<Stream>(new MemoryStream(Encoding.UTF8.GetBytes(text)));
     public ValueTask<Stream?> NothingAsync() => new((Stream?)null);
 
@@ -189,6 +198,16 @@ public sealed class StreamingTests : IAsyncLifetime
             var expected = 0;
             await foreach (var n in service.RangeAsync(100_000)) Assert.Equal(expected++, n);
             Assert.Equal(100_000, expected);
+        }
+    }
+
+    [Fact]
+    public async Task A_producer_that_fails_before_its_first_item_is_a_500()
+    {
+        foreach (var service in Clients<IStreamingService>())
+        {
+            var error = await Assert.ThrowsAsync<HttpRequestException>(async () => { await foreach (var _ in service.FailsFirstAsync()) { } });
+            Assert.Equal(HttpStatusCode.InternalServerError, error.StatusCode);
         }
     }
 

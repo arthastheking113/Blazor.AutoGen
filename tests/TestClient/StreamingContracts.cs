@@ -24,6 +24,7 @@ public interface IStreamingService
     IAsyncEnumerable<int> UntilReleasedAsync();   // yields 1, then waits until the test releases it
     IAsyncEnumerable<int>? NullItemsAsync();
     IAsyncEnumerable<int> RangeAsync(int count);  // produced without ever waiting
+    IAsyncEnumerable<int> FailsFirstAsync();      // waits, then throws before its first item
 
     Task<Stream> DownloadAsync(string text);
     ValueTask<Stream?> NothingAsync();

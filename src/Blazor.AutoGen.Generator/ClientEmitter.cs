@@ -299,7 +299,7 @@ namespace Blazor.AutoGen.Generator
                 var key = p.Name.TrimStart('@');
                 sb.AppendLine(p.File == "stream"
                     ? $"            if (r.{p.Name} is {{ }} __f_{key}) c.Add(new global::Blazor.AutoGen.Generated.RemoteHttp.StreamPart(__f_{key}), \"{key}\", \"{key}\");"
-                    : $"            if (r.{p.Name} is {{ }} __f_{key}) c.Add(global::Blazor.AutoGen.Generated.RemoteHttp.File(__f_{key}.OpenReadStream(__f_{key}.Size), __f_{key}.ContentType, __f_{key}.LastModified), \"{key}\", __f_{key}.Name);");
+                    : $"            if (r.{p.Name} is {{ }} __f_{key}) c.Add(global::Blazor.AutoGen.Generated.RemoteHttp.File(__f_{key}.OpenReadStream(__f_{key}.Size), __f_{key}.ContentType, __f_{key}.LastModified), \"{key}\", __f_{key}.Name is {{ Length: > 0 }} __n_{key} ? __n_{key} : \"{key}\");");
             }
             sb.AppendLine("""
                             return c;

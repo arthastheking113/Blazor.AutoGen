@@ -220,36 +220,36 @@ namespace Blazor.AutoGen.Generator
                                 : global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync<T>(context.Response, value, Info<T>(wire.Options), null, context.RequestAborted);
 
                         // IAsyncEnumerable<T>: a JSON array whose items reach the client as they are produced: whatever is written
-                        // is flushed before waiting for the next item (never compressed, which would hold items back). A null
+                        // is flushed before waiting for the next one (never compressed, which would hold items back). A null
                         // sequence is an empty array.
                         private static async global::System.Threading.Tasks.Task WriteItemsAsync<T>(global::Microsoft.AspNetCore.Http.HttpContext context,
                             global::System.Collections.Generic.IAsyncEnumerable<T>? items, WireJson wire)
                         {
+                            await using var enumerator = items?.GetAsyncEnumerator(context.RequestAborted);
+                            // Nothing is written before the first item: a failure until then is still an ordinary error response
+                            // (a 500 the client reports), not a 200 cut short.
+                            var more = enumerator is not null && await enumerator.MoveNextAsync();
                             context.Response.ContentType = "application/json; charset=utf-8";
                             var body = context.Response.BodyWriter;
                             var info = Info<T>(wire.Options);
                             using var writer = new global::System.Text.Json.Utf8JsonWriter(body, new global::System.Text.Json.JsonWriterOptions { Encoder = wire.Options.Encoder, Indented = wire.Options.WriteIndented });
                             writer.WriteStartArray();
-                            if (items is not null)
+                            var flushed = 0L;
+                            while (more)
                             {
-                                await using var enumerator = items.GetAsyncEnumerator(context.RequestAborted);
-                                var flushed = 0L;
-                                while (true)
+                                global::System.Text.Json.JsonSerializer.Serialize(writer, enumerator!.Current, info);
+                                var next = enumerator.MoveNextAsync();
+                                // Also every 16 KB, so a producer that never waits doesn't buffer the whole response
+                                // (and the pipe's backpressure slows it down to the client's pace).
+                                if (!next.IsCompleted || writer.BytesCommitted + writer.BytesPending - flushed > 16384)
                                 {
-                                    var next = enumerator.MoveNextAsync();
-                                    // Also every 16 KB, so a producer that never waits doesn't buffer the whole response
-                                    // (and the pipe's backpressure slows it down to the client's pace).
-                                    if (!next.IsCompleted || writer.BytesCommitted + writer.BytesPending - flushed > 16384)
-                                    {
-                                        writer.Flush();
-                                        // A space ends the last token: without it a reader can't tell 1 from the start of 12.
-                                        global::System.Buffers.BuffersExtensions.Write(body, " "u8);
-                                        await body.FlushAsync(context.RequestAborted);
-                                        flushed = writer.BytesCommitted;
-                                    }
-                                    if (!await next) break;
-                                    global::System.Text.Json.JsonSerializer.Serialize(writer, enumerator.Current, info);
+                                    writer.Flush();
+                                    // A space ends the last token: without it a reader can't tell 1 from the start of 12.
+                                    global::System.Buffers.BuffersExtensions.Write(body, " "u8);
+                                    await body.FlushAsync(context.RequestAborted);
+                                    flushed = writer.BytesCommitted;
                                 }
+                                more = await next;
                             }
                             writer.WriteEndArray();
                             writer.Flush();
