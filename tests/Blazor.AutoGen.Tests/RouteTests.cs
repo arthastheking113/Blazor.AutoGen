@@ -239,7 +239,13 @@ public class RouteTests
 
     [Fact]
     public void Routes_that_differ_only_in_parameter_names_are_duplicates() =>
-        Assert.Contains(Diagnostics("[Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{id}\")] Task<int> AAsync(int id); [Remote(RemoteHttpMethod.Get, \"a/{key:int}\")] Task<int> BAsync(int key); }"),
+        Assert.Contains(Diagnostics("[Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{id:int}\")] Task<int> AAsync(int id); [Remote(RemoteHttpMethod.Get, \"a/{KEY:INT}\")] Task<int> BAsync(int key); }"),
+            d => d.Id == "BAG011");
+
+    // ASP.NET Core ranks a constrained parameter above a plain one, so a/5 goes to {id:int} and a/x to {name}.
+    [Fact]
+    public void A_constrained_parameter_is_not_a_duplicate_of_a_plain_one() =>
+        Assert.DoesNotContain(Diagnostics("[Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{id:int}\")] Task<int> AAsync(int id); [Remote(RemoteHttpMethod.Get, \"a/{name}\")] Task<int> BAsync(string name); }"),
             d => d.Id == "BAG011");
 
     [Fact]

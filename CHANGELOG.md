@@ -41,7 +41,8 @@ The first version. Preview builds are on NuGet:
   the method's parameter of that name (an exact-case match first, else the one that matches ignoring
   case, as ASP.NET Core route values do). A name that isn't a simple parameter is the new **BAG021**;
   BAG013 now only rejects optional, default and catch-all parameters. Routes that differ only in
-  parameter names are duplicates (BAG011).
+  parameter names are duplicates (BAG011); `{id:int}` and `{name}` aren't, since ASP.NET Core ranks the
+  constrained one first.
 - **Streaming:** methods can return `IAsyncEnumerable<T>`. Items reach the client as the server
   produces them (the server flushes before waiting for the next item; Blazor WebAssembly response
   streaming is turned on per call), through filters too. A failure before the first item is a 500;

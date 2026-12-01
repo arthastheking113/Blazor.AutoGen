@@ -180,7 +180,7 @@ namespace Blazor.AutoGen.Generator
 
         /// <summary>
         /// ASP.NET Core matches routes case-insensitively and ignores a trailing slash; a {parameter} matches the same
-        /// requests whatever its name or constraint.
+        /// requests whatever its name. The constraint stays: {id:int} outranks {name}, so the two aren't ambiguous.
         /// </summary>
         public static string Comparable(string route)
         {
@@ -191,7 +191,8 @@ namespace Blazor.AutoGen.Generator
             {
                 var end = trimmed[i] == '{' ? trimmed.IndexOf('}', i) : -1;
                 if (end < 0) { sb.Append(trimmed[i]); continue; }
-                sb.Append("{}");
+                var colon = trimmed.IndexOf(':', i, end - i);
+                sb.Append('{').Append(colon < 0 ? "" : trimmed.Substring(colon, end - colon)).Append('}');
                 i = end;
             }
             return sb.ToString();
