@@ -76,6 +76,21 @@ public class StreamingService : IStreamingService
         yield return 1;
     }
 
+    public static TaskCompletionSource TicksEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async IAsyncEnumerable<int> TicksAsync()
+    {
+        try
+        {
+            for (var i = 0; ; i++)
+            {
+                await Task.Delay(20);
+                yield return i;
+            }
+        }
+        finally { TicksEnded.TrySetResult(); }
+    }
+
     public Task<Stream> DownloadAsync(string text) => Task.FromResult<Stream>(new MemoryStream(Encoding.UTF8.GetBytes(text)));
     public ValueTask<Stream?> NothingAsync() => new((Stream?)null);
 
@@ -352,6 +367,18 @@ public sealed class StreamingTests : IAsyncLifetime
         Assert.True(await items.MoveNextAsync());
         Assert.Equal(2, items.Current);
         Assert.False(await items.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task A_producer_is_disposed_when_the_client_goes_away_mid_stream()
+    {
+        // The client leaves while the producer makes its next item: the server's flush fails, and the producer must still
+        // be disposed (its finally run), not left running, which async iterators refuse to be disposed in.
+        StreamingService.TicksEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = 0;
+        await foreach (var _ in _app.Client<IStreamingService>().TicksAsync())
+            if (++seen == 3) break;
+        await StreamingService.TicksEnded.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]

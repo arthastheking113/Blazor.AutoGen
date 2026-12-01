@@ -290,7 +290,7 @@
       </div>
       <div class="meta">
         <span><svg class="i"><use href="#i-check"/></svg>MIT licensed</span>
-        <span><svg class="i"><use href="#i-check"/></svg>.NET 10</span>
+        <span><svg class="i"><use href="#i-check"/></svg>.NET 8, 9 and 10</span>
         <span><svg class="i"><use href="#i-check"/></svg>429 tests</span>
         <span><svg class="i"><use href="#i-check"/></svg>MAUI Hybrid</span>
       </div>
@@ -483,7 +483,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
       <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg></div>
         <h3>Routes your way</h3>
-        <p>Name routes per interface or method, or match your controllers project-wide with <code>RemoteConvention</code>.</p>
+        <p>Name routes per interface or method, put values in the path with <code>{id}</code> or <code>{id:int}</code>, or match your controllers project-wide with <code>RemoteConvention</code>.</p>
       </div>
       <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div>
@@ -524,6 +524,21 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg></div>
         <h3>JSON you control</h3>
         <p>System.Text.Json on the wire, configured once for both sides. Newtonsoft MVC controllers can live next to it.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M2 6c3 0 3 3 6 3s3-3 6-3 3 3 6 3"/><path d="M2 12c3 0 3 3 6 3s3-3 6-3 3 3 6 3"/><path d="M2 18c3 0 3 3 6 3s3-3 6-3 3 3 6 3"/></svg></div>
+        <h3>Streaming results</h3>
+        <p>Return <code>IAsyncEnumerable&lt;T&gt;</code> and items reach the browser as the server produces them, with WebAssembly response streaming turned on for you.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6M9 15l3-3 3 3"/></svg></div>
+        <h3>Files both ways</h3>
+        <p><code>Stream</code> and <code>IBrowserFile</code> parameters upload as multipart, protected against cross-site posts; <code>Task&lt;Stream&gt;</code> results download as the raw body.</p>
+      </div>
+      <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg></div>
+        <h3>NativeAOT and trimming</h3>
+        <p>The generated code carries its own JSON metadata, so clients run with reflection off. Add a source-generated context for your DTOs and publish trimmed or NativeAOT.</p>
       </div>
       <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-9 4 18 3-9h4"/></svg></div>
@@ -578,6 +593,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>A remote route that clashes with a controller action</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>DTOs that only Newtonsoft can read, which break once WebAssembly takes over</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>GET and DELETE parameters that can't travel in a query string</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>Route <code>{parameters}</code> that don't match a parameter of the method</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg><code>#pragma</code> and <code>.editorconfig</code> severities work as usual</li>
       </ul>
       <a class="btn" href="https://github.com/arthastheking113/Blazor.AutoGen#rules-the-generator-checks">See all rules <svg class="i"><use href="#i-arrow"/></svg></a>
@@ -588,6 +604,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
 <span class="err">error BAG012</span>: Remote route matches a controller action
 <span class="warn">warning BAG010</span>: DTO relies on Newtonsoft [JsonProperty]
 <span class="err">error BAG016</span>: GET parameter can't go in a query string
+<span class="err">error BAG021</span>: Route parameter must name a simple parameter
 <span class="warn">warning BAG008</span>: Parameter type can't be sent as JSON
 <span class="info">info BAG014</span>: Your controllers use a route pattern;
   add [assembly: RemoteConvention("api/[service]/[method]")]</pre>
@@ -607,6 +624,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
       <span>.NET MAUI Blazor Hybrid</span>
       <span>WPF / WinForms Hybrid</span>
       <span>Console and tests</span>
+      <span>NativeAOT clients</span>
     </div>
   </div>
 </section>

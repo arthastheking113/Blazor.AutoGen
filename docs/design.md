@@ -236,9 +236,12 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     undefined in HTTP and dropped by some proxies and clients, and a DELETE body is often ignored, so
     those methods carry their parameters in the query string. That limits them to values with an
     exact, culture-independent text form (BAG016 enforces it at build time), formatted by the client
-    and parsed by the server with the invariant culture. Route parameters (`{id}`) were left out:
-    they would need route-template matching on both sides, and the query string already covers the
-    same calls.
+    and parsed by the server with the invariant culture. Route parameters (`{id}`, `{id:int}`) came
+    later, for APIs that need their values in the path: they take the method's parameter of that
+    name, formatted the same way and escaped as one path segment; the other parameters still use
+    the query string or the body. Optional, default and catch-all
+    parameters stay out (BAG013), since each needs the client to know which part of the template a
+    missing value drops.
 12. **HTTP methods from names, on by default, decided by parameter types.** It shipped opt-in in
     0.1.0-preview.6 and became the default in 0.1.0-preview.9, while the package is still a preview
     and a changed default costs least. The cost: on upgrade every `Get...`/`Delete...` endpoint
@@ -430,7 +433,7 @@ What changed for 0.1.0-preview.4:
   section 7) and checked again in the sample: POST to a GET endpoint, GET to a POST endpoint and
   DELETE to the PATCH route all answer 405 with the right `Allow` header and no body.
 
-- **Tests:** 429 automated tests (140 ported from the dotnet repos), all passing; the suite was run repeatedly to check for flakiness.
+- **Tests:** 492 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

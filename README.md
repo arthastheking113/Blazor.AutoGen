@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 429 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 492 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -119,7 +119,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 19 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 20 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -372,8 +372,10 @@ public interface IOrderService                                    // every metho
 **Duplicates are build errors.** These all fail the build, pointing at the method to fix:
 
 * **BAG011:** two remote endpoints with the same route and HTTP method, routes compared
-  case-insensitively and ignoring a trailing `/`, as ASP.NET Core does; `{id}` and `{key:int}` in
-  the same place count as the same route. This includes interfaces from other projects and overloads
+  case-insensitively and ignoring a trailing `/`, as ASP.NET Core does. Parameter names don't
+  matter: `{id}` and `{key}` in the same place are the same route, and so are number constraints
+  that accept the same values (`{id:int}` and `{key:long}`). A constrained and a plain parameter
+  (`{id:int}` and `{name}`) aren't, since ASP.NET Core tries the constrained one first. This includes interfaces from other projects and overloads
   whose parameter names match.
 * **BAG012:** a remote endpoint with the same route as an action on one of your controllers that
   accepts the same HTTP method. The check understands `[Route]` (including an inherited one),
@@ -531,11 +533,22 @@ filters run when enumeration starts, and their result is the items). In Blazor W
 generated client turns on response streaming for these calls itself. Items are never compressed:
 compression would hold them back.
 
+* The server flushes whenever the producer waits for its next item, and every 16 KB, so a producer
+  that never waits doesn't buffer the whole response.
+* Nothing is written before the first item, so a producer that throws before it gets an ordinary
+  500. One that hasn't produced it after a second starts the response anyway (so proxies don't give
+  up waiting); a failure after that ends the 200 early, as one after the first item does.
+* A filter that returns `null` gives an empty sequence, as the server's answer to a `null` sequence
+  does. Responses the filters got and dropped (a retry) are disposed when enumeration ends.
+
 **`Task<Stream>` (or `ValueTask<Stream>`) results** are the response body itself,
 `application/octet-stream`, with a `Content-Length` when the stream can seek. The server disposes
 the stream after sending it; the client reads the body as it arrives and disposes it when you
 dispose the stream, so dispose it. A `null` stream is a 204 and arrives as `null`. To send a file
-name or content type, return them from another method, or use a controller.
+name or content type, return them from another method, or use a controller. Through filters,
+responses a retry dropped are disposed; if a filter wraps the stream (progress, decompression), you
+get its wrapper, and after a retry, when it can't be told which response the wrapper reads, the
+wrapper comes inside an `OwningStream` that disposes them all with it.
 
 **Uploads:** a `Stream` or `IBrowserFile` (from `Microsoft.AspNetCore.Components.Forms`)
 parameter makes the call `multipart/form-data`: one part per file, named after the parameter, and
@@ -545,8 +558,11 @@ the other parameters as JSON in a part named `json`. Route parameters still go i
   and last-modified time, so the service is the same in every render mode. `OpenReadStream`
   keeps InputFile's contract: pass a `maxAllowedSize` (default 512 KB) or it throws. The client
   reads the whole file (`file.Size`), so put your own limit on the size before calling.
-* A `Stream` is read from its current position and disposed with the request. Filters that retry
-  can't send it twice.
+* A `Stream` is read from its current position and left open: it's yours to dispose, as when the
+  service runs in-process. If a handler sends the body again (a redirect, an auth challenge, a
+  retry), a seekable stream is sent again from that position; one that can't seek throws
+  `InvalidOperationException` instead of sending an empty body.
+* An `IBrowserFile` with an empty name is sent under the parameter's name.
 * A nullable file parameter (`Stream?`, `IBrowserFile?`) may be `null` and is left out; a missing
   non-nullable one gets 400.
 * Uploads use POST, PUT or PATCH: a file parameter keeps a `Get...` method POST (BAG017), and an

@@ -255,7 +255,7 @@ namespace Blazor.AutoGen.Generator
                             if (start)
                             {
                                 writer.Flush();
-                                await body.FlushAsync(context.RequestAborted);
+                                await FlushAsync(body, first, context.RequestAborted);
                                 flushed = writer.BytesCommitted;
                                 more = await first;
                             }
@@ -270,13 +270,30 @@ namespace Blazor.AutoGen.Generator
                                     writer.Flush();
                                     // A space ends the last token: without it a reader can't tell 1 from the start of 12.
                                     global::System.Buffers.BuffersExtensions.Write(body, " "u8);
-                                    await body.FlushAsync(context.RequestAborted);
+                                    await FlushAsync(body, next, context.RequestAborted);
                                     flushed = writer.BytesCommitted;
                                 }
                                 more = await next;
                             }
                             writer.WriteEndArray();
                             writer.Flush();
+                        }
+
+                        // Flushes while the producer makes its next item. If the flush fails (the client left), that item is
+                        // awaited before the enumerator is disposed: disposing a running async iterator throws, and its
+                        // finally blocks would never run.
+                        private static async global::System.Threading.Tasks.Task FlushAsync(global::System.IO.Pipelines.PipeWriter body,
+                            global::System.Threading.Tasks.ValueTask<bool> next, global::System.Threading.CancellationToken cancellationToken)
+                        {
+                            try
+                            {
+                                await body.FlushAsync(cancellationToken);
+                            }
+                            catch
+                            {
+                                try { await next; } catch { } // the flush's error is the one that matters
+                                throw;
+                            }
                         }
 
                         // Task<Stream>: the stream is the body, then disposed. A null stream is 204 No Content.
