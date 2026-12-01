@@ -38,7 +38,8 @@ The first version. Preview builds are on NuGet:
 **Since 0.1.0-preview.13:**
 
 - **Route parameters:** `{id}` and `{id:int}` in method and interface routes fill the path from
-  the method's parameter of that name. A name that isn't a simple parameter is the new **BAG021**;
+  the method's parameter of that name (an exact-case match first, else the one that matches ignoring
+  case, as ASP.NET Core route values do). A name that isn't a simple parameter is the new **BAG021**;
   BAG013 now only rejects optional, default and catch-all parameters. Routes that differ only in
   parameter names are duplicates (BAG011).
 - **Streaming:** methods can return `IAsyncEnumerable<T>`. Items reach the client as the server
@@ -46,7 +47,8 @@ The first version. Preview builds are on NuGet:
   streaming is turned on per call), through filters too.
 - **Downloads and uploads:** `Task<Stream>` results are the response body; `Stream` and
   `IBrowserFile` parameters upload as `multipart/form-data` (the service gets an `IBrowserFile` on
-  the server too). Upload endpoints require the client's `X-Blazor-AutoGen` header (CSRF).
+  the server too). A `Stream` argument stays open, as in-process; a seekable one is sent from where
+  it was at the call, a non-seekable one only once. Upload endpoints require the client's `X-Blazor-AutoGen` header (CSRF).
 - **NativeAOT and reflection-free JSON:** the generated request types carry their own
   System.Text.Json metadata and everything else goes through `JsonTypeInfo`, so a client with a
   source-generated context runs with reflection off. The generated client is checked by the trim and

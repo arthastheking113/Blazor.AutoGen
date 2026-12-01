@@ -207,6 +207,7 @@ public class RouteTests
     [InlineData("[Remote] public interface I { [Remote(\"a/{x}\")] Task GoAsync(int[] x); }")]              // not a single value
     [InlineData("[Remote] public interface I { [Remote(\"a/{x}\")] Task GoAsync(System.IO.Stream x); }")]   // a file
     [InlineData("[Remote(\"t/{tenant}\")] public interface I { Task GoAsync(int id); }")]                   // the interface's, too
+    [InlineData("[Remote] public interface I { [Remote(\"a/{ID}\")] Task GoAsync(int id, int Id); }")]      // only matches ignoring case, twice
     public void Route_parameters_must_name_a_simple_parameter(string source) =>
         Assert.Contains(Diagnostics(source), d => d.Id == "BAG021" && d.Severity == DiagnosticSeverity.Error);
 
@@ -225,6 +226,15 @@ public class RouteTests
         }
         """,
         "api/{tenant}/orders/{id:int}", "api/{tenant}/orders/{id:int}", "api/{tenant}/orders/{id:int}/lines/{line}");
+
+    [Fact]
+    public void A_route_name_prefers_the_parameter_of_its_exact_case()
+    {
+        const string source = "namespace App { [Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{Id}\")] Task<int> GoAsync(string id, int Id); } }";
+        AssertRoutes(source, "_remote/App.I/a/{Id}");
+        // The path is built from int Id; string id goes in the query.
+        Assert.Matches(@"private static string __p\d+\(int Id\)", Generated(Run(source, ProjectKind.BlazorWasm).Output, "Client.g.cs"));
+    }
 
     [Fact]
     public void Routes_that_differ_only_in_parameter_names_are_duplicates() =>

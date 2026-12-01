@@ -266,7 +266,7 @@ namespace Blazor.AutoGen.Generator
                 literal.Clear();
                 var token = route.Substring(i + 1, end - i - 1);
                 var key = token.Split(':')[0];
-                var p = routed.First(r => string.Equals(r.Name.TrimStart('@'), key, System.StringComparison.OrdinalIgnoreCase));
+                Routes.Match(routed, key, out var p);
                 var s = p.Scalar!;
                 var value = s.Kind == "string" ? p.Name
                     : s.Optional ? $"({p.Name}.HasValue ? {Format(s.Kind, p.Name + ".Value")} : null)"
@@ -699,11 +699,13 @@ namespace Blazor.AutoGen.Generator
 
                     // A Stream argument's part. Unlike StreamContent it leaves the stream open: the caller owns it, as when
                     // the service runs in-process (Blazor Server). A seekable stream is sent from where it was when the
-                    // call was made, also when the handler sends the body again (a redirect, an auth challenge).
+                    // call was made, also when the handler sends the body again (a redirect, an auth challenge); one that
+                    // can't seek is sent once, and sending it again throws, as StreamContent does.
                     public sealed class StreamPart : global::System.Net.Http.HttpContent
                     {
                         private readonly global::System.IO.Stream _stream;
                         private readonly long _start;
+                        private bool _sent;
 
                         public StreamPart(global::System.IO.Stream stream)
                         {
@@ -717,6 +719,8 @@ namespace Blazor.AutoGen.Generator
                         protected override global::System.Threading.Tasks.Task SerializeToStreamAsync(global::System.IO.Stream stream, global::System.Net.TransportContext? context, global::System.Threading.CancellationToken cancellationToken)
                         {
                             if (_start >= 0) _stream.Position = _start;
+                            else if (_sent) throw new global::System.InvalidOperationException("The stream was already sent and can't be read again.");
+                            _sent = true;
                             return _stream.CopyToAsync(stream, cancellationToken);
                         }
 

@@ -208,12 +208,25 @@ namespace Blazor.AutoGen.Generator
             var result = parameters.ToArray();
             foreach (var name in names)
             {
-                var index = System.Array.FindIndex(result, p => !p.IsCancellationToken && string.Equals(p.Name.TrimStart('@'), name, System.StringComparison.OrdinalIgnoreCase));
+                var index = Match(result.Where(p => !p.IsCancellationToken).ToList(), name, out var match) ? System.Array.IndexOf(result, match) : -1;
                 if (index < 0 || result[index].InRoute || result[index].Scalar is null) return name;
                 result[index] = result[index] with { InRoute = true };
             }
             bound = new EquatableArray<ParameterModel>(result);
             return null;
+        }
+
+        /// <summary>
+        /// The parameter a route's {name} fills: the one of that exact name, else the only one that matches ignoring case
+        /// (ASP.NET route values ignore case). False when none matches, or several do and none exactly.
+        /// </summary>
+        internal static bool Match(IReadOnlyList<ParameterModel> parameters, string name, out ParameterModel match)
+        {
+            match = parameters.FirstOrDefault(p => p.Name.TrimStart('@') == name)!;
+            if (match is not null) return true;
+            var loose = parameters.Where(p => string.Equals(p.Name.TrimStart('@'), name, System.StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+            match = loose.Count == 1 ? loose[0] : null!;
+            return match is not null;
         }
 
         public static bool IsAbsolute(string route) => route.TrimStart().StartsWith("/") || route.TrimStart().StartsWith("~/");

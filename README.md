@@ -360,7 +360,9 @@ public interface IOrderService                                    // every metho
   value the constraint rejects gets 404 from routing; a value that doesn't parse gets 400 with
   problem details naming it.
 * Optional (`{id?}`), default (`{id=1}`) and catch-all (`{*path}`) parameters aren't supported
-  (BAG013). A `{name}` that doesn't match a simple parameter is **BAG021**.
+  (BAG013). A `{name}` binds the parameter of that exact name, else the one
+  that matches ignoring case; one that matches none, or several only ignoring case, or isn't a simple
+  parameter is **BAG021**.
 * A `null` or empty value, `.`, `..`, or a value containing `/` throws `ArgumentException` on the
   client before anything is sent: a path segment can't carry them (ASP.NET Core leaves `%2F`
   undecoded in route values). Send such values in the query string or the body.

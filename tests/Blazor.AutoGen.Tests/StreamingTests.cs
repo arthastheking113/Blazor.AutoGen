@@ -288,6 +288,31 @@ public sealed class StreamingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_resent_upload_rewinds_a_seekable_stream_and_refuses_one_that_cant_seek()
+    {
+        // The handler reads the body once before sending it, as a redirect or an auth challenge would.
+        var service = _app.ClientServices(httpClient: _ => Blazor.AutoGen.Tests.Clients.Over(_app, new ReadFirst())).GetRequiredService<IStreamingService>();
+        var seekable = new MemoryStream("xxdata"u8.ToArray()) { Position = 2 };
+        Assert.Equal("label:data", await service.UploadAsync(seekable, "label"));
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => service.UploadAsync(new ForwardOnly("data"u8.ToArray()), "label"));
+        Assert.Contains("already sent", error.ToString());
+    }
+
+    private sealed class ReadFirst : DelegatingHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await request.Content!.CopyToAsync(Stream.Null, cancellationToken);
+            return await base.SendAsync(request, cancellationToken);
+        }
+    }
+
+    private sealed class ForwardOnly(byte[] data) : MemoryStream(data)
+    {
+        public override bool CanSeek => false;
+    }
+
+    [Fact]
     public async Task Uploads_without_the_client_header_are_refused()
     {
         // A form on another site can post multipart/form-data with the user's cookies, but can't add a custom header.
