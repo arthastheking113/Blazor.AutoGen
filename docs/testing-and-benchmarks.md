@@ -176,6 +176,13 @@ generated int 102.8 µs / 6.3 KB, hand-written record 105.9 µs / 6.5 KB, genera
 106.5 µs / 6.8 KB, int with 2 filters 104.2 µs / 7.8 KB. Generated calls stay within 2% of
 hand-written ones.
 
+Re-run on 0.1.0-preview.13: hand-written int 76.1 µs / 6.2 KB, generated int 77.2 µs / 6.3 KB,
+hand-written record 77.5 µs / 6.5 KB, generated record 80.1 µs / 6.7 KB, int with 2 filters
+79.5 µs / 7.7 KB, in-process 0.0006 µs. Every case is faster than in earlier runs, so compare
+cases within one run, not across runs. Generated calls are 1.5% (int) and 3.3% (record) slower
+than hand-written ones, within the run's spread of about ±4 µs; they allocate 153 B and 275 B
+more. BenchmarkDotNet reported the record and filter cases as bimodal.
+
 The same benchmarks also run over the in-memory `TestServer` (`Kestrel = false`). Don't compare
 those numbers: some cases there land in a slower mode from thread scheduling inside `TestServer`.
 [design.md §7](design.md#performance-of-the-generated-code) describes how that was investigated.
@@ -205,21 +212,21 @@ pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300   # adds 300 methods to all t
 pwsh benchmarks/Size/measure.ps1 -SkipPublish        # compares the last run's output again
 ```
 
-Results on .NET 10 (0.1.0-preview.12):
+Results on .NET 10 (0.1.0-preview.13):
 
 | Remote methods | Generated (Brotli) | Minimal (Brotli) | Typical (Brotli) | Generated vs minimal | Generated vs typical |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 11 | 3,027,559 B | 3,020,035 B | 3,018,843 B | +7,524 B (+0.25%) | +8,716 B (+0.29%) |
-| 111 | 3,034,571 B | 3,023,374 B | 3,039,713 B | +11,197 B (+0.37%) | −5,142 B (−0.17%) |
-| 311 | 3,044,999 B | 3,025,995 B | 3,073,939 B | +19,004 B (+0.63%) | −28,940 B (−0.94%) |
+| 11 | 3,027,555 B | 3,020,035 B | 3,018,902 B | +7,520 B (+0.25%) | +8,653 B (+0.29%) |
+| 111 | 3,034,827 B | 3,023,380 B | 3,039,754 B | +11,447 B (+0.38%) | −4,927 B (−0.16%) |
+| 311 | 3,045,333 B | 3,026,007 B | 3,073,951 B | +19,326 B (+0.64%) | −28,618 B (−0.93%) |
 
-Uncompressed, generated against minimal: +13,298 B, +43,506 B, +113,138 B; against typical:
-+14,322 B, −98,830 B, −338,446 B (−3.23%). gzip: against minimal +5,974 B, +13,373 B, +29,261 B;
-against typical +8,282 B, −19,554 B, −71,299 B.
+Uncompressed, generated against minimal: +13,298 B, +44,018 B, +113,650 B; against typical:
++14,322 B, −98,318 B, −337,934 B (−3.22%). gzip: against minimal +6,124 B, +13,546 B, +29,425 B;
+against typical +8,431 B, −19,395 B, −71,145 B.
 
 Only one file grows with the number of methods: the app's own `SampleApp.Client.wasm`. Brotli, at
-11 and 311 methods: generated 23,728 B and 41,165 B, minimal 19,709 B and 25,553 B, typical
-20,680 B and 75,771 B. Per extra method, after Brotli: **58 bytes generated, 20 minimal, 184
+11 and 311 methods: generated 23,702 B and 41,478 B, minimal 19,709 B and 25,586 B, typical
+20,737 B and 75,789 B. Per extra method, after Brotli: **59 bytes generated, 20 minimal, 184
 typical** (every `async` method compiles to its own state machine class, and each request DTO is a
 record with its own members). The generated code's fixed cost is about 7 KB (`Blazor.AutoGen.wasm`
 is 2.7 KB of it; `System.Net.Http.Json.wasm` is 2.8 KB smaller with the generated code, other
@@ -233,6 +240,7 @@ How the generated code got there (Brotli difference against the minimal style, s
 | 0.1.0-preview.8 | +7,118 B | +28,055 B (+249,842 B uncompressed) | The library also targets `net8.0` and is marked `IsTrimmable`; the proxies share one generic helper for the filter path instead of an `async` method each |
 | 0.1.0-preview.10 | +6,387 B | +17,941 B (+110,066 B uncompressed) | One descriptor per method (route, HTTP method, names, filter builder) instead of three fields, a cached lambda and ten arguments per call; public methods instead of explicit interface implementations, whose stored names repeat `Namespace.IInterface.`; no per-method label string; request classes with `[JsonInclude]` fields instead of auto-properties; short private member names |
 | 0.1.0-preview.12 | +7,524 B | +19,004 B (+113,138 B uncompressed) | Grows: failed calls read the `detail` of a problem details body (through the serializer already in use; `JsonDocument` cost another 0.6 KB), and an HTML answer gets its own message. Fixed cost only; the cost per method is unchanged |
+| 0.1.0-preview.13 | +7,520 B | +19,326 B (+113,650 B uncompressed) | Unchanged: the same as preview.12 within a few hundred bytes (59 bytes per method instead of 58) |
 
 Before preview.10, a breakdown of the 311-method assembly showed where the extra 247 KB
 (uncompressed) went: 44 KB of method names (explicit interface implementations store
