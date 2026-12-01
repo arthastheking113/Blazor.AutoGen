@@ -208,6 +208,7 @@ public class RouteTests
     [InlineData("[Remote] public interface I { [Remote(\"a/{x}\")] Task GoAsync(System.IO.Stream x); }")]   // a file
     [InlineData("[Remote(\"t/{tenant}\")] public interface I { Task GoAsync(int id); }")]                   // the interface's, too
     [InlineData("[Remote] public interface I { [Remote(\"a/{ID}\")] Task GoAsync(int id, int Id); }")]      // only matches ignoring case, twice
+    [InlineData("[Remote] public interface I { [Remote(\"a/{id}/{ID}\")] Task GoAsync(int id, int ID); }")] // ASP.NET Core: the same name twice
     public void Route_parameters_must_name_a_simple_parameter(string source) =>
         Assert.Contains(Diagnostics(source), d => d.Id == "BAG021" && d.Severity == DiagnosticSeverity.Error);
 
