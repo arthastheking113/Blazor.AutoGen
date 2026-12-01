@@ -235,7 +235,12 @@ namespace Blazor.AutoGen.Generator
                             if (!first.IsCompleted)
                             {
                                 var pending = first.AsTask();
-                                start = await global::System.Threading.Tasks.Task.WhenAny(pending, global::System.Threading.Tasks.Task.Delay(1000, context.RequestAborted)) != pending;
+                                // Cancelled once decided, so a fast producer doesn't leave the timer running.
+                                using (var delay = global::System.Threading.CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted))
+                                {
+                                    start = await global::System.Threading.Tasks.Task.WhenAny(pending, global::System.Threading.Tasks.Task.Delay(1000, delay.Token)) != pending;
+                                    delay.Cancel();
+                                }
                                 first = new global::System.Threading.Tasks.ValueTask<bool>(pending);
                             }
                             // Unless the array had to start, the first item is awaited before anything is written: a failure

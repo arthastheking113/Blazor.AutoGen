@@ -242,6 +242,12 @@ public class RouteTests
         Assert.Contains(Diagnostics("[Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{id:int}\")] Task<int> AAsync(int id); [Remote(RemoteHttpMethod.Get, \"a/{KEY:INT}\")] Task<int> BAsync(int key); }"),
             d => d.Id == "BAG011");
 
+    // "5" passes both constraints at the same rank: ASP.NET Core throws AmbiguousMatchException.
+    [Fact]
+    public void Number_constraints_overlap() =>
+        Assert.Contains(Diagnostics("[Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{id:int}\")] Task<int> AAsync(int id); [Remote(RemoteHttpMethod.Get, \"a/{id:long}\")] Task<int> BAsync(long id); }"),
+            d => d.Id == "BAG011");
+
     // ASP.NET Core ranks a constrained parameter above a plain one, so a/5 goes to {id:int} and a/x to {name}.
     [Fact]
     public void A_constrained_parameter_is_not_a_duplicate_of_a_plain_one() =>

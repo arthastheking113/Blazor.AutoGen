@@ -178,6 +178,9 @@ namespace Blazor.AutoGen.Generator
 
         public static string Trim(string route) => route.Trim().TrimStart('~').Trim('/');
 
+        private static readonly System.Text.RegularExpressions.Regex NumberConstraint =
+            new(":(?:int|long|float|double|decimal)(?=:|$)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
         /// <summary>
         /// ASP.NET Core matches routes case-insensitively and ignores a trailing slash; a {parameter} matches the same
         /// requests whatever its name. The constraint stays: {id:int} outranks {name}, so the two aren't ambiguous.
@@ -192,7 +195,9 @@ namespace Blazor.AutoGen.Generator
                 var end = trimmed[i] == '{' ? trimmed.IndexOf('}', i) : -1;
                 if (end < 0) { sb.Append(trimmed[i]); continue; }
                 var colon = trimmed.IndexOf(':', i, end - i);
-                sb.Append('{').Append(colon < 0 ? "" : trimmed.Substring(colon, end - colon)).Append('}');
+                // "5" passes int, long, float, double and decimal alike: two of those are as ambiguous as one twice.
+                var constraint = colon < 0 ? "" : NumberConstraint.Replace(trimmed.Substring(colon, end - colon), ":number");
+                sb.Append('{').Append(constraint).Append('}');
                 i = end;
             }
             return sb.ToString();

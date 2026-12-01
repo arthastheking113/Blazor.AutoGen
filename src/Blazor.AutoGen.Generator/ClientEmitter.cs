@@ -653,7 +653,9 @@ namespace Blazor.AutoGen.Generator
                         var owned = new global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>();
                         try
                         {
-                            var items = (global::System.Collections.Generic.IAsyncEnumerable<T>)(await InvokeAsync(method, arguments, cancellationToken, owned).ConfigureAwait(false))!;
+                            // A filter's null is no items, as the server answers a null sequence.
+                            var items = (global::System.Collections.Generic.IAsyncEnumerable<T>?)await InvokeAsync(method, arguments, cancellationToken, owned).ConfigureAwait(false);
+                            if (items is null) yield break;
                             await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(items, cancellationToken).ConfigureAwait(false))
                                 yield return item;
                         }

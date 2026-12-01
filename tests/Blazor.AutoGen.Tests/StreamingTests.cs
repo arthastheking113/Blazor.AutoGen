@@ -247,6 +247,18 @@ public sealed class StreamingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_filter_that_returns_null_items_gives_an_empty_sequence()
+    {
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter, ReturnsNull>()).GetRequiredService<IStreamingService>();
+        await foreach (var _ in service.ItemsAsync(2)) Assert.Fail("null from a filter arrives empty");
+    }
+
+    private sealed class ReturnsNull : IRemoteCallFilter
+    {
+        public Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next) => Task.FromResult<object?>(null);
+    }
+
+    [Fact]
     public async Task Stream_responses_a_filter_drops_are_disposed()
     {
         var retry = new Retry();
