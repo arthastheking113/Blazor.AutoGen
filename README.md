@@ -593,7 +593,8 @@ group instead.
 * **Cookie auth** (including ASP.NET Core Identity): signed out gives 401 and wrong role gives 403,
   never a 302 to the login or access-denied page. .NET 10 has `DisableCookieRedirect()` for this; on
   .NET 8 and 9, `AddRemoteServices()` makes the cookie handler answer remote endpoints with 401 and
-  403 itself (your own `OnRedirectToLogin` still runs for every other endpoint).
+  403 itself (your own `OnRedirectToLogin` still runs for every other endpoint, and so do your other
+  cookie events, an `EventsType` or ones set in a later `PostConfigure`).
 * **JWT bearer:** valid, invalid and missing tokens, plus role claims.
 * **Multiple schemes:** cookie by default with `[Authorize(AuthenticationSchemes = "Bearer")]`
   where asked, or a default policy that accepts either scheme.

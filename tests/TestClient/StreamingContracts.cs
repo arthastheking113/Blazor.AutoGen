@@ -25,6 +25,7 @@ public interface IStreamingService
     IAsyncEnumerable<int>? NullItemsAsync();
     IAsyncEnumerable<int> RangeAsync(int count);  // produced without ever waiting
     IAsyncEnumerable<int> FailsFirstAsync();      // waits, then throws before its first item
+    IAsyncEnumerable<int> LateStartAsync();       // waits until the test releases it, then yields 1
 
     Task<Stream> DownloadAsync(string text);
     ValueTask<Stream?> NothingAsync();

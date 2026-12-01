@@ -216,6 +216,26 @@ public class CookieAuthenticationTests
         Assert.Equal(1, app.Services.GetRequiredService<CountingEvents>().SignIns);
     }
 
+    [Fact]
+    public async Task A_cookie_event_set_after_AddRemoteServices_still_runs()
+    {
+        var signIns = 0;
+        await using var app = await StartWithCookiesAsync(b =>
+        {
+            b.Services.AddRemoteServices();
+            b.Services.PostConfigure<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme, o => o.Events.OnSigningIn = _ =>
+            {
+                Interlocked.Increment(ref signIns);
+                return Task.CompletedTask;
+            });
+        });
+
+        var raw = await app.GetTestClient().PostAsync("/_remote/TestClient.ISecureService/WhoAmIAsync", JsonContent());
+        Assert.Equal(HttpStatusCode.Unauthorized, raw.StatusCode);
+        Assert.Equal("ada", await app.Client<ISecureService>(await SignIn(app, "ada")).WhoAmIAsync());
+        Assert.Equal(1, signIns);
+    }
+
     private sealed class CountingEvents : CookieAuthenticationEvents
     {
         public int SignIns;

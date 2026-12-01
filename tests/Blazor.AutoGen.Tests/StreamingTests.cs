@@ -68,6 +68,14 @@ public class StreamingService : IStreamingService
 #pragma warning restore CS0162
     }
 
+    public static TaskCompletionSource LateStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async IAsyncEnumerable<int> LateStartAsync()
+    {
+        await LateStart.Task;
+        yield return 1;
+    }
+
     public Task<Stream> DownloadAsync(string text) => Task.FromResult<Stream>(new MemoryStream(Encoding.UTF8.GetBytes(text)));
     public ValueTask<Stream?> NothingAsync() => new((Stream?)null);
 
@@ -212,6 +220,18 @@ public sealed class StreamingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_producer_slow_to_start_gets_its_headers_after_a_second()
+    {
+        StreamingService.LateStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/stream/LateStartAsync") { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+        // The producer hasn't yielded anything, yet the 200 and its headers arrive.
+        using var response = await _app.GetTestClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        StreamingService.LateStart.SetResult();
+        Assert.Equal("[1]", (await response.Content.ReadAsStringAsync()).Replace(" ", ""));
+    }
+
+    [Fact]
     public async Task Item_responses_a_filter_drops_are_disposed()
     {
         var retry = new Retry();
@@ -243,8 +263,49 @@ public sealed class StreamingTests : IAsyncLifetime
     {
         var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter, RetryAndWrap>()).GetRequiredService<IStreamingService>();
         await using var stream = await service.DownloadAsync("hello");
+        // After a retry there's no telling which response the wrapper reads: all of them go with the stream.
+        Assert.Equal("OwningStream", stream.GetType().Name);
+        Assert.Equal("hello", await new StreamReader(stream).ReadToEndAsync());
+    }
+
+    [Fact]
+    public async Task A_stream_a_filter_wraps_from_an_earlier_attempt_still_reads()
+    {
+        var filter = new WrapFirst();
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(filter)).GetRequiredService<IStreamingService>();
+        var stream = await service.DownloadAsync("hello");
+        Assert.Equal("hello", await new StreamReader(stream).ReadToEndAsync());
+        await stream.DisposeAsync();
+        // Disposing the stream disposed the responses too, the unread retry's included.
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => filter.Second!.ReadAsync(new byte[1]).AsTask());
+        Assert.True(error is ObjectDisposedException or IOException, error.ToString());
+    }
+
+    [Fact]
+    public async Task A_stream_a_filter_wraps_without_a_retry_is_the_filters_own()
+    {
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter, Wrap>()).GetRequiredService<IStreamingService>();
+        await using var stream = await service.DownloadAsync("hello");
         Assert.IsType<BufferedStream>(stream);
         Assert.Equal("hello", await new StreamReader(stream).ReadToEndAsync());
+    }
+
+    private sealed class WrapFirst : IRemoteCallFilter
+    {
+        public Stream? Second;
+
+        public async Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next)
+        {
+            var first = (Stream)(await next(context))!;
+            Second = (Stream)(await next(context))!;
+            return new BufferedStream(first);
+        }
+    }
+
+    private sealed class Wrap : IRemoteCallFilter
+    {
+        public async Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next) =>
+            new BufferedStream((Stream)(await next(context))!);
     }
 
     private sealed class RetryAndWrap : IRemoteCallFilter

@@ -44,7 +44,9 @@ The first version. Preview builds are on NuGet:
   parameter names are duplicates (BAG011).
 - **Streaming:** methods can return `IAsyncEnumerable<T>`. Items reach the client as the server
   produces them (the server flushes before waiting for the next item; Blazor WebAssembly response
-  streaming is turned on per call), through filters too.
+  streaming is turned on per call), through filters too. A failure before the first item is a 500;
+  a producer that takes over a second to start gets its 200 and headers then, so proxies don't give
+  up waiting.
 - **Downloads and uploads:** `Task<Stream>` results are the response body; `Stream` and
   `IBrowserFile` parameters upload as `multipart/form-data` (the service gets an `IBrowserFile` on
   the server too). A `Stream` argument stays open, as in-process; a seekable one is sent from where

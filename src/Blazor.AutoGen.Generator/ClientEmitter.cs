@@ -677,8 +677,9 @@ namespace Blazor.AutoGen.Generator
                     }
 
                     // The filter path of Task<Stream>. A response whose stream isn't the call's result (a filter retried) is
-                    // disposed; the result's own stream ends its response. When the result is none of them (a filter wrapped
-                    // the stream, for progress or decompression), the last response is kept: the wrapper most likely reads it.
+                    // disposed; the result's own stream ends its response. When the result is none of them, a filter wrapped
+                    // one (for progress or decompression): with a single response that one is kept; after a retry there's no
+                    // telling which, so the wrapper comes back inside an OwningStream that disposes them all with it.
                     public async global::System.Threading.Tasks.Task<TResult> InvokeStreamAsync<TRequest, TResult>(
                         RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken)
                     {
@@ -687,17 +688,76 @@ namespace Blazor.AutoGen.Generator
                         try
                         {
                             result = await InvokeAsync(method, arguments, cancellationToken, owned).ConfigureAwait(false);
-                            return (TResult)result!;
                         }
                         finally
                         {
                             lock (owned)
                             {
                                 var keep = owned.FindIndex(o => ReferenceEquals(o.Result, result));
-                                if (keep < 0 && result is not null) keep = owned.Count - 1;
+                                if (keep < 0 && result is global::System.IO.Stream wrapper && owned.Count > 0)
+                                {
+                                    if (owned.Count == 1) keep = 0;
+                                    else
+                                    {
+                                        result = new OwningStream(wrapper, owned.ConvertAll(o => o.Response));
+                                        owned.Clear();
+                                    }
+                                }
                                 for (var i = 0; i < owned.Count; i++)
                                     if (i != keep) owned[i].Response.Dispose();
                             }
+                        }
+                        return (TResult)result!;
+                    }
+
+                    // A filter's stream, with the responses it may be reading: they go when it is disposed.
+                    public sealed class OwningStream : global::System.IO.Stream
+                    {
+                        private readonly global::System.IO.Stream _inner;
+                        private readonly global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage> _responses;
+
+                        public OwningStream(global::System.IO.Stream inner, global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage> responses)
+                        {
+                            _inner = inner;
+                            _responses = responses;
+                        }
+
+                        /// <summary>The stream the filter returned.</summary>
+                        public global::System.IO.Stream Inner => _inner;
+                        public override bool CanRead => _inner.CanRead;
+                        public override bool CanSeek => _inner.CanSeek;
+                        public override bool CanWrite => _inner.CanWrite;
+                        public override long Length => _inner.Length;
+                        public override long Position { get => _inner.Position; set => _inner.Position = value; }
+                        public override void Flush() => _inner.Flush();
+                        public override global::System.Threading.Tasks.Task FlushAsync(global::System.Threading.CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
+                        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+                        public override int Read(global::System.Span<byte> buffer) => _inner.Read(buffer);
+                        public override global::System.Threading.Tasks.Task<int> ReadAsync(byte[] buffer, int offset, int count, global::System.Threading.CancellationToken cancellationToken) => _inner.ReadAsync(buffer, offset, count, cancellationToken);
+                        public override global::System.Threading.Tasks.ValueTask<int> ReadAsync(global::System.Memory<byte> buffer, global::System.Threading.CancellationToken cancellationToken = default) => _inner.ReadAsync(buffer, cancellationToken);
+                        public override global::System.Threading.Tasks.Task CopyToAsync(global::System.IO.Stream destination, int bufferSize, global::System.Threading.CancellationToken cancellationToken) => _inner.CopyToAsync(destination, bufferSize, cancellationToken);
+                        public override long Seek(long offset, global::System.IO.SeekOrigin origin) => _inner.Seek(offset, origin);
+                        public override void SetLength(long value) => _inner.SetLength(value);
+                        public override void Write(byte[] buffer, int offset, int count) => _inner.Write(buffer, offset, count);
+                        public override void Write(global::System.ReadOnlySpan<byte> buffer) => _inner.Write(buffer);
+                        public override global::System.Threading.Tasks.Task WriteAsync(byte[] buffer, int offset, int count, global::System.Threading.CancellationToken cancellationToken) => _inner.WriteAsync(buffer, offset, count, cancellationToken);
+                        public override global::System.Threading.Tasks.ValueTask WriteAsync(global::System.ReadOnlyMemory<byte> buffer, global::System.Threading.CancellationToken cancellationToken = default) => _inner.WriteAsync(buffer, cancellationToken);
+
+                        protected override void Dispose(bool disposing)
+                        {
+                            if (disposing)
+                            {
+                                _inner.Dispose();
+                                foreach (var response in _responses) response.Dispose();
+                            }
+                            base.Dispose(disposing);
+                        }
+
+                        public override async global::System.Threading.Tasks.ValueTask DisposeAsync()
+                        {
+                            await _inner.DisposeAsync().ConfigureAwait(false);
+                            Dispose(true);
+                            global::System.GC.SuppressFinalize(this);
                         }
                     }
 
