@@ -97,12 +97,12 @@ public class HttpJsonClientTests
         Assert.Contains("TestClient.ICalculator.ResetAsync got 200 OK with text/html, not JSON", error.Message);
     }
 
-    // A problem details body the client can't read still gives the status code: bad JSON, or options from configureJson
-    // (a source-generated resolver) with no metadata for the problem type, which throws NotSupportedException.
+    // A problem details body the client can't read still gives the status code. The problem type's metadata is generated,
+    // so options from configureJson (a source-generated resolver without it) still read it.
     [Theory]
-    [InlineData("{not json", false)]
-    [InlineData("""{"detail":"x"}""", true)]
-    public async Task An_unreadable_problem_body_keeps_the_status_code(string body, bool resolverWithoutProblem)
+    [InlineData("{not json", false, "failed: 400 BadRequest.")]
+    [InlineData("""{"detail":"x"}""", true, "failed: 400 BadRequest. x")]
+    public async Task An_unreadable_problem_body_keeps_the_status_code(string body, bool resolverWithoutProblem, string end)
     {
         var handler = new StubHandler((_, _) => Task.FromResult(Respond(HttpStatusCode.BadRequest, Encoding.UTF8.GetBytes(body), "application/problem+json")));
         var http = new HttpClient(handler) { BaseAddress = new Uri("http://stub/") };
@@ -111,7 +111,7 @@ public class HttpJsonClientTests
             .BuildServiceProvider().GetRequiredService<ICalculator>();
         var error = await Assert.ThrowsAsync<HttpRequestException>(() => calculator.ResetAsync());
         Assert.Equal(HttpStatusCode.BadRequest, error.StatusCode);
-        Assert.EndsWith("failed: 400 BadRequest.", error.Message);
+        Assert.EndsWith(end, error.Message);
     }
 
     private sealed class WithoutProblem : System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver

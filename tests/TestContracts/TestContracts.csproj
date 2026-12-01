@@ -3,7 +3,7 @@
   <!-- A plain shared contracts library: no DI, no ASP.NET. The generator must emit nothing here;
        the projects that reference it generate the proxy and the endpoints. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>$(TestTargetFramework)</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>

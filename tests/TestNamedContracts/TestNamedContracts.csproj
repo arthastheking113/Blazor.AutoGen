@@ -3,7 +3,7 @@
   <!-- A contracts library with no RemoteConvention, so its method names pick GET, PUT, PATCH and DELETE
        (the default), and the projects that reference it must compute the same methods. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>$(TestTargetFramework)</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>

@@ -35,6 +35,33 @@ The first version. Preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
+**Since 0.1.0-preview.13:**
+
+- **Route parameters:** `{id}` and `{id:int}` in method and interface routes fill the path from
+  the method's parameter of that name. A name that isn't a simple parameter is the new **BAG021**;
+  BAG013 now only rejects optional, default and catch-all parameters. Routes that differ only in
+  parameter names are duplicates (BAG011).
+- **Streaming:** methods can return `IAsyncEnumerable<T>`. Items reach the client as the server
+  produces them (the server flushes before waiting for the next item; Blazor WebAssembly response
+  streaming is turned on per call), through filters too.
+- **Downloads and uploads:** `Task<Stream>` results are the response body; `Stream` and
+  `IBrowserFile` parameters upload as `multipart/form-data` (the service gets an `IBrowserFile` on
+  the server too). Upload endpoints require the client's `X-Blazor-AutoGen` header (CSRF).
+- **NativeAOT and reflection-free JSON:** the generated request types carry their own
+  System.Text.Json metadata and everything else goes through `JsonTypeInfo`, so a client with a
+  source-generated context runs with reflection off. The generated client is checked by the trim and
+  AOT analyzers, and CI publishes and runs a NativeAOT client (`tests/AotSmoke`). The endpoints'
+  own problem details are written without reflection too. Cost: about 23 more bytes per method in
+  the WebAssembly download (Brotli; about 82 instead of 59), and 1.7 KB fixed. Helpers for streaming,
+  files and route parameters are generated only when used.
+- **.NET 8 and 9 in CI:** the whole suite runs on .NET 8, 9 and 10
+  (`dotnet test -p:TestTargetFramework=net8.0`). That found two problems, now fixed:
+  - **Fixed: cookie authentication redirected remote calls on .NET 8 and 9.** A signed-out call got
+    a 302 to the login page instead of 401 (`DisableCookieRedirect()` is .NET 10 only).
+    `AddRemoteServices()` now answers remote endpoints with 401 and 403 there.
+  - **BAG015 now warns on System.Text.Json 8 and 9 too:** they write `[JsonExtensionData] JsonObject`
+    as invalid JSON, like 10.
+
 **Since 0.1.0-preview.12:**
 
 - **Security: GET and DELETE endpoints refuse cross-site requests that aren't CORS fetches** (403
@@ -318,22 +345,23 @@ All diagnostics point at real source locations, so `#pragma warning disable` and
 
 | Id | Severity | Meaning |
 | --- | --- | --- |
-| BAG001 | Error | Remote method must return `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>` (catches sync methods and `IAsyncEnumerable`) |
+| BAG001 | Error | Remote method must return `Task`, `Task<T>`, `ValueTask`, `ValueTask<T>` or `IAsyncEnumerable<T>` (catches sync methods) |
 | BAG002 | Error | Remote method can't be generic |
 | BAG004 | Error | No `ref` / `out` / `in` parameters |
 | BAG005 | Error | Remote interface can't be generic |
 | BAG006 | Error | Remote interface can only declare methods |
 | BAG007 | Error | Remote interface can't inherit other interfaces |
-| BAG008 | Warning | Type won't survive JSON: `object`, `dynamic`, tuples, stacks (order reverses on every hop, including inside a DTO), `Stream`, `IQueryable`, `JObject`/`JArray` |
+| BAG008 | Warning | Type won't survive JSON: `object`, `dynamic`, tuples, stacks (order reverses on every hop, including inside a DTO), a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray` |
 | BAG009 | Warning | Several implementations in one project; register one yourself |
 | BAG010 | Warning | DTO relies on Newtonsoft.Json attributes with no System.Text.Json counterpart |
 | BAG011 | Error | Two remote endpoints share a route and HTTP method (case-insensitive, across projects) |
 | BAG012 | Error | Remote endpoint has the same route as a controller action that accepts the same HTTP method |
-| BAG013 | Error | Route isn't a literal path |
+| BAG013 | Error | Route isn't a valid path (optional, default or catch-all parameters, `?`, `#`...) |
 | BAG014 | Info | Controllers follow a route pattern; suggests the matching `RemoteConvention` line |
-| BAG015 | Warning | `[JsonExtensionData] JsonObject` is written as invalid JSON by System.Text.Json 10 (fixed in .NET 11) |
+| BAG015 | Warning | `[JsonExtensionData] JsonObject` is written as invalid JSON by System.Text.Json 8 to 10 (fixed in .NET 11) |
 | BAG016 | Error | A GET or DELETE parameter isn't a simple value, so it can't travel in the query string |
 | BAG017 | Info | A method whose name asks for GET or DELETE stays POST because a parameter can't travel in the query string |
+| BAG021 | Error | A route `{parameter}` doesn't name a simple parameter of the method |
 
 BAG003 ("remote method can't be overloaded") existed during development and was retired when
 overloads got their own routes.
@@ -405,9 +433,6 @@ An optimization pass, profiled with `dotnet-trace` and measured with BenchmarkDo
 
 ### Known gaps
 
-- Routes can't contain `{parameters}`; GET and DELETE take simple query parameters only.
-- Streaming (`IAsyncEnumerable`), file upload and download, and class-first authoring aren't
-  supported.
-- Apps that turn off reflection-based System.Text.Json aren't supported.
-- Only .NET 10 is tested. The generated code targets .NET 8+ APIs, but CI doesn't run .NET 8 or 9.
+- Route parameters must be single required values (no optional, default or catch-all ones).
+- Streaming is server to client only; class-first authoring isn't supported.
 - Analyzer release tracking isn't done yet (`RS2008` is suppressed).

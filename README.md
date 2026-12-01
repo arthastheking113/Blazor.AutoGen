@@ -75,10 +75,19 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   DELETE, `UpdateAsync` a PUT and `PatchAsync` a PATCH with nothing to set up; a method stays POST
   when its parameters can't go in a query string or include a collection, and one line turns it off.
   [Methods from names](#choosing-the-http-method-from-the-method-name-the-default)
+* **Route parameters** (new). `[Remote(RemoteHttpMethod.Get, "{id}")]` puts a parameter in the path,
+  `api/orders/42`, with constraints such as `{id:int}`; on the interface's route too.
+  [Route parameters](#route-parameters)
+* **Streaming, uploads and downloads** (new). Return `IAsyncEnumerable<T>` and items reach the
+  client as the server produces them; take a `Stream` or Blazor's `IBrowserFile` to upload a file;
+  return `Task<Stream>` to download one. [Streaming and files](#streaming-uploads-and-downloads)
 * **Correct HTTP errors.** 400 for bad input, 415 for a body that isn't JSON, and 405 with an
   `Allow` header for the wrong HTTP method (new), even in apps that turn errors into HTML pages.
   400 and 415 come as problem details saying what was wrong, and the client puts the `detail` of any
   problem details response into its exception message (new). [Returning errors](#returning-errors-to-the-client)
+* **NativeAOT and trimming** (new). The generated code needs no reflection-based JSON: add your
+  source-generated `JsonSerializerContext` and the client runs with reflection off, as NativeAOT
+  requires. [NativeAOT](#nativeaot-trimming-and-source-generated-json)
 * **Smaller responses** (new, opt-in). `AddRemoteServices(compressResponses: true)` sends large
   responses Brotli- or gzip-compressed, about 80% smaller for typical lists.
   [Smaller responses](#smaller-responses-compression-opt-in)
@@ -116,9 +125,9 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
   diagnostics only. [Adding it to an existing app](#adding-it-to-an-existing-app)
 * **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
-  client. In the WebAssembly download the generated code costs about 6 KB plus 59 bytes per method:
+  client. In the WebAssembly download the generated code costs about 9 KB plus 82 bytes per method:
   a little more than the leanest hand-written client, and less than one-`async`-method-per-call
-  clients once an app has about 80 methods. The generator stays cached while you type.
+  clients once an app has about 105 methods. The generator stays cached while you type.
   [Performance](#performance)
 
 ## The problem
@@ -328,17 +337,49 @@ to `.../FindAsync-name`, and `FindAsync(int id, int page)` to `.../FindAsync-id-
 `[Remote("...")]` if you prefer. Do that for any overload an installed app calls: with the default
 route, renaming a parameter changes the URL.
 
+### Route parameters
+
+A `{name}` in a route takes the method's parameter of that name; the other parameters travel as
+before (query string for GET and DELETE, JSON body otherwise):
+
+```csharp
+[Remote("api/tenants/{tenant}/orders")]                           // in the interface's route too:
+public interface IOrderService                                    // every method needs a tenant
+{
+    [Remote(RemoteHttpMethod.Get, "{id:int}")]
+    Task<Order> GetAsync(string tenant, int id, bool details);    // GET api/tenants/acme/orders/42?details=true
+    [Remote(RemoteHttpMethod.Put, "{id:int}")]
+    Task SaveAsync(string tenant, int id, Order order);           // PUT .../orders/42, order in the body
+}
+```
+
+* The parameter must be a single simple value: a string, number, bool, char, enum, `Guid`,
+  `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly` or `TimeSpan`. Values are formatted as in
+  the query string (invariant culture, ISO 8601 dates) and escaped as one path segment.
+* Route constraints work as in ASP.NET Core: `{id:int}`, `{key:guid}`, `{slug:minlength(3)}`. A
+  value the constraint rejects gets 404 from routing; a value that doesn't parse gets 400 with
+  problem details naming it.
+* Optional (`{id?}`), default (`{id=1}`) and catch-all (`{*path}`) parameters aren't supported
+  (BAG013). A `{name}` that doesn't match a simple parameter is **BAG021**.
+* A `null` or empty value, `.`, `..`, or a value containing `/` throws `ArgumentException` on the
+  client before anything is sent: a path segment can't carry them (ASP.NET Core leaves `%2F`
+  undecoded in route values). Send such values in the query string or the body.
+* A filter that changes a route parameter in `context.Arguments` changes the path, unless it also
+  replaced `context.Request.RequestUri`.
+
 **Duplicates are build errors.** These all fail the build, pointing at the method to fix:
 
 * **BAG011:** two remote endpoints with the same route and HTTP method, routes compared
-  case-insensitively and ignoring a trailing `/`, as ASP.NET Core does. This includes interfaces
-  from other projects and overloads whose parameter names match.
+  case-insensitively and ignoring a trailing `/`, as ASP.NET Core does; `{id}` and `{key:int}` in
+  the same place count as the same route. This includes interfaces from other projects and overloads
+  whose parameter names match.
 * **BAG012:** a remote endpoint with the same route as an action on one of your controllers that
   accepts the same HTTP method. The check understands `[Route]` (including an inherited one),
   `[HttpGet]`, `[HttpPost]`, `[HttpPut]`, `[HttpPatch]`, `[HttpDelete]`, `[AcceptVerbs]`, actions
   with no verb attribute (they take any method), `[controller]`/`[action]` tokens, absolute `~/`
   and `/` templates and `[NonAction]`/`[NonController]`.
-* **BAG013:** a route that isn't a literal path.
+* **BAG013:** a route that isn't a valid path (an optional or catch-all parameter, a `?`...).
+* **BAG021:** a `{parameter}` that isn't a simple parameter of the method.
 
 > **Name clash:** MVC has its own `[Remote]` attribute, for remote validation. In a file that
 > imports both `Microsoft.AspNetCore.Mvc` and `Blazor.AutoGen`, `[Remote]` is ambiguous
@@ -467,6 +508,55 @@ With nothing to set up, the first word of each method's name picks its HTTP meth
   Some firewalls and corporate proxies also allow only GET and POST. If you can't change them, use
   the line above to keep every method POST.
 
+## Streaming, uploads and downloads
+
+```csharp
+[Remote("api/reports")]
+public interface IReportService
+{
+    IAsyncEnumerable<Row> RowsAsync(int year, CancellationToken cancellationToken = default); // streamed
+    Task<Stream> ExportAsync(int year);                                                       // download
+    Task<int> ImportAsync(Stream csv, string name);                                           // upload
+    Task<string> AttachAsync(IBrowserFile file, int orderId);                                 // InputFile's file
+}
+```
+
+**`IAsyncEnumerable<T>`** results are sent as a JSON array, and each item reaches the client as the
+server produces it, so a component can show rows while the query is still running. On the client
+the request goes out when enumeration starts (`await foreach`); a `CancellationToken` parameter or
+`WithCancellation` stops it on both sides. It works with every HTTP method and with filters (the
+filters run when enumeration starts, and their result is the items). In Blazor WebAssembly the
+generated client turns on response streaming for these calls itself. Items are never compressed:
+compression would hold them back.
+
+**`Task<Stream>` (or `ValueTask<Stream>`) results** are the response body itself,
+`application/octet-stream`, with a `Content-Length` when the stream can seek. The server disposes
+the stream after sending it; the client reads the body as it arrives and disposes it when you
+dispose the stream, so dispose it. A `null` stream is a 204 and arrives as `null`. To send a file
+name or content type, return them from another method, or use a controller.
+
+**Uploads:** a `Stream` or `IBrowserFile` (from `Microsoft.AspNetCore.Components.Forms`)
+parameter makes the call `multipart/form-data`: one part per file, named after the parameter, and
+the other parameters as JSON in a part named `json`. Route parameters still go in the path.
+
+* `IBrowserFile` arrives on the server as an `IBrowserFile` too, with its name, content type, size
+  and last-modified time, so the service is the same in every render mode. `OpenReadStream`
+  keeps InputFile's contract: pass a `maxAllowedSize` (default 512 KB) or it throws. The client
+  reads the whole file (`file.Size`), so put your own limit on the size before calling.
+* A `Stream` is read from its current position and disposed with the request. Filters that retry
+  can't send it twice.
+* A nullable file parameter (`Stream?`, `IBrowserFile?`) may be `null` and is left out; a missing
+  non-nullable one gets 400.
+* Uploads use POST, PUT or PATCH: a file parameter keeps a `Get...` method POST (BAG017), and an
+  explicit GET or DELETE is a build error (BAG016).
+* **Size limits are ASP.NET Core's:** Kestrel's `MaxRequestBodySize` (30 MB by default) and
+  `FormOptions` (`MultipartBodyLengthLimit`, 128 MB). Raise them in the server's `Program.cs` for
+  larger files; a body over the limit gets 413.
+* **CSRF:** a form on another site can post `multipart/form-data` with the user's cookies, so
+  upload endpoints require an `X-Blazor-AutoGen` header, which the generated client sends and a
+  cross-site form can't (a custom header needs a CORS preflight). Without it they answer 403. Other
+  clients (curl, tests) must send it too.
+
 ## Authorization and the current user
 
 The generated endpoints are ordinary ASP.NET Core endpoints, so they use whatever
@@ -499,7 +589,9 @@ group instead.
 * **No auth at all:** apps without `AddAuthentication` or `AddAuthorization` work. An `[Authorize]`
   method then fails with a 500 instead of running unprotected; that check is ASP.NET Core's own.
 * **Cookie auth** (including ASP.NET Core Identity): signed out gives 401 and wrong role gives 403,
-  never a 302 to the login or access-denied page.
+  never a 302 to the login or access-denied page. .NET 10 has `DisableCookieRedirect()` for this; on
+  .NET 8 and 9, `AddRemoteServices()` makes the cookie handler answer remote endpoints with 401 and
+  403 itself (your own `OnRedirectToLogin` still runs for every other endpoint).
 * **JWT bearer:** valid, invalid and missing tokens, plus role claims.
 * **Multiple schemes:** cookie by default with `[Authorize(AuthenticationSchemes = "Bearer")]`
   where asked, or a default policy that accepts either scheme.
@@ -573,9 +665,8 @@ is a compile error (CS7036) rather than calls that go nowhere.
   address with a trusted dev certificate, or allow cleartext for debug builds only.
 * **Offline or on-device logic:** register your own implementation before
   `AddRemoteClients()`. Existing registrations win, so the app calls it in-process.
-* **Trimming:** the wire format uses reflection-based System.Text.Json, so NativeAOT isn't
-  supported, and trimmed Release builds haven't been tested yet. If a trimmed build loses DTO
-  members, keep your DTO assembly with `<TrimmerRootAssembly Include="App.Shared" />`.
+* **Trimming and NativeAOT:** add a source-generated `JsonSerializerContext` with your DTOs; see
+  [NativeAOT](#nativeaot-trimming-and-source-generated-json).
 
 This was checked with a real `maui-blazor-web` app on .NET 11: the MAUI Windows app's page called
 the web server's generated endpoint (200), and the app builds for Android and Windows. iOS and Mac
@@ -762,6 +853,34 @@ public class OrderDto
 
 `JObject` and `JArray` parameters or results are flagged too (BAG008).
 
+### NativeAOT, trimming and source-generated JSON
+
+The generated code describes its own request types to System.Text.Json (no reflection), and
+reads and writes everything else through the options' `JsonTypeInfo`s. With the default options
+that is the same reflection-based serializer as before. For NativeAOT (iOS, `PublishAot`), or any
+app with `JsonSerializerIsReflectionEnabledByDefault` set to `false`, add a source-generated
+context with your parameter and result types, on both sides:
+
+```csharp
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSerializable(typeof(Order))]
+[JsonSerializable(typeof(Order[]))]
+[JsonSerializable(typeof(int))]
+public partial class AppJson : JsonSerializerContext;
+
+builder.Services.AddRemoteClients(configureJson: o => o.TypeInfoResolverChain.Add(AppJson.Default));
+builder.Services.AddRemoteServices(o => o.TypeInfoResolverChain.Add(AppJson.Default));
+```
+
+A type missing from the context fails with System.Text.Json's `NotSupportedException` naming it.
+The generated client builds with no trim or AOT warnings (`IsAotCompatible` in
+`tests/TestClient`), and CI publishes and runs a NativeAOT client with reflection off
+(`tests/AotSmoke`). Trimmed WebAssembly builds keep working with reflection on, as before: the
+default `TrimMode` only trims assemblies marked trimmable, which DTO assemblies usually aren't. If
+you mark yours trimmable, use a source-generated context rather than `TrimmerRootAssembly`.
+The server can't be NativeAOT anyway (Blazor Server and Razor components don't support it), but its
+endpoints serialize the same way.
+
 ## Smaller responses: compression (opt-in)
 
 Repeated property names make up much of a JSON list, and compression removes them almost
@@ -908,25 +1027,26 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 
 | Id | Severity | Rule |
 | --- | --- | --- |
-| BAG001 | Error | A remote method returns `Task`, `Task<T>`, `ValueTask` or `ValueTask<T>` |
+| BAG001 | Error | A remote method returns `Task`, `Task<T>`, `ValueTask`, `ValueTask<T>` or `IAsyncEnumerable<T>` |
 | BAG002 | Error | A remote method has no type parameters |
 | BAG004 | Error | No `ref`, `out` or `in` parameters |
 | BAG005 | Error | A remote interface is not generic |
 | BAG006 | Error | A remote interface declares only methods |
 | BAG007 | Error | A remote interface doesn't inherit other interfaces |
-| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, `Stream`, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop |
+| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop. A `Stream` or `IBrowserFile` parameter and a `Task<Stream>` result are fine: they're sent as files |
 | BAG009 | Warning | One implementation per interface in the project, otherwise register it yourself |
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
 | BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
 | BAG012 | Error | No remote endpoint has the same route as a controller action that accepts the same HTTP method, in the server project |
-| BAG013 | Error | Routes are literal paths: no `{parameters}`, leftover `[tokens]`, `?`, `#`, `"`, `\`, spaces or empty segments |
+| BAG013 | Error | Routes are paths of literal segments and `{name}` or `{name:constraint}` parameters: no optional, default or catch-all parameters, leftover `[tokens]`, `?`, `#`, `"`, `\`, spaces or empty segments |
 | BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
-| BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 10 writes as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
+| BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 8, 9 and 10 write as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
 | BAG016 | Error | GET and DELETE parameters are simple values (strings, numbers, bool, char, enums, `Guid`, dates and times, nullable or in an array or list), since they travel in the query string |
 | BAG017 | Info | A Get/Find/Delete... method stays POST because a parameter can't go in a query string, or is a collection that could make the URL too long (the name would have made it a GET or DELETE) |
 | BAG018 | Error | The project's target framework has the .NET 8 APIs the generated code needs; otherwise no code is generated (set `BlazorAutoGenEnabled` to false to keep only the diagnostics) |
 | BAG019 | Error (build) | The build uses the .NET 8 SDK / Visual Studio 17.8 or later, which can load the generator. Reported by the package's MSBuild targets, before compiling |
 | BAG020 | Warning | No interface or abstract class without `[JsonDerivedType]` (or a `[JsonConverter]`) is sent, at any depth: System.Text.Json can write one but not read it back |
+| BAG021 | Error | Each `{parameter}` of a route names one of the method's parameters, once, and that parameter is a single simple value |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes.
 
@@ -935,19 +1055,22 @@ severity settings both work.
 
 ## Limitations (v0.1)
 
-* Data crosses the wire as JSON. Return DTOs, not EF entities with cycles. Apps that turn off
-  reflection-based `System.Text.Json` aren't supported yet.
+* Data crosses the wire as JSON. Return DTOs, not EF entities with cycles. With reflection-based
+  System.Text.Json turned off (NativeAOT), every parameter and result type must be in your
+  source-generated context.
 * Interactive Auto fetches again after prerendering. Use .NET 10 `[PersistentState]` in the
   component, as in the sample.
 * On the server, a circuit keeps scoped services alive for its whole lifetime. Prefer
   `IDbContextFactory<T>` over injecting a `DbContext` directly.
-* Routes are literal paths; route parameters such as `{id}` aren't supported. GET and DELETE
-  parameters travel in the query string instead, and must be simple values (BAG016).
+* Route parameters are single required values: no optional, default or catch-all parameters, and
+  no `/` inside a value. Other GET and DELETE parameters travel in the query string and must be
+  simple values (BAG016); keep it under Kestrel's 8 KB request line.
 * Controller conflicts (BAG012) are checked for attribute-routed controllers in the server
   project. Conventionally routed controllers, minimal APIs you map yourself, and endpoints from
   other assemblies aren't checked; ASP.NET Core reports those collisions at request time.
-* Not supported yet: streaming (`IAsyncEnumerable`), file upload and download, and deriving the
-  interface from a class.
+* Streaming is one way, server to client: an `IAsyncEnumerable<T>` parameter isn't streamed (it is
+  sent as one JSON array). Downloads carry the bytes only, not a file name or content type.
+* Not supported yet: deriving the interface from a class.
 
 ## Performance
 
@@ -1023,25 +1146,29 @@ the same calls, in two styles:
 * **Typical:** one `async` method per call, each with its own `HttpRequestMessage`, status check and
   error message, and a request DTO per body method. The style many teams write.
 
-Every file in `_framework` was compared, then the same with 100 and 300 more methods added to all
-three apps (a mix of get by id, search, create, update and delete). Generated minus hand-written:
+Every file in `_framework` was compared, then the same with 100 more methods added to all three
+apps (a mix of get by id, search, create, update and delete). Generated minus hand-written:
 
 | Remote methods | vs minimal (Brotli) | vs typical (Brotli) | vs minimal (uncompressed) | vs typical (uncompressed) |
 | ---: | ---: | ---: | ---: | ---: |
-| 11 | +7.5 KB (+0.25%) | +8.7 KB (+0.29%) | +13.3 KB (+0.13%) | +14.3 KB (+0.14%) |
-| 111 | +11.4 KB (+0.38%) | **−4.9 KB (−0.16%)** | +44.0 KB (+0.44%) | **−98.3 KB (−0.97%)** |
-| 311 | +19.3 KB (+0.64%) | **−28.6 KB (−0.93%)** | +113.7 KB (+1.13%) | **−337.9 KB (−3.22%)** |
+| 11 | +9.2 KB (+0.30%) | +10.3 KB (+0.34%) | +16.4 KB (+0.16%) | +17.4 KB (+0.17%) |
+| 111 | +15.4 KB (+0.51%) | **−0.7 KB (−0.02%)** | +57.8 KB (+0.58%) | **−84.5 KB (−0.83%)** |
 
 Brotli is what servers send; uncompressed is what the browser holds after unpacking. Per method
-after Brotli, the generated code costs about **59 bytes**, the minimal style about 20 and the typical
+after Brotli, the generated code costs about **82 bytes**, the minimal style about 20 and the typical
 style about **184**: every `async` method compiles to its own state machine class. The generated code
-has a fixed cost of about 8 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it: the attributes and filter
+has a fixed cost of about 9 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it: the attributes and filter
 types), so it's a little bigger than either style in a small app and **smaller than the typical style
-from about 80 methods on**. The minimal style stays smaller, by about 39 bytes per method, but has
-none of the filter pipeline, typed request classes or exact query formatting the generated proxy
-carries.
+from about 105 methods on**. The minimal style stays smaller, by about 62 bytes per method, but has
+none of the filter pipeline, typed request classes, exact query formatting or reflection-free JSON
+metadata the generated proxy carries.
 
-How it got smaller:
+How it changed:
+
+* **After 0.1.0-preview.13** (111 methods: +11.4 KB → +15.4 KB vs minimal): each request type now
+  carries its own System.Text.Json metadata, so the client needs no reflection (NativeAOT); that is
+  about 23 bytes per method. The helpers for streaming, downloads, uploads and route parameters are
+  generated only when a method uses them, so apps without those features don't download them.
 
 * **0.1.0-preview.8** (11 methods: 11.7 KB → 7.1 KB): the package targets `net8.0` as well as
   `netstandard2.0`, so .NET 8+ apps no longer download the `netstandard.wasm` facade; the library is
@@ -1087,8 +1214,8 @@ the browser's network tab, or the call log at the bottom of the Products page.
 
 ## Requirements
 
-* Tested on .NET 10. The generated code only uses APIs from .NET 8 onwards, but .NET 8 and 9
-  are not covered by CI yet.
+* Tested on .NET 8, 9 and 10: CI runs the whole test suite on each, and publishes and runs a
+  NativeAOT client on .NET 10.
 * Projects that generate code (the server and the `.Client` project) must target .NET 8 or later;
   anything older gets BAG018 instead of code.
 * The package has a `net8.0` build, which .NET 8, 9 and 10 apps use, and a `netstandard2.0` build,

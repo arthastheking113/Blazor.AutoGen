@@ -35,8 +35,10 @@ public class GeneratorTests
     {
         var all = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
         bool Core(string p) => p.Contains($"{Path.DirectorySeparatorChar}Microsoft.NETCore.App{Path.DirectorySeparatorChar}");
-        bool AspNet(string p) => p.Contains($"{Path.DirectorySeparatorChar}Microsoft.AspNetCore.App{Path.DirectorySeparatorChar}");
         string Name(string p) => Path.GetFileName(p);
+        // The shared framework, or a newer NuGet copy of one of its assemblies that the test app carries itself.
+        bool AspNet(string p) => p.Contains($"{Path.DirectorySeparatorChar}Microsoft.AspNetCore.App{Path.DirectorySeparatorChar}")
+                                 || (!Core(p) && (Name(p).StartsWith("Microsoft.Extensions.") || Name(p).StartsWith("Microsoft.AspNetCore.") || Name(p).StartsWith("Microsoft.JSInterop")));
 
         var picked = all.Where(p => kind switch
         {
@@ -81,7 +83,6 @@ public class GeneratorTests
 
     [Theory]
     [InlineData("BAG001", "[Remote] public interface I { int M(); }")]
-    [InlineData("BAG001", "public interface I { [Remote] IAsyncEnumerable<int> M(); }")]
     [InlineData("BAG002", "[Remote] public interface I { Task M<T>(); }")]
     [InlineData("BAG004", "[Remote] public interface I { Task M(ref int a); }")]
     [InlineData("BAG004", "[Remote] public interface I { Task M(out int a); }")]
@@ -91,7 +92,7 @@ public class GeneratorTests
     [InlineData("BAG007", "public interface IBase { } [Remote] public interface I : IBase { Task M(); }")]
     [InlineData("BAG008", "[Remote] public interface I { Task<object> M(); }")]
     [InlineData("BAG008", "[Remote] public interface I { Task<(int, string)> M(); }")]
-    [InlineData("BAG008", "[Remote] public interface I { Task<System.IO.Stream> M(); }")]
+    [InlineData("BAG008", "[Remote] public interface I { Task<System.IO.MemoryStream> M(); }")] // only Task<Stream> itself is sent as the body
     [InlineData("BAG008", "[Remote] public interface I { Task<System.Linq.IQueryable<int>> M(); }")]
     [InlineData("BAG008", "[Remote] public interface I { Task M((int, int) point); }")]
     [InlineData("BAG008", "[Remote] public interface I { Task M(System.Collections.Generic.Stack<int> s); }")]
@@ -263,6 +264,19 @@ public class GeneratorTests
                 Task<string> CollideAsync(string context, string request, string service, string result, string _http, string http);
             }
 
+            // Route parameters, streaming, uploads and downloads.
+            [Remote("api/files/{owner}")]
+            public interface IFiles
+            {
+                [Remote(RemoteHttpMethod.Get, "{id:int}/{day}")] Task<Item?> GetAsync(string owner, int id, DateOnly? day, string? q);
+                [Remote(RemoteHttpMethod.Put, "{id}")] Task PutAsync(string owner, Guid id, Item item);
+                Task<string> UploadAsync(string owner, System.IO.Stream content, System.IO.Stream? extra, Item meta, CancellationToken ct);
+                Task<System.IO.Stream> DownloadAsync(string owner, string @event);
+                ValueTask<System.IO.Stream?> MaybeAsync(string owner);
+                IAsyncEnumerable<Item> ItemsAsync(string owner, int count, CancellationToken ct = default);
+                [Remote(RemoteHttpMethod.Get)] IAsyncEnumerable<Item?>? MaybeItemsAsync(string owner);
+            }
+
             public interface IMixed
             {
                 [Remote] Task<int> RemoteAsync();
@@ -340,6 +354,16 @@ public class GeneratorTests
 
         var client = Generated(output, "Client.g.cs")!;
         Assert.Equal(kind == ProjectKind.BlazorWasm && !hybrid, client.Contains("NavigationManager"));
+    }
+
+    [Theory]
+    [InlineData(ProjectKind.BlazorWasm)]
+    [InlineData(ProjectKind.Server)]
+    public void Browser_files_upload_from_Blazor_clients_and_arrive_as_browser_files(ProjectKind kind)
+    {
+        var source = "namespace App { using Microsoft.AspNetCore.Components.Forms; [Remote] public interface IUploads { Task<int> SendAsync(IBrowserFile file, IBrowserFile? other, string note); } }";
+        var generated = Generated(RunClean(Compile(source, kind)), kind == ProjectKind.Server ? "Server.g.cs" : "Client.g.cs")!;
+        Assert.Contains(kind == ProjectKind.Server ? "new FormBrowserFile(" : "OpenReadStream(", generated);
     }
 
     [Theory]

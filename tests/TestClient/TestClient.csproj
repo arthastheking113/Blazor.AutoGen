@@ -2,15 +2,28 @@
 
   <!-- Plays the role of a Blazor .Client project: interfaces live here and the generator emits proxies. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>$(TestTargetFramework)</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <!-- The trim and AOT analyzers check the generated client: any warning fails the build. -->
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(TestTargetFramework)' == 'net10.0'">
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15" />
     <PackageReference Include="Microsoft.AspNetCore.Authorization" Version="10.0.15" />
+    <!-- IBrowserFile, for uploads. -->
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TestTargetFramework)' != 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="$(TestPackageVersion)" />
+    <PackageReference Include="Microsoft.AspNetCore.Authorization" Version="$(TestPackageVersion)" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="$(TestPackageVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- DTOs shared with a Newtonsoft-based MVC API. -->
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
   </ItemGroup>

@@ -195,7 +195,7 @@ public interface IConformanceService
     Task<Bag> BagAsync(Bag value);
 #pragma warning restore BAG008
     Task<WithOverflow> OverflowAsync(WithOverflow value);
-#pragma warning disable BAG015 // kept on purpose: the test documents the System.Text.Json 10 bug
+#pragma warning disable BAG015 // kept on purpose: the test documents the System.Text.Json 8-10 bug
     Task<WithJsonObjectOverflow> JsonObjectOverflowAsync(WithJsonObjectOverflow value);
 #pragma warning restore BAG015
     Task<WithCtor> CtorAsync(WithCtor value);

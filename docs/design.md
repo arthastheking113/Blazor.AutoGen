@@ -470,15 +470,13 @@ What changed for 0.1.0-preview.4:
 
 ## 9. Not done yet
 
-- Routes can't contain `{parameters}`; GET and DELETE take simple query parameters only.
-- Streaming, file upload and download, and class-first authoring aren't supported.
-- Blazor Hybrid: iOS and Mac Catalyst builds weren't run (they need a Mac), and trimmed Release
-  builds aren't tested. NativeAOT isn't supported (reflection-based System.Text.Json).
+- Route parameters must be single required values (no optional, default or catch-all ones).
+- Streaming is server to client only; class-first authoring isn't supported.
+- Blazor Hybrid: iOS and Mac Catalyst builds weren't run (they need a Mac). NativeAOT is covered by
+  a console client in CI (`tests/AotSmoke`), not by a MAUI app.
 - Server-side filters for remote endpoints: use ASP.NET Core middleware, or decorate services in
   DI.
 - Controller conflicts aren't checked for conventionally routed controllers, minimal APIs you map
   yourself, or other assemblies.
-- .NET 8 and 9 aren't in CI.
-- Apps that turn off reflection-based System.Text.Json aren't supported.
 - Analyzer release tracking (`AnalyzerReleases.Shipped.md`) isn't set up; the diagnostics are listed
   in the README and the changelog instead.

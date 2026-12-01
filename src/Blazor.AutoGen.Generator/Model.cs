@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.Text;
 // The pipeline model holds only strings and value types so Roslyn can cache it between edits.
 namespace Blazor.AutoGen.Generator
 {
-    internal enum ReturnKind { Unsupported, Task, TaskOfT, ValueTask, ValueTaskOfT }
+    internal enum ReturnKind { Unsupported, Task, TaskOfT, ValueTask, ValueTaskOfT, AsyncEnumerable }
 
     internal sealed record Capabilities(
         bool IsServer,
@@ -16,6 +16,7 @@ namespace Blazor.AutoGen.Generator
         bool HasServerBaseUri,   // NavigationManager.BaseUri is the server's address (not Blazor Hybrid)
         bool HasAuthenticationState,
         bool HasDisableCookieRedirect,
+        bool HasCookieAuthentication,
         bool HasSkipStatusCodePages,
         bool Supported = true);  // the target has the .NET 8 APIs the generated code for this kind of project uses
 
@@ -43,14 +44,19 @@ namespace Blazor.AutoGen.Generator
         bool IsRemote,
         ReturnKind Kind,
         string ReturnType,   // as written in the signature
-        string? ResultType,  // T of Task<T> / ValueTask<T>
+        string? ResultType,  // T of Task<T> / ValueTask<T>, or the item type of IAsyncEnumerable<T>
         string? ResultTypeOf, // T without nullable reference annotations, for typeof(T)
         string RefReturn,    // "", "ref " or "ref readonly "
         string TypeParameters, // "" or "<T, U>" (non-remote methods only)
         EquatableArray<ParameterModel> Parameters,
-        string HttpMethod = "POST"); // POST, GET, PUT, PATCH or DELETE
+        string HttpMethod = "POST", // POST, GET, PUT, PATCH or DELETE
+        bool StreamResult = false); // Task<Stream> / ValueTask<Stream>: the response body itself, not JSON
 
-    internal sealed record ParameterModel(string Name, string Type, string TypeOf, string Modifier, bool IsCancellationToken, QueryInfo? Query = null);
+    /// <param name="Scalar">How the value is written as text (a route value), or null when it isn't a simple value.</param>
+    /// <param name="File">"stream" for Stream, "browser" for IBrowserFile: sent as a multipart file part. Null otherwise.</param>
+    /// <param name="InRoute">The value fills a {parameter} of the route (set by Routes.Finish).</param>
+    internal sealed record ParameterModel(string Name, string Type, string TypeOf, string Modifier, bool IsCancellationToken,
+        QueryInfo? Query = null, QueryInfo? Scalar = null, string? File = null, bool InRoute = false);
 
     /// <summary>How a GET or DELETE parameter travels in the query string.</summary>
     /// <param name="Kind">string, bool, char, integer, float, guid, enum, datetime, datetimeoffset, dateonly, timeonly or timespan.</param>

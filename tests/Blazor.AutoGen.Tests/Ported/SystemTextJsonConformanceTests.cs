@@ -155,12 +155,12 @@ public sealed class SystemTextJsonConformanceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task JsonObject_extension_data_is_broken_in_System_Text_Json_10_which_BAG015_warns_about()
+    public async Task JsonObject_extension_data_is_broken_before_System_Text_Json_11_which_BAG015_warns_about()
     {
         var value = new WithJsonObjectOverflow { Id = 1, Extra = new JsonObject { ["nested"] = true } };
-        if (Environment.Version.Major == 10)
+        if (Environment.Version.Major < 11)
         {
-            // System.Text.Json 10 writes {"id":1,{"nested":true}}: invalid JSON, so the server rejects the request.
+            // System.Text.Json 8, 9 and 10 write {"id":1,{"nested":true}}: invalid JSON, so the server rejects the request.
             Assert.Equal("{\"id\":1,{\"nested\":true}}", JsonSerializer.Serialize(value, Web));
             var error = await Assert.ThrowsAsync<HttpRequestException>(() => _service.JsonObjectOverflowAsync(value));
             Assert.Equal(HttpStatusCode.BadRequest, error.StatusCode);
@@ -347,9 +347,11 @@ public sealed class SystemTextJsonConformanceTests : IAsyncLifetime
     {
         Assert.Contains("\"nonNullable\":null", (await Post("NullableAsync", """{"value":{"nonNullable":null}}""")).Body);
 
+#if NET9_0_OR_GREATER // RespectNullableAnnotations is new in System.Text.Json 9
         await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => o.RespectNullableAnnotations = true));
         var strict = await app.GetTestClient().PostAsync(Route + "NullableAsync", new StringContent("""{"value":{"nonNullable":null}}""", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.BadRequest, strict.StatusCode);
+#endif
     }
 
     // Unknown members of your own DTOs are ignored, as System.Text.Json does by default. An unknown parameter is a

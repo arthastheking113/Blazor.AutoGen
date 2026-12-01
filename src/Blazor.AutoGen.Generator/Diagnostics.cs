@@ -15,7 +15,7 @@ namespace Blazor.AutoGen.Generator
 
         public static readonly DiagnosticDescriptor MustBeAsync = Error("BAG001",
             "Remote method must be asynchronous",
-            "Remote method '{0}' must return Task, Task<T>, ValueTask or ValueTask<T>");
+            "Remote method '{0}' must return Task, Task<T>, ValueTask, ValueTask<T> or IAsyncEnumerable<T>");
 
         public static readonly DiagnosticDescriptor NoGenericMethods = Error("BAG002",
             "Remote method cannot be generic",
@@ -40,7 +40,7 @@ namespace Blazor.AutoGen.Generator
 
         public static readonly DiagnosticDescriptor NotSerializable = Warning("BAG008",
             "Remote type will not survive JSON",
-            "'{0}' uses object, dynamic, a tuple, a stack, Stream, IQueryable or a Newtonsoft JToken, itself or in a property of a DTO it sends; it works on the server but is lost, reordered (stacks reverse on every hop) or fails when sent to WebAssembly as System.Text.Json");
+            "'{0}' uses object, dynamic, a tuple, a stack, a Stream inside JSON (a Stream or IBrowserFile parameter, or a Task<Stream> result, is fine), IQueryable or a Newtonsoft JToken, itself or in a property of a DTO it sends; it works on the server but is lost, reordered (stacks reverse on every hop) or fails when sent to WebAssembly as System.Text.Json");
 
         public static readonly DiagnosticDescriptor MultipleImplementations = Warning("BAG009",
             "Several implementations of a remote interface",
@@ -61,8 +61,8 @@ namespace Blazor.AutoGen.Generator
             "Route '{0}' of '{1}' is also a {3} route of controller action {2}; both would match the same request. Give the remote method its own route with [Remote(\"...\")].");
 
         public static readonly DiagnosticDescriptor InvalidRoute = Error("BAG013",
-            "Remote route must be a literal path",
-            "Route '{0}' of '{1}' must be a non-empty literal path: no {{parameters}}, [tokens], '?', '#', spaces or empty segments (parameters travel in the JSON body or, for GET and DELETE, the query string)");
+            "Remote route must be a path",
+            "Route '{0}' of '{1}' must be a non-empty path of literal segments and {{parameter}} or {{parameter:constraint}} tokens: no [tokens], '?', '#', spaces, empty segments, or optional, default or catch-all parameters");
 
         public static readonly DiagnosticDescriptor ConventionSuggestion = new("BAG014",
             "Remote endpoints can follow your controller route naming",
@@ -70,8 +70,8 @@ namespace Blazor.AutoGen.Generator
             Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
 
         public static readonly DiagnosticDescriptor JsonObjectExtensionData = Warning("BAG015",
-            "[JsonExtensionData] JsonObject is broken in System.Text.Json 10",
-            "'{0}' uses type '{1}', whose [JsonExtensionData] property is a JsonObject; System.Text.Json 10 writes it as invalid JSON (fixed in .NET 11). Use Dictionary<string, JsonElement> instead.");
+            "[JsonExtensionData] JsonObject is broken before System.Text.Json 11",
+            "'{0}' uses type '{1}', whose [JsonExtensionData] property is a JsonObject; System.Text.Json 8, 9 and 10 write it as invalid JSON (fixed in .NET 11). Use Dictionary<string, JsonElement> instead.");
 
         public static readonly DiagnosticDescriptor NotQueryable = Error("BAG016",
             "GET and DELETE parameters must be simple values",
@@ -90,8 +90,13 @@ namespace Blazor.AutoGen.Generator
             "Interface or abstract type can't be read back from JSON",
             "'{0}' uses type '{1}', an interface or abstract class; System.Text.Json writes it but can't read it back, so the call fails once WebAssembly takes over. Send a concrete type, or add [JsonDerivedType] for each derived type (or a [JsonConverter]).");
 
+        public static readonly DiagnosticDescriptor RouteParameter = Error("BAG021",
+            "Route parameter must name a simple parameter of the method",
+            "Route '{0}' of '{1}' has {{{2}}}, which must name one of the method's parameters, once, whose type is a string, number, bool, char, enum, Guid, DateTime, DateTimeOffset, DateOnly, TimeOnly or TimeSpan");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [RouteParameter.Id] = RouteParameter,
             [AbstractType.Id] = AbstractType,
             [NeedsNet8.Id] = NeedsNet8,
             [StaysPost.Id] = StaysPost,
