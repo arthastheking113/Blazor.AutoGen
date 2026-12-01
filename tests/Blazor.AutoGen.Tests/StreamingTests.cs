@@ -226,6 +226,18 @@ public sealed class StreamingTests : IAsyncLifetime
         });
     }
 
+    [Fact]
+    public async Task Stream_responses_a_filter_drops_are_disposed()
+    {
+        var retry = new Retry();
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(retry)).GetRequiredService<IStreamingService>();
+        await using var stream = await service.DownloadAsync("hello");
+        Assert.Equal("hello", await new StreamReader(stream).ReadToEndAsync());
+        // The first attempt's stream was never read; its response went with the call (TestHost reports that as aborted).
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => ((Stream)retry.Dropped!).ReadAsync(new byte[1]).AsTask());
+        Assert.True(error is ObjectDisposedException or IOException, error.ToString());
+    }
+
     private sealed class Retry : IRemoteCallFilter
     {
         public object? Dropped;

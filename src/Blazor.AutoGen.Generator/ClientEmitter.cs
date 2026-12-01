@@ -101,6 +101,7 @@ namespace Blazor.AutoGen.Generator
                     var filtered = m switch
                     {
                         { Kind: ReturnKind.AsyncEnumerable } => $"this.__http.InvokeItemsAsync<{requestType}, {m.ResultType}>({method}, {arguments}, {ct})",
+                        { StreamResult: true } => $"this.__http.InvokeStreamAsync<{requestType}, {m.ResultType}>({method}, {arguments}, {ct})",
                         { ResultType: null } => $"this.__http.InvokeAsync({method}, {arguments}, {ct})",
                         _ => $"this.__http.InvokeAsync<{requestType}, {m.ResultType}>({method}, {arguments}, {ct})",
                     };
@@ -557,10 +558,11 @@ namespace Blazor.AutoGen.Generator
                         (TResult)(await InvokeAsync(method, arguments, cancellationToken).ConfigureAwait(false))!;
 
                     // Everything here is per call (context, pipeline, messages), so one RemoteHttp serves concurrent calls.
-                    // owned collects the responses a Read hands on unread (IAsyncEnumerable), for the caller to dispose.
+                    // owned collects the responses a Read hands on unread (Stream, IAsyncEnumerable) with what it made of
+                    // each, for the caller to dispose.
                     public global::System.Threading.Tasks.Task<object?> InvokeAsync<TRequest>(
                         RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken,
-                        global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage>? owned = null)
+                        global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>? owned = null)
                     {
                         var start = method.Path is null ? method.Route : new global::System.Uri(method.Path(arguments), global::System.UriKind.Relative);
                         var template = new global::System.Net.Http.HttpRequestMessage(method.Method, start);
@@ -579,7 +581,7 @@ namespace Blazor.AutoGen.Generator
 
                     private async global::System.Threading.Tasks.Task<object?> SendAsync<TRequest>(
                         global::Blazor.AutoGen.RemoteCallContext context, RemoteMethod<TRequest> method, global::System.Uri start,
-                        global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage>? owned)
+                        global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>? owned)
                     {
                         // A fresh message per send (copied from the template) so filters can retry. The arguments are
                         // read here, after the filters ran, so a filter's changes to them are what gets sent; route values
@@ -603,9 +605,10 @@ namespace Blazor.AutoGen.Generator
                         var response = await SendAsync(message, method.Streams, context.InterfaceName, context.MethodName, context.CancellationToken).ConfigureAwait(false);
                         if (method.Read is not null)
                         {
+                            var result = await method.Read(response, _json, context.CancellationToken).ConfigureAwait(false);
                             if (owned is not null)
-                                lock (owned) owned.Add(response);
-                            return await method.Read(response, _json, context.CancellationToken).ConfigureAwait(false);
+                                lock (owned) owned.Add((response, result));
+                            return result;
                         }
                         using (response)
                         {
@@ -647,7 +650,7 @@ namespace Blazor.AutoGen.Generator
                         RemoteMethod<TRequest> method, object?[] arguments,
                         [global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken cancellationToken = default)
                     {
-                        var owned = new global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage>();
+                        var owned = new global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>();
                         try
                         {
                             var items = (global::System.Collections.Generic.IAsyncEnumerable<T>)(await InvokeAsync(method, arguments, cancellationToken, owned).ConfigureAwait(false))!;
@@ -657,7 +660,7 @@ namespace Blazor.AutoGen.Generator
                         finally
                         {
                             lock (owned)
-                                foreach (var response in owned) response.Dispose();
+                                foreach (var (response, _) in owned) response.Dispose();
                         }
                     }
 
@@ -671,6 +674,26 @@ namespace Blazor.AutoGen.Generator
                         using var message = Message(method, uri, request);
                         var response = await SendAsync(message, true, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
                         return (TResult)(await ReadStream(response, _json, cancellationToken).ConfigureAwait(false))!;
+                    }
+
+                    // The filter path of Task<Stream>. A response whose stream isn't the call's result (a filter retried, or
+                    // replaced the result) is disposed; the result's own stream ends its response.
+                    public async global::System.Threading.Tasks.Task<TResult> InvokeStreamAsync<TRequest, TResult>(
+                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken)
+                    {
+                        var owned = new global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>();
+                        object? result = null;
+                        try
+                        {
+                            result = await InvokeAsync(method, arguments, cancellationToken, owned).ConfigureAwait(false);
+                            return (TResult)result!;
+                        }
+                        finally
+                        {
+                            lock (owned)
+                                foreach (var (response, stream) in owned)
+                                    if (!ReferenceEquals(stream, result)) response.Dispose();
+                        }
                     }
 
                     // 204 (the server's answer to a null stream) is null.

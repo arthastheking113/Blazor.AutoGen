@@ -51,10 +51,9 @@ namespace Blazor.AutoGen.Generator
                 sb.AppendLine("""
                                 global::Microsoft.Extensions.DependencyInjection.OptionsServiceCollectionExtensions.PostConfigureAll<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>(services, static o =>
                                 {
-                                    var login = o.Events.OnRedirectToLogin;
-                                    var denied = o.Events.OnRedirectToAccessDenied;
-                                    o.Events.OnRedirectToLogin = c => IsRemote(c.HttpContext) ? Status(c.Response, 401) : login(c);
-                                    o.Events.OnRedirectToAccessDenied = c => IsRemote(c.HttpContext) ? Status(c.Response, 403) : denied(c);
+                                    // Wraps the app's events, also an EventsType (resolved per request, as the handler would).
+                                    o.Events = new RemoteCookieEvents(o.Events, o.EventsType);
+                                    o.EventsType = null;
                                 });
                     """);
             sb.AppendLine("""
@@ -504,6 +503,34 @@ namespace Blazor.AutoGen.Generator
                             {
                                 response.StatusCode = status;
                                 return global::System.Threading.Tasks.Task.CompletedTask;
+                            }
+
+                            // The app's cookie events, except that remote endpoints get 401 or 403 instead of a redirect.
+                            private sealed class RemoteCookieEvents : global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents
+                            {
+                                private readonly global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents _events;
+                                private readonly global::System.Type? _type;
+
+                                public RemoteCookieEvents(global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents events, global::System.Type? type)
+                                {
+                                    _events = events;
+                                    _type = type;
+                                }
+
+                                private global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents App(global::Microsoft.AspNetCore.Http.HttpContext context) =>
+                                    _type is null ? _events : (global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents)global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService(context.RequestServices, _type);
+
+                                public override global::System.Threading.Tasks.Task RedirectToLogin(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) =>
+                                    IsRemote(c.HttpContext) ? Status(c.Response, 401) : App(c.HttpContext).RedirectToLogin(c);
+                                public override global::System.Threading.Tasks.Task RedirectToAccessDenied(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) =>
+                                    IsRemote(c.HttpContext) ? Status(c.Response, 403) : App(c.HttpContext).RedirectToAccessDenied(c);
+                                public override global::System.Threading.Tasks.Task RedirectToLogout(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) => App(c.HttpContext).RedirectToLogout(c);
+                                public override global::System.Threading.Tasks.Task RedirectToReturnUrl(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) => App(c.HttpContext).RedirectToReturnUrl(c);
+                                public override global::System.Threading.Tasks.Task ValidatePrincipal(global::Microsoft.AspNetCore.Authentication.Cookies.CookieValidatePrincipalContext c) => App(c.HttpContext).ValidatePrincipal(c);
+                                public override global::System.Threading.Tasks.Task CheckSlidingExpiration(global::Microsoft.AspNetCore.Authentication.Cookies.CookieSlidingExpirationContext c) => App(c.HttpContext).CheckSlidingExpiration(c);
+                                public override global::System.Threading.Tasks.Task SigningIn(global::Microsoft.AspNetCore.Authentication.Cookies.CookieSigningInContext c) => App(c.HttpContext).SigningIn(c);
+                                public override global::System.Threading.Tasks.Task SignedIn(global::Microsoft.AspNetCore.Authentication.Cookies.CookieSignedInContext c) => App(c.HttpContext).SignedIn(c);
+                                public override global::System.Threading.Tasks.Task SigningOut(global::Microsoft.AspNetCore.Authentication.Cookies.CookieSigningOutContext c) => App(c.HttpContext).SigningOut(c);
                             }
                     """);
             if (interfaces.Any(i => i.Methods.Any(m => m.IsRemote && m.Parameters.Any(p => p.File == "browser"))))

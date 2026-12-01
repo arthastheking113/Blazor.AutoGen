@@ -206,8 +206,11 @@ namespace Blazor.AutoGen.Generator
             bound = parameters;
             if (names.Count == 0) return null;
             var result = parameters.ToArray();
+            // ASP.NET Core refuses a template naming a parameter twice, ignoring case ({id}/{ID}) when it maps the endpoint.
+            var seen = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
             foreach (var name in names)
             {
+                if (!seen.Add(name)) return name;
                 var index = Match(result.Where(p => !p.IsCancellationToken).ToList(), name, out var match) ? System.Array.IndexOf(result, match) : -1;
                 if (index < 0 || result[index].InRoute || result[index].Scalar is null) return name;
                 result[index] = result[index] with { InRoute = true };
