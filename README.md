@@ -1,6 +1,10 @@
 # Blazor.AutoGen
 
-[![NuGet](https://img.shields.io/nuget/vpre/Blazor.AutoGen?label=NuGet)](https://www.nuget.org/packages/Blazor.AutoGen)
+[![CI](https://github.com/arthastheking113/Blazor.AutoGen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/arthastheking113/Blazor.AutoGen/actions/workflows/ci.yml)
+[![NuGet](https://img.shields.io/nuget/vpre/Blazor.AutoGen?label=nuget)](https://www.nuget.org/packages/Blazor.AutoGen)
+[![Downloads](https://img.shields.io/nuget/dt/Blazor.AutoGen?label=downloads)](https://www.nuget.org/packages/Blazor.AutoGen)
+[![GitHub stars](https://img.shields.io/github/stars/arthastheking113/Blazor.AutoGen?style=flat)](https://github.com/arthastheking113/Blazor.AutoGen/stargazers)
+[![License: MIT](https://img.shields.io/github/license/arthastheking113/Blazor.AutoGen)](LICENSE)
 
 **Write Blazor Interactive Auto service logic once.** You write an interface and a server
 implementation. A source generator writes the WebAssembly `HttpClient` proxy, the API endpoints
@@ -112,7 +116,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
   diagnostics only. [Adding it to an existing app](#adding-it-to-an-existing-app)
 * **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
-  client. In the WebAssembly download the generated code costs about 6 KB plus 58 bytes per method:
+  client. In the WebAssembly download the generated code costs about 6 KB plus 59 bytes per method:
   a little more than the leanest hand-written client, and less than one-`async`-method-per-call
   clients once an app has about 80 methods. The generator stays cached while you type.
   [Performance](#performance)
@@ -972,15 +976,15 @@ implementations and controllers needs. Client projects and shared libraries skip
 
 | | Mean | Allocated |
 | --- | ---: | ---: |
-| Hand-written minimal API endpoint + `HttpClient`, int | 100.9 µs | 6.2 KB |
-| Generated endpoint + proxy, int | 102.8 µs | 6.3 KB |
-| Hand-written, record | 105.9 µs | 6.5 KB |
-| Generated, record | 106.5 µs | 6.8 KB |
-| Generated, int, with 2 filters | 104.2 µs | 7.8 KB |
-| In-process call (server rendering) | 0.0005 µs | 0 |
+| Hand-written minimal API endpoint + `HttpClient`, int | 76.1 µs | 6.2 KB |
+| Generated endpoint + proxy, int | 77.2 µs | 6.3 KB |
+| Hand-written, record | 77.5 µs | 6.5 KB |
+| Generated, record | 80.1 µs | 6.7 KB |
+| Generated, int, with 2 filters | 79.5 µs | 7.7 KB |
+| In-process call (server rendering) | 0.0006 µs | 0 |
 
-Measured on 0.1.0-preview.10, hand-written and generated in the same run. Generated calls are within
-1–2% of hand-written code in time and 2–4% in allocations. Without
+Measured on 0.1.0-preview.13, hand-written and generated in the same run. Generated calls are within
+1–3% of hand-written code in time (about the run's spread of ±4 µs) and 2–4% in allocations. Without
 filters they take a fast path that does the same work as hand-written code. The benchmarks also
 run over the in-memory `TestServer`. Don't use those numbers to compare: some cases there take twice as long
 because of thread scheduling inside `TestServer`, even though CPU profiles show the same work
@@ -995,12 +999,12 @@ faster:
 * Generic code such as `CallAsync<TRequest, TResult>` is compiled once for all reference types but
   once per struct type, so struct requests would grow the WebAssembly download with every method.
 * The request object is about 30 bytes of the 6.3 KB a call allocates, and a call takes about
-  100 µs, mostly network and JSON. Removing it would change the result by well under 1%.
+  80 µs, mostly network and JSON. Removing it would change the result by well under 1%.
 * The descriptors are created once and kept in `static readonly` fields; as structs they could be
   copied on every call.
 
 `sealed` itself changes little here: components call the proxy through its interface, which is
-dispatched the same way either way. What's left between generated and hand-written calls (1–2%) is
+dispatched the same way either way. What's left between generated and hand-written calls (1–3%) is
 the work for filters and error handling, not how the types are declared.
 
 ```powershell
@@ -1025,15 +1029,15 @@ three apps (a mix of get by id, search, create, update and delete). Generated mi
 | Remote methods | vs minimal (Brotli) | vs typical (Brotli) | vs minimal (uncompressed) | vs typical (uncompressed) |
 | ---: | ---: | ---: | ---: | ---: |
 | 11 | +7.5 KB (+0.25%) | +8.7 KB (+0.29%) | +13.3 KB (+0.13%) | +14.3 KB (+0.14%) |
-| 111 | +11.2 KB (+0.37%) | **−5.1 KB (−0.17%)** | +43.5 KB (+0.43%) | **−98.8 KB (−0.97%)** |
-| 311 | +19.0 KB (+0.63%) | **−28.9 KB (−0.94%)** | +113.1 KB (+1.13%) | **−338.4 KB (−3.23%)** |
+| 111 | +11.4 KB (+0.38%) | **−4.9 KB (−0.16%)** | +44.0 KB (+0.44%) | **−98.3 KB (−0.97%)** |
+| 311 | +19.3 KB (+0.64%) | **−28.6 KB (−0.93%)** | +113.7 KB (+1.13%) | **−337.9 KB (−3.22%)** |
 
 Brotli is what servers send; uncompressed is what the browser holds after unpacking. Per method
-after Brotli, the generated code costs about **58 bytes**, the minimal style about 20 and the typical
+after Brotli, the generated code costs about **59 bytes**, the minimal style about 20 and the typical
 style about **184**: every `async` method compiles to its own state machine class. The generated code
 has a fixed cost of about 8 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it: the attributes and filter
 types), so it's a little bigger than either style in a small app and **smaller than the typical style
-from about 80 methods on**. The minimal style stays smaller, by about 38 bytes per method, but has
+from about 80 methods on**. The minimal style stays smaller, by about 39 bytes per method, but has
 none of the filter pipeline, typed request classes or exact query formatting the generated proxy
 carries.
 
