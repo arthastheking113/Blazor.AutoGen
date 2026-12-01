@@ -238,6 +238,9 @@ namespace Blazor.AutoGen.Generator
                                 start = await global::System.Threading.Tasks.Task.WhenAny(pending, global::System.Threading.Tasks.Task.Delay(1000, context.RequestAborted)) != pending;
                                 first = new global::System.Threading.Tasks.ValueTask<bool>(pending);
                             }
+                            // Unless the array had to start, the first item is awaited before anything is written: a failure
+                            // then leaves the response untouched for the host's 500.
+                            var more = !start && await first;
                             context.Response.ContentType = "application/json; charset=utf-8";
                             var body = context.Response.BodyWriter;
                             var info = Info<T>(wire.Options);
@@ -249,8 +252,8 @@ namespace Blazor.AutoGen.Generator
                                 writer.Flush();
                                 await body.FlushAsync(context.RequestAborted);
                                 flushed = writer.BytesCommitted;
+                                more = await first;
                             }
-                            var more = await first;
                             while (more)
                             {
                                 global::System.Text.Json.JsonSerializer.Serialize(writer, enumerator!.Current, info);
@@ -522,59 +525,36 @@ namespace Blazor.AutoGen.Generator
                                 return global::System.Threading.Tasks.Task.CompletedTask;
                             }
 
-                            // The app's cookie events, except that remote endpoints get 401 or 403 instead of a redirect. A delegate
-                            // set on it later (a PostConfigure after AddRemoteServices) replaces the app's event, as it would on the
-                            // app's own events object.
+                            // The app's cookie events, except that remote endpoints get 401 or 403 instead of a redirect. Each event's
+                            // delegate starts out forwarding to the app's events, so one set later (a PostConfigure after
+                            // AddRemoteServices) replaces it, and one that calls the delegate it replaced still reaches them.
                             private sealed class RemoteCookieEvents : global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents
                             {
                                 private readonly global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents _events;
                                 private readonly global::System.Type? _type;
-                                private readonly global::System.Func<global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>, global::System.Threading.Tasks.Task> _RedirectToLogin;
-                                private readonly global::System.Func<global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>, global::System.Threading.Tasks.Task> _RedirectToAccessDenied;
-                                private readonly global::System.Func<global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>, global::System.Threading.Tasks.Task> _RedirectToLogout;
-                                private readonly global::System.Func<global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>, global::System.Threading.Tasks.Task> _RedirectToReturnUrl;
-                                private readonly global::System.Func<global::Microsoft.AspNetCore.Authentication.Cookies.CookieValidatePrincipalContext, global::System.Threading.Tasks.Task> _ValidatePrincipal;
-                                private readonly global::System.Func<global::Microsoft.AspNetCore.Authentication.Cookies.CookieSlidingExpirationContext, global::System.Threading.Tasks.Task> _CheckSlidingExpiration;
-                                private readonly global::System.Func<global::Microsoft.AspNetCore.Authentication.Cookies.CookieSigningInContext, global::System.Threading.Tasks.Task> _SigningIn;
-                                private readonly global::System.Func<global::Microsoft.AspNetCore.Authentication.Cookies.CookieSignedInContext, global::System.Threading.Tasks.Task> _SignedIn;
-                                private readonly global::System.Func<global::Microsoft.AspNetCore.Authentication.Cookies.CookieSigningOutContext, global::System.Threading.Tasks.Task> _SigningOut;
 
                                 public RemoteCookieEvents(global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents events, global::System.Type? type)
                                 {
                                     _events = events;
                                     _type = type;
-                                    _RedirectToLogin = OnRedirectToLogin;
-                                    _RedirectToAccessDenied = OnRedirectToAccessDenied;
-                                    _RedirectToLogout = OnRedirectToLogout;
-                                    _RedirectToReturnUrl = OnRedirectToReturnUrl;
-                                    _ValidatePrincipal = OnValidatePrincipal;
-                                    _CheckSlidingExpiration = OnCheckSlidingExpiration;
-                                    _SigningIn = OnSigningIn;
-                                    _SignedIn = OnSignedIn;
-                                    _SigningOut = OnSigningOut;
+                                    OnRedirectToLogin = c => App(c.HttpContext).RedirectToLogin(c);
+                                    OnRedirectToAccessDenied = c => App(c.HttpContext).RedirectToAccessDenied(c);
+                                    OnRedirectToLogout = c => App(c.HttpContext).RedirectToLogout(c);
+                                    OnRedirectToReturnUrl = c => App(c.HttpContext).RedirectToReturnUrl(c);
+                                    OnValidatePrincipal = c => App(c.HttpContext).ValidatePrincipal(c);
+                                    OnCheckSlidingExpiration = c => App(c.HttpContext).CheckSlidingExpiration(c);
+                                    OnSigningIn = c => App(c.HttpContext).SigningIn(c);
+                                    OnSignedIn = c => App(c.HttpContext).SignedIn(c);
+                                    OnSigningOut = c => App(c.HttpContext).SigningOut(c);
                                 }
 
                                 private global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents App(global::Microsoft.AspNetCore.Http.HttpContext context) =>
                                     _type is null ? _events : (global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents)global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService(context.RequestServices, _type);
 
                                 public override global::System.Threading.Tasks.Task RedirectToLogin(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) =>
-                                    IsRemote(c.HttpContext) ? Status(c.Response, 401) : (OnRedirectToLogin != _RedirectToLogin ? OnRedirectToLogin(c) : App(c.HttpContext).RedirectToLogin(c));
+                                    IsRemote(c.HttpContext) ? Status(c.Response, 401) : base.RedirectToLogin(c);
                                 public override global::System.Threading.Tasks.Task RedirectToAccessDenied(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) =>
-                                    IsRemote(c.HttpContext) ? Status(c.Response, 403) : (OnRedirectToAccessDenied != _RedirectToAccessDenied ? OnRedirectToAccessDenied(c) : App(c.HttpContext).RedirectToAccessDenied(c));
-                                public override global::System.Threading.Tasks.Task RedirectToLogout(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) =>
-                                    OnRedirectToLogout != _RedirectToLogout ? OnRedirectToLogout(c) : App(c.HttpContext).RedirectToLogout(c);
-                                public override global::System.Threading.Tasks.Task RedirectToReturnUrl(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) =>
-                                    OnRedirectToReturnUrl != _RedirectToReturnUrl ? OnRedirectToReturnUrl(c) : App(c.HttpContext).RedirectToReturnUrl(c);
-                                public override global::System.Threading.Tasks.Task ValidatePrincipal(global::Microsoft.AspNetCore.Authentication.Cookies.CookieValidatePrincipalContext c) =>
-                                    OnValidatePrincipal != _ValidatePrincipal ? OnValidatePrincipal(c) : App(c.HttpContext).ValidatePrincipal(c);
-                                public override global::System.Threading.Tasks.Task CheckSlidingExpiration(global::Microsoft.AspNetCore.Authentication.Cookies.CookieSlidingExpirationContext c) =>
-                                    OnCheckSlidingExpiration != _CheckSlidingExpiration ? OnCheckSlidingExpiration(c) : App(c.HttpContext).CheckSlidingExpiration(c);
-                                public override global::System.Threading.Tasks.Task SigningIn(global::Microsoft.AspNetCore.Authentication.Cookies.CookieSigningInContext c) =>
-                                    OnSigningIn != _SigningIn ? OnSigningIn(c) : App(c.HttpContext).SigningIn(c);
-                                public override global::System.Threading.Tasks.Task SignedIn(global::Microsoft.AspNetCore.Authentication.Cookies.CookieSignedInContext c) =>
-                                    OnSignedIn != _SignedIn ? OnSignedIn(c) : App(c.HttpContext).SignedIn(c);
-                                public override global::System.Threading.Tasks.Task SigningOut(global::Microsoft.AspNetCore.Authentication.Cookies.CookieSigningOutContext c) =>
-                                    OnSigningOut != _SigningOut ? OnSigningOut(c) : App(c.HttpContext).SigningOut(c);
+                                    IsRemote(c.HttpContext) ? Status(c.Response, 403) : base.RedirectToAccessDenied(c);
                             }
                     """);
             if (interfaces.Any(i => i.Methods.Any(m => m.IsRemote && m.Parameters.Any(p => p.File == "browser"))))

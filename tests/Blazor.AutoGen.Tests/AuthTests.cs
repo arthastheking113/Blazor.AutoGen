@@ -236,6 +236,34 @@ public class CookieAuthenticationTests
         Assert.Equal(1, signIns);
     }
 
+    [Fact]
+    public async Task A_later_cookie_event_that_calls_the_one_it_replaced_reaches_the_apps()
+    {
+        var app_ = 0;
+        var later = 0;
+        await using var app = await StartWithCookiesAsync(b =>
+        {
+            b.Services.Configure<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme, o => o.Events.OnSigningIn = _ =>
+            {
+                Interlocked.Increment(ref app_);
+                return Task.CompletedTask;
+            });
+            b.Services.AddRemoteServices();
+            b.Services.PostConfigure<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme, o =>
+            {
+                var previous = o.Events.OnSigningIn;
+                o.Events.OnSigningIn = c =>
+                {
+                    Interlocked.Increment(ref later);
+                    return previous(c);
+                };
+            });
+        });
+
+        Assert.Equal("ada", await app.Client<ISecureService>(await SignIn(app, "ada")).WhoAmIAsync());
+        Assert.Equal((1, 1), (app_, later));
+    }
+
     private sealed class CountingEvents : CookieAuthenticationEvents
     {
         public int SignIns;
