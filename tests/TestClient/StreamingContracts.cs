@@ -13,6 +13,7 @@ public interface ITenantOrders
     [Remote(RemoteHttpMethod.Delete, "{id}")] Task<bool> DeleteAsync(string tenant, int id);
     [Remote("on/{day}/{shade}")] Task<string> OnAsync(string tenant, DateOnly day, Shade shade, string note);
     [Remote(RemoteHttpMethod.Get, "keys/{key:guid}")] Task<string> KeyAsync(string tenant, Guid? key);
+    [Remote(RemoteHttpMethod.Get, "case/{ID}")] Task<string> CaseAsync(string tenant, int id);                 // names match case-insensitively
 }
 
 [Remote("api/stream")]

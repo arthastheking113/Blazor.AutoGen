@@ -266,7 +266,7 @@ namespace Blazor.AutoGen.Generator
                 literal.Clear();
                 var token = route.Substring(i + 1, end - i - 1);
                 var key = token.Split(':')[0];
-                var p = routed.First(r => r.Name.TrimStart('@') == key);
+                var p = routed.First(r => string.Equals(r.Name.TrimStart('@'), key, System.StringComparison.OrdinalIgnoreCase));
                 var s = p.Scalar!;
                 var value = s.Kind == "string" ? p.Name
                     : s.Optional ? $"({p.Name}.HasValue ? {Format(s.Kind, p.Name + ".Value")} : null)"
@@ -298,7 +298,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var key = p.Name.TrimStart('@');
                 sb.AppendLine(p.File == "stream"
-                    ? $"            if (r.{p.Name} is {{ }} __f_{key}) c.Add(new global::System.Net.Http.StreamContent(__f_{key}), \"{key}\", \"{key}\");"
+                    ? $"            if (r.{p.Name} is {{ }} __f_{key}) c.Add(new global::Blazor.AutoGen.Generated.RemoteHttp.StreamPart(__f_{key}), \"{key}\", \"{key}\");"
                     : $"            if (r.{p.Name} is {{ }} __f_{key}) c.Add(global::Blazor.AutoGen.Generated.RemoteHttp.File(__f_{key}.OpenReadStream(__f_{key}.Size), __f_{key}.ContentType, __f_{key}.LastModified), \"{key}\", __f_{key}.Name);");
             }
             sb.AppendLine("""
@@ -557,15 +557,17 @@ namespace Blazor.AutoGen.Generator
                         (TResult)(await InvokeAsync(method, arguments, cancellationToken).ConfigureAwait(false))!;
 
                     // Everything here is per call (context, pipeline, messages), so one RemoteHttp serves concurrent calls.
+                    // owned collects the responses a Read hands on unread (IAsyncEnumerable), for the caller to dispose.
                     public global::System.Threading.Tasks.Task<object?> InvokeAsync<TRequest>(
-                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken)
+                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken,
+                        global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage>? owned = null)
                     {
                         var start = method.Path is null ? method.Route : new global::System.Uri(method.Path(arguments), global::System.UriKind.Relative);
                         var template = new global::System.Net.Http.HttpRequestMessage(method.Method, start);
                         var context = new global::Blazor.AutoGen.RemoteCallContext(
                             method.InterfaceName, method.Name, method.ParameterNames, arguments, method.ResultType, template, _services, cancellationToken);
 
-                        global::Blazor.AutoGen.RemoteCallDelegate pipeline = c => SendAsync(c, method, start);
+                        global::Blazor.AutoGen.RemoteCallDelegate pipeline = c => SendAsync(c, method, start, owned);
                         for (var i = _filters.Length - 1; i >= 0; i--)
                         {
                             var filter = _filters[i];
@@ -576,7 +578,8 @@ namespace Blazor.AutoGen.Generator
                     }
 
                     private async global::System.Threading.Tasks.Task<object?> SendAsync<TRequest>(
-                        global::Blazor.AutoGen.RemoteCallContext context, RemoteMethod<TRequest> method, global::System.Uri start)
+                        global::Blazor.AutoGen.RemoteCallContext context, RemoteMethod<TRequest> method, global::System.Uri start,
+                        global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage>? owned)
                     {
                         // A fresh message per send (copied from the template) so filters can retry. The arguments are
                         // read here, after the filters ran, so a filter's changes to them are what gets sent; route values
@@ -599,7 +602,11 @@ namespace Blazor.AutoGen.Generator
 
                         var response = await SendAsync(message, method.Streams, context.InterfaceName, context.MethodName, context.CancellationToken).ConfigureAwait(false);
                         if (method.Read is not null)
+                        {
+                            if (owned is not null)
+                                lock (owned) owned.Add(response);
                             return await method.Read(response, _json, context.CancellationToken).ConfigureAwait(false);
+                        }
                         using (response)
                         {
                             if (context.ResultType is null) return null;
@@ -635,13 +642,23 @@ namespace Blazor.AutoGen.Generator
                     }
 
                     // The filter path of IAsyncEnumerable<T>: the filters run when enumeration starts; their result is the items.
+                    // Every response the pipeline got is disposed at the end, also one a filter dropped (a retry, a replaced result).
                     public async global::System.Collections.Generic.IAsyncEnumerable<T> InvokeItemsAsync<TRequest, T>(
                         RemoteMethod<TRequest> method, object?[] arguments,
                         [global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken cancellationToken = default)
                     {
-                        var items = (global::System.Collections.Generic.IAsyncEnumerable<T>)(await InvokeAsync(method, arguments, cancellationToken).ConfigureAwait(false))!;
-                        await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(items, cancellationToken).ConfigureAwait(false))
-                            yield return item;
+                        var owned = new global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage>();
+                        try
+                        {
+                            var items = (global::System.Collections.Generic.IAsyncEnumerable<T>)(await InvokeAsync(method, arguments, cancellationToken, owned).ConfigureAwait(false))!;
+                            await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(items, cancellationToken).ConfigureAwait(false))
+                                yield return item;
+                        }
+                        finally
+                        {
+                            lock (owned)
+                                foreach (var response in owned) response.Dispose();
+                        }
                     }
 
             """;
@@ -678,6 +695,36 @@ namespace Blazor.AutoGen.Generator
                         var content = new global::System.Net.Http.MultipartFormDataContent();
                         content.Add(global::System.Net.Http.Json.JsonContent.Create(request, Info<TRequest>(json)), "json");
                         return content;
+                    }
+
+                    // A Stream argument's part. Unlike StreamContent it leaves the stream open: the caller owns it, as when
+                    // the service runs in-process (Blazor Server). A seekable stream is sent from where it was when the
+                    // call was made, also when the handler sends the body again (a redirect, an auth challenge).
+                    public sealed class StreamPart : global::System.Net.Http.HttpContent
+                    {
+                        private readonly global::System.IO.Stream _stream;
+                        private readonly long _start;
+
+                        public StreamPart(global::System.IO.Stream stream)
+                        {
+                            _stream = stream;
+                            _start = stream.CanSeek ? stream.Position : -1;
+                        }
+
+                        protected override global::System.Threading.Tasks.Task SerializeToStreamAsync(global::System.IO.Stream stream, global::System.Net.TransportContext? context) =>
+                            SerializeToStreamAsync(stream, context, default);
+
+                        protected override global::System.Threading.Tasks.Task SerializeToStreamAsync(global::System.IO.Stream stream, global::System.Net.TransportContext? context, global::System.Threading.CancellationToken cancellationToken)
+                        {
+                            if (_start >= 0) _stream.Position = _start;
+                            return _stream.CopyToAsync(stream, cancellationToken);
+                        }
+
+                        protected override bool TryComputeLength(out long length)
+                        {
+                            length = _start >= 0 ? _stream.Length - _start : 0;
+                            return _start >= 0;
+                        }
                     }
 
                     // An IBrowserFile's part: its content type and last-modified time travel as the part's headers.

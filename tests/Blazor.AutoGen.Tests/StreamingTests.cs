@@ -18,6 +18,7 @@ public class TenantOrders : ITenantOrders
     public Task<bool> DeleteAsync(string tenant, int id) => Task.FromResult(id > 0);
     public Task<string> OnAsync(string tenant, DateOnly day, Shade shade, string note) => Task.FromResult($"{tenant}:{day:O}:{shade}:{note}");
     public Task<string> KeyAsync(string tenant, Guid? key) => Task.FromResult($"{tenant}:{key}");
+    public Task<string> CaseAsync(string tenant, int id) => Task.FromResult($"{tenant}:{id}");
 }
 
 public class StreamingService : IStreamingService
@@ -118,6 +119,7 @@ public sealed class StreamingTests : IAsyncLifetime
             Assert.Equal("a b?&c:2026-12-01:Blue:hi", await orders.OnAsync("a b?&c", new DateOnly(2026, 12, 1), Shade.Blue, "hi"));
             var key = Guid.NewGuid();
             Assert.Equal($"acme:{key}", await orders.KeyAsync("acme", key));
+            Assert.Equal("acme:9", await orders.CaseAsync("acme", 9));
         }
     }
 
@@ -191,6 +193,32 @@ public sealed class StreamingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Item_responses_a_filter_drops_are_disposed()
+    {
+        var retry = new Retry();
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(retry)).GetRequiredService<IStreamingService>();
+        var items = new List<Item>();
+        await foreach (var item in service.ItemsAsync(2)) items.Add(item);
+        Assert.Equal(2, items.Count);
+        // The first attempt's items were never read; their response went with the call.
+        await Assert.ThrowsAnyAsync<ObjectDisposedException>(async () =>
+        {
+            await foreach (var _ in (IAsyncEnumerable<Item>)retry.Dropped!) { }
+        });
+    }
+
+    private sealed class Retry : IRemoteCallFilter
+    {
+        public object? Dropped;
+
+        public async Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next)
+        {
+            Dropped = await next(context);
+            return await next(context);
+        }
+    }
+
+    [Fact]
     public async Task Items_arrive_before_the_server_has_produced_them_all()
     {
         StreamingService.Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -249,7 +277,9 @@ public sealed class StreamingTests : IAsyncLifetime
     {
         foreach (var service in Clients<IStreamingService>())
         {
-            Assert.Equal("label:data", await service.UploadAsync(new MemoryStream("data"u8.ToArray()), "label"));
+            var data = new MemoryStream("data"u8.ToArray());
+            Assert.Equal("label:data", await service.UploadAsync(data, "label"));
+            Assert.True(data.CanRead, "the caller's stream stays open, as in-process");
             Assert.Equal("x:none", await service.UploadOptionalAsync("x", null));
             Assert.Equal("x:y", await service.UploadOptionalAsync("x", new MemoryStream("y"u8.ToArray())));
             Assert.Equal("docs/résumé.txt:text/plain:4:2026-11-30:meta:text",

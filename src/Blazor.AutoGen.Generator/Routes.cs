@@ -208,7 +208,7 @@ namespace Blazor.AutoGen.Generator
             var result = parameters.ToArray();
             foreach (var name in names)
             {
-                var index = System.Array.FindIndex(result, p => !p.IsCancellationToken && p.Name.TrimStart('@') == name);
+                var index = System.Array.FindIndex(result, p => !p.IsCancellationToken && string.Equals(p.Name.TrimStart('@'), name, System.StringComparison.OrdinalIgnoreCase));
                 if (index < 0 || result[index].InRoute || result[index].Scalar is null) return name;
                 result[index] = result[index] with { InRoute = true };
             }
