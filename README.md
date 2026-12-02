@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 501 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 516 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -22,7 +22,7 @@ and the DI registrations.
 * **Overview:** [Features](#features)
 * **Getting started:** [The problem](#the-problem) · [Quick start](#quick-start) ·
   [Adding it to an existing app](#adding-it-to-an-existing-app) ·
-  [Opt in per method](#opt-in-per-method) · [Routes](#routes) · [HTTP methods](#http-methods)
+  [Opt in per method](#opt-in-per-method) · [Inherited interfaces](#inherited-interfaces) · [Routes](#routes) · [HTTP methods](#http-methods)
 * **Auth and HTTP:** [Authorization and the current user](#authorization-and-the-current-user) ·
   [Your own HttpClient](#your-own-httpclient) ·
   [.NET MAUI Blazor Hybrid](#net-maui-blazor-hybrid-and-wpf--winforms) ·
@@ -96,7 +96,8 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 * **Your auth, unchanged.** `[Authorize]`, roles and policies on the interface or the
   implementation, with Identity cookies, JWT bearer or any scheme. Signed-out calls get 401, not
-  a redirect, and your service sees the user through `AuthenticationStateProvider`.
+  a redirect, and your service sees the user through `AuthenticationStateProvider`. The same
+  rules are checked for in-process calls (prerendering, Interactive Server).
   [Authorization](#authorization-and-the-current-user)
 * **CSRF protection for GET and DELETE** (new, on by default). A link, form, `<img>` or `<script>`
   on another site gets 403 instead of calling the endpoint with the user's cookies; the generated
@@ -221,10 +222,12 @@ registrations. These points came out of trying it on a large production app:
 
 * **Remove the old client registration.** `AddRemoteClients()` uses `TryAddScoped`, so an interface
   that is already registered keeps its hand-written client and the proxy is never used.
-* **Interfaces in a shared library that references DI** (a Razor class library, say) make the
-  generator emit unused proxies into that library, which then ship to the browser. Turn generation
-  off there and keep only the diagnostics. Neither `ExcludeAssets="analyzers"` nor
-  `PrivateAssets="analyzers"` keeps a package's generator out of a project, so use this:
+* **Interfaces in a shared library that references DI** (a Razor class library, say) get no
+  proxies there unless the library itself calls `AddRemoteClients()` (since 1.0.0-rc.2): the apps
+  that reference it generate their own. Before that, unused proxies were compiled into the library
+  and shipped to the browser. To turn generation off in any project and keep only the diagnostics
+  (neither `ExcludeAssets="analyzers"` nor `PrivateAssets="analyzers"` keeps a package's generator
+  out of a project), use this:
 
   ```xml
   <PropertyGroup>
@@ -291,6 +294,28 @@ public interface IOrderService
     Task PurgeOldOrdersAsync();   // server only
 }
 ```
+
+## Inherited interfaces
+
+A remote interface may inherit other interfaces, closed generic ones too. Their methods become
+remote methods of the derived interface, at its routes, and `[Authorize]` on them applies:
+
+```csharp
+public interface IRepository<T>
+{
+    Task<T?> GetAsync(int id);
+    [Authorize] Task SaveAsync(T item);
+}
+
+[Remote]
+public interface IProductRepository : IRepository<Product>   // _remote/App.IProductRepository/GetAsync, ...
+{
+    Task<Product[]> SearchAsync(string text);
+}
+```
+
+Inject `IProductRepository`, not `IRepository<Product>`: only the `[Remote]` interface is registered
+and has a proxy. A method the interface re-declares with `new` replaces the inherited one.
 
 ## Routes
 
@@ -627,9 +652,23 @@ tested with the template's `IdentityRevalidatingAuthenticationStateProvider`.
 
 When signed out, the proxy throws `HttpRequestException` with `StatusCode` set to 401 or 403.
 
-> **Important:** authorization protects the **HTTP endpoint**. In-process calls (prerendering,
-> Interactive Server) don't go through it. Keep `[Authorize]` on your pages, or check the user
-> inside the service when it matters.
+**In-process calls are checked too** (since 1.0.0-rc.2). Prerendering and Interactive Server call
+the service directly, without the endpoint. `AddRemoteServices()` wraps each registered
+implementation in a guard that applies the same `[Authorize]` and `[AllowAnonymous]` attributes
+(interface method, implementation class and method) to the AuthenticationStateProvider's user, and
+throws `UnauthorizedAccessException` when the policy refuses it. Catch it where a component calls a
+protected method, as you'd catch the proxy's 401 in WebAssembly. Methods without `[Authorize]` go
+straight through.
+
+* Outside a render or circuit (a controller, a background job) the user is the request's, when
+  `IHttpContextAccessor` is registered, else nobody, so a job that calls an `[Authorize]` method is
+  refused. Register the implementation class itself for such code and inject that, or turn the check off.
+* The guard wraps registrations made before or by `AddRemoteServices()`, not later ones, and not
+  singletons (a singleton outlives every user). It resolves as the interface, so code that casts the
+  service to its class gets the guard instead.
+* Route group conventions (`MapRemoteServices().RequireAuthorization()`) and the fallback policy
+  still protect only the endpoints: put `[Authorize]` on the pages, or on the methods.
+* To turn it off: `AddRemoteServices(o => o.AuthorizeInProcessCalls = false)`.
 
 ## Your own HttpClient
 
@@ -999,6 +1038,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | Blazor WebAssembly / `.Client` project | a proxy class per interface and `AddRemoteClients()`, defaulting to the app's base address |
 | Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
+| A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
@@ -1058,7 +1098,6 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG004 | Error | No `ref`, `out` or `in` parameters |
 | BAG005 | Error | A remote interface is not generic |
 | BAG006 | Error | A remote interface declares only methods |
-| BAG007 | Error | A remote interface doesn't inherit other interfaces |
 | BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop. A `Stream` or `IBrowserFile` parameter and a `Task<Stream>` result are fine: they're sent as files |
 | BAG009 | Warning | One implementation per interface in a project that calls `AddRemoteServices()`, otherwise register it yourself |
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
@@ -1073,9 +1112,13 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG019 | Error (build) | The build uses the .NET 8 SDK / Visual Studio 17.8 or later, which can load the generator. Reported by the package's MSBuild targets, before compiling |
 | BAG020 | Warning | No interface or abstract class without `[JsonDerivedType]` (or a `[JsonConverter]`) is sent, at any depth: System.Text.Json can write one but not read it back |
 | BAG021 | Error | Each `{parameter}` of a route names one of the method's parameters, once, and that parameter is a single simple value |
+| BAG023 | Error | A remote interface isn't private, protected or file-local (nor nested in such a type): the generated code must be able to implement and call it |
+| BAG024 | Error | No two parameters of a remote method sent in the body or query string differ only in case: JSON names and query keys are matched case-insensitively |
 | BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
 
-BAG003 ("no overloads") was retired: overloads now get their own routes.
+BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
+interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see
+[Inherited interfaces](#inherited-interfaces)).
 
 Diagnostics point at your source, so `#pragma warning disable BAG010` and `.editorconfig`
 severity settings both work.
@@ -1098,6 +1141,9 @@ severity settings both work.
 * Streaming is one way, server to client: an `IAsyncEnumerable<T>` parameter isn't streamed (it is
   sent as one JSON array). Downloads carry the bytes only, not a file name or content type.
 * Not supported yet: deriving the interface from a class.
+* A remote interface or method can't be generic itself (BAG005, BAG002): an endpoint has one
+  route and one set of types, and the client can't send a type argument. Inherit a closed generic
+  interface instead (`IProductRepository : IRepository<Product>`).
 
 ## Performance
 

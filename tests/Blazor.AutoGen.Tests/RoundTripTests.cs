@@ -38,11 +38,13 @@ public sealed class RoundTripTests : IAsyncLifetime
     [Fact]
     public void Server_resolves_the_real_implementations_in_process()
     {
+        // A guard wraps each one for [Authorize] on in-process calls (AuthorizeInProcessCalls); its Inner is the class.
         using var scope = _app.Services.CreateScope();
-        Assert.IsType<Calculator>(scope.ServiceProvider.GetRequiredService<ICalculator>());
-        Assert.IsType<AccountService>(scope.ServiceProvider.GetRequiredService<IAccountService>());
-        Assert.IsType<InventoryService>(scope.ServiceProvider.GetRequiredService<IInventoryService>());
-        Assert.IsType<NestedService>(scope.ServiceProvider.GetRequiredService<Outer.INestedService>());
+        static object Unwrap(object service) => service.GetType().GetField("Inner")?.GetValue(service) ?? service;
+        Assert.IsType<Calculator>(Unwrap(scope.ServiceProvider.GetRequiredService<ICalculator>()));
+        Assert.IsType<AccountService>(Unwrap(scope.ServiceProvider.GetRequiredService<IAccountService>()));
+        Assert.IsType<InventoryService>(Unwrap(scope.ServiceProvider.GetRequiredService<IInventoryService>()));
+        Assert.IsType<NestedService>(Unwrap(scope.ServiceProvider.GetRequiredService<Outer.INestedService>()));
     }
 
     [Fact]

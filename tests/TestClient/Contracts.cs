@@ -47,6 +47,19 @@ public interface ILockedService
     [AllowAnonymous] Task<string> OpenAsync();
 }
 
+// Repository-style contract: methods inherited from a closed generic interface, [Authorize] on one of them.
+public interface IRepository<T>
+{
+    Task<T?> GetAsync(int id);
+    [Authorize] Task<List<T>> ListAsync();
+}
+
+[Remote]
+public interface IPersonRepository : IRepository<Person>
+{
+    Task<int> CountAsync();
+}
+
 // Advanced payloads.
 public enum Status { Active, Archived }
 public record Page<T>(IReadOnlyList<T> Items, int Total);

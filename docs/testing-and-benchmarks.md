@@ -84,7 +84,7 @@ the native binary against a canned `HttpListener` server: a GET with a route val
 POST body, an `IAsyncEnumerable<T>` and a `Task<Stream>`, all with reflection off. `tests/TestClient`
 is built with `IsAotCompatible`, so any trim or AOT warning in the generated client fails the build.
 
-## What's covered: 501 tests
+## What's covered: 516 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |

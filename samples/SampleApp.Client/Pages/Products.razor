@@ -212,6 +212,10 @@ else
         {
             message = "401: sign in first. [Authorize] on DeleteAsync protects its DELETE endpoint.";
         }
+        catch (UnauthorizedAccessException)
+        {
+            message = "Sign in first. [Authorize] on DeleteAsync is checked in-process too (Interactive Server).";
+        }
         catch (HttpRequestException e)
         {
             message = $"The call failed: {e.Message}";

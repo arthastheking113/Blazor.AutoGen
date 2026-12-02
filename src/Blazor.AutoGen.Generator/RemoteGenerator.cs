@@ -162,16 +162,37 @@ namespace Blazor.AutoGen.Generator
                 })
                 .WithTrackingName("EmitInput");
 
-            context.RegisterSourceOutput(emitInput.Combine(enabled), static (spc, input) =>
+            // A library project (a Razor class library with the interfaces and shared pages, say) that never calls
+            // AddRemoteClients() has no use for proxies: they are internal, and would only ship unused to the browser. The
+            // apps that reference it generate their own. OutputType is visible through the package's build props.
+            var callsAddRemoteClients = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => node is InvocationExpressionSyntax
+                    {
+                        Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "AddRemoteClients" }
+                                    or MemberBindingExpressionSyntax { Name.Identifier.ValueText: "AddRemoteClients" }
+                                    or IdentifierNameSyntax { Identifier.ValueText: "AddRemoteClients" }
+                    },
+                    static (_, _) => true)
+                .Collect()
+                .Select(static (calls, _) => calls.Length > 0);
+            var unusedLibrary = context.AnalyzerConfigOptionsProvider
+                .Select(static (o, _) => o.GlobalOptions.TryGetValue("build_property.OutputType", out var v)
+                                         && string.Equals(v.Trim(), "Library", System.StringComparison.OrdinalIgnoreCase))
+                .Combine(callsAddRemoteClients)
+                .Select(static (x, _) => x.Left && !x.Right)
+                .WithTrackingName("UnusedLibrary");
+
+            context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary), static (spc, input) =>
             {
-                var (x, on) = input;
+                var ((x, on), unused) = input;
                 // A referenced assembly's generated code is visible here (InternalsVisibleTo, as test projects often get):
                 // a second copy would make every AddRemoteServices()/MapRemoteServices()/AddRemoteClients() call ambiguous.
                 if (!on || !x.Caps.Supported || x.Caps.FromReference)
                     return;
                 if (x.Caps.IsServer)
                     spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps));
-                else if (x.Caps.IsClient)
+                else if (x.Caps.IsClient && !unused)
                     spc.AddSource("Blazor.AutoGen.Client.g.cs", ClientEmitter.Emit(x.Interfaces.ToList(), x.Caps));
             });
         }
@@ -396,7 +417,16 @@ namespace Blazor.AutoGen.Generator
 
         private static string Display(ITypeSymbol t) => DisplayCache.GetValue(t, static s => new Box<string>(s.ToDisplayString(TypeFormat))).Value;
 
-        private static string TypeOf(ITypeSymbol t) => TypeOfCache.GetValue(t, static s => new Box<string>(s.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))).Value;
+        // typeof(dynamic) doesn't compile; at run time dynamic is object (BAG008 warns about sending it at all).
+        private static string TypeOf(ITypeSymbol t) => TypeOfCache.GetValue(t, static s => new Box<string>(
+            System.Text.RegularExpressions.Regex.Replace(s.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), @"(?<![\w.:@])dynamic\b", "object"))).Value;
+
+        // An explicit implementation repeats only what decides what T? means: 'class' makes it a nullable reference,
+        // 'default' (no class or struct constraint) keeps it T's own nullable form instead of Nullable<T>.
+        private static string Constraint(ITypeParameterSymbol t) =>
+            t.HasReferenceTypeConstraint ? $" where {Escape(t.Name)} : class"
+            : t.HasValueTypeConstraint || t.HasUnmanagedTypeConstraint || t.ConstraintTypes.Any(c => c.TypeKind == TypeKind.Class) ? ""
+            : $" where {Escape(t.Name)} : default";
 
         private static WireInfo Wire(ITypeSymbol t) => WireCache.GetValue(t, static s => new WireInfo(
             SurvivesJson(s) && FindDto(s, HasMemberThatDoesNotSurvive) is null,
@@ -419,21 +449,39 @@ namespace Blazor.AutoGen.Generator
             }
 
             var name = type.ToDisplayString();
-            var fullName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "");
+            // '@' escapes a keyword in a namespace (Repro.@event); it is not part of the name, nor valid in an identifier.
+            var fullName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "").Replace("@", "");
             if (type.IsGenericType) Report(Diagnostics.NoGenericInterfaces, type, name);
-            if (type.Interfaces.Length > 0) Report(Diagnostics.NoBaseInterfaces, type, name);
+            for (var t = type; t is not null; t = t.ContainingType)
+                if (t.DeclaredAccessibility is Accessibility.Private or Accessibility.Protected or Accessibility.ProtectedAndInternal || t.IsFileLocal)
+                {
+                    Report(Diagnostics.Inaccessible, type, name);
+                    break;
+                }
 
             // Hot path: plain loops over Roslyn's ImmutableArrays, no LINQ iterators or intermediate lists.
+            // Inherited interfaces (closed generic ones too: IProductRepo : IRepository<Product>) contribute their methods,
+            // with their type arguments filled in. A method the interface re-declares (new) hides the inherited one.
             var allMembers = type.GetMembers();
             var methods = new List<IMethodSymbol>(allMembers.Length);
             var hasPropertyOrEvent = false;
-            foreach (var m in allMembers)
-            {
-                if (!m.IsAbstract || m.IsStatic) continue;
-                if (m is IMethodSymbol { MethodKind: MethodKind.Ordinary } ordinary) methods.Add(ordinary);
-                else if (m is IPropertySymbol or IEventSymbol) hasPropertyOrEvent = true;
-            }
+            AddMembers(allMembers);
+            foreach (var inherited in type.AllInterfaces)
+                AddMembers(inherited.GetMembers());
             if (hasPropertyOrEvent) Report(Diagnostics.MethodsOnly, type, name);
+
+            void AddMembers(System.Collections.Immutable.ImmutableArray<ISymbol> members)
+            {
+                foreach (var m in members)
+                {
+                    if (!m.IsAbstract || m.IsStatic) continue;
+                    if (m is IMethodSymbol { MethodKind: MethodKind.Ordinary } ordinary)
+                    {
+                        if (!methods.Exists(e => SameSignature(e, ordinary))) methods.Add(ordinary);
+                    }
+                    else if (m is IPropertySymbol or IEventSymbol) hasPropertyOrEvent = true;
+                }
+            }
 
             // Raw route inputs only; Routes.Finish turns them into routes in a cached pipeline step.
             var interfaceRoute = Routes.Declared(type);
@@ -486,6 +534,15 @@ namespace Blazor.AutoGen.Generator
                     if (kind == ReturnKind.Unsupported) Report(Diagnostics.MustBeAsync, method, display);
                     if (method.IsGenericMethod) Report(Diagnostics.NoGenericMethods, method, display);
                     if (result is not null && !streamResult) CheckWire(Wire(result), method, display, isParameter: false);
+                    // Two body or query values with one name; a route value is matched apart from them ({Id} in the path, id in the query).
+                    var routeText = (interfaceRoute ?? "") + "/" + (methodHasRemote ? Routes.Declared(method) : null);
+                    bool InRoute(IParameterSymbol p) => routeText.Contains("{" + p.Name + "}") || routeText.Contains("{" + p.Name + ":");
+                    for (var a = 0; a < parameters.Length; a++)
+                        for (var b = a + 1; b < parameters.Length; b++)
+                            if (!IsCancellationToken(parameters[a].Type) && !IsCancellationToken(parameters[b].Type)
+                                && !InRoute(parameters[a]) && !InRoute(parameters[b])
+                                && string.Equals(parameters[a].Name, parameters[b].Name, System.StringComparison.OrdinalIgnoreCase))
+                                Report(Diagnostics.ParameterNameCase, parameters[b], parameters[a].Name, parameters[b].Name, display);
                     foreach (var p in parameters)
                     {
                         if (p.RefKind != RefKind.None) Report(Diagnostics.NoRefParameters, p, p.Name);
@@ -536,10 +593,13 @@ namespace Blazor.AutoGen.Generator
                     ResultType: result is null ? null : Display(result),
                     ResultTypeOf: result is null ? null : TypeOf(result),
                     RefReturn: method.ReturnsByRefReadonly ? "ref readonly " : method.ReturnsByRef ? "ref " : "",
-                    TypeParameters: method.IsGenericMethod ? "<" + string.Join(", ", method.TypeParameters.Select(t => t.Name)) + ">" : "",
+                    TypeParameters: method.IsGenericMethod ? "<" + string.Join(", ", method.TypeParameters.Select(t => Escape(t.Name))) + ">" : "",
+                    Constraints: method.IsGenericMethod ? string.Concat(method.TypeParameters.Select(Constraint)) : "",
                     Parameters: new EquatableArray<ParameterModel>(parameterModels),
                     HttpMethod: httpMethod,
-                    StreamResult: isRemote && streamResult);
+                    StreamResult: isRemote && streamResult,
+                    Declaring: Display(method.ContainingType),
+                    DeclaringTypeOf: TypeOf(method.ContainingType));
             }
 
             if (!anyRemote) return null;
@@ -561,6 +621,16 @@ namespace Blazor.AutoGen.Generator
                 Convention: convention,
                 Location: withDiagnostics ? LocationInfo.From(type, lineSpan: false) : null);
         }
+        // Same name, type parameter count and parameter types and modifiers: one hides the other.
+        private static bool SameSignature(IMethodSymbol a, IMethodSymbol b)
+        {
+            if (a.Name != b.Name || a.Arity != b.Arity || a.Parameters.Length != b.Parameters.Length) return false;
+            for (var i = 0; i < a.Parameters.Length; i++)
+                if (a.Parameters[i].RefKind != b.Parameters[i].RefKind
+                    || !SymbolEqualityComparer.Default.Equals(a.Parameters[i].Type, b.Parameters[i].Type)) return false;
+            return true;
+        }
+
         private static bool IsStream(ITypeSymbol type) => Is(type, "Stream", "System", "IO");
 
         /// <summary>"stream" for Stream, "browser" for Blazor's IBrowserFile (both sent as a multipart file), else null.</summary>

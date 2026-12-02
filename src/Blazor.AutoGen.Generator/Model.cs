@@ -50,9 +50,12 @@ namespace Blazor.AutoGen.Generator
         string? ResultTypeOf, // T without nullable reference annotations, for typeof(T)
         string RefReturn,    // "", "ref " or "ref readonly "
         string TypeParameters, // "" or "<T, U>" (non-remote methods only)
+        string Constraints,    // "" or " where T : class where U : default", for an explicit implementation
         EquatableArray<ParameterModel> Parameters,
         string HttpMethod = "POST", // POST, GET, PUT, PATCH or DELETE
-        bool StreamResult = false); // Task<Stream> / ValueTask<Stream>: the response body itself, not JSON
+        bool StreamResult = false, // Task<Stream> / ValueTask<Stream>: the response body itself, not JSON
+        string Declaring = "",     // the interface that declares it (the remote interface itself, or one it inherits), as Fqn
+        string DeclaringTypeOf = ""); // the same without nullable annotations, for typeof()
 
     /// <param name="Scalar">How the value is written as text (a route value), or null when it isn't a simple value.</param>
     /// <param name="File">"stream" for Stream, "browser" for IBrowserFile: sent as a multipart file part. Null otherwise.</param>
