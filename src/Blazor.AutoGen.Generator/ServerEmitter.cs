@@ -31,18 +31,32 @@ namespace Blazor.AutoGen.Generator
                         /// cross-site that isn't a CORS fetch (a link, form, img or script on another site), so another site can't
                         /// make a signed-in user's browser call them (CSRF). On by default. Turn it off only if other sites must reach
                         /// these endpoints with plain links or embeds, and no GET or DELETE method changes data.</param>
+                        /// <remarks>For NativeAOT, or with reflection turned off, add your source-generated context in configureJson:
+                        /// <c>o => o.TypeInfoResolverChain.Add(AppJsonContext.Default)</c>.</remarks>
                         public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRemoteServices(
                             this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services,
                             global::System.Action<global::System.Text.Json.JsonSerializerOptions>? configureJson = null,
                             bool compressResponses = false,
                             bool refuseCrossSiteRequests = true)
                         {
-                            var json = NewJson();
-                            configureJson?.Invoke(json);
+                            var json = NewJson(configureJson);
                             global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json, compressResponses, refuseCrossSiteRequests, services));
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
+            // .NET 10 tells the cookie handler not to redirect API endpoints (DisableCookieRedirect, below). Before that it
+            // answers a signed-out or forbidden call with a 302 to the login page; make it 401 and 403 for remote endpoints.
+            var cookieFallback = caps.HasCookieAuthentication && !caps.HasDisableCookieRedirect;
+            if (cookieFallback)
+                sb.AppendLine("""
+                                global::Microsoft.Extensions.DependencyInjection.OptionsServiceCollectionExtensions.PostConfigureAll<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>(services, static o =>
+                                {
+                                    // Wraps the app's events, also an EventsType (resolved per request, as the handler would).
+                                    if (o.Events is RemoteCookieEvents) return; // AddRemoteServices called twice
+                                    o.Events = new RemoteCookieEvents(o.Events, o.EventsType);
+                                    o.EventsType = null;
+                                });
+                    """);
             sb.AppendLine("""
                             return services;
                         }
@@ -61,6 +75,8 @@ namespace Blazor.AutoGen.Generator
                 """);
             if (caps.HasDisableCookieRedirect)
                 sb.AppendLine("            global::Microsoft.AspNetCore.Builder.CookieRedirectEndpointConventionBuilderExtensions.DisableCookieRedirect(group);");
+            else if (cookieFallback)
+                sb.AppendLine("            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(group, RemoteEndpoint.Instance);");
             if (caps.HasSkipStatusCodePages) // UseStatusCodePagesWithReExecute (in the Blazor template) must not turn API errors into HTML pages
                 sb.AppendLine("            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(group, new global::Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute());");
 
@@ -183,20 +199,118 @@ namespace Blazor.AutoGen.Generator
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
-                        private static readonly WireJson DefaultWire = new(NewJson(), false, true, null);
+                        private static readonly WireJson DefaultWire = new(NewJson(null), false, true, null);
 
                         // The same defaults ASP.NET Core uses for minimal APIs: web settings, and no escaping of non-ASCII text,
-                        // since responses are not embedded in HTML.
-                        private static global::System.Text.Json.JsonSerializerOptions NewJson() =>
-                            new(global::System.Text.Json.JsonSerializerDefaults.Web) { Encoder = global::System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+                        // since responses are not embedded in HTML. Then the request types' metadata, ahead of the app's resolvers.
+                        private static global::System.Text.Json.JsonSerializerOptions NewJson(global::System.Action<global::System.Text.Json.JsonSerializerOptions>? configure)
+                        {
+                            var json = new global::System.Text.Json.JsonSerializerOptions(global::System.Text.Json.JsonSerializerDefaults.Web) { Encoder = global::System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+                            configure?.Invoke(json);
+                            Configure(json, new ServerJson());
+                            return json;
+                        }
 
                         private static WireJson Wire(global::Microsoft.AspNetCore.Http.HttpContext context) =>
                             global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(context.RequestServices) ?? DefaultWire;
 
                         private static global::System.Threading.Tasks.Task WriteAsync<T>(global::Microsoft.AspNetCore.Http.HttpContext context, T value, WireJson wire) =>
                             wire.Compress
-                                ? WriteCompressedAsync(context, global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes<T>(value, wire.Options))
-                                : global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync<T>(context.Response, value, wire.Options, context.RequestAborted);
+                                ? WriteCompressedAsync(context, global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes<T>(value, Info<T>(wire.Options)))
+                                : global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync<T>(context.Response, value, Info<T>(wire.Options), null, context.RequestAborted);
+
+                        // IAsyncEnumerable<T>: a JSON array whose items reach the client as they are produced: whatever is written
+                        // is flushed before waiting for the next one (never compressed, which would hold items back). A null
+                        // sequence is an empty array.
+                        private static async global::System.Threading.Tasks.Task WriteItemsAsync<T>(global::Microsoft.AspNetCore.Http.HttpContext context,
+                            global::System.Collections.Generic.IAsyncEnumerable<T>? items, WireJson wire)
+                        {
+                            await using var enumerator = items?.GetAsyncEnumerator(context.RequestAborted);
+                            // Nothing is written before the first item, so a failure until then is still an ordinary error
+                            // response (a 500 the client reports), not a 200 cut short. A producer slow to start doesn't hold the
+                            // headers back, though (a proxy may give up on a response without them): after a second the array
+                            // starts without it.
+                            var first = enumerator?.MoveNextAsync() ?? default;
+                            var start = false;
+                            if (!first.IsCompleted)
+                            {
+                                var pending = first.AsTask();
+                                // Cancelled once decided, so a fast producer doesn't leave the timer running.
+                                using (var delay = global::System.Threading.CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted))
+                                {
+                                    start = await global::System.Threading.Tasks.Task.WhenAny(pending, global::System.Threading.Tasks.Task.Delay(1000, delay.Token)) != pending;
+                                    delay.Cancel();
+                                }
+                                first = new global::System.Threading.Tasks.ValueTask<bool>(pending);
+                            }
+                            // Unless the array had to start, the first item is awaited before anything is written: a failure
+                            // then leaves the response untouched for the host's 500.
+                            var more = !start && await first;
+                            context.Response.ContentType = "application/json; charset=utf-8";
+                            var body = context.Response.BodyWriter;
+                            var info = Info<T>(wire.Options);
+                            using var writer = new global::System.Text.Json.Utf8JsonWriter(body, new global::System.Text.Json.JsonWriterOptions { Encoder = wire.Options.Encoder, Indented = wire.Options.WriteIndented });
+                            writer.WriteStartArray();
+                            var flushed = 0L;
+                            if (start)
+                            {
+                                writer.Flush();
+                                await FlushAsync(body, first, context.RequestAborted);
+                                flushed = writer.BytesCommitted;
+                                more = await first;
+                            }
+                            while (more)
+                            {
+                                global::System.Text.Json.JsonSerializer.Serialize(writer, enumerator!.Current, info);
+                                var next = enumerator.MoveNextAsync();
+                                // Also every 16 KB, so a producer that never waits doesn't buffer the whole response
+                                // (and the pipe's backpressure slows it down to the client's pace).
+                                if (!next.IsCompleted || writer.BytesCommitted + writer.BytesPending - flushed > 16384)
+                                {
+                                    writer.Flush();
+                                    // A space ends the last token: without it a reader can't tell 1 from the start of 12.
+                                    global::System.Buffers.BuffersExtensions.Write(body, " "u8);
+                                    await FlushAsync(body, next, context.RequestAborted);
+                                    flushed = writer.BytesCommitted;
+                                }
+                                more = await next;
+                            }
+                            writer.WriteEndArray();
+                            writer.Flush();
+                        }
+
+                        // Flushes while the producer makes its next item. If the flush fails (the client left), that item is
+                        // awaited before the enumerator is disposed: disposing a running async iterator throws, and its
+                        // finally blocks would never run.
+                        private static async global::System.Threading.Tasks.Task FlushAsync(global::System.IO.Pipelines.PipeWriter body,
+                            global::System.Threading.Tasks.ValueTask<bool> next, global::System.Threading.CancellationToken cancellationToken)
+                        {
+                            try
+                            {
+                                await body.FlushAsync(cancellationToken);
+                            }
+                            catch
+                            {
+                                try { await next; } catch { } // the flush's error is the one that matters
+                                throw;
+                            }
+                        }
+
+                        // Task<Stream>: the stream is the body, then disposed. A null stream is 204 No Content.
+                        private static async global::System.Threading.Tasks.Task WriteStreamAsync(global::Microsoft.AspNetCore.Http.HttpContext context, global::System.IO.Stream? stream)
+                        {
+                            if (stream is null)
+                            {
+                                context.Response.StatusCode = 204;
+                                return;
+                            }
+                            await using (stream)
+                            {
+                                context.Response.ContentType = "application/octet-stream";
+                                if (stream.CanSeek) context.Response.ContentLength = stream.Length - stream.Position;
+                                await stream.CopyToAsync(context.Response.Body, context.RequestAborted);
+                            }
+                        }
 
                         // AddRemoteServices(compressResponses: true). Small bodies aren't worth it: compression has a fixed cost
                         // and can even make a few bytes larger.
@@ -279,7 +393,7 @@ namespace Blazor.AutoGen.Generator
                             }
                             try
                             {
-                                var request = await global::Microsoft.AspNetCore.Http.HttpRequestJsonExtensions.ReadFromJsonAsync<T>(context.Request, json, context.RequestAborted);
+                                var request = await global::Microsoft.AspNetCore.Http.HttpRequestJsonExtensions.ReadFromJsonAsync<T>(context.Request, Info<T>(json), context.RequestAborted);
                                 if (request is null) await Problem(context, 400, "The request body is empty or null.");
                                 return request;
                             }
@@ -291,14 +405,68 @@ namespace Blazor.AutoGen.Generator
                             }
                         }
 
+                        // A body with files: multipart/form-data from the generated client, the JSON fields in its "json" part.
+                        // Null after answering 4xx. The form (and its files) is read with ASP.NET Core's limits: FormOptions, and
+                        // Kestrel's MaxRequestBodySize (30 MB by default).
+                        private static async global::System.Threading.Tasks.Task<(T?, global::Microsoft.AspNetCore.Http.IFormCollection?)> ReadFormAsync<T>(global::Microsoft.AspNetCore.Http.HttpContext context, global::System.Text.Json.JsonSerializerOptions json)
+                            where T : class
+                        {
+                            if (!context.Request.HasFormContentType || context.Request.ContentType?.StartsWith("multipart/form-data", global::System.StringComparison.OrdinalIgnoreCase) != true)
+                            {
+                                await Problem(context, 415, "The request body must be multipart/form-data.");
+                                return (null, null);
+                            }
+                            // A form on another site can send multipart/form-data with the user's cookies; it can't add this header (CSRF).
+                            if (!context.Request.Headers.ContainsKey("X-Blazor-AutoGen"))
+                            {
+                                await Problem(context, 403, "Uploads need the X-Blazor-AutoGen header, which the generated client sends; a form or link from another site can't.");
+                                return (null, null);
+                            }
+                            try
+                            {
+                                var form = await context.Request.ReadFormAsync(context.RequestAborted);
+                                if (form["json"] is not { Count: 1 } text)
+                                {
+                                    await Problem(context, 400, "The multipart body must have one part named \"json\" with the other parameters.");
+                                    return (null, null);
+                                }
+                                var request = global::System.Text.Json.JsonSerializer.Deserialize<T>(text[0]!, Info<T>(json));
+                                if (request is null) await Problem(context, 400, "The \"json\" part is empty or null.");
+                                return (request, form);
+                            }
+                            catch (global::System.Text.Json.JsonException e)
+                            {
+                                await Problem(context, 400, e.Message);
+                                return (null, null);
+                            }
+                            catch (global::System.IO.InvalidDataException e) // a malformed body, or past FormOptions' limits
+                            {
+                                await Problem(context, 400, e.Message);
+                                return (null, null);
+                            }
+                            catch (global::Microsoft.AspNetCore.Http.BadHttpRequestException e) // past MaxRequestBodySize: 413
+                            {
+                                await Problem(context, e.StatusCode, e.Message);
+                                return (null, null);
+                            }
+                        }
+
                         // Errors the endpoint itself detects (bad JSON, a missing query value) as RFC 9457 problem details, so
                         // the generated client can say what was wrong. The client reads "detail" into its exception message.
-                        private static global::System.Threading.Tasks.Task Problem(global::Microsoft.AspNetCore.Http.HttpContext context, int status, string detail)
+                        private static async global::System.Threading.Tasks.Task Problem(global::Microsoft.AspNetCore.Http.HttpContext context, int status, string detail)
                         {
+                            var body = new global::System.Buffers.ArrayBufferWriter<byte>();
+                            using (var writer = new global::System.Text.Json.Utf8JsonWriter(body, new global::System.Text.Json.JsonWriterOptions { Encoder = global::System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+                            {
+                                writer.WriteStartObject();
+                                writer.WriteString("title", status switch { 415 => "Unsupported Media Type", 403 => "Forbidden", 413 => "Payload Too Large", _ => "Bad Request" });
+                                writer.WriteNumber("status", status);
+                                writer.WriteString("detail", detail);
+                                writer.WriteEndObject();
+                            }
                             context.Response.StatusCode = status;
-                            return global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync(context.Response,
-                                new global::Microsoft.AspNetCore.Mvc.ProblemDetails { Status = status, Title = status switch { 415 => "Unsupported Media Type", 403 => "Forbidden", _ => "Bad Request" }, Detail = detail },
-                                (global::System.Text.Json.JsonSerializerOptions?)null, "application/problem+json", context.RequestAborted);
+                            context.Response.ContentType = "application/problem+json";
+                            await context.Response.Body.WriteAsync(body.WrittenMemory, context.RequestAborted);
                         }
 
                         // Fetch Metadata: browsers say where a request comes from. The generated client calls with fetch(), whose mode is
@@ -344,14 +512,105 @@ namespace Blazor.AutoGen.Generator
                     """);
             sb.AppendLine("        }");
 
+            var requests = new List<string>();
             foreach (var i in interfaces)
                 foreach (var m in i.Methods.Where(m => m.IsRemote))
-                    EmitHandler(sb, i, m);
+                    if (EmitHandler(sb, i, m) is { } request) requests.Add(request);
+
+            // Hands System.Text.Json the metadata of the request types; everything else goes to the app's resolvers.
+            sb.AppendLine("""
+
+                        private sealed class ServerJson : global::System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver
+                        {
+                            public global::System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(global::System.Type type, global::System.Text.Json.JsonSerializerOptions options)
+                            {
+                """);
+            foreach (var request in requests)
+                sb.AppendLine($"                if (type == typeof({request})) return {request}_Info(options);");
+            sb.AppendLine("""
+                                return null;
+                            }
+                        }
+                """);
+            sb.AppendLine(Shared.JsonHelpers);
+            if (cookieFallback)
+                sb.AppendLine("""
+                            // Marks remote endpoints, for the cookie handler's redirect events (before .NET 10).
+                            private sealed class RemoteEndpoint { public static readonly RemoteEndpoint Instance = new(); }
+
+                            private static bool IsRemote(global::Microsoft.AspNetCore.Http.HttpContext context) =>
+                                global::Microsoft.AspNetCore.Http.EndpointHttpContextExtensions.GetEndpoint(context)?.Metadata.GetMetadata<RemoteEndpoint>() is not null;
+
+                            private static global::System.Threading.Tasks.Task Status(global::Microsoft.AspNetCore.Http.HttpResponse response, int status)
+                            {
+                                response.StatusCode = status;
+                                return global::System.Threading.Tasks.Task.CompletedTask;
+                            }
+
+                            // The app's cookie events, except that remote endpoints get 401 or 403 instead of a redirect. Each event's
+                            // delegate starts out forwarding to the app's events, so one set later (a PostConfigure after
+                            // AddRemoteServices) replaces it, and one that calls the delegate it replaced still reaches them.
+                            private sealed class RemoteCookieEvents : global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents
+                            {
+                                private readonly global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents _events;
+                                private readonly global::System.Type? _type;
+
+                                public RemoteCookieEvents(global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents events, global::System.Type? type)
+                                {
+                                    _events = events;
+                                    _type = type;
+                                    OnRedirectToLogin = c => App(c.HttpContext).RedirectToLogin(c);
+                                    OnRedirectToAccessDenied = c => App(c.HttpContext).RedirectToAccessDenied(c);
+                                    OnRedirectToLogout = c => App(c.HttpContext).RedirectToLogout(c);
+                                    OnRedirectToReturnUrl = c => App(c.HttpContext).RedirectToReturnUrl(c);
+                                    OnValidatePrincipal = c => App(c.HttpContext).ValidatePrincipal(c);
+                                    OnCheckSlidingExpiration = c => App(c.HttpContext).CheckSlidingExpiration(c);
+                                    OnSigningIn = c => App(c.HttpContext).SigningIn(c);
+                                    OnSignedIn = c => App(c.HttpContext).SignedIn(c);
+                                    OnSigningOut = c => App(c.HttpContext).SigningOut(c);
+                                }
+
+                                private global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents App(global::Microsoft.AspNetCore.Http.HttpContext context) =>
+                                    _type is null ? _events : (global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationEvents)global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService(context.RequestServices, _type);
+
+                                public override global::System.Threading.Tasks.Task RedirectToLogin(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) =>
+                                    IsRemote(c.HttpContext) ? Status(c.Response, 401) : base.RedirectToLogin(c);
+                                public override global::System.Threading.Tasks.Task RedirectToAccessDenied(global::Microsoft.AspNetCore.Authentication.RedirectContext<global::Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions> c) =>
+                                    IsRemote(c.HttpContext) ? Status(c.Response, 403) : base.RedirectToAccessDenied(c);
+                            }
+                    """);
+            if (interfaces.Any(i => i.Methods.Any(m => m.IsRemote && m.Parameters.Any(p => p.File == "browser"))))
+                sb.AppendLine(BrowserFile);
 
             sb.AppendLine("    }");
             sb.AppendLine("}");
             return sb.ToString();
         }
+
+        // An uploaded file as Blazor's IBrowserFile, so the service gets the same type InputFile gives it in a circuit.
+        private const string BrowserFile = """
+                    private sealed class FormBrowserFile : global::Microsoft.AspNetCore.Components.Forms.IBrowserFile
+                    {
+                        private readonly global::Microsoft.AspNetCore.Http.IFormFile _file;
+
+                        public FormBrowserFile(global::Microsoft.AspNetCore.Http.IFormFile file)
+                        {
+                            _file = file;
+                            LastModified = global::Microsoft.Net.Http.Headers.HeaderUtilities.TryParseDate(file.Headers.LastModified.ToString(), out var date) ? date : default;
+                        }
+
+                        public string Name => _file.FileName;
+                        public global::System.DateTimeOffset LastModified { get; }
+                        public long Size => _file.Length;
+                        public string ContentType => _file.ContentType ?? "";
+
+                        // Same contract as InputFile's: a file larger than maxAllowedSize throws.
+                        public global::System.IO.Stream OpenReadStream(long maxAllowedSize = 512000, global::System.Threading.CancellationToken cancellationToken = default) =>
+                            Size > maxAllowedSize
+                                ? throw new global::System.IO.IOException($"Supplied file with size {Size} bytes exceeds the maximum of {maxAllowedSize} bytes.")
+                                : _file.OpenReadStream();
+                    }
+            """;
 
         private static string Handler(InterfaceModel i, MethodModel m) => $"{i.SafeName}_{m.Key}";
 
@@ -360,16 +619,27 @@ namespace Blazor.AutoGen.Generator
                 ? "global::System.Type.EmptyTypes"
                 : "new global::System.Type[] { " + string.Join(", ", m.Parameters.Select(p => $"typeof({p.TypeOf})")) + " }";
 
-        private static void EmitHandler(StringBuilder sb, InterfaceModel i, MethodModel m)
+        /// <summary>Emits the endpoint's handler; returns its JSON request type, if it has one.</summary>
+        private static string? EmitHandler(StringBuilder sb, InterfaceModel i, MethodModel m)
         {
             if (Routes.InQuery(m.HttpMethod))
             {
                 EmitQueryHandler(sb, i, m);
-                return;
+                return null;
             }
             var request = Handler(i, m) + "_Request";
-            var args = string.Join(", ", m.Parameters.Select(p => p.IsCancellationToken ? "context.RequestAborted" : "request." + p.Name));
-            var respond = Respond(m, args);
+            var files = m.Parameters.Any(p => p.File is not null);
+            var lines = new List<string>();
+            var args = new List<string>();
+            var parameters = m.Parameters.AsSpan();
+            for (var n = 0; n < parameters.Length; n++)
+            {
+                var p = parameters[n];
+                if (p.IsCancellationToken) args.Add("context.RequestAborted");
+                else if (p.InRoute) args.Add(RouteValue(lines, p, n));
+                else if (p.File is not null) args.Add(FormFile(lines, p, n));
+                else args.Add("request." + p.Name);
+            }
 
             sb.AppendLine($$"""
 
@@ -377,26 +647,72 @@ namespace Blazor.AutoGen.Generator
                         {
                             var wire = Wire(context);
                             var json = wire.Options;
-                            var request = await ReadAsync<{{request}}>(context, json);
-                            if (request is null) return;
+                """);
+            sb.AppendLine(files
+                ? $"            var (request, form) = await ReadFormAsync<{request}>(context, json);"
+                : $"            var request = await ReadAsync<{request}>(context, json);");
+            sb.AppendLine("            if (request is null) return;");
+            foreach (var line in lines)
+                sb.AppendLine("            " + line);
+            var json = Shared.Json(m).ToList();
+            sb.AppendLine($$"""
                             SetUser(context);
                             var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
-                            {{respond}}
+                            {{Respond(m, string.Join(", ", args))}}
                         }
 
-                        // A member the class doesn't have (a renamed parameter, sent by a client built before the rename) is a 400,
-                        // not a silent default value.
-                        [global::System.Text.Json.Serialization.JsonUnmappedMemberHandling(global::System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
                         private sealed class {{request}}
                         {
                 {{Shared.Properties(m, "            ")}}
                         }
+
+                        // A member the class doesn't have (a renamed parameter, sent by a client built before the rename) is a 400,
+                        // not a silent default value.
+                        private static global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<{{request}}> {{request}}_Info(global::System.Text.Json.JsonSerializerOptions o)
+                        {
+                            var info = Object<{{request}}>(o, static () => new {{request}}(){{string.Concat(json.Select(p => $",\n                Field<{request}, {p.Type}>(o, \"{p.Name.TrimStart('@')}\", static r => (({request})r).{p.Name}, static (r, v) => (({request})r).{p.Name} = v!)"))}});
+                            info.UnmappedMemberHandling = global::System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow;
+                            return info;
+                        }
                 """);
+            return request;
+        }
+
+        /// <summary>Reads a {parameter} of the route, parsed like a query value; a value that doesn't parse answers 400.</summary>
+        private static string RouteValue(List<string> lines, ParameterModel p, int n)
+        {
+            var s = p.Scalar!;
+            var key = p.Name.TrimStart('@');
+            lines.Add($"var __r{n} = context.Request.RouteValues[\"{key}\"] as string;");
+            if (s.Kind == "string")
+            {
+                lines.Add($"var __p{n} = __r{n}!;");
+                return $"__p{n}";
+            }
+            var what = s.Kind is "integer" or "float" ? "number" : s.Kind;
+            lines.Add($"if (__r{n} is null || !{TryParse(s, $"__r{n}", $"out var __p{n}")}) {{ await Problem(context, 400, \"Route value '{key}' must be a valid {what}.\"); return; }}");
+            return $"__p{n}";
+        }
+
+        /// <summary>Reads a file part: a Stream, or an IBrowserFile. A missing file answers 400 unless the parameter is nullable.</summary>
+        private static string FormFile(List<string> lines, ParameterModel p, int n)
+        {
+            var key = p.Name.TrimStart('@');
+            lines.Add($"var __f{n} = form!.Files.GetFile(\"{key}\");");
+            if (!p.Type.EndsWith("?"))
+                lines.Add($"if (__f{n} is null) {{ await Problem(context, 400, \"File '{key}' is missing.\"); return; }}");
+            return p.File == "stream"
+                ? $"__f{n}?.OpenReadStream()!"
+                : $"(__f{n} is null ? null : new FormBrowserFile(__f{n}))!";
         }
 
         private static string Respond(MethodModel m, string args)
         {
             var invoke = $"service.{m.Name}({args})";
+            if (m.Kind == ReturnKind.AsyncEnumerable)
+                return $"await WriteItemsAsync<{m.ResultType}>(context, {invoke}, wire);";
+            if (m.StreamResult)
+                return $"await WriteStreamAsync(context, await {invoke});";
             return m.ResultType is null
                 ? $"await {invoke};\n            context.Response.StatusCode = 204;"
                 : $"var result = await {invoke};\n            await WriteAsync<{m.ResultType}>(context, result, wire);";
@@ -421,6 +737,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var p = parameters[n];
                 if (p.IsCancellationToken) { args.Add("context.RequestAborted"); continue; }
+                if (p.InRoute) { args.Add(RouteValue(lines, p, n)); continue; }
                 var q = p.Query!;
                 var key = p.Name.TrimStart('@');
                 // The 400's detail says which parameter was wrong and what it must be.

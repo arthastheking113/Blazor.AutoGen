@@ -106,7 +106,7 @@ public class CompressionTests
 
     // Random CJK text stays raw UTF-8 on the wire (relaxed escaping), and nearly every byte is >= 0x80, which gzip's fast
     // level codes in 9 bits: the output is larger than the input, close to the pooled buffer's size bound. (Base64 wouldn't
-    // do: its 64 symbols compress by a quarter.)
+    // do: its 64 symbols compress by a quarter.) .NET 8's zlib still finds a little to compress; zlib-ng (.NET 9+) doesn't.
     [Theory]
     [InlineData("br")]
     [InlineData("gzip")]
@@ -122,7 +122,7 @@ public class CompressionTests
         Assert.Equal(text, echoed);
         var seen = handler.Seen.Single();
         Assert.Equal(encoding, seen.Encoding);
-        if (encoding == "gzip") Assert.True(seen.Length > Encoding.UTF8.GetByteCount(text), $"gzip output {seen.Length} should exceed the input");
+        if (encoding == "gzip" && Environment.Version.Major >= 9) Assert.True(seen.Length > Encoding.UTF8.GetByteCount(text), $"gzip output {seen.Length} should exceed the input");
     }
 
     [Fact]

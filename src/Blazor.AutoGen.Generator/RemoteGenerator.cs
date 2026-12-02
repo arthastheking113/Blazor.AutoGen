@@ -35,6 +35,7 @@ namespace Blazor.AutoGen.Generator
                                   && c.GetTypeByMetadataName("Microsoft.AspNetCore.Components.WebView.WebViewManager") is null,
                 HasAuthenticationState: c.GetTypeByMetadataName("Microsoft.AspNetCore.Components.Authorization.IHostEnvironmentAuthenticationStateProvider") is not null,
                 HasDisableCookieRedirect: c.GetTypeByMetadataName("Microsoft.AspNetCore.Builder.CookieRedirectEndpointConventionBuilderExtensions") is not null,
+                HasCookieAuthentication: c.GetTypeByMetadataName("Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions") is not null,
                 HasSkipStatusCodePages: c.GetTypeByMetadataName("Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute") is { } skip
                                         && skip.AllInterfaces.Any(i => i.Name == "ISkipStatusCodePagesMetadata")));
             var byInterface = context.SyntaxProvider
@@ -399,6 +400,7 @@ namespace Blazor.AutoGen.Generator
                 var isRemote = typeIsRemote || methodHasRemote;
                 anyRemote |= isRemote;
                 var (kind, result) = Classify(method.ReturnType);
+                var streamResult = result is not null && kind != ReturnKind.AsyncEnumerable && IsStream(result);
                 var httpMethod = isRemote ? (methodHasRemote ? Routes.DeclaredMethod(method) : null) ?? interfaceMethod ?? InferMethod(method) : "POST";
                 var inQuery = isRemote && Routes.InQuery(httpMethod);
 
@@ -432,7 +434,7 @@ namespace Blazor.AutoGen.Generator
                     var display = $"{type.Name}.{method.Name}";
                     if (kind == ReturnKind.Unsupported) Report(Diagnostics.MustBeAsync, method, display);
                     if (method.IsGenericMethod) Report(Diagnostics.NoGenericMethods, method, display);
-                    if (result is not null) CheckWire(Wire(result), method, display, isParameter: false);
+                    if (result is not null && !streamResult) CheckWire(Wire(result), method, display, isParameter: false);
                     foreach (var p in parameters)
                     {
                         if (p.RefKind != RefKind.None) Report(Diagnostics.NoRefParameters, p, p.Name);
@@ -441,6 +443,7 @@ namespace Blazor.AutoGen.Generator
                             Report(Diagnostics.NotQueryable, p, p.Name, httpMethod, display);
                             continue; // the JSON checks below don't apply to a parameter that can't be sent at all
                         }
+                        if (FileKind(p.Type) is not null) continue; // a multipart file part, not JSON
                         var wire = Wire(p.Type);
                         if (!wire.Survives) Report(Diagnostics.NotSerializable, p, $"{display}({p.Name})");
                         CheckWire(wire, method, display, isParameter: true);
@@ -465,7 +468,9 @@ namespace Blazor.AutoGen.Generator
                         TypeOf: isRemote ? TypeOf(p.Type) : "",
                         Modifier: Modifier(p.RefKind),
                         IsCancellationToken: IsCancellationToken(p.Type),
-                        Query: inQuery && !IsCancellationToken(p.Type) ? Query(p.Type) : null);
+                        Query: inQuery && !IsCancellationToken(p.Type) ? Query(p.Type) : null,
+                        Scalar: isRemote ? QueryScalar(p.Type) : null,
+                        File: isRemote ? FileKind(p.Type) : null);
                 }
 
                 models[index] = new MethodModel(
@@ -482,7 +487,8 @@ namespace Blazor.AutoGen.Generator
                     RefReturn: method.ReturnsByRefReadonly ? "ref readonly " : method.ReturnsByRef ? "ref " : "",
                     TypeParameters: method.IsGenericMethod ? "<" + string.Join(", ", method.TypeParameters.Select(t => t.Name)) + ">" : "",
                     Parameters: new EquatableArray<ParameterModel>(parameterModels),
-                    HttpMethod: httpMethod);
+                    HttpMethod: httpMethod,
+                    StreamResult: isRemote && streamResult);
             }
 
             if (!anyRemote) return null;
@@ -504,8 +510,16 @@ namespace Blazor.AutoGen.Generator
                 Convention: convention,
                 Location: withDiagnostics ? LocationInfo.From(type, lineSpan: false) : null);
         }
+        private static bool IsStream(ITypeSymbol type) => Is(type, "Stream", "System", "IO");
+
+        /// <summary>"stream" for Stream, "browser" for Blazor's IBrowserFile (both sent as a multipart file), else null.</summary>
+        private static string? FileKind(ITypeSymbol type) =>
+            IsStream(type) ? "stream" : Is(type, "IBrowserFile", "Microsoft", "AspNetCore", "Components", "Forms") ? "browser" : null;
+
         private static (ReturnKind, ITypeSymbol?) Classify(ITypeSymbol type)
         {
+            if (type is INamedTypeSymbol { Arity: 1 } items && Is(items, "IAsyncEnumerable", "System", "Collections", "Generic"))
+                return (ReturnKind.AsyncEnumerable, items.TypeArguments[0]);
             if (type is not INamedTypeSymbol named
                 || !(Is(named, "Task", "System", "Threading", "Tasks") || Is(named, "ValueTask", "System", "Threading", "Tasks")))
                 return (ReturnKind.Unsupported, null);
@@ -670,11 +684,12 @@ namespace Blazor.AutoGen.Generator
             return newtonsoft && !systemTextJson;
         }
 
-        // System.Text.Json 10 writes [JsonExtensionData] JsonObject as invalid JSON ({"Id":1,{"x":true}}); fixed in 11.
+        // System.Text.Json 8 to 10 write [JsonExtensionData] JsonObject as invalid JSON ({"Id":1,{"x":true}}); fixed in 11.
+        // (Older ones can't run the generated code: BAG018.)
         private static bool HasBrokenJsonObjectOverflow(INamedTypeSymbol dto) =>
             DataMembers(dto).Any(m =>
                 MemberType(m) is var t && Is(t, "JsonObject", "System", "Text", "Json", "Nodes")
-                && t.ContainingAssembly?.Identity.Version.Major == 10
+                && t.ContainingAssembly?.Identity.Version.Major < 11
                 && m.GetAttributes().Any(a => Is(a.AttributeClass, "JsonExtensionDataAttribute", "System", "Text", "Json", "Serialization")));
         // RefKind.RefReadOnlyParameter (4) is newer than the Roslyn 4.8 API surface, so it's matched by value.
         private static string Modifier(RefKind kind) => (int)kind switch

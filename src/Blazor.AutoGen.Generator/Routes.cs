@@ -82,7 +82,7 @@ namespace Blazor.AutoGen.Generator
                 if (at is not null) diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidRoute.Id, at, new EquatableArray<string>(new[] { route, label })));
             }
 
-            if (model.InterfaceRoute is not null && !IsValidLiteral(model.InterfaceRoute))
+            if (model.InterfaceRoute is not null && !IsValidTemplate(model.InterfaceRoute, null))
                 Invalid(model.InterfaceRoute, model.TypeName, model.Location);
 
             var overloaded = new HashSet<string>(model.Methods.Where(m => m.IsRemote).GroupBy(m => m.Name).Where(g => g.Count() > 1).Select(g => g.Key));
@@ -95,16 +95,28 @@ namespace Blazor.AutoGen.Generator
                 seen[m.Name] = seen.TryGetValue(m.Name, out var n) ? n + 1 : 1;
                 var key = counts[m.Name] > 1 ? $"{m.Name}_{seen[m.Name]}" : m.Name;
                 var route = "";
+                var parameters = m.Parameters;
                 if (m.IsRemote)
                 {
                     var payload = m.Parameters.Where(p => !p.IsCancellationToken).Select(p => p.Name.TrimStart('@')).ToList();
                     var isOverload = overloaded.Contains(m.Name);
                     route = Method(model.RouteName, model.TypeName, model.InterfaceRoute, model.Convention, m.Name, m.DeclaredRoute, isOverload ? payload : null);
                     var label = isOverload ? $"{model.TypeName}.{m.Name}({string.Join(", ", payload)})" : $"{model.TypeName}.{m.Name}";
-                    if (IsValidLiteral(route)) routes.Add(new RouteInfo(route, label, m.Location, m.HttpMethod));
-                    else Invalid(route, label, m.Location);
+                    var names = new List<string>();
+                    if (!IsValidTemplate(route, names)) Invalid(route, label, m.Location);
+                    else if (BindRoute(m.Parameters, names, out var bound) is { } wrong)
+                    {
+                        hasErrors = true;
+                        if (m.Location is not null)
+                            diagnostics.Add(new DiagnosticInfo(Diagnostics.RouteParameter.Id, m.Location, new EquatableArray<string>(new[] { route, label, wrong })));
+                    }
+                    else
+                    {
+                        parameters = bound;
+                        routes.Add(new RouteInfo(route, label, m.Location, m.HttpMethod));
+                    }
                 }
-                methods.Add(m with { Key = key, Route = route });
+                methods.Add(m with { Key = key, Route = route, Parameters = parameters });
             }
 
             return model with
@@ -166,19 +178,105 @@ namespace Blazor.AutoGen.Generator
 
         public static string Trim(string route) => route.Trim().TrimStart('~').Trim('/');
 
-        /// <summary>ASP.NET Core matches routes case-insensitively and ignores a trailing slash.</summary>
-        public static string Comparable(string route) => Trim(route).ToLowerInvariant();
+        private static readonly System.Text.RegularExpressions.Regex NumberConstraint =
+            new(":(?:int|long|float|double|decimal)(?=:|$)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// ASP.NET Core matches routes case-insensitively and ignores a trailing slash; a {parameter} matches the same
+        /// requests whatever its name. The constraint stays: {id:int} outranks {name}, so the two aren't ambiguous.
+        /// </summary>
+        public static string Comparable(string route)
+        {
+            var trimmed = Trim(route).ToLowerInvariant();
+            if (trimmed.IndexOf('{') < 0) return trimmed;
+            var sb = new StringBuilder(trimmed.Length);
+            for (var i = 0; i < trimmed.Length; i++)
+            {
+                var end = trimmed[i] == '{' ? trimmed.IndexOf('}', i) : -1;
+                if (end < 0) { sb.Append(trimmed[i]); continue; }
+                var colon = trimmed.IndexOf(':', i, end - i);
+                // "5" passes int, long, float, double and decimal alike: two of those are as ambiguous as one twice.
+                var constraint = colon < 0 ? "" : NumberConstraint.Replace(trimmed.Substring(colon, end - colon), ":number");
+                sb.Append('{').Append(constraint).Append('}');
+                i = end;
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Marks the parameters the route's {names} fill. Returns the first name that isn't a parameter, names one twice,
+        /// or names one that isn't a single simple value; null when all bind.
+        /// </summary>
+        private static string? BindRoute(EquatableArray<ParameterModel> parameters, List<string> names, out EquatableArray<ParameterModel> bound)
+        {
+            bound = parameters;
+            if (names.Count == 0) return null;
+            var result = parameters.ToArray();
+            // ASP.NET Core refuses a template naming a parameter twice, ignoring case ({id}/{ID}) when it maps the endpoint.
+            var seen = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+            foreach (var name in names)
+            {
+                if (!seen.Add(name)) return name;
+                var index = Match(result.Where(p => !p.IsCancellationToken).ToList(), name, out var match) ? System.Array.IndexOf(result, match) : -1;
+                if (index < 0 || result[index].InRoute || result[index].Scalar is null) return name;
+                result[index] = result[index] with { InRoute = true };
+            }
+            bound = new EquatableArray<ParameterModel>(result);
+            return null;
+        }
+
+        /// <summary>
+        /// The parameter a route's {name} fills: the one of that exact name, else the only one that matches ignoring case
+        /// (ASP.NET route values ignore case). False when none matches, or several do and none exactly.
+        /// </summary>
+        internal static bool Match(IReadOnlyList<ParameterModel> parameters, string name, out ParameterModel match)
+        {
+            match = parameters.FirstOrDefault(p => p.Name.TrimStart('@') == name)!;
+            if (match is not null) return true;
+            var loose = parameters.Where(p => string.Equals(p.Name.TrimStart('@'), name, System.StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+            match = loose.Count == 1 ? loose[0] : null!;
+            return match is not null;
+        }
 
         public static bool IsAbsolute(string route) => route.TrimStart().StartsWith("/") || route.TrimStart().StartsWith("~/");
 
-        /// <summary>A literal path: no {parameters}, leftover [tokens], query, spaces, quotes or empty segments.</summary>
-        public static bool IsValidLiteral(string route)
+        /// <summary>
+        /// A path of literal segments and {name} or {name:constraint} parameters: no leftover [tokens], query, spaces,
+        /// quotes or empty segments, and no optional (?), default (=) or catch-all (*) parameters. The names found are
+        /// added to <paramref name="names"/>.
+        /// </summary>
+        public static bool IsValidTemplate(string route, List<string>? names)
         {
             var trimmed = Trim(route);
-            if (trimmed.Length == 0 || trimmed.Contains("//")) return false;
-            foreach (var c in trimmed)
+            if (trimmed.Length == 0 || trimmed.Contains("//") || trimmed.Contains("}{")) return false;
+            for (var i = 0; i < trimmed.Length; i++)
+            {
+                var c = trimmed[i];
+                if (c == '{')
+                {
+                    var end = trimmed.IndexOf('}', i);
+                    if (end < 0) return false;
+                    var token = trimmed.Substring(i + 1, end - i - 1);
+                    var colon = token.IndexOf(':');
+                    var name = colon < 0 ? token : token.Substring(0, colon);
+                    if (!IsIdentifier(name) || colon == token.Length - 1) return false;
+                    foreach (var t in token)
+                        if (t is '{' or '/' or '?' or '*' or '=' or '#' or '\\' or '"' || char.IsWhiteSpace(t)) return false;
+                    names?.Add(name);
+                    i = end;
+                    continue;
+                }
                 // '"' and '\' would also break the C# string literals the route is generated into.
-                if (c is '{' or '}' or '[' or ']' or '?' or '#' or '\\' or '"' || char.IsWhiteSpace(c)) return false;
+                if (c is '}' or '[' or ']' or '?' or '#' or '\\' or '"' || char.IsWhiteSpace(c)) return false;
+            }
+            return true;
+        }
+
+        private static bool IsIdentifier(string name)
+        {
+            if (name.Length == 0 || !(char.IsLetter(name[0]) || name[0] == '_')) return false;
+            foreach (var c in name)
+                if (!(char.IsLetterOrDigit(c) || c == '_')) return false;
             return true;
         }
 

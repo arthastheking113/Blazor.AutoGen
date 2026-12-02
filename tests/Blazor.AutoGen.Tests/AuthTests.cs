@@ -201,6 +201,79 @@ public class CookieAuthenticationTests
         Assert.Equal("ada", await app.Client<ISecureService>(await SignIn(app, "ada", "admin")).AdminAsync());
     }
 
+    [Fact]
+    public async Task An_events_type_from_DI_still_runs_and_remote_calls_still_get_401()
+    {
+        await using var app = await StartWithCookiesAsync(b =>
+        {
+            b.Services.AddSingleton<CountingEvents>();
+            b.Services.Configure<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme, o => o.EventsType = typeof(CountingEvents));
+        });
+
+        var raw = await app.GetTestClient().PostAsync("/_remote/TestClient.ISecureService/WhoAmIAsync", JsonContent());
+        Assert.Equal(HttpStatusCode.Unauthorized, raw.StatusCode);
+        Assert.Equal("ada", await app.Client<ISecureService>(await SignIn(app, "ada")).WhoAmIAsync());
+        Assert.Equal(1, app.Services.GetRequiredService<CountingEvents>().SignIns);
+    }
+
+    [Fact]
+    public async Task A_cookie_event_set_after_AddRemoteServices_still_runs()
+    {
+        var signIns = 0;
+        await using var app = await StartWithCookiesAsync(b =>
+        {
+            b.Services.AddRemoteServices();
+            b.Services.PostConfigure<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme, o => o.Events.OnSigningIn = _ =>
+            {
+                Interlocked.Increment(ref signIns);
+                return Task.CompletedTask;
+            });
+        });
+
+        var raw = await app.GetTestClient().PostAsync("/_remote/TestClient.ISecureService/WhoAmIAsync", JsonContent());
+        Assert.Equal(HttpStatusCode.Unauthorized, raw.StatusCode);
+        Assert.Equal("ada", await app.Client<ISecureService>(await SignIn(app, "ada")).WhoAmIAsync());
+        Assert.Equal(1, signIns);
+    }
+
+    [Fact]
+    public async Task A_later_cookie_event_that_calls_the_one_it_replaced_reaches_the_apps()
+    {
+        var app_ = 0;
+        var later = 0;
+        await using var app = await StartWithCookiesAsync(b =>
+        {
+            b.Services.Configure<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme, o => o.Events.OnSigningIn = _ =>
+            {
+                Interlocked.Increment(ref app_);
+                return Task.CompletedTask;
+            });
+            b.Services.AddRemoteServices();
+            b.Services.PostConfigure<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme, o =>
+            {
+                var previous = o.Events.OnSigningIn;
+                o.Events.OnSigningIn = c =>
+                {
+                    Interlocked.Increment(ref later);
+                    return previous(c);
+                };
+            });
+        });
+
+        Assert.Equal("ada", await app.Client<ISecureService>(await SignIn(app, "ada")).WhoAmIAsync());
+        Assert.Equal((1, 1), (app_, later));
+    }
+
+    private sealed class CountingEvents : CookieAuthenticationEvents
+    {
+        public int SignIns;
+        public override Task SigningIn(CookieSigningInContext context)
+        {
+            Interlocked.Increment(ref SignIns);
+            return base.SigningIn(context);
+        }
+    }
+
     private static StringContent JsonContent() => new("{}", System.Text.Encoding.UTF8, "application/json");
 }
 

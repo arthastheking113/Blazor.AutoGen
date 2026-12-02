@@ -65,13 +65,18 @@ namespace Blazor.AutoGen
             set => Arguments[IndexOf(parameterName)] = value;
         }
 
-        /// <summary>The type the method returns inside Task/ValueTask, or null for Task/ValueTask without a result.</summary>
+        /// <summary>
+        /// The type the method returns inside Task/ValueTask (null for Task/ValueTask without a result), or
+        /// IAsyncEnumerable&lt;T&gt; itself for a streaming method, whose result is the items.
+        /// </summary>
         public Type? ResultType { get; }
 
         /// <summary>
         /// Template for the HTTP request: change its headers, options, version or URI. Each send copies it into a new
         /// message with the JSON body (for GET and DELETE, the query string, added after any query already on the URI)
-        /// built from <see cref="Arguments"/>, so retrying by calling next again is safe.
+        /// built from <see cref="Arguments"/>, so retrying by calling next again is safe (except with a Stream or
+        /// IBrowserFile argument, which can be read only once). Route parameters fill the path from the arguments
+        /// unless you replace the URI.
         /// </summary>
         public HttpRequestMessage Request { get; }
 

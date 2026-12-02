@@ -14,6 +14,17 @@ namespace Blazor.AutoGen.Generator
             sb.AppendLine("namespace Blazor.AutoGen.Generated");
             sb.AppendLine("{");
             sb.Append(RemoteHttp);
+            // Helpers only some methods need, emitted only then: the app assembly isn't trimmed, so anything here stays
+            // in the WebAssembly download, along with the framework code it uses (multipart, streaming JSON).
+            var remote = interfaces.SelectMany(i => i.Methods).Where(m => m.IsRemote).ToList();
+            if (remote.Any(m => m.Kind == ReturnKind.AsyncEnumerable)) sb.Append(ItemHelpers);
+            if (remote.Any(m => m.StreamResult)) sb.Append(StreamHelpers);
+            if (remote.Any(m => m.Parameters.Any(p => p.File is not null))) sb.Append(UploadHelpers);
+            if (remote.Any(m => m.Parameters.Any(p => p.InRoute))) sb.Append(RouteHelpers);
+            sb.AppendLine("    }");
+
+            // Request types, for the JSON metadata resolver below: (type, metadata method).
+            var requestTypes = new List<(string Type, string Info)>();
 
             foreach (var i in interfaces)
             {
@@ -47,37 +58,54 @@ namespace Blazor.AutoGen.Generator
 
                     var payload = Shared.Payload(m).ToList();
                     var inQuery = Routes.InQuery(m.HttpMethod);
+                    // What the typed request carries: the query string's parameters, or the body's (JSON fields and files).
+                    var sent = payload.Where(p => !p.InRoute).ToList();
+                    var files = sent.Where(p => p.File is not null).ToList();
+                    var routed = payload.Any(p => p.InRoute);
                     var method = $"__m{n}";
                     var request = $"__R{n}";
                     var query = $"__q{n}";
                     var build = $"__b{n}";
+                    var path = $"__p{n}";
+                    var content = $"__c{n}";
                     var requestType = inQuery ? "string" : request;
                     var ct = m.Parameters.FirstOrDefault(p => p.IsCancellationToken)?.Name ?? "default";
                     var arguments = payload.Count == 0
                         ? "global::System.Array.Empty<object?>()"
                         : "new object?[] { " + string.Join(", ", payload.Select(p => p.Name)) + " }";
-                    var resultType = m.ResultTypeOf is null ? "null" : $"typeof({m.ResultTypeOf})";
+                    string Arg(ParameterModel p) => $"({p.Type})a[{payload.IndexOf(p)}]!";
+                    var items = m.Kind == ReturnKind.AsyncEnumerable;
+                    var resultType = m.ResultTypeOf is null ? "null"
+                        : items ? $"typeof(global::System.Collections.Generic.IAsyncEnumerable<{m.ResultTypeOf}>)"
+                        : $"typeof({m.ResultTypeOf})";
                     var names = string.Join(",", payload.Select(p => p.Name.TrimStart('@')));
                     // Body methods build a typed request object; query methods build the query string (no '?').
                     var typed = inQuery
-                        ? $"{query}({string.Join(", ", payload.Select(p => p.Name))})"
-                        : $"new {request} {{ {string.Join(", ", payload.Select(p => $"{p.Name} = {p.Name}"))} }}";
+                        ? $"{query}({string.Join(", ", sent.Select(p => p.Name))})"
+                        : $"new {request} {{ {string.Join(", ", sent.Select(p => $"{p.Name} = {p.Name}"))} }}";
                     var fromArguments = inQuery
-                        ? $"{query}({string.Join(", ", payload.Select((p, k) => $"({p.Type})a[{k}]!"))})"
-                        : $"new {request} {{ {string.Join(", ", payload.Select((p, k) => $"{p.Name} = ({p.Type})a[{k}]!"))} }}";
+                        ? $"{query}({string.Join(", ", sent.Select(Arg))})"
+                        : $"new {request} {{ {string.Join(", ", sent.Select(p => $"{p.Name} = {Arg(p)}"))} }}";
+                    var uri = routed
+                        ? $"new global::System.Uri({path}({string.Join(", ", payload.Where(p => p.InRoute).Select(p => p.Name))}), global::System.UriKind.Relative)"
+                        : $"{method}.Route";
                     // Fast path (no filters): typed request and typed read, like hand-written code; no boxing, no context.
-                    var fast = (inQuery, m.ResultType) switch
+                    var fast = m switch
                     {
-                        (true, null) => $"this.__http.QueryAsync({method}, {typed}, {ct})",
-                        (true, _) => $"this.__http.QueryAsync<{m.ResultType}>({method}, {typed}, {ct})",
-                        (false, null) => $"this.__http.CallAsync({method}, {typed}, {ct})",
-                        (false, _) => $"this.__http.CallAsync<{request}, {m.ResultType}>({method}, {typed}, {ct})",
+                        { Kind: ReturnKind.AsyncEnumerable } => $"this.__http.ItemsAsync<{requestType}, {m.ResultType}>({method}, {uri}, {typed}, {ct})",
+                        { StreamResult: true } => $"this.__http.StreamAsync<{requestType}, {m.ResultType}>({method}, {uri}, {typed}, {ct})",
+                        { ResultType: null } => $"this.__http.CallAsync({method}, {uri}, {typed}, {ct})",
+                        _ => $"this.__http.CallAsync<{requestType}, {m.ResultType}>({method}, {uri}, {typed}, {ct})",
                     };
                     // Filter path: the shared InvokeAsync helpers with the method's descriptor.
-                    var filtered = m.ResultType is null
-                        ? $"this.__http.InvokeAsync({method}, {arguments}, {ct})"
-                        : $"this.__http.InvokeAsync<{requestType}, {m.ResultType}>({method}, {arguments}, {ct})";
-                    // The proxy method is not async: it hands back the chosen path's task directly.
+                    var filtered = m switch
+                    {
+                        { Kind: ReturnKind.AsyncEnumerable } => $"this.__http.InvokeItemsAsync<{requestType}, {m.ResultType}>({method}, {arguments}, {ct})",
+                        { StreamResult: true } => $"this.__http.InvokeStreamAsync<{requestType}, {m.ResultType}>({method}, {arguments}, {ct})",
+                        { ResultType: null } => $"this.__http.InvokeAsync({method}, {arguments}, {ct})",
+                        _ => $"this.__http.InvokeAsync<{requestType}, {m.ResultType}>({method}, {arguments}, {ct})",
+                    };
+                    // The proxy method is not async: it hands back the chosen path's task (or stream of items) directly.
                     var choose = $"this.__http.HasFilters ? {filtered} : {fast}";
                     var expression = m.Kind switch
                     {
@@ -92,6 +120,14 @@ namespace Blazor.AutoGen.Generator
                         ? $"public {m.ReturnType} {m.Name}({Shared.Parameters(m)})"
                         : $"{m.ReturnType} {i.Fqn}.{m.Name}({Shared.Parameters(m)})";
 
+                    // Only what differs from the defaults is passed, to keep each method's descriptor small.
+                    var options = new List<string>();
+                    if (items) options.Add($"read: static (r, j, c) => global::System.Threading.Tasks.Task.FromResult<object?>(global::Blazor.AutoGen.Generated.RemoteHttp.ReadItems<{m.ResultType}>(r, j, c))");
+                    else if (m.StreamResult) options.Add("read: global::Blazor.AutoGen.Generated.RemoteHttp.ReadStream");
+                    if (routed) options.Add($"path: static a => {path}({string.Join(", ", payload.Where(p => p.InRoute).Select(Arg))})");
+                    if (files.Count > 0) options.Add($"content: {content}");
+                    if (items || m.StreamResult) options.Add("streams: true");
+
                     sb.AppendLine($$"""
 
                             // {{m.Name}}: {{m.HttpMethod}} {{m.Route}}
@@ -100,24 +136,54 @@ namespace Blazor.AutoGen.Generator
 
                             private static readonly global::Blazor.AutoGen.Generated.RemoteMethod<{{requestType}}> {{method}} = new(
                                 "{{m.Route}}", {{Shared.HttpMethod(m.HttpMethod)}}, __i, "{{m.Name}}", "{{names}}",
-                                new global::System.Func<object?[], {{requestType}}>({{build}}), {{(inQuery ? "true" : "false")}}, {{resultType}});
+                                new global::System.Func<object?[], {{requestType}}>({{build}}), {{(inQuery ? "true" : "false")}}, {{resultType}}{{string.Concat(options.Select(o => ", " + o))}});
 
                             private static {{requestType}} {{build}}(object?[] a) => {{fromArguments}};
                     """);
+                    if (routed)
+                        EmitPath(sb, path, m.Route, payload);
                     if (inQuery)
-                        EmitQuery(sb, query, payload);
+                        EmitQuery(sb, query, sent);
                     else
+                    {
+                        var json = sent.Where(p => p.File is null).ToList();
                         sb.AppendLine($$"""
 
-                                private sealed class {{request}}
+                                internal sealed class {{request}}
                                 {
-                        {{RequestFields(payload)}}
+                        {{string.Join("\n", sent.Select(p => $"            public {p.Type} {p.Name};"))}}
                                 }
+
+                                // JSON metadata written out, so sending the request needs no reflection (NativeAOT, trimming).
+                                internal static global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<{{request}}> __j{{n}}(global::System.Text.Json.JsonSerializerOptions o) =>
+                                    global::Blazor.AutoGen.Generated.RemoteHttp.Object<{{request}}>(o, null{{string.Concat(json.Select(p => $",\n                global::Blazor.AutoGen.Generated.RemoteHttp.Field<{request}, {p.Type}>(o, \"{p.Name.TrimStart('@')}\", static r => (({request})r).{p.Name})"))}});
                         """);
+                        requestTypes.Add(($"{proxy}.{request}", $"{proxy}.__j{n}"));
+                        if (files.Count > 0)
+                            EmitContent(sb, content, request, files);
+                    }
                     n++;
                 }
                 sb.AppendLine("    }");
             }
+
+            // Hands System.Text.Json the metadata of the request types; everything else goes to the app's resolvers.
+            sb.AppendLine("""
+
+                    [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
+                    internal sealed class RemoteJson : global::System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver
+                    {
+                        public global::System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(global::System.Type type, global::System.Text.Json.JsonSerializerOptions options)
+                        {
+                            if (type == typeof(Problem)) return Problem.Info(options);
+                """);
+            foreach (var (type, info) in requestTypes)
+                sb.AppendLine($"            if (type == typeof({type})) return {info}(options);");
+            sb.AppendLine("""
+                            return null;
+                        }
+                    }
+                """);
             sb.AppendLine("}");
 
             // Without a server base address (Blazor Hybrid, plain DI hosts) the HttpClient is a required
@@ -149,7 +215,9 @@ namespace Blazor.AutoGen.Generator
                         /// <param name="httpClient">Creates the HttpClient for remote calls, once per scope. Use it for a named
                         /// IHttpClientFactory client, custom handlers, timeouts or another base address.
                         /// {{httpClientDoc}}</param>
-                        /// <param name="configureJson">Adjusts the wire JSON options. Pass the same method to the server's AddRemoteServices().</param>
+                        /// <param name="configureJson">Adjusts the wire JSON options. Pass the same method to the server's AddRemoteServices().
+                        /// For NativeAOT, or with reflection turned off, add your source-generated context here:
+                        /// <c>o => o.TypeInfoResolverChain.Add(AppJsonContext.Default)</c>.</param>
                         public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRemoteClients(
                             this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services,
                             {{httpClientParam}},
@@ -158,6 +226,7 @@ namespace Blazor.AutoGen.Generator
                             // One options instance for the app: System.Text.Json caches per instance and is thread-safe once in use.
                             var json = new global::System.Text.Json.JsonSerializerOptions(global::System.Text.Json.JsonSerializerDefaults.Web);
                             configureJson?.Invoke(json);
+                            global::Blazor.AutoGen.Generated.RemoteHttp.Configure(json, new global::Blazor.AutoGen.Generated.RemoteJson());
                             global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped(services, sp =>
                                 new global::Blazor.AutoGen.Generated.RemoteHttp(
                                     {{client}},
@@ -181,10 +250,63 @@ namespace Blazor.AutoGen.Generator
             name is not ("ToString" or "Equals" or "GetHashCode" or "GetType" or "Finalize" or "MemberwiseClone" or "ReferenceEquals")
             && name != proxy && !name.StartsWith("__");
 
-        // Fields, not auto-properties: a property compiles to a getter, a setter and a backing field, each with its own
-        // metadata and attributes. [JsonInclude] makes System.Text.Json write the fields.
-        private static string RequestFields(IReadOnlyList<ParameterModel> payload) =>
-            string.Join("\n", payload.Select(p => $"            [global::System.Text.Json.Serialization.JsonInclude] public {p.Type} {p.Name};"));
+        /// <summary>
+        /// The path of a route with {parameters}: the literal parts as written, each value formatted like a query value
+        /// and escaped as one path segment. A null or empty value, "." or ".." can't be a segment and throws.
+        /// </summary>
+        private static void EmitPath(StringBuilder sb, string name, string route, IReadOnlyList<ParameterModel> payload)
+        {
+            var routed = payload.Where(p => p.InRoute).ToList();
+            var parts = new List<string>();
+            var literal = new StringBuilder();
+            for (var i = 0; i < route.Length; i++)
+            {
+                var end = route[i] == '{' ? route.IndexOf('}', i) : -1;
+                if (end < 0) { literal.Append(route[i]); continue; }
+                if (literal.Length > 0) parts.Add($"\"{literal}\"");
+                literal.Clear();
+                var token = route.Substring(i + 1, end - i - 1);
+                var key = token.Split(':')[0];
+                Routes.Match(routed, key, out var p);
+                var s = p.Scalar!;
+                var value = s.Kind == "string" ? p.Name
+                    : s.Optional ? $"({p.Name}.HasValue ? {Format(s.Kind, p.Name + ".Value")} : null)"
+                    : Format(s.Kind, p.Name);
+                parts.Add($"global::Blazor.AutoGen.Generated.RemoteHttp.Segment({value}, \"{key}\")");
+                i = end;
+            }
+            if (literal.Length > 0) parts.Add($"\"{literal}\"");
+            sb.AppendLine($$"""
+
+                        private static string {{name}}({{string.Join(", ", routed.Select(p => $"{p.Type} {p.Name}"))}}) =>
+                            {{string.Join(" + ", parts)}};
+                """);
+        }
+
+        /// <summary>
+        /// A body with files: multipart/form-data with the JSON fields in a part named "json" and one file part per
+        /// Stream or IBrowserFile parameter, named after it. A null file is left out.
+        /// </summary>
+        private static void EmitContent(StringBuilder sb, string name, string request, IReadOnlyList<ParameterModel> files)
+        {
+            sb.AppendLine($$"""
+
+                        private static global::System.Net.Http.HttpContent {{name}}({{request}} r, global::System.Text.Json.JsonSerializerOptions o)
+                        {
+                            var c = global::Blazor.AutoGen.Generated.RemoteHttp.Multipart(r, o);
+                """);
+            foreach (var p in files)
+            {
+                var key = p.Name.TrimStart('@');
+                sb.AppendLine(p.File == "stream"
+                    ? $"            if (r.{p.Name} is {{ }} __f_{key}) c.Add(new global::Blazor.AutoGen.Generated.RemoteHttp.StreamPart(__f_{key}), \"{key}\", \"{key}\");"
+                    : $"            if (r.{p.Name} is {{ }} __f_{key}) c.Add(global::Blazor.AutoGen.Generated.RemoteHttp.File(__f_{key}.OpenReadStream(__f_{key}.Size), __f_{key}.ContentType, __f_{key}.LastModified), \"{key}\", __f_{key}.Name is {{ Length: > 0 }} __n_{key} ? __n_{key} : \"{key}\");");
+            }
+            sb.AppendLine("""
+                            return c;
+                        }
+                """);
+        }
 
         /// <summary>
         /// The query string of a GET or DELETE call, without the '?': name=value pairs in parameter order, values
@@ -257,9 +379,18 @@ namespace Blazor.AutoGen.Generator
                     public readonly global::System.Func<object?[], TRequest> Build; // from the arguments, for the filter path
                     public readonly bool InQuery;                                   // GET, DELETE: Build makes the query string
                     public readonly global::System.Type? ResultType;
+                    // Reads a Stream or IAsyncEnumerable result on the filter path, and owns (disposes) the response; null for JSON.
+                    public readonly global::System.Func<global::System.Net.Http.HttpResponseMessage, global::System.Text.Json.JsonSerializerOptions, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task<object?>>? Read;
+                    public readonly global::System.Func<object?[], string>? Path;   // a route with {parameters}: the path from the arguments
+                    public readonly global::System.Func<TRequest, global::System.Text.Json.JsonSerializerOptions, global::System.Net.Http.HttpContent>? Content; // files: multipart
+                    public readonly bool Streams;                                   // read the response as it arrives (Stream, IAsyncEnumerable)
 
                     public RemoteMethod(string route, global::System.Net.Http.HttpMethod method, string interfaceName, string name,
-                        string parameterNames, global::System.Func<object?[], TRequest> build, bool inQuery, global::System.Type? resultType)
+                        string parameterNames, global::System.Func<object?[], TRequest> build, bool inQuery, global::System.Type? resultType,
+                        global::System.Func<global::System.Net.Http.HttpResponseMessage, global::System.Text.Json.JsonSerializerOptions, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task<object?>>? read = null,
+                        global::System.Func<object?[], string>? path = null,
+                        global::System.Func<TRequest, global::System.Text.Json.JsonSerializerOptions, global::System.Net.Http.HttpContent>? content = null,
+                        bool streams = false)
                     {
                         Route = new global::System.Uri(route, global::System.UriKind.Relative);
                         Method = method;
@@ -269,6 +400,10 @@ namespace Blazor.AutoGen.Generator
                         Build = build;
                         InQuery = inQuery;
                         ResultType = resultType;
+                        Read = read;
+                        Path = path;
+                        Content = content;
+                        Streams = streams;
                     }
                 }
 
@@ -276,8 +411,13 @@ namespace Blazor.AutoGen.Generator
                 [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
                 internal sealed class Problem
                 {
-                    [global::System.Text.Json.Serialization.JsonInclude] public string? Title = null; // set by the JSON reader
-                    [global::System.Text.Json.Serialization.JsonInclude] public string? Detail = null;
+                    public string? Title;
+                    public string? Detail;
+
+                    public static global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<Problem> Info(global::System.Text.Json.JsonSerializerOptions o) =>
+                        RemoteHttp.Object<Problem>(o, static () => new Problem(),
+                            RemoteHttp.Field<Problem, string?>(o, "title", static p => ((Problem)p).Title, static (p, v) => ((Problem)p).Title = v),
+                            RemoteHttp.Field<Problem, string?>(o, "detail", static p => ((Problem)p).Detail, static (p, v) => ((Problem)p).Detail = v));
                 }
 
                 [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
@@ -287,6 +427,13 @@ namespace Blazor.AutoGen.Generator
                     private readonly global::System.Text.Json.JsonSerializerOptions _json;
                     private readonly global::Blazor.AutoGen.IRemoteCallFilter[] _filters;
                     private readonly global::System.IServiceProvider _services;
+
+                    // What Blazor WebAssembly's SetBrowserResponseStreamingEnabled(true) sets: hand the body over as it arrives.
+                    private static readonly global::System.Net.Http.HttpRequestOptionsKey<bool> BrowserStreaming = new("WebAssemblyEnableStreamingResponse");
+
+                    // Uploads are multipart/form-data, which a form on another site could also send; a custom header can't
+                    // be sent cross-site without a CORS preflight, so the endpoint requires it (CSRF).
+                    public const string UploadHeader = "X-Blazor-AutoGen";
 
                     public RemoteHttp(global::System.Net.Http.HttpClient client, global::System.Text.Json.JsonSerializerOptions json,
                         global::Blazor.AutoGen.IRemoteCallFilter[] filters, global::System.IServiceProvider services)
@@ -299,52 +446,59 @@ namespace Blazor.AutoGen.Generator
 
                     public bool HasFilters => _filters.Length != 0;
 
+            """ + Shared.JsonHelpers + """
                     // Fast path, used when no IRemoteCallFilter is registered: one message, typed body, typed read.
                     public async global::System.Threading.Tasks.Task<TResult> CallAsync<TRequest, TResult>(
-                        RemoteMethod<TRequest> method, TRequest request, global::System.Threading.CancellationToken cancellationToken)
+                        RemoteMethod<TRequest> method, global::System.Uri uri, TRequest request, global::System.Threading.CancellationToken cancellationToken)
                     {
-                        using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, method.Route)
-                        {
-                            Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json),
-                        };
-                        using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
-                        EnsureJson(response, method.InterfaceName, method.Name);
+                        using var message = Message(method, uri, request);
+                        using var response = await SendAsync(message, false, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
                         return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
-                            response.Content, _json, cancellationToken).ConfigureAwait(false))!;
+                            response.Content, Info<TResult>(_json), cancellationToken).ConfigureAwait(false))!;
                     }
 
                     public async global::System.Threading.Tasks.Task CallAsync<TRequest>(
-                        RemoteMethod<TRequest> method, TRequest request, global::System.Threading.CancellationToken cancellationToken)
+                        RemoteMethod<TRequest> method, global::System.Uri uri, TRequest request, global::System.Threading.CancellationToken cancellationToken)
                     {
-                        using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, method.Route)
+                        using var message = Message(method, uri, request);
+                        using var response = await SendAsync(message, false, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    // The request: the query string on the URI (GET, DELETE), or a JSON body, or multipart when it has files.
+                    private global::System.Net.Http.HttpRequestMessage Message<TRequest>(RemoteMethod<TRequest> method, global::System.Uri? uri, TRequest request)
+                    {
+                        if (method.InQuery)
+                            return new global::System.Net.Http.HttpRequestMessage(method.Method, uri is null ? null : WithQuery(uri, (string)(object)request!));
+                        var message = new global::System.Net.Http.HttpRequestMessage(method.Method, uri);
+                        if (method.Content is null)
+                            message.Content = global::System.Net.Http.Json.JsonContent.Create(request, Info<TRequest>(_json));
+                        else
                         {
-                            Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json),
-                        };
-                        using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
-                        EnsureJson(response, method.InterfaceName, method.Name);
+                            message.Content = method.Content(request, _json);
+                            message.Headers.TryAddWithoutValidation(UploadHeader, "1");
+                        }
+                        return message;
                     }
 
-                    // GET and DELETE: the arguments are in the query string and there is no body.
-                    public async global::System.Threading.Tasks.Task<TResult> QueryAsync<TResult>(
-                        RemoteMethod<string> method, string query, global::System.Threading.CancellationToken cancellationToken)
+                    // Sends, and checks the answer is a success from the endpoint. The caller owns the response.
+                    private async global::System.Threading.Tasks.Task<global::System.Net.Http.HttpResponseMessage> SendAsync(global::System.Net.Http.HttpRequestMessage message,
+                        bool streams, string interfaceName, string name, global::System.Threading.CancellationToken cancellationToken)
                     {
-                        using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, WithQuery(method.Route, query));
-                        using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
-                        EnsureJson(response, method.InterfaceName, method.Name);
-                        return (await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<TResult>(
-                            response.Content, _json, cancellationToken).ConfigureAwait(false))!;
-                    }
-
-                    public async global::System.Threading.Tasks.Task QueryAsync(
-                        RemoteMethod<string> method, string query, global::System.Threading.CancellationToken cancellationToken)
-                    {
-                        using var message = new global::System.Net.Http.HttpRequestMessage(method.Method, WithQuery(method.Route, query));
-                        using var response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(false);
-                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
-                        EnsureJson(response, method.InterfaceName, method.Name);
+                        if (streams) message.Options.Set(BrowserStreaming, true);
+                        var response = await _client.SendAsync(message,
+                            streams ? global::System.Net.Http.HttpCompletionOption.ResponseHeadersRead : global::System.Net.Http.HttpCompletionOption.ResponseContentRead,
+                            cancellationToken).ConfigureAwait(false);
+                        try
+                        {
+                            if (!response.IsSuccessStatusCode) throw await FailureAsync(response, interfaceName, name, cancellationToken).ConfigureAwait(false);
+                            EnsureJson(response, interfaceName, name);
+                            return response;
+                        }
+                        catch
+                        {
+                            response.Dispose();
+                            throw;
+                        }
                     }
 
                     public static void Append(global::System.Text.StringBuilder query, string name, string value)
@@ -387,12 +541,11 @@ namespace Blazor.AutoGen.Generator
                             try
                             {
                                 // Through the serializer the client already uses: JsonDocument would add its own code to the download.
-                                var problem = await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<Problem>(response.Content, _json, cancellationToken).ConfigureAwait(false);
+                                var problem = await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<Problem>(response.Content, Info<Problem>(_json), cancellationToken).ConfigureAwait(false);
                                 if ((problem?.Detail ?? problem?.Title) is { } detail)
                                     message += " " + (detail.Length > 1000 ? detail.Substring(0, 1000) + "..." : detail);
                             }
-                            // An unreadable body never hides the status code: bad JSON, a dropped connection, or options from
-                            // configureJson that can't read Problem (a source-generated resolver without it, a naming policy...).
+                            // An unreadable body never hides the status code: bad JSON or a dropped connection.
                             catch (global::System.Exception e) when (e is not global::System.OperationCanceledException) { }
                         }
                         return new global::System.Net.Http.HttpRequestException(message, null, response.StatusCode);
@@ -405,14 +558,18 @@ namespace Blazor.AutoGen.Generator
                         (TResult)(await InvokeAsync(method, arguments, cancellationToken).ConfigureAwait(false))!;
 
                     // Everything here is per call (context, pipeline, messages), so one RemoteHttp serves concurrent calls.
+                    // owned collects the responses a Read hands on unread (Stream, IAsyncEnumerable) with what it made of
+                    // each, for the caller to dispose.
                     public global::System.Threading.Tasks.Task<object?> InvokeAsync<TRequest>(
-                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken)
+                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken,
+                        global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>? owned = null)
                     {
-                        var template = new global::System.Net.Http.HttpRequestMessage(method.Method, method.Route);
+                        var start = method.Path is null ? method.Route : new global::System.Uri(method.Path(arguments), global::System.UriKind.Relative);
+                        var template = new global::System.Net.Http.HttpRequestMessage(method.Method, start);
                         var context = new global::Blazor.AutoGen.RemoteCallContext(
                             method.InterfaceName, method.Name, method.ParameterNames, arguments, method.ResultType, template, _services, cancellationToken);
 
-                        global::Blazor.AutoGen.RemoteCallDelegate pipeline = c => SendAsync(c, method);
+                        global::Blazor.AutoGen.RemoteCallDelegate pipeline = c => SendAsync(c, method, start, owned);
                         for (var i = _filters.Length - 1; i >= 0; i--)
                         {
                             var filter = _filters[i];
@@ -423,18 +580,20 @@ namespace Blazor.AutoGen.Generator
                     }
 
                     private async global::System.Threading.Tasks.Task<object?> SendAsync<TRequest>(
-                        global::Blazor.AutoGen.RemoteCallContext context, RemoteMethod<TRequest> method)
+                        global::Blazor.AutoGen.RemoteCallContext context, RemoteMethod<TRequest> method, global::System.Uri start,
+                        global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>? owned)
                     {
                         // A fresh message per send (copied from the template) so filters can retry. The arguments are
-                        // read here, after the filters ran, so a filter's changes to them are what gets sent.
+                        // read here, after the filters ran, so a filter's changes to them are what gets sent; route values
+                        // too, unless a filter replaced the URI.
                         var template = context.Request;
-                        var request = method.Build(context.Arguments);
-                        var uri = method.InQuery && template.RequestUri is not null ? WithQuery(template.RequestUri, (string)(object)request!) : template.RequestUri;
-                        using var message = new global::System.Net.Http.HttpRequestMessage(template.Method, uri)
-                        {
-                            Version = template.Version,
-                            VersionPolicy = template.VersionPolicy,
-                        };
+                        var uri = template.RequestUri;
+                        if (method.Path is not null && ReferenceEquals(uri, start))
+                            uri = new global::System.Uri(method.Path(context.Arguments), global::System.UriKind.Relative);
+                        using var message = Message(method, uri, method.Build(context.Arguments));
+                        message.Method = template.Method;
+                        message.Version = template.Version;
+                        message.VersionPolicy = template.VersionPolicy;
                         if (template.Headers.NonValidated.Count > 0)
                             foreach (var header in template.Headers)
                                 message.Headers.TryAddWithoutValidation(header.Key, header.Value);
@@ -442,23 +601,295 @@ namespace Blazor.AutoGen.Generator
                         if (options.Count > 0)
                             foreach (var option in options)
                                 ((global::System.Collections.Generic.IDictionary<string, object?>)message.Options)[option.Key] = option.Value;
-                        if (!method.InQuery)
-                            message.Content = global::System.Net.Http.Json.JsonContent.Create(request, options: _json);
 
-                        using var response = await _client.SendAsync(message, context.CancellationToken).ConfigureAwait(false);
-                        if (!response.IsSuccessStatusCode) throw await FailureAsync(response, context.InterfaceName, context.MethodName, context.CancellationToken).ConfigureAwait(false);
-                        EnsureJson(response, context.InterfaceName, context.MethodName);
-                        if (context.ResultType is null) return null;
-                        return await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync(
-                                response.Content, context.ResultType, _json, context.CancellationToken).ConfigureAwait(false);
+                        var response = await SendAsync(message, method.Streams, context.InterfaceName, context.MethodName, context.CancellationToken).ConfigureAwait(false);
+                        if (method.Read is not null)
+                        {
+                            var result = await method.Read(response, _json, context.CancellationToken).ConfigureAwait(false);
+                            if (owned is not null)
+                                lock (owned) owned.Add((response, result));
+                            return result;
+                        }
+                        using (response)
+                        {
+                            if (context.ResultType is null) return null;
+                            // The metadata System.Text.Json already has for the type: no reflection, no per-method reader.
+                            return await global::System.Text.Json.JsonSerializer.DeserializeAsync(
+                                await response.Content.ReadAsStreamAsync(context.CancellationToken).ConfigureAwait(false),
+                                _json.GetTypeInfo(context.ResultType), context.CancellationToken).ConfigureAwait(false);
+                        }
                     }
-                }
+
+            """;
+
+        private const string ItemHelpers = """
+                    // IAsyncEnumerable<T>: the request goes out when enumeration starts, and each item is handed over as it arrives.
+                    public async global::System.Collections.Generic.IAsyncEnumerable<T> ItemsAsync<TRequest, T>(
+                        RemoteMethod<TRequest> method, global::System.Uri uri, TRequest request,
+                        [global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken cancellationToken = default)
+                    {
+                        global::System.Net.Http.HttpResponseMessage response;
+                        using (var message = Message(method, uri, request))
+                            response = await SendAsync(message, true, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
+                        await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(ReadItems<T>(response, _json, cancellationToken), false))
+                            yield return item;
+                    }
+
+                    public static async global::System.Collections.Generic.IAsyncEnumerable<T> ReadItems<T>(global::System.Net.Http.HttpResponseMessage response,
+                        global::System.Text.Json.JsonSerializerOptions json, [global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken cancellationToken = default)
+                    {
+                        using (response)
+                            await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(
+                                               global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsAsyncEnumerable<T>(response.Content, Info<T>(json), cancellationToken), false))
+                                yield return item!;
+                    }
+
+                    // The filter path of IAsyncEnumerable<T>: the filters run when enumeration starts; their result is the items.
+                    // Every response the pipeline got is disposed at the end, also one a filter dropped (a retry, a replaced result).
+                    public async global::System.Collections.Generic.IAsyncEnumerable<T> InvokeItemsAsync<TRequest, T>(
+                        RemoteMethod<TRequest> method, object?[] arguments,
+                        [global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken cancellationToken = default)
+                    {
+                        var owned = new global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>();
+                        try
+                        {
+                            // A filter's null is no items, as the server answers a null sequence.
+                            var items = (global::System.Collections.Generic.IAsyncEnumerable<T>?)await InvokeAsync(method, arguments, cancellationToken, owned).ConfigureAwait(false);
+                            if (items is null) yield break;
+                            await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(items, cancellationToken).ConfigureAwait(false))
+                                yield return item;
+                        }
+                        finally
+                        {
+                            lock (owned)
+                                foreach (var (response, _) in owned) response.Dispose();
+                        }
+                    }
+
+            """;
+
+        private const string StreamHelpers = """
+                    // Task<Stream>: the response body itself. Disposing the stream ends the response.
+                    public async global::System.Threading.Tasks.Task<TResult> StreamAsync<TRequest, TResult>(
+                        RemoteMethod<TRequest> method, global::System.Uri uri, TRequest request, global::System.Threading.CancellationToken cancellationToken)
+                    {
+                        using var message = Message(method, uri, request);
+                        var response = await SendAsync(message, true, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
+                        return (TResult)(await ReadStream(response, _json, cancellationToken).ConfigureAwait(false))!;
+                    }
+
+                    // The filter path of Task<Stream>. A response whose stream isn't the call's result (a filter retried) is
+                    // disposed; the result's own stream ends its response. When the result is none of them, a filter wrapped
+                    // one (for progress or decompression): with a single response that one is kept; after a retry there's no
+                    // telling which, so the wrapper comes back inside an OwningStream that disposes them all with it.
+                    public async global::System.Threading.Tasks.Task<TResult> InvokeStreamAsync<TRequest, TResult>(
+                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken)
+                    {
+                        var owned = new global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>();
+                        object? result = null;
+                        try
+                        {
+                            result = await InvokeAsync(method, arguments, cancellationToken, owned).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            lock (owned)
+                            {
+                                var keep = owned.FindIndex(o => ReferenceEquals(o.Result, result));
+                                if (keep < 0 && result is global::System.IO.Stream wrapper && owned.Count > 0)
+                                {
+                                    if (owned.Count == 1) keep = 0;
+                                    else
+                                    {
+                                        result = new OwningStream(wrapper, owned.ConvertAll(o => o.Response));
+                                        owned.Clear();
+                                    }
+                                }
+                                for (var i = 0; i < owned.Count; i++)
+                                    if (i != keep) owned[i].Response.Dispose();
+                            }
+                        }
+                        return (TResult)result!;
+                    }
+
+                    // A filter's stream, with the responses it may be reading: they go when it is disposed.
+                    public sealed class OwningStream : global::System.IO.Stream
+                    {
+                        private readonly global::System.IO.Stream _inner;
+                        private readonly global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage> _responses;
+
+                        public OwningStream(global::System.IO.Stream inner, global::System.Collections.Generic.List<global::System.Net.Http.HttpResponseMessage> responses)
+                        {
+                            _inner = inner;
+                            _responses = responses;
+                        }
+
+                        /// <summary>The stream the filter returned.</summary>
+                        public global::System.IO.Stream Inner => _inner;
+                        public override bool CanRead => _inner.CanRead;
+                        public override bool CanSeek => _inner.CanSeek;
+                        public override bool CanWrite => _inner.CanWrite;
+                        public override long Length => _inner.Length;
+                        public override long Position { get => _inner.Position; set => _inner.Position = value; }
+                        public override void Flush() => _inner.Flush();
+                        public override global::System.Threading.Tasks.Task FlushAsync(global::System.Threading.CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
+                        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+                        public override int Read(global::System.Span<byte> buffer) => _inner.Read(buffer);
+                        public override global::System.Threading.Tasks.Task<int> ReadAsync(byte[] buffer, int offset, int count, global::System.Threading.CancellationToken cancellationToken) => _inner.ReadAsync(buffer, offset, count, cancellationToken);
+                        public override global::System.Threading.Tasks.ValueTask<int> ReadAsync(global::System.Memory<byte> buffer, global::System.Threading.CancellationToken cancellationToken = default) => _inner.ReadAsync(buffer, cancellationToken);
+                        public override global::System.Threading.Tasks.Task CopyToAsync(global::System.IO.Stream destination, int bufferSize, global::System.Threading.CancellationToken cancellationToken) => _inner.CopyToAsync(destination, bufferSize, cancellationToken);
+                        public override long Seek(long offset, global::System.IO.SeekOrigin origin) => _inner.Seek(offset, origin);
+                        public override void SetLength(long value) => _inner.SetLength(value);
+                        public override void Write(byte[] buffer, int offset, int count) => _inner.Write(buffer, offset, count);
+                        public override void Write(global::System.ReadOnlySpan<byte> buffer) => _inner.Write(buffer);
+                        public override global::System.Threading.Tasks.Task WriteAsync(byte[] buffer, int offset, int count, global::System.Threading.CancellationToken cancellationToken) => _inner.WriteAsync(buffer, offset, count, cancellationToken);
+                        public override global::System.Threading.Tasks.ValueTask WriteAsync(global::System.ReadOnlyMemory<byte> buffer, global::System.Threading.CancellationToken cancellationToken = default) => _inner.WriteAsync(buffer, cancellationToken);
+
+                        protected override void Dispose(bool disposing)
+                        {
+                            if (disposing)
+                            {
+                                _inner.Dispose();
+                                foreach (var response in _responses) response.Dispose();
+                            }
+                            base.Dispose(disposing);
+                        }
+
+                        public override async global::System.Threading.Tasks.ValueTask DisposeAsync()
+                        {
+                            await _inner.DisposeAsync().ConfigureAwait(false);
+                            Dispose(true);
+                            global::System.GC.SuppressFinalize(this);
+                        }
+                    }
+
+                    // 204 (the server's answer to a null stream) is null.
+                    public static async global::System.Threading.Tasks.Task<object?> ReadStream(global::System.Net.Http.HttpResponseMessage response,
+                        global::System.Text.Json.JsonSerializerOptions json, global::System.Threading.CancellationToken cancellationToken)
+                    {
+                        if (response.StatusCode == global::System.Net.HttpStatusCode.NoContent)
+                        {
+                            response.Dispose();
+                            return null;
+                        }
+                        try { return await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false); }
+                        catch { response.Dispose(); throw; }
+                    }
+
+            """;
+
+        private const string UploadHelpers = """
+                    // A body with files: the JSON fields in a part named "json", then a part per file.
+                    public static global::System.Net.Http.MultipartFormDataContent Multipart<TRequest>(TRequest request, global::System.Text.Json.JsonSerializerOptions json)
+                    {
+                        var content = new global::System.Net.Http.MultipartFormDataContent();
+                        content.Add(global::System.Net.Http.Json.JsonContent.Create(request, Info<TRequest>(json)), "json");
+                        return content;
+                    }
+
+                    // A Stream argument's part. Unlike StreamContent it leaves the stream open: the caller owns it, as when
+                    // the service runs in-process (Blazor Server). A seekable stream is sent from where it was when the
+                    // call was made, also when the handler sends the body again (a redirect, an auth challenge); one that
+                    // can't seek is sent once, and sending it again throws, as StreamContent does.
+                    public sealed class StreamPart : global::System.Net.Http.HttpContent
+                    {
+                        private readonly global::System.IO.Stream _stream;
+                        private readonly long _start;
+                        private bool _sent;
+
+                        public StreamPart(global::System.IO.Stream stream)
+                        {
+                            _stream = stream;
+                            _start = stream.CanSeek ? stream.Position : -1;
+                        }
+
+                        protected override global::System.Threading.Tasks.Task SerializeToStreamAsync(global::System.IO.Stream stream, global::System.Net.TransportContext? context) =>
+                            SerializeToStreamAsync(stream, context, default);
+
+                        protected override global::System.Threading.Tasks.Task SerializeToStreamAsync(global::System.IO.Stream stream, global::System.Net.TransportContext? context, global::System.Threading.CancellationToken cancellationToken)
+                        {
+                            if (_start >= 0) _stream.Position = _start;
+                            else if (_sent) throw new global::System.InvalidOperationException("The stream was already sent and can't be read again.");
+                            _sent = true;
+                            return _stream.CopyToAsync(stream, cancellationToken);
+                        }
+
+                        protected override bool TryComputeLength(out long length)
+                        {
+                            length = _start >= 0 ? _stream.Length - _start : 0;
+                            return _start >= 0;
+                        }
+                    }
+
+                    // An IBrowserFile's part: its content type and last-modified time travel as the part's headers.
+                    public static global::System.Net.Http.StreamContent File(global::System.IO.Stream stream, string? contentType, global::System.DateTimeOffset lastModified)
+                    {
+                        var part = new global::System.Net.Http.StreamContent(stream);
+                        if (global::System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(contentType, out var type)) part.Headers.ContentType = type;
+                        part.Headers.LastModified = lastModified;
+                        return part;
+                    }
+
+            """;
+
+        private const string RouteHelpers = """
+                    // One path segment of a route with {parameters}. "." and ".." would move the request to another path, and
+                    // ASP.NET Core leaves an escaped '/' (%2F) undecoded in route values, so the server couldn't read it back.
+                    public static string Segment(string? value, string name) =>
+                        value is null or "" or "." or ".." || value.IndexOf('/') >= 0
+                            ? throw new global::System.ArgumentException($"Route value '{name}' can't be null, empty, '.' or '..', or contain '/'; send such values in the query string or body.", name)
+                            : global::System.Uri.EscapeDataString(value);
 
             """;
     }
 
     internal static class Shared
     {
+        /// <summary>System.Text.Json metadata helpers, emitted into the client's RemoteHttp and the server's extension class.</summary>
+        public const string JsonHelpers = """
+                    // The generated request types' metadata first, then the app's resolvers. With none (the default), the
+                    // reflection-based resolver System.Text.Json would have used, unless the app turned reflection off.
+                    [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Only when reflection is on, as System.Text.Json does by default.")]
+                    [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Only when reflection is on, as System.Text.Json does by default.")]
+                    public static void Configure(global::System.Text.Json.JsonSerializerOptions json, global::System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver generated)
+                    {
+                        if (json.TypeInfoResolver is null && global::System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault)
+                            json.TypeInfoResolver = new global::System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
+                        json.TypeInfoResolverChain.Insert(0, generated);
+                    }
+
+                    public static global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> Info<T>(global::System.Text.Json.JsonSerializerOptions json) =>
+                        (global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>)json.GetTypeInfo(typeof(T));
+
+                    public static global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> Object<T>(global::System.Text.Json.JsonSerializerOptions options,
+                        global::System.Func<T>? create, params global::System.Text.Json.Serialization.Metadata.JsonPropertyInfo[] properties) where T : class =>
+                        WithOptionsNumberHandling(global::System.Text.Json.Serialization.Metadata.JsonMetadataServices.CreateObjectInfo<T>(options, new global::System.Text.Json.Serialization.Metadata.JsonObjectInfoValues<T>
+                        {
+                            ObjectCreator = create,
+                            PropertyMetadataInitializer = _ => properties,
+                        }));
+
+                    // Metadata services default the type to strict number handling; follow the options instead, as reflection does.
+                    private static global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> WithOptionsNumberHandling<T>(global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> info)
+                    {
+                        info.NumberHandling = null;
+                        return info;
+                    }
+
+                    public static global::System.Text.Json.Serialization.Metadata.JsonPropertyInfo Field<TOwner, T>(global::System.Text.Json.JsonSerializerOptions options, string name,
+                        global::System.Func<object, T?> get, global::System.Action<object, T?>? set = null) =>
+                        global::System.Text.Json.Serialization.Metadata.JsonMetadataServices.CreatePropertyInfo<T>(options, new global::System.Text.Json.Serialization.Metadata.JsonPropertyInfoValues<T>
+                        {
+                            IsProperty = true,
+                            IsPublic = true,
+                            DeclaringType = typeof(TOwner),
+                            Getter = get,
+                            Setter = set,
+                            PropertyName = name,
+                        });
+
+            """;
+
         public const string Header = "// <auto-generated/> by Blazor.AutoGen\n#nullable enable\n#pragma warning disable CS1591\n";
 
         public static string Parameters(MethodModel m) =>
@@ -466,7 +897,11 @@ namespace Blazor.AutoGen.Generator
 
         public const string Invariant = "global::System.Globalization.CultureInfo.InvariantCulture";
 
+        /// <summary>The sent parameters: all but CancellationToken.</summary>
         public static IEnumerable<ParameterModel> Payload(MethodModel m) => m.Parameters.Where(p => !p.IsCancellationToken);
+
+        /// <summary>The parameters in a JSON body: not in the route, not files.</summary>
+        public static IEnumerable<ParameterModel> Json(MethodModel m) => Payload(m).Where(p => !p.InRoute && p.File is null);
 
         public static string HttpMethod(string method) => method switch
         {
@@ -478,6 +913,6 @@ namespace Blazor.AutoGen.Generator
         };
 
         public static string Properties(MethodModel m, string indent) =>
-            string.Join("\n", Payload(m).Select(p => $"{indent}public {p.Type} {p.Name} {{ get; set; }} = default!;"));
+            string.Join("\n", Json(m).Select(p => $"{indent}public {p.Type} {p.Name} {{ get; set; }} = default!;"));
     }
 }

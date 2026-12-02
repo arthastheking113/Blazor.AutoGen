@@ -189,14 +189,75 @@ public class RouteTests
     // ---- Invalid routes ----
 
     [Theory]
-    [InlineData("[Remote(\"api/{id}\")] public interface I { Task GoAsync(); }")]
+    [InlineData("[Remote(\"api/{id?}\")] public interface I { Task GoAsync(int id); }")] // optional parameters aren't supported
+    [InlineData("[Remote] public interface I { [Remote(\"a/{*rest}\")] Task GoAsync(string rest); }")] // nor catch-all ones
+    [InlineData("[Remote] public interface I { [Remote(\"a/{id=1}\")] Task GoAsync(int id); }")] // nor defaults
+    [InlineData("[Remote] public interface I { [Remote(\"a/{x}{y}\")] Task GoAsync(int x, int y); }")] // nor two in a row
     [InlineData("[Remote(\"\")] public interface I { Task GoAsync(); }")]
     [InlineData("[Remote] public interface I { [Remote(\"a b\")] Task GoAsync(); }")]
     [InlineData("[Remote] public interface I { [Remote(\"a?b=1\")] Task GoAsync(); }")]
     [InlineData("[Remote] public interface I { [Remote(\"a//b\")] Task GoAsync(); }")]
     [InlineData("[Remote] public interface I { [Remote(\"a\\\"b\")] Task GoAsync(); }")] // a quote would break the generated string literal
-    public void Routes_must_be_literal_paths(string source) =>
+    public void Routes_must_be_valid_paths(string source) =>
         Assert.Contains(Diagnostics(source), d => d.Id == "BAG013" && d.Severity == DiagnosticSeverity.Error);
+
+    [Theory]
+    [InlineData("[Remote] public interface I { [Remote(\"a/{x}\")] Task GoAsync(int y); }")]                // no such parameter
+    [InlineData("[Remote] public interface I { [Remote(\"a/{x}/{x}\")] Task GoAsync(int x); }")]            // twice
+    [InlineData("[Remote] public interface I { [Remote(\"a/{x}\")] Task GoAsync(int[] x); }")]              // not a single value
+    [InlineData("[Remote] public interface I { [Remote(\"a/{x}\")] Task GoAsync(System.IO.Stream x); }")]   // a file
+    [InlineData("[Remote(\"t/{tenant}\")] public interface I { Task GoAsync(int id); }")]                   // the interface's, too
+    [InlineData("[Remote] public interface I { [Remote(\"a/{ID}\")] Task GoAsync(int id, int Id); }")]      // only matches ignoring case, twice
+    [InlineData("[Remote] public interface I { [Remote(\"a/{id}/{ID}\")] Task GoAsync(int id, int ID); }")] // ASP.NET Core: the same name twice
+    public void Route_parameters_must_name_a_simple_parameter(string source) =>
+        Assert.Contains(Diagnostics(source), d => d.Id == "BAG021" && d.Severity == DiagnosticSeverity.Error);
+
+    [Fact]
+    public void Route_parameters_bind_on_both_sides() => AssertRoutes(
+        """
+        namespace App
+        {
+            [Remote("api/{tenant}/orders")]
+            public interface IOrders
+            {
+                [Remote(RemoteHttpMethod.Get, "{id:int}")] Task<int> GetAsync(string tenant, int id);
+                [Remote(RemoteHttpMethod.Delete, "{id:int}")] Task DeleteAsync(string tenant, int id);
+                [Remote("{id:int}/lines/{line}")] Task AddAsync(string tenant, int id, int line, string text);
+            }
+        }
+        """,
+        "api/{tenant}/orders/{id:int}", "api/{tenant}/orders/{id:int}", "api/{tenant}/orders/{id:int}/lines/{line}");
+
+    [Fact]
+    public void A_route_name_prefers_the_parameter_of_its_exact_case()
+    {
+        const string source = "namespace App { [Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{Id}\")] Task<int> GoAsync(string id, int Id); } }";
+        AssertRoutes(source, "_remote/App.I/a/{Id}");
+        // The path is built from int Id; string id goes in the query.
+        Assert.Matches(@"private static string __p\d+\(int Id\)", Generated(Run(source, ProjectKind.BlazorWasm).Output, "Client.g.cs"));
+    }
+
+    [Fact]
+    public void Routes_that_differ_only_in_parameter_names_are_duplicates() =>
+        Assert.Contains(Diagnostics("[Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{id:int}\")] Task<int> AAsync(int id); [Remote(RemoteHttpMethod.Get, \"a/{KEY:INT}\")] Task<int> BAsync(int key); }"),
+            d => d.Id == "BAG011");
+
+    // "5" passes both constraints at the same rank: ASP.NET Core throws AmbiguousMatchException.
+    [Fact]
+    public void Number_constraints_overlap() =>
+        Assert.Contains(Diagnostics("[Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{id:int}\")] Task<int> AAsync(int id); [Remote(RemoteHttpMethod.Get, \"a/{id:long}\")] Task<int> BAsync(long id); }"),
+            d => d.Id == "BAG011");
+
+    // ASP.NET Core ranks a constrained parameter above a plain one, so a/5 goes to {id:int} and a/x to {name}.
+    [Fact]
+    public void A_constrained_parameter_is_not_a_duplicate_of_a_plain_one() =>
+        Assert.DoesNotContain(Diagnostics("[Remote] public interface I { [Remote(RemoteHttpMethod.Get, \"a/{id:int}\")] Task<int> AAsync(int id); [Remote(RemoteHttpMethod.Get, \"a/{name}\")] Task<int> BAsync(string name); }"),
+            d => d.Id == "BAG011");
+
+    [Fact]
+    public void A_file_parameter_keeps_a_get_name_on_post() =>
+        Assert.Contains(Diagnostics("namespace App { [Remote] public interface I { Task GetFileAsync(System.IO.Stream content); } }", ProjectKind.BlazorWasm),
+            d => d.Id == "BAG017");
 
     [Fact]
     public void Unknown_convention_tokens_are_invalid_routes() =>

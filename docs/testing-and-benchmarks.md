@@ -3,7 +3,7 @@
 **Contents:**
 * [Running](#running)
 * [How the tests are set up](#how-the-tests-are-set-up)
-* [What's covered](#whats-covered-429-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-140-tests)
+* [What's covered](#whats-covered-493-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-144-tests)
 * [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) ·
   [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks) ·
   [download size](#download-size-benchmarkssizemeasureps1)
@@ -12,6 +12,20 @@
 
 ```powershell
 dotnet test Blazor.AutoGen.slnx
+```
+
+The test projects target .NET 10 by default. To run the suite on .NET 8 or 9 (CI runs all three):
+
+```powershell
+dotnet test Blazor.AutoGen.slnx -p:TestTargetFramework=net8.0
+```
+
+The NativeAOT check is a console client with reflection-based JSON turned off. `dotnet run` runs it
+on the JIT; publishing it needs the platform's native toolchain (on Windows, the C++ build tools):
+
+```powershell
+dotnet run -c Release --project tests/AotSmoke
+dotnet publish -c Release tests/AotSmoke -o artifacts/aot
 ```
 
 ```powershell
@@ -63,33 +77,41 @@ Route tests compile every source as both server and client and assert that the r
 generated files are identical. Test sources must compile cleanly, so a broken test source can't
 silently pass.
 
-## What's covered: 429 tests
+CI (`.github/workflows/ci.yml`) runs the whole suite on .NET 8, 9 and 10 (`build (net8.0)`,
+`build (net9.0)`, `build (net10.0)`), with the matching ASP.NET Core and System.Text.Json packages,
+and packs only on .NET 10. A separate `aot` job publishes `tests/AotSmoke` with `PublishAot` and runs
+the native binary against a canned `HttpListener` server: a GET with a route value and a query, a
+POST body, an `IAsyncEnumerable<T>` and a `Task<Stream>`, all with reflection off. `tests/TestClient`
+is built with `IsAotCompatible`, so any trim or AOT warning in the generated client fails the build.
+
+## What's covered: 493 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |
 | `RoundTripTests` | 10 | Return shapes (`Task`, `Task<T>`, `ValueTask<T>`, records, null); keyword parameter names; real implementations in-process; per-method opt-in (server-only methods throw, have no endpoint); contracts library, nested and deep-namespace interfaces; complex payloads (generics, enums, `DateOnly`, `DateTimeOffset`, `decimal`, dictionaries, `byte[]`, 10 parameters); server exception → 500; problem details from the app's exception handler reach the caller's exception message; endpoint-detected errors are problem details naming the problem; cancellation; 415/400/405 for bad input |
-| `HostingVariationTests` | 4 | Your registration beats `AddRemoteServices`; path base (`/app`); `MapRemoteServices` without `AddRemoteServices`; a startup warning for interfaces nobody registered |
+| `HostingVariationTests` | 6 | Your registration beats `AddRemoteServices`; path base (`/app`); `MapRemoteServices` without `AddRemoteServices`; a startup warning for interfaces nobody registered |
 | `NoAuthenticationTests` | 2 | App with no auth at all; `[Authorize]` without middleware fails loudly (500) instead of running unprotected |
 | `HeaderSchemeAuthorizationTests` | 10 | Authenticated user required; roles (single and any-of); policies; implementation-method `[Authorize]`; implementation-class `[Authorize]` with interface-method `[AllowAnonymous]`; fallback policy; `RequireAuthorization()` on the group; group policy combined with method roles; `[Authorize]` read from a hand-registered implementation the generator can't see, and not from the discovered class it replaced |
-| `CookieAuthenticationTests` | 3 | Signed out → 401 (not 302); signed-in cookie reaches the service; wrong role → 403 (not a redirect) |
+| `CookieAuthenticationTests` | 6 | Signed out → 401 (not 302); signed-in cookie reaches the service; wrong role → 403 (not a redirect); on .NET 8 and 9, where the generated fallback replaces `DisableCookieRedirect`, the app's `EventsType` and events set in a later `PostConfigure` still run (also one that calls the handler it replaced) |
 | `JwtBearerTests` | 3 | Valid, invalid and missing tokens and roles; cookie default plus `[Authorize(AuthenticationSchemes = "Bearer")]`; default policy accepting either scheme |
 | `HttpClientConfigurationTests` | 3 | Named `IHttpClientFactory` client with handlers and a `/api/v2/` base; default headers and `Timeout`; reuse an already-registered `HttpClient` |
 | `RemoteCallFilterTests` | 8 | Change arguments by name or position; mutate an object argument; headers and request options; registration order; replace the result or skip the server; catch and retry; replace the cancellation token; scoped filters using scoped services |
 | `CookieAndTokenTests` | 4 | Server-set cookies sent on later calls; refresh handler renews an expired token and resends; 50 concurrent calls with an expired token → exactly one refresh; refresh and retry from a filter |
 | `ConcurrencyTests` | 4 | 500 parallel calls through one proxy; shared filter rewriting arguments under interleaving; 200 scopes starting at once (cold JSON options); 500 requests from 20 users, each sees only their own identity |
 | `JsonTests` | 6 | App-wide `ConfigureHttpJsonOptions` doesn't change the wire; MVC with Newtonsoft (snake_case) and remote endpoints in one app sharing DTOs; one shared configure method for both sides; one-sided config → 400; exact `decimal` and dictionary values; Newtonsoft-only DTO works in-process but fails over HTTP |
-| `GeneratorTests` | 70 | Query methods and convention-named methods stay cached across body edits; every diagnostic BAG001–BAG010, BAG016 and BAG020 at a real source location, including problems in nested DTO members; polymorphic types, cycles and private members report nothing; BAG018 and no code for targets without the .NET 8 APIs (none when disabled); disabled projects get no BAG009; interfaces whose names differ only in dots and underscores; every supported GET/DELETE parameter shape and every HTTP method compiles cleanly for server, WebAssembly and plain clients; `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps diagnostics and generates nothing; valid shapes report nothing; each `ProjectKind` gets the right file and it compiles with no warnings; Blazor Hybrid and plain DI clients must pass an `HttpClient` (compile error CS7036 otherwise), WebAssembly defaults to the base address; nullable-disabled projects; interfaces from a referenced assembly (server, Blazor client, plain client); invalid referenced interfaces skipped; BAG010 rules (Newtonsoft-only vs both attributes, in arrays and generic arguments); `JObject`/`JArray`; real locations; **caching**: unrelated and method-body edits don't regenerate |
-| `RouteTests` | 76 | Method names pick the HTTP method by default, also with a route template, and `HttpMethods = RemoteHttpMethods.Post` turns it off (server and client agree); HTTP methods from the method, then the interface, then the name; `RemoteHttpMethods.FromName` for every word (and names that only look like one: `Getaway`, `Listen`), with default routes and with a template, read from the assembly that declares the interface, staying POST with BAG017 when a parameter can't go in a query string or is a collection, and losing to an explicit method; the same route with different methods is fine and with the same method is BAG011; controller conflicts per HTTP method (`[HttpGet]`, `[HttpPut]`, `[AcceptVerbs]`, `[Route]` with and without verbs, `[HttpHead]`); default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form (including a controller marked only by a base class's `[Controller]`, and partial controllers with the attributes on the other part) and the non-conflicts; checks only run on the server; BAG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
+| `GeneratorTests` | 72 | `Stream` and `IBrowserFile` parameters compile for server and WebAssembly clients; query methods and convention-named methods stay cached across body edits; every diagnostic BAG001–BAG010, BAG016 and BAG020 at a real source location, including problems in nested DTO members; polymorphic types, cycles and private members report nothing; BAG018 and no code for targets without the .NET 8 APIs (none when disabled); disabled projects get no BAG009; interfaces whose names differ only in dots and underscores; every supported GET/DELETE parameter shape and every HTTP method compiles cleanly for server, WebAssembly and plain clients; `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps diagnostics and generates nothing; valid shapes report nothing; each `ProjectKind` gets the right file and it compiles with no warnings; Blazor Hybrid and plain DI clients must pass an `HttpClient` (compile error CS7036 otherwise), WebAssembly defaults to the base address; nullable-disabled projects; interfaces from a referenced assembly (server, Blazor client, plain client); invalid referenced interfaces skipped; BAG010 rules (Newtonsoft-only vs both attributes, in arrays and generic arguments); `JObject`/`JArray`; real locations; **caching**: unrelated and method-body edits don't regenerate |
+| `RouteTests` | 93 | Route parameters: `{name}` and `{name:constraint}` bind the method's parameter on both sides (exact case first, BAG021 when none, several or a non-scalar match, or the same name twice), and optional, default and catch-all parameters are BAG013; routes that differ only in parameter names, or in overlapping number constraints, are duplicates while `{id:int}` and `{name}` aren't. Method names pick the HTTP method by default, also with a route template, and `HttpMethods = RemoteHttpMethods.Post` turns it off (server and client agree); HTTP methods from the method, then the interface, then the name; `RemoteHttpMethods.FromName` for every word (and names that only look like one: `Getaway`, `Listen`), with default routes and with a template, read from the assembly that declares the interface, staying POST with BAG017 when a parameter can't go in a query string or is a collection, and losing to an explicit method; the same route with different methods is fine and with the same method is BAG011; controller conflicts per HTTP method (`[HttpGet]`, `[HttpPut]`, `[AcceptVerbs]`, `[Route]` with and without verbs, `[HttpHead]`); default routes; interface prefix with relative, absolute and `~/` method routes; method-only routes; every convention casing, `StripAsyncSuffix`, aliases, a template without `[method]`; convention combined with interface and method routes; overload routes and casing; a server-only overload doesn't change the remote route; correct overload metadata; duplicate routes (overloads, across interfaces, case-insensitive, across projects); invalid routes; controller conflicts for every routing form (including a controller marked only by a base class's `[Controller]`, and partial controllers with the attributes on the other part) and the non-conflicts; checks only run on the server; BAG014 suggestions (token, versioned prefix, kebab and lower-case literals) and when they're not shown; the MVC `[Remote]` alias fix |
 | `RouteRuntimeTests` | 14 | Over HTTP: overloads reach their own implementation; every declared route answers (including case-insensitive); relative and absolute method routes; the contracts library's kebab convention; default routes are gone once a route is declared; controllers and remote endpoints share `api/` |
 | `RouteHostingTests` | 2 | `RequireAuthorization()` covers custom routes; custom routes under a parent group |
-| `HttpMethodTests` | 32 | Over HTTP: GET overloads keep their routes; keyword parameter names travel without `@`; cancelling a GET; 300 GETs at once through one proxy; `[Authorize]` and roles on GET and DELETE (401, 403, the signed-in user reaches the service); every scalar query type round-trips exactly (all integer types at their limits, `float`, `double`, `decimal` scale, `char`, URL-unsafe and non-ASCII text), under a `de-DE` current culture too; dates and times keep ticks, offsets and `DateTime.Kind`; flags and undefined enums; null optional values left out and empty strings kept; collections as repeated names, null and empty collections, a null string item refused before sending; GET, DELETE, PUT, PATCH and POST on one route each reach their own method, with a body only for PUT, PATCH and POST; DELETE without a result is 204; filters change query arguments and add to the URI; raw requests: case-insensitive names, enums by name or number, 400 problem details naming the parameter for missing, unparsable or repeated values, `Cache-Control: no-store` on GET, 405 for another method (HEAD included), 415 for PUT without JSON |
-| `CompressionTests` | 16 | Through the filter pipeline; with the same `WhenWritingNull` options on both sides (nulls really left out); `AddRemoteServices(compressResponses: true)`: Brotli preferred, gzip otherwise, `q=0` honored, nothing for `deflate`-only or no `Accept-Encoding`; always `Vary: Accept-Encoding` and a `Content-Length`; a large response at least 4 times smaller and identical after decoding; raw compressed bytes decode to the same JSON and content type; under 1 KB sent as is; GET endpoints too; off by default; no double compression next to `UseResponseCompression()` |
+| `HttpMethodTests` | 43 | Over HTTP: GET overloads keep their routes; keyword parameter names travel without `@`; cancelling a GET; 300 GETs at once through one proxy; `[Authorize]` and roles on GET and DELETE (401, 403, the signed-in user reaches the service); every scalar query type round-trips exactly (all integer types at their limits, `float`, `double`, `decimal` scale, `char`, URL-unsafe and non-ASCII text), under a `de-DE` current culture too; dates and times keep ticks, offsets and `DateTime.Kind`; flags and undefined enums; null optional values left out and empty strings kept; collections as repeated names, null and empty collections, a null string item refused before sending; GET, DELETE, PUT, PATCH and POST on one route each reach their own method, with a body only for PUT, PATCH and POST; DELETE without a result is 204; filters change query arguments and add to the URI; raw requests: case-insensitive names, enums by name or number, 400 problem details naming the parameter for missing, unparsable or repeated values, `Cache-Control: no-store` on GET, 405 for another method (HEAD included), 415 for PUT without JSON |
+| `CompressionTests` | 18 | Through the filter pipeline; with the same `WhenWritingNull` options on both sides (nulls really left out); `AddRemoteServices(compressResponses: true)`: Brotli preferred, gzip otherwise, `q=0` honored, nothing for `deflate`-only or no `Accept-Encoding`; always `Vary: Accept-Encoding` and a `Content-Length`; a large response at least 4 times smaller and identical after decoding; raw compressed bytes decode to the same JSON and content type; under 1 KB sent as is; GET endpoints too; off by default; no double compression next to `UseResponseCompression()` |
 | `NamedMethodTests` | 11 | The default, from a separate contracts library with no `RemoteConvention` (`tests/TestNamedContracts`), over HTTP: Get/Find/List/Search/Count become GETs with query strings, Delete/Remove DELETE, Update/Replace PUT, Patch PATCH; a DTO or collection parameter, an unmatched word (`Getaway`) and an explicit method stay POST; the server maps each endpoint with the method the client uses (405 for the others) |
+| `StreamingTests` | 24 | Over HTTP: route values fill the path (with constraints, escaping, case-insensitive names) and the rest travels as before; values that can't be a segment throw before sending; route values parsed or refused on the server; a filter changing a route argument changes the path. `IAsyncEnumerable<T>`: items arrive before the server has produced them all, a producer that never waits is flushed every 16 KB, one that fails before its first item is a 500, one slow to start gets its headers after a second, a producer is disposed (its `finally` runs) when the client leaves mid-stream, nothing is sent until enumeration starts, a filter's null is no items, and responses a filter drops are disposed. `Task<Stream>`: the response body, 204 for null, dropped responses disposed, a stream a filter wraps keeps its responses. Uploads: `Stream` and `IBrowserFile` as multipart, the caller's stream left open, a resend rewinds a seekable stream and refuses one that can't seek, no client header → 403. Calls with only source-generated JSON metadata (reflection off) |
 | `MethodNotAllowedTests` | 10 | With an error-page middleware (like the template's `UseStatusCodePagesWithReExecute`) and an endpoint of the app's own on a remote route: the wrong method gets 405, the right `Allow` list (four methods on one route, case-insensitive routes) and no error page, for POST, HEAD, PUT, DELETE and OPTIONS; the right method still reaches the endpoint; the app's own GET wins on its path; 400 and 415 still skip the error page; other paths still get it |
 
 Sample-app checks were done by hand in a browser; see [design.md §8](design.md#8-verification-that-was-done).
 
-### Ported from the dotnet repos: 140 tests
+### Ported from the dotnet repos: 144 tests
 
 `tests/Blazor.AutoGen.Tests/Ported/` (with types in `tests/TestClient/Ported/`). These are
 scenarios from Microsoft's own test suites for the framework pieces the generated code relies on
@@ -100,14 +122,14 @@ They're MIT-licensed; see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 | Class | Tests | Ported from | Covers |
 | --- | ---: | --- | --- |
 | `AspNetCoreJsonBodyTests` | 46 | aspnetcore `HttpRequestJsonExtensionsTests`, `HttpResponseJsonExtensionsTests`, `RequestDelegateCreationTests.JsonBody` | Every `HasJsonContentType` row (25) through a generated endpoint; unknown charsets → 415; UTF-16 transcoding; empty, `null`, malformed, wrong-shape and trailing-comma bodies → 400; wire options applied to reading; missing required members → 400; `application/json; charset=utf-8` responses; `null` results; camelCase and unescaped non-ASCII; 204 for no result; chunked request bodies; status-code pages (`UseStatusCodePagesWithReExecute`) don't rewrite remote errors |
-| `HttpJsonClientTests` | 28 | runtime `HttpContentJsonExtensionsTests`, `JsonContentTests`, `HttpClientJsonExtensionsTests` | Requests are POST `application/json; charset=utf-8` with strict-readable numbers; any response media type is read, including `asdf/ghjk`; quoted and UTF-16 charsets; invalid charset → `InvalidOperationException`; `null` body → `null`; empty body → `JsonException`; web defaults on read; status codes (500/400/404 throw, 202/200 don't); `MaxResponseContentBufferSize`; `HttpClient.Timeout` → `TaskCanceledException` with `TimeoutException`; a body resent by a retrying handler; plus one test not ported: an HTML page with 200 says the call missed its endpoint |
+| `HttpJsonClientTests` | 31 | runtime `HttpContentJsonExtensionsTests`, `JsonContentTests`, `HttpClientJsonExtensionsTests` | Requests are POST `application/json; charset=utf-8` with strict-readable numbers; any response media type is read, including `asdf/ghjk`; quoted and UTF-16 charsets; invalid charset → `InvalidOperationException`; `null` body → `null`; empty body → `JsonException`; web defaults on read; status codes (500/400/404 throw, 202/200 don't); `MaxResponseContentBufferSize`; `HttpClient.Timeout` → `TaskCanceledException` with `TimeoutException`; a body resent by a retrying handler; plus one test not ported: an HTML page with 200 says the call missed its endpoint |
 | `SystemTextJsonConformanceTests` | 46 | runtime `System.Text.Json/tests/Common` (Required, InitOnly, Polymorphic, ExtensionData, NumberHandling, Ieee754, Constructor, Collection, NullableAnnotations, UnsupportedTypes) | Every value comes back exactly as two direct System.Text.Json round trips give it; required members; init-only visibility; polymorphic discriminators (and losing derived data without them); `object` → `JsonElement`; extension data; constructors and records; numbers at their limits and exact doubles; quoted numbers; NaN/Infinity default vs opt-in; dates, times, GUIDs, URIs, versions, chars, bytes, strings and enums; immutable, concurrent and generic collections; stack reversal; non-string dictionary keys; nullable annotations default vs opt-in; unmapped members; `JsonElement`/`JsonNode`; unsupported types, cycles and depth limits; the .NET 10 `JsonObject` extension-data bug |
 | `AspNetCoreAuthorizationTests` | 21 | aspnetcore `AuthorizationMiddlewareTests`, `PolicyEvaluatorTests` | Default policy vs fallback policy; challenge vs forbid; claim and role requirements; scheme-limited `[Authorize]`; a failing scheme; custom `IAuthorizationPolicyProvider`; `IAuthorizationRequirementData` attributes on interface methods; `HttpContext` resource with the generated endpoint; an `AuthorizationPolicy` object on the group; the three policy-evaluator outcomes |
 
 Not ported, because they test framework internals our code doesn't touch:
 - authorization policy caching and `IAuthenticateResultFeature`;
-- `IAsyncEnumerable` responses (streaming isn't supported);
-- source-generated `JsonSerializerContext` paths;
+- `IAsyncEnumerable` serialization internals (`StreamingTests` covers the generated streaming end to end);
+- source-generated `JsonSerializerContext` internals (`StreamingTests` and `tests/AotSmoke` run calls with reflection off);
 - `JsonContent` argument validation (the generated code never passes `null` types).
 
 ## Benchmarks
@@ -212,25 +234,28 @@ pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300   # adds 300 methods to all t
 pwsh benchmarks/Size/measure.ps1 -SkipPublish        # compares the last run's output again
 ```
 
-Results on .NET 10 (0.1.0-preview.13):
+Results on .NET 10 (after 0.1.0-preview.13: reflection-free JSON metadata, route parameters, streaming and files):
 
 | Remote methods | Generated (Brotli) | Minimal (Brotli) | Typical (Brotli) | Generated vs minimal | Generated vs typical |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 11 | 3,027,555 B | 3,020,035 B | 3,018,902 B | +7,520 B (+0.25%) | +8,653 B (+0.29%) |
-| 111 | 3,034,827 B | 3,023,380 B | 3,039,754 B | +11,447 B (+0.38%) | −4,927 B (−0.16%) |
-| 311 | 3,045,333 B | 3,026,007 B | 3,073,951 B | +19,326 B (+0.64%) | −28,618 B (−0.93%) |
+| 11 | 3,029,450 B | 3,019,974 B | 3,018,799 B | +9,476 B (+0.31%) | +10,651 B (+0.35%) |
+| 111 | 3,039,129 B | 3,023,383 B | 3,039,600 B | +15,746 B (+0.52%) | −471 B (−0.02%) |
+| 311 | 3,053,518 B | 3,026,190 B | 3,074,319 B | +27,328 B (+0.90%) | −20,801 B (−0.68%) |
 
-Uncompressed, generated against minimal: +13,298 B, +44,018 B, +113,650 B; against typical:
-+14,322 B, −98,318 B, −337,934 B (−3.22%). gzip: against minimal +6,124 B, +13,546 B, +29,425 B;
-against typical +8,431 B, −19,395 B, −71,145 B.
+Uncompressed, generated against minimal: +16,882 B, +58,354 B, +150,002 B; against typical:
++17,906 B, −83,982 B, −301,582 B (−2.88%). gzip: against minimal +7,947 B, +19,099 B, +41,527 B;
+against typical +10,248 B, −13,829 B, −59,035 B.
 
 Only one file grows with the number of methods: the app's own `SampleApp.Client.wasm`. Brotli, at
-11 and 311 methods: generated 23,702 B and 41,478 B, minimal 19,709 B and 25,586 B, typical
-20,737 B and 75,789 B. Per extra method, after Brotli: **59 bytes generated, 20 minimal, 184
+11 and 311 methods: generated 26,380 B and 50,423 B, minimal 19,649 B and 25,754 B, typical
+20,639 B and 76,188 B. Per extra method, after Brotli: **80 bytes generated, 20 minimal, 185
 typical** (every `async` method compiles to its own state machine class, and each request DTO is a
-record with its own members). The generated code's fixed cost is about 7 KB (`Blazor.AutoGen.wasm`
-is 2.7 KB of it; `System.Net.Http.Json.wasm` is 2.8 KB smaller with the generated code, other
-framework files 3.6 KB bigger), so it breaks even with the typical style at about 80 methods.
+record with its own members; the generated request types carry their own JSON metadata). The
+generated code's fixed cost is about 9 KB (`Blazor.AutoGen.wasm` is 2.7 KB of it;
+`System.Net.Http.Json.wasm` is 3.9 KB smaller with the generated code, other framework files 3.9 KB
+bigger), so it breaks even with the typical style at about 105 methods. The helpers for streaming,
+downloads, uploads and route parameters are generated only when a method uses them; the sample uses
+none of them.
 
 How the generated code got there (Brotli difference against the minimal style, same apps):
 
@@ -241,6 +266,7 @@ How the generated code got there (Brotli difference against the minimal style, s
 | 0.1.0-preview.10 | +6,387 B | +17,941 B (+110,066 B uncompressed) | One descriptor per method (route, HTTP method, names, filter builder) instead of three fields, a cached lambda and ten arguments per call; public methods instead of explicit interface implementations, whose stored names repeat `Namespace.IInterface.`; no per-method label string; request classes with `[JsonInclude]` fields instead of auto-properties; short private member names |
 | 0.1.0-preview.12 | +7,524 B | +19,004 B (+113,138 B uncompressed) | Grows: failed calls read the `detail` of a problem details body (through the serializer already in use; `JsonDocument` cost another 0.6 KB), and an HTML answer gets its own message. Fixed cost only; the cost per method is unchanged |
 | 0.1.0-preview.13 | +7,520 B | +19,326 B (+113,650 B uncompressed) | Unchanged: the same as preview.12 within a few hundred bytes (59 bytes per method instead of 58) |
+| After 0.1.0-preview.13 | +9,476 B | +27,328 B (+150,002 B uncompressed) | Grows: each request type carries its own System.Text.Json metadata so the client runs with reflection off (NativeAOT), about 21 bytes per method, and the JSON metadata helpers and resolver add about 1.7 KB fixed. Streaming, upload, download and route helpers are only generated when used |
 
 Before preview.10, a breakdown of the 311-method assembly showed where the extra 247 KB
 (uncompressed) went: 44 KB of method names (explicit interface implementations store

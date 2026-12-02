@@ -27,6 +27,11 @@ namespace Blazor.AutoGen
     ///     Task SaveAsync(Product product);                       // PUT, product in the JSON body
     ///     [Remote(RemoteHttpMethod.Delete, "remove")]
     ///     Task RemoveAsync(Guid id);                             // DELETE api/products/remove?id=...
+    ///     [Remote("{id:int}")]
+    ///     Task&lt;Product&gt; GetByIdAsync(int id);                    // GET api/products/42: a route parameter
+    ///     IAsyncEnumerable&lt;Product&gt; StreamAsync();               // items arrive as the server produces them
+    ///     [Remote(RemoteHttpMethod.Post)]
+    ///     Task ImportAsync(Stream csv);                          // multipart upload; Task&lt;Stream&gt; downloads
     /// }
     /// </code>
     /// </example>
@@ -51,7 +56,9 @@ namespace Blazor.AutoGen
 
         /// <summary>
         /// On an interface: the route prefix for all of its methods. On a method: the endpoint route, relative to
-        /// the interface's route, or absolute when it starts with '/'. Literal paths only, no {parameters}.
+        /// the interface's route, or absolute when it starts with '/'. A {name} or {name:constraint} segment takes the
+        /// method's parameter of that name, which must be a single simple value; optional, default and catch-all
+        /// parameters aren't supported.
         /// </summary>
         public string? Route { get; set; }
 
@@ -60,7 +67,8 @@ namespace Blazor.AutoGen
         /// <see cref="RemoteHttpMethod.Put"/> and <see cref="RemoteHttpMethod.Patch"/> send the parameters as a JSON
         /// body. <see cref="RemoteHttpMethod.Get"/> and <see cref="RemoteHttpMethod.Delete"/> send them in the query
         /// string, so each parameter must be a string, number, bool, char, enum, Guid, DateTime, DateTimeOffset,
-        /// DateOnly, TimeOnly or TimeSpan (nullable allowed), or an array or list of them.
+        /// DateOnly, TimeOnly or TimeSpan (nullable allowed), or an array or list of them. Route parameters go in the
+        /// path whatever the method; Stream and IBrowserFile parameters need POST, PUT or PATCH (multipart).
         /// On an interface it is the default for its methods; a method that sets its own wins.
         /// </summary>
         public RemoteHttpMethod Method { get; set; }
