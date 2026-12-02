@@ -10,7 +10,7 @@ using static Blazor.AutoGen.Tests.TestApp;
 
 namespace Blazor.AutoGen.Tests;
 
-/// <summary>AddRemoteServices(compressResponses: true): Brotli or gzip for large responses, only when the client asks.</summary>
+/// <summary>AddRemoteServices(o => o.CompressResponses = true): Brotli or gzip for large responses, only when the client asks.</summary>
 public class CompressionTests
 {
     /// <summary>Asks for compression and decompresses, like a browser (or HttpClientHandler.AutomaticDecompression).</summary>
@@ -36,7 +36,7 @@ public class CompressionTests
     }
 
     private static Task<WebApplication> StartCompressedAsync(Action<WebApplication>? pipeline = null, Action<WebApplicationBuilder>? configure = null) =>
-        StartAsync(b => { configure?.Invoke(b); b.Services.AddRemoteServices(compressResponses: true); }, pipeline: pipeline);
+        StartAsync(b => { configure?.Invoke(b); b.Services.AddRemoteServices(o => o.CompressResponses = true); }, pipeline: pipeline);
 
     private static readonly int[] Ids = Enumerable.Range(1, 60).ToArray();
 
@@ -182,7 +182,7 @@ public class CompressionTests
     {
         static void SkipNulls(System.Text.Json.JsonSerializerOptions o) =>
             o.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
-        await using var app = await StartAsync(b => b.Services.AddRemoteServices(SkipNulls, compressResponses: true));
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => { SkipNulls(o.Json); o.CompressResponses = true; }));
         var handler = new Decompressing("gzip");
         var client = app.ClientServices(httpClient: _ => Clients.Over(app, handler), json: SkipNulls);
 

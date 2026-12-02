@@ -494,7 +494,7 @@ public sealed class StreamingTests : IAsyncLifetime
         // TypeInfoResolver set, so no reflection-based fallback: every type must come from WireContext or the generated
         // request metadata, as in a NativeAOT app.
         static void SourceGenerated(System.Text.Json.JsonSerializerOptions o) => o.TypeInfoResolver = WireContext.Default;
-        await using var app = await StartAsync(b => b.Services.AddRemoteServices(SourceGenerated));
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => SourceGenerated(o.Json)));
         var calculator = app.Client<ICalculator>(json: SourceGenerated);
         Assert.Equal(5, await calculator.AddAsync(2, 3));
         Assert.Equal(new Person("Ada", 36), await calculator.FindAsync("ada"));

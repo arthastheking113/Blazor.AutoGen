@@ -36,17 +36,17 @@ namespace Blazor.AutoGen.Generator
 
         /// <summary>
         /// Whether method names pick the HTTP method: the default, unless the declaring assembly says
-        /// [RemoteConvention(HttpMethods = RemoteHttpMethods.Post)].
+        /// [RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)].
         /// </summary>
         public static bool MethodsFromName(IAssemblySymbol? assembly)
         {
             if (Find(assembly) is not { } a) return true;
             foreach (var named in a.NamedArguments)
-                if (named.Key == "HttpMethods" && named.Value.Value is int value) return value != 0;
+                if (named.Key == "HttpMethodInference" && named.Value.Value is int value) return value == 0; // FromName
             return true;
         }
 
-        // First word of the method name -> HTTP method, for RemoteHttpMethods.FromName.
+        // First word of the method name -> HTTP method, for RemoteHttpMethodInference.FromName.
         private static readonly (string Word, string Method)[] Words =
         {
             ("Get", "GET"), ("Find", "GET"), ("List", "GET"), ("Search", "GET"), ("Count", "GET"), ("Fetch", "GET"), ("Load", "GET"),

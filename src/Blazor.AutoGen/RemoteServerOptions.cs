@@ -1,0 +1,47 @@
+#if NET8_0_OR_GREATER
+using System.Text.Encodings.Web;
+using System.Text.Json;
+
+namespace Blazor.AutoGen
+{
+    /// <summary>
+    /// Settings for the generated remote endpoints, set in the server's
+    /// <c>builder.Services.AddRemoteServices(o => ...)</c>.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// builder.Services.AddRemoteServices(o =>
+    /// {
+    ///     WireJson.Configure(o.Json);   // the same method the client passes to AddRemoteClients(configureJson: ...)
+    ///     o.CompressResponses = true;
+    /// });
+    /// </code>
+    /// </example>
+    public sealed class RemoteServerOptions
+    {
+        /// <summary>
+        /// The wire JSON options. Starts with the minimal API defaults (web settings, no escaping of non-ASCII text).
+        /// The endpoints deliberately ignore the app-wide ConfigureHttpJsonOptions / MVC (Newtonsoft) settings: make the
+        /// same changes the client makes in AddRemoteClients(configureJson: ...). For NativeAOT, or with reflection
+        /// turned off, add your source-generated context: <c>o.Json.TypeInfoResolverChain.Add(AppJsonContext.Default)</c>.
+        /// </summary>
+        public JsonSerializerOptions Json { get; } = new(JsonSerializerDefaults.Web) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+        /// <summary>
+        /// Compresses remote endpoint responses of 1 KB or more with Brotli (or gzip, when that's all the client
+        /// accepts), for clients that send Accept-Encoding. Only these endpoints are affected, over HTTPS too. Default:
+        /// false. Over HTTPS, compressing a response that contains both a secret and text an attacker controls can leak
+        /// the secret (BREACH). See the README's "Smaller responses" section.
+        /// </summary>
+        public bool CompressResponses { get; set; }
+
+        /// <summary>
+        /// GET and DELETE endpoints answer 403 to a request the browser marks as cross-site that isn't a CORS fetch (a
+        /// link, form, img or script on another site), so another site can't make a signed-in user's browser call them
+        /// (CSRF). Default: true. Turn it off only if other sites must reach these endpoints with plain links or embeds,
+        /// and no GET or DELETE method changes data.
+        /// </summary>
+        public bool RefuseCrossSiteRequests { get; set; } = true;
+    }
+}
+#endif

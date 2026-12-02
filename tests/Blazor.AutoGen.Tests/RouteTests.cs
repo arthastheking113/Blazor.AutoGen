@@ -361,7 +361,7 @@ public class RouteTests
 
     // ---- HTTP methods from names (opt-in) ----
 
-    private const string FromName = "[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]\n";
+    private const string FromName = "[assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.FromName)]\n";
 
     private static void AssertMapped(string server, string route, string method) =>
         Assert.Contains(method == "POST" ? $"MapPost(group, \"{route}\"" : $"MapMethods(group, \"{route}\", new[] {{ \"{method}\" }}", server);
@@ -401,7 +401,7 @@ public class RouteTests
         // A collection stays in the body unless the method asks for GET explicitly: a long one overflows the URL.
         var info = Assert.Single(Diagnostics(source));
         Assert.Equal("BAG017", info.Id);
-        Assert.Contains("'IShop.LoadAll' starts with 'Load', which RemoteHttpMethods.FromName makes GET, but parameter 'ids' is a collection", info.GetMessage());
+        Assert.Contains("'IShop.LoadAll' starts with 'Load', which RemoteHttpMethodInference.FromName makes GET, but parameter 'ids' is a collection", info.GetMessage());
         var server = Generated(Run(source, ProjectKind.Server).Output, "Server.g.cs");
         foreach (var (name, method) in new[]
                  {
@@ -420,9 +420,9 @@ public class RouteTests
     [Theory]
     [InlineData("", "GET", "DELETE", "PUT")]                                                                 // the default
     [InlineData("[assembly: RemoteConvention(\"api/[service]/[method]\")]", "GET", "DELETE", "PUT")]       // a template alone keeps it
-    [InlineData("[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]", "GET", "DELETE", "PUT")]
-    [InlineData("[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]", "POST", "POST", "POST")] // the opt-out
-    [InlineData("[assembly: RemoteConvention(\"api/[service]/[method]\", HttpMethods = RemoteHttpMethods.Post)]", "POST", "POST", "POST")]
+    [InlineData("[assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.FromName)]", "GET", "DELETE", "PUT")]
+    [InlineData("[assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)]", "POST", "POST", "POST")] // the opt-out
+    [InlineData("[assembly: RemoteConvention(\"api/[service]/[method]\", HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)]", "POST", "POST", "POST")]
     public void Method_names_pick_the_HTTP_method_by_default_and_HttpMethods_Post_turns_it_off(string convention, string get, string delete, string update)
     {
         var source = convention + "\nnamespace App { [Remote] public interface IShopService { Task<int> GetAsync(int id); Task DeleteAsync(int id); Task UpdateAsync(int id); } }";
@@ -455,8 +455,8 @@ public class RouteTests
         var info = Diagnostics(source).Where(d => d.Id == "BAG017").Select(d => (d.Severity, Message: d.GetMessage(), d.Location.IsInSource)).ToList();
         Assert.Equal(2, info.Count);
         Assert.All(info, d => Assert.Equal((DiagnosticSeverity.Info, true), (d.Severity, d.IsInSource)));
-        Assert.Contains(info, d => d.Message.StartsWith("'IShop.GetOrdersAsync' starts with 'Get', which RemoteHttpMethods.FromName makes GET, but parameter 'filter'"));
-        Assert.Contains(info, d => d.Message.StartsWith("'IShop.RemoveAsync' starts with 'Remove', which RemoteHttpMethods.FromName makes DELETE, but parameter 'reason'"));
+        Assert.Contains(info, d => d.Message.StartsWith("'IShop.GetOrdersAsync' starts with 'Get', which RemoteHttpMethodInference.FromName makes GET, but parameter 'filter'"));
+        Assert.Contains(info, d => d.Message.StartsWith("'IShop.RemoveAsync' starts with 'Remove', which RemoteHttpMethodInference.FromName makes DELETE, but parameter 'reason'"));
 
         var server = Generated(Run(source, ProjectKind.Server).Output, "Server.g.cs");
         AssertMapped(server, "_remote/App.IShop/GetOrdersAsync", "POST");
@@ -475,7 +475,7 @@ public class RouteTests
     [Fact]
     public void FromName_works_with_a_route_template()
     {
-        var source = "[assembly: RemoteConvention(\"api/[service]/[method]\", Casing = RemoteRouteCasing.KebabCase, HttpMethods = RemoteHttpMethods.FromName)]\n"
+        var source = "[assembly: RemoteConvention(\"api/[service]/[method]\", Casing = RemoteRouteCasing.KebabCase, HttpMethodInference = RemoteHttpMethodInference.FromName)]\n"
                      + "namespace App { [Remote] public interface IWeatherService { Task<int> GetForecastAsync(DateOnly day); Task SaveForecastAsync(int value); } }";
         var server = Generated(Run(source, ProjectKind.Server).Output, "Server.g.cs");
         AssertMapped(server, "api/weather/get-forecast", "GET");

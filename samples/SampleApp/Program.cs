@@ -42,10 +42,10 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
 builder.Services.AddSingleton<IEmailSender<ApplicationUser>, IdentityNoOpEmailSender>();
 
 // Generated: registers WeatherService and ProductService (every [Remote] implementation in this project).
-// compressResponses: remote responses of 1 KB or more go out Brotli- or gzip-compressed (Products > Load all).
+// CompressResponses: remote responses of 1 KB or more go out Brotli- or gzip-compressed (Products > Load all).
 // Safe here because no response mixes a secret with text a user typed; read the README's "Smaller responses"
 // section before turning it on in your app.
-builder.Services.AddRemoteServices(compressResponses: true);
+builder.Services.AddRemoteServices(o => o.CompressResponses = true);
 
 // The Products page shows the HTTP calls the WebAssembly proxies make. The server renders the page too, so it
 // needs the log, but calls made here are in-process and never reach it.

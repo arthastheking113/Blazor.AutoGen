@@ -79,7 +79,7 @@ namespace Blazor.AutoGen.Generator
 
         public static readonly DiagnosticDescriptor StaysPost = new("BAG017",
             "Remote method stays POST: a parameter doesn't belong in a query string",
-            "'{0}' starts with '{1}', which RemoteHttpMethods.FromName makes {2}, but parameter '{3}' {4}, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
+            "'{0}' starts with '{1}', which RemoteHttpMethodInference.FromName makes {2}, but parameter '{3}' {4}, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
             Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
 
         public static readonly DiagnosticDescriptor NeedsNet8 = Error("BAG018",

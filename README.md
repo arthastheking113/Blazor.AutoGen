@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 493 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 497 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -88,7 +88,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **NativeAOT and trimming** (new). The generated code needs no reflection-based JSON: add your
   source-generated `JsonSerializerContext` and the client runs with reflection off, as NativeAOT
   requires. [NativeAOT](#nativeaot-trimming-and-source-generated-json)
-* **Smaller responses** (new, opt-in). `AddRemoteServices(compressResponses: true)` sends large
+* **Smaller responses** (new, opt-in). `AddRemoteServices(o => o.CompressResponses = true)` sends large
   responses Brotli- or gzip-compressed, about 80% smaller for typical lists.
   [Smaller responses](#smaller-responses-compression-opt-in)
 
@@ -100,7 +100,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   [Authorization](#authorization-and-the-current-user)
 * **CSRF protection for GET and DELETE** (new, on by default). A link, form, `<img>` or `<script>`
   on another site gets 403 instead of calling the endpoint with the user's cookies; the generated
-  client and CORS fetches pass. `AddRemoteServices(refuseCrossSiteRequests: false)` turns it off.
+  client and CORS fetches pass. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
   [HTTP methods](#http-methods)
 * **Call filters.** `IRemoteCallFilter` wraps every proxy call like middleware: change arguments,
   add headers, retry, short-circuit, log. [Intercepting calls](#intercepting-calls-iremotecallfilter),
@@ -237,9 +237,11 @@ registrations. These points came out of trying it on a large production app:
   proxies that nothing registers unless the app calls `AddRemoteClients`. Set the same property in
   those projects to leave them out. It works there from 0.1.0-preview.5; earlier versions only
   read it in projects that reference the package directly.
-* **Test projects that reference the server** (with `WebApplicationFactory`, say) get the generator
-  the same way. Set the property there too: they then report no BAG009 for having two fakes of one
-  interface (since 0.1.0-preview.12), and generate nothing.
+* **Test projects that reference the server or the `.Client` project** (with `WebApplicationFactory`
+  or bUnit, say) get the generator the same way. Since the release after 0.1.0-preview.14 they need nothing: with
+  `InternalsVisibleTo` they use the referenced project's generated `AddRemoteServices()`,
+  `MapRemoteServices()` or `AddRemoteClients()` instead of generating a second, ambiguous copy (CS0121),
+  and fakes of an interface aren't BAG009 in a project that never calls `AddRemoteServices()`.
 
 * **Middleware matched on `/api/*`** doesn't see the endpoints, which live under `/_remote/`.
   That includes IP rate limiting rules such as AspNetCoreRateLimit's `*:/api/*`. Either add the
@@ -318,7 +320,7 @@ public interface IOrderService
   is the method name without `Async`, as MVC does for actions. `[controller]` and `[action]`
   work as aliases.
 * `Casing` is `AsIs`, `LowerCase` or `KebabCase`, and `StripAsyncSuffix = false` keeps `Async`.
-* `HttpMethods = RemoteHttpMethods.Post` makes every method POST unless it says otherwise, instead of
+* `HttpMethodInference = RemoteHttpMethodInference.AlwaysPost` makes every method POST unless it says otherwise, instead of
   letting method names pick; see [HTTP methods](#choosing-the-http-method-from-the-method-name-the-default).
 * Interface and method routes still override the convention.
 
@@ -467,7 +469,7 @@ endpoints with the same route *and* method, and **BAG012** checks controllers pe
 > Browsers without Fetch Metadata headers (older than 2023) aren't covered, so the advice above still
 > stands. If other sites must reach these endpoints with plain links or embeds, and no GET or DELETE
 > method changes data, turn the check off with
-> `builder.Services.AddRemoteServices(refuseCrossSiteRequests: false)`.
+> `builder.Services.AddRemoteServices(o => o.RefuseCrossSiteRequests = false)`.
 
 With nothing to set up, the first word of each method's name picks its HTTP method:
 
@@ -492,7 +494,7 @@ With nothing to set up, the first word of each method's name picks its HTTP meth
   makes every method POST unless it says otherwise, as before 0.1.0-preview.9:
 
   ```csharp
-  [assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]
+  [assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)]
   ```
 
 * **Upgrading from 0.1.0-preview.8 or earlier:** endpoints of matching methods change from POST to
@@ -849,7 +851,7 @@ public static class WireJson
 }
 
 builder.Services.AddRemoteClients(configureJson: WireJson.Configure);   // .Client Program.cs
-builder.Services.AddRemoteServices(WireJson.Configure);                 // server Program.cs
+builder.Services.AddRemoteServices(o => WireJson.Configure(o.Json));    // server Program.cs
 ```
 
 If only one side is configured, the call fails with a 400 rather than returning wrong data.
@@ -888,7 +890,7 @@ context with your parameter and result types, on both sides:
 public partial class AppJson : JsonSerializerContext;
 
 builder.Services.AddRemoteClients(configureJson: o => o.TypeInfoResolverChain.Add(AppJson.Default));
-builder.Services.AddRemoteServices(o => o.TypeInfoResolverChain.Add(AppJson.Default));
+builder.Services.AddRemoteServices(o => o.Json.TypeInfoResolverChain.Add(AppJson.Default));
 ```
 
 A type missing from the context fails with System.Text.Json's `NotSupportedException` naming it.
@@ -915,7 +917,7 @@ entirely. Measured on a list of orders with 3 line items each:
 **Turn it on** in the server's `Program.cs`:
 
 ```csharp
-builder.Services.AddRemoteServices(compressResponses: true);
+builder.Services.AddRemoteServices(o => o.CompressResponses = true);
 ```
 
 * Only the remote endpoints' responses are compressed, not the rest of your app.
@@ -962,8 +964,8 @@ builder.Services.AddRemoteServices(compressResponses: true);
 **Other ways to make responses smaller:**
 
 * **Leave out nulls:** pass
-  `configureJson: o => o.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull` to both
-  `AddRemoteServices` and `AddRemoteClients`.
+  `o => o.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull` to `AddRemoteClients(configureJson: ...)`,
+  and make the same change to `o.Json` in `AddRemoteServices(o => ...)`.
 * **Short names where it matters:** `[JsonPropertyName("n")]` on a large DTO works on both sides
   today, and you choose the names, so they never change on their own.
 * **Why there's no automatic single-letter naming:** the names would have to come from property
@@ -982,7 +984,7 @@ endpoints resolve the interface from DI. `MapRemoteServices()` logs a warning at
 registered, so `[Authorize]` on that class may not be read. Put such attributes on the interface
 methods or the route group instead (see [Authorization and the current user](#authorization-and-the-current-user)).
 GET and DELETE endpoints always refuse cross-site requests that aren't CORS fetches in that case:
-turning the check off takes `AddRemoteServices(refuseCrossSiteRequests: false)`.
+turning the check off takes `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)`.
 
 ## How it works
 
@@ -995,6 +997,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
+| A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 
 Interfaces can live in the `.Client` project or in a shared class library that both projects
 reference. Parameters are sent as one JSON object in the request body (for GET and DELETE, in the
@@ -1053,7 +1056,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG006 | Error | A remote interface declares only methods |
 | BAG007 | Error | A remote interface doesn't inherit other interfaces |
 | BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop. A `Stream` or `IBrowserFile` parameter and a `Task<Stream>` result are fine: they're sent as files |
-| BAG009 | Warning | One implementation per interface in the project, otherwise register it yourself |
+| BAG009 | Warning | One implementation per interface in a project that calls `AddRemoteServices()`, otherwise register it yourself |
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
 | BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
 | BAG012 | Error | No remote endpoint has the same route as a controller action that accepts the same HTTP method, in the server project |
@@ -1220,7 +1223,7 @@ Products page backed by `IProductService` that covers every scenario in this REA
 | POST with a DTO body (explicit, since a DTO can't go in a query string) | Products: **Up to 10.00** |
 | POST, PUT, PATCH (explicit `Method`, custom route) and DELETE | Products: **Add**, **+1 stock**, **Set**, **Delete** |
 | `[Authorize]` on a DELETE endpoint | Products: **Delete** while signed out answers 401 |
-| Response compression (`compressResponses: true`) | `SampleApp/Program.cs`; Products: **Load all** comes back Brotli-compressed |
+| Response compression (`o.CompressResponses = true`) | `SampleApp/Program.cs`; Products: **Load all** comes back Brotli-compressed |
 | An `IRemoteCallFilter` | `SampleApp.Client/Services/CallLog.cs` logs each call's HTTP method on the Products page |
 
 ```powershell

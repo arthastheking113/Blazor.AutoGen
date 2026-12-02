@@ -37,7 +37,8 @@ namespace Blazor.AutoGen.Generator
                 HasDisableCookieRedirect: c.GetTypeByMetadataName("Microsoft.AspNetCore.Builder.CookieRedirectEndpointConventionBuilderExtensions") is not null,
                 HasCookieAuthentication: c.GetTypeByMetadataName("Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions") is not null,
                 HasSkipStatusCodePages: c.GetTypeByMetadataName("Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute") is { } skip
-                                        && skip.AllInterfaces.Any(i => i.Name == "ISkipStatusCodePagesMetadata")));
+                                        && skip.AllInterfaces.Any(i => i.Name == "ISkipStatusCodePagesMetadata"),
+                FromReference: ProvidedByReference(c, IsServer(c))));
             var byInterface = context.SyntaxProvider
                 .ForAttributeWithMetadataName(AttributeName,
                     static (node, _) => node is InterfaceDeclarationSyntax,
@@ -82,17 +83,31 @@ namespace Blazor.AutoGen.Generator
             // <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> (made visible by the package's
             // build props) keeps a project to diagnostics only, e.g. a shared library that declares the interfaces
             // but also references DI. ExcludeAssets="analyzers" doesn't reliably remove a package's generator.
+            // Whether this project calls AddRemoteServices() anywhere. BAG009 is about what that call registers, so a
+            // project that never makes it (a test project with fakes of an interface, say) has nothing to fix.
+            var callsAddRemoteServices = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => node is InvocationExpressionSyntax
+                    {
+                        Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "AddRemoteServices" }
+                                    or IdentifierNameSyntax { Identifier.ValueText: "AddRemoteServices" }
+                    },
+                    static (_, _) => true)
+                .Collect()
+                .Select(static (calls, _) => calls.Length > 0)
+                .WithTrackingName("CallsAddRemoteServices");
+
             var enabled = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
                 !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenEnabled", out var v)
                   && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
 
             // Diagnostics: their own output, joined with the compilation so they get real source locations
             // (squiggles, #pragma suppression). Re-runs on every edit but only reports; emitting code stays cached.
-            var diagnostics = interfaces.Combine(classes).Combine(capabilities).Combine(enabled)
+            var diagnostics = interfaces.Combine(classes).Combine(capabilities).Combine(enabled).Combine(callsAddRemoteServices)
                 .Select(static (x, _) =>
                 {
-                    var (((models, classInfos), caps), on) = x;
-                    return new EquatableArray<DiagnosticInfo>(ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on));
+                    var ((((models, classInfos), caps), on), calls) = x;
+                    return new EquatableArray<DiagnosticInfo>(ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on, calls));
                 })
                 .Combine(context.CompilationProvider);
 
@@ -141,7 +156,9 @@ namespace Blazor.AutoGen.Generator
             context.RegisterSourceOutput(emitInput.Combine(enabled), static (spc, input) =>
             {
                 var (x, on) = input;
-                if (!on || !x.Caps.Supported)
+                // A referenced assembly's generated code is visible here (InternalsVisibleTo, as test projects often get):
+                // a second copy would make every AddRemoteServices()/MapRemoteServices()/AddRemoteClients() call ambiguous.
+                if (!on || !x.Caps.Supported || x.Caps.FromReference)
                     return;
                 if (x.Caps.IsServer)
                     spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps));
@@ -153,13 +170,13 @@ namespace Blazor.AutoGen.Generator
         private static DiagnosticInfo Diag(DiagnosticDescriptor descriptor, LocationInfo? location, params string[] args) =>
             new(descriptor.Id, location, new EquatableArray<string>(args));
 
-        private static List<DiagnosticInfo> ProjectDiagnostics(IReadOnlyList<InterfaceModel> models, IReadOnlyList<ClassInfo> classInfos, Capabilities caps, bool enabled)
+        private static List<DiagnosticInfo> ProjectDiagnostics(IReadOnlyList<InterfaceModel> models, IReadOnlyList<ClassInfo> classInfos, Capabilities caps, bool enabled, bool callsAddRemoteServices)
         {
             var found = models.SelectMany(m => m.Diagnostics).ToList();
 
             // Code would be generated here, but the target can't compile it: one error instead of dozens in generated files.
             // The arguments are filled in where the diagnostic is reported, from the compilation.
-            if (enabled && !caps.Supported && models.Count > 0 && (caps.IsServer || caps.IsClient))
+            if (enabled && !caps.Supported && !caps.FromReference && models.Count > 0 && (caps.IsServer || caps.IsClient))
                 found.Add(new DiagnosticInfo(Diagnostics.NeedsNet8.Id, null, default));
             var routes = models.SelectMany(m => m.Routes).ToList();
 
@@ -176,10 +193,12 @@ namespace Blazor.AutoGen.Generator
 
             // BAG009 and BAG014 are about the code AddRemoteServices() and MapRemoteServices() would contain; a project that
             // generates nothing (a test project with two fakes of one interface, say) has nothing to fix.
-            if (!caps.IsServer || !enabled) return found;
+            // Nor does one that uses a referenced assembly's generated code.
+            if (!caps.IsServer || !enabled || caps.FromReference) return found;
 
-            foreach (var group in Ambiguous(classInfos.SelectMany(c => c.Implementations)))
-                found.AddRange(group.Select(i => Diag(Diagnostics.MultipleImplementations, i.Location, group.Key)));
+            if (callsAddRemoteServices)
+                foreach (var group in Ambiguous(classInfos.SelectMany(c => c.Implementations)))
+                    found.AddRange(group.Select(i => Diag(Diagnostics.MultipleImplementations, i.Location, group.Key)));
 
             // A remote endpoint that a controller action would also match: same route, and the action takes that
             // HTTP method (or any, when it has no verb attribute).
@@ -328,11 +347,26 @@ namespace Blazor.AutoGen.Generator
         private static string? Missing(Compilation c, bool server)
         {
             string[] needed = server
-                ? ["Microsoft.AspNetCore.Routing.RouteGroupBuilder", "Microsoft.Extensions.DependencyInjection.FromKeyedServicesAttribute", "System.Text.Json.Serialization.JsonUnmappedMemberHandlingAttribute"]
+                ? ["Microsoft.AspNetCore.Routing.RouteGroupBuilder", "Microsoft.Extensions.DependencyInjection.FromKeyedServicesAttribute", "System.Text.Json.Serialization.JsonUnmappedMemberHandlingAttribute", "Blazor.AutoGen.RemoteServerOptions"]
                 : ["System.Net.Http.HttpRequestOptions", "System.Net.Http.Headers.HttpHeadersNonValidated"];
             foreach (var name in needed)
                 if (c.GetTypeByMetadataName(name) is null) return name;
             return null;
+        }
+
+        /// <summary>
+        /// True when a referenced assembly's generated extension class for this kind of project (server or client) is
+        /// accessible here, which only InternalsVisibleTo allows: a test project of the server or of the .Client project.
+        /// </summary>
+        private static bool ProvidedByReference(Compilation c, bool server)
+        {
+            var name = server
+                ? "Microsoft.AspNetCore.Builder.BlazorAutoGenServerExtensions"
+                : "Microsoft.Extensions.DependencyInjection.BlazorAutoGenClientExtensions";
+            foreach (var type in c.GetTypesByMetadataName(name))
+                if (!SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, c.Assembly) && c.IsSymbolAccessibleWithin(type, c.Assembly))
+                    return true;
+            return false;
         }
 
         // Controllers can only clash with remote routes where MVC is referenced.
@@ -404,7 +438,7 @@ namespace Blazor.AutoGen.Generator
                 var httpMethod = isRemote ? (methodHasRemote ? Routes.DeclaredMethod(method) : null) ?? interfaceMethod ?? InferMethod(method) : "POST";
                 var inQuery = isRemote && Routes.InQuery(httpMethod);
 
-                // RemoteHttpMethods.FromName: the name decides, but GET and DELETE only when every parameter fits in
+                // RemoteHttpMethodInference.FromName: the name decides, but GET and DELETE only when every parameter fits in
                 // a query string. Otherwise the method stays POST, and an info diagnostic says why.
                 string InferMethod(IMethodSymbol m)
                 {

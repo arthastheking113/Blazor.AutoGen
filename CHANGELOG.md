@@ -39,6 +39,30 @@ The first version. Preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
+**Since 0.1.0-preview.14** (settling the public API before a stable release):
+
+- **Breaking: `AddRemoteServices()` takes an options object.** `AddRemoteServices(configureJson,
+  compressResponses, refuseCrossSiteRequests)` is now `AddRemoteServices(o => ...)` with a
+  `RemoteServerOptions`: `o.Json` (the wire JSON options, starting from the same defaults as before),
+  `o.CompressResponses` and `o.RefuseCrossSiteRequests`. New settings can now be added without
+  more parameters. Upgrade: `AddRemoteServices(WireJson.Configure)` becomes
+  `AddRemoteServices(o => WireJson.Configure(o.Json))`, and `AddRemoteServices(compressResponses: true)`
+  becomes `AddRemoteServices(o => o.CompressResponses = true)`. `AddRemoteClients()` is unchanged.
+- **Breaking: `RemoteHttpMethods` is renamed `RemoteHttpMethodInference`**, so it no longer reads like
+  `RemoteHttpMethod`. `RemoteConvention.HttpMethods` is now `HttpMethodInference`, and
+  `RemoteHttpMethods.Post` is now `RemoteHttpMethodInference.AlwaysPost`. `FromName` is unchanged and
+  is still the default (now also the enum's zero value). Upgrade:
+  `[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]` becomes
+  `[assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)]`.
+- **Test projects build without setup.** A project that sees a referenced project's generated code
+  through `InternalsVisibleTo` (a test project of the server or of the `.Client` project) uses it
+  instead of generating a second copy, which made every `AddRemoteServices()`, `MapRemoteServices()`
+  or `AddRemoteClients()` call there ambiguous (CS0121). And BAG009 (several implementations of an
+  interface) is only reported in a project that calls `AddRemoteServices()`, so fakes in a test
+  project no longer break a build with `TreatWarningsAsErrors`.
+- A test that used a 300 ms `HttpClient.Timeout` for a cold first call was flaky; it now warms up
+  the endpoint first.
+
 **Since 0.1.0-preview.13:**
 
 - **Route parameters:** `{id}` and `{id:int}` in method and interface routes fill the path from

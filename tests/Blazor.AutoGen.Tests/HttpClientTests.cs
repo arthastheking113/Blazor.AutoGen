@@ -129,6 +129,9 @@ public class HttpClientConfigurationTests
     public async Task Default_headers_and_timeout_of_your_HttpClient_apply()
     {
         await using var app = await StartWithHeaderAuthAsync();
+        // Warm up the endpoint first (JIT, first request): a cold call can take longer than the short timeout below.
+        using (var warm = app.ClientServices(httpClient: _ => Clients.Over(app, new HeaderHandler("X-User", "warm-up"))))
+            await warm.GetRequiredService<ISecureService>().WhoAmIAsync();
         var http = Clients.Over(app);
         http.DefaultRequestHeaders.Add("X-User", "from-defaults");
         http.Timeout = TimeSpan.FromMilliseconds(300);
