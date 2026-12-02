@@ -8,7 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 The first version. Preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.13 (2026-11-30), the current preview: the changes under
+- `Blazor.AutoGen` 0.1.0-preview.14 (2026-12-01), the current preview: the changes under
+  "Since 0.1.0-preview.13" below: route parameters, streaming, file uploads and downloads,
+  NativeAOT, and .NET 8 and 9 tested in CI (**breaking** for clients other than the generated one
+  that post files: upload endpoints require the `X-Blazor-AutoGen` header).
+- `Blazor.AutoGen` 0.1.0-preview.13 (2026-11-30): the changes under
   "Since 0.1.0-preview.12" below (**breaking** for apps that link to or embed a GET endpoint from
   another site: such requests now get 403 unless `refuseCrossSiteRequests: false` is passed).
 - `Blazor.AutoGen` 0.1.0-preview.12 (2026-11-30): the changes under
