@@ -97,6 +97,7 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `Interfaces` | merge + `Routes.Finish` | final models: keys, routes, route diagnostics | skipped when the raw models are unchanged |
 | `Classes` | `CreateSyntaxProvider` over classes with a base list, attributes or a `*Controller` name | `ClassInfo` holding implementations of remote interfaces and MVC controller routes. **Server projects only**: elsewhere nothing uses it, so the transform returns at once. Controllers are read only when MVC is referenced | per changed tree |
 | `CallsAddRemoteServices` | `CreateSyntaxProvider` over invocations named `AddRemoteServices` | whether the project makes the call (BAG009 is reported only then) | per changed tree, equatable `bool` |
+| `UnusedLibrary` | `build_property.OutputType` (made visible by the package's props) + invocations named `AddRemoteClients` | `true` for a library project that never calls `AddRemoteClients()`: the client code isn't emitted there | per changed tree, equatable `bool` |
 | diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022; maps locations to real syntax trees | re-runs, but only reports |
 | `EmitInput` → emit | interfaces + classes + capabilities, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
 | enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `Blazor.AutoGen.props` (in `build/` and `buildTransitive/`) | `false` turns the emit step off; diagnostics still run | tiny |
@@ -112,12 +113,14 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | `IEndpointRouteBuilder` + `HttpRequestJsonExtensions` (ASP.NET Core) | `AddRemoteServices`, `MapRemoteServices`, one handler per remote method |
 | otherwise `IServiceCollection` + `ServiceCollectionDescriptorExtensions` + `HttpClientJsonExtensions` | proxies, `RemoteHttp`, `AddRemoteClients` |
 | neither | nothing |
+| the client case, in a library project (`OutputType` `Library`) that never calls `AddRemoteClients()` | nothing: the proxies are internal, so only that call could use them; the apps that reference the library generate their own |
 | any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only) |
 | any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121). Unless it declares `[Remote]` interfaces of its own: then it generates, so they get code, and reports BAG022 at each of them |
 
 The switch exists for a shared library that declares the interfaces but also references DI, such
-as a Razor class library used by several hosts. Without it, that library gets proxies nobody
-calls, and they ship to the browser. `ExcludeAssets="analyzers"` and `PrivateAssets="analyzers"` on
+as a Razor class library used by several hosts. Without it, that library got proxies nobody
+calls, and they shipped to the browser. Since 1.0.0-rc.2 the generator leaves them out by itself in
+a library that never calls `AddRemoteClients()`; the switch is still there for any other project. `ExcludeAssets="analyzers"` and `PrivateAssets="analyzers"` on
 the package reference don't help: both were tried, and the SDK still passes the generator to the
 compiler, in the library and in every project that references it.
 
@@ -146,7 +149,12 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     copied only if there are any), adds `JsonContent` built from the current arguments, sends,
     throws `HttpRequestException(StatusCode)` on failure, and reads the result with
     `ReadFromJsonAsync(Type)`.
-- **One proxy class per interface**, with each method an explicit interface implementation.
+- **One proxy class per interface.** Each remote method is a public method (it implements the
+  interface implicitly, and so also covers an inherited method it hides), or an explicit
+  implementation where its name could clash with a member of the proxy or `object`. Methods of
+  inherited interfaces are implemented like the interface's own; an explicit implementation names
+  the interface that declares the method, and a generic one repeats the `class` or `default`
+  constraint that decides what `T?` means.
   - A remote method is a non-async expression: `HasFilters ? M_Filtered(...) : CallAsync(...)`, with the route
     `Uri` parsed once into a static field.
   - On the filter path, arguments are boxed into `object?[]`. A static lambda turns that array into the
@@ -165,12 +173,26 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 
 ### Server (`Blazor.AutoGen.Server.g.cs`)
 
-- **`AddRemoteServices(configure)`** (a `RemoteServerOptions`: `Json`, `CompressResponses`, `RefuseCrossSiteRequests`) registers the
+- **`AddRemoteServices(configure)`** (a `RemoteServerOptions`: `Json`, `CompressResponses`, `RefuseCrossSiteRequests`, `AuthorizeInProcessCalls`) registers the
   wire settings as a singleton (JSON options, compression off by default, the cross-site check on
   by default), and `TryAddScoped<IFoo, Foo>` for each implementation found in the project. An
   interface with several implementations is skipped and gets BAG009 (in a project that calls it). An app that doesn't call it
   gets the defaults, and `MapRemoteServices()` logs one warning since it can't read the
   registrations.
+- **Guards** (with `AuthorizeInProcessCalls`, on by default, in projects that reference
+  `Microsoft.AspNetCore.Components.Authorization`). `AddRemoteServices()` replaces the last
+  non-singleton registration of each remote interface with a guard, a generated class per
+  interface:
+  - The app's registration moves to a keyed one (a private key object), which the guard resolves,
+    so the container still picks the constructor, injects, and disposes the implementation.
+  - On its first use per implementation class, the guard reads each remote method's `[Authorize]`
+    and `[AllowAnonymous]` with the same `Metadata()` the endpoints use, and caches the result.
+  - A method with `[Authorize]` data combines it into a policy (`AuthorizationPolicy.CombineAsync`),
+    gets the user from `AuthenticationStateProvider` (or `IHttpContextAccessor`, or nobody), calls
+    `IAuthorizationService`, and throws `UnauthorizedAccessException` when refused. Other methods
+    return the implementation's task directly: no `async` state machine.
+  - The endpoint handlers unwrap the guard, since the endpoint has already authorized the request.
+  - `MapRemoteServices()` reads the class a guard wraps as the implementation, for endpoint metadata.
 - **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` and, on .NET 10+,
   `DisableCookieRedirect()`. It then maps each remote method with `MapPost(route, (RequestDelegate)handler)`,
   or `MapMethods(route, ["GET"], ...)` for other HTTP methods, with `.WithMetadata(...)`. Each route
@@ -192,7 +214,8 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 - **Metadata** comes from reflection at startup, so attribute subclasses and properties
   (`Roles`, `Policy`, `AuthenticationSchemes`) are preserved exactly. The sources:
   - the interface,
-  - the interface method (found by name **and parameter types**, so overloads get their own),
+  - the interface method (found by name **and parameter types**, so overloads get their own, on
+    the interface that declares it, which may be one the remote interface inherits),
   - the implementation class,
   - the implementation method, found through `GetInterfaceMap`.
 
@@ -289,6 +312,28 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     descriptors are created once and read from `static readonly` fields, where a struct could be
     copied on every read. `sealed` costs nothing and is used throughout, though calls go through the
     interface and gain little from it.
+
+16. **In-process calls are authorized by a guard in DI, not left to the app.** Up to 1.0.0-rc.1,
+    `[Authorize]` protected only the endpoint, and the README told users to protect pages too. An
+    audit counted that as a security hole that fails open: a page without `[Authorize]`, rendered
+    on the server, could call a protected method for a signed-out user. The guard fails closed
+    instead. The alternatives were weaker:
+    - A Roslyn analyzer that warns when a page injects a protected service can't see whether the
+      page is protected by a layout, a route group or a fallback policy.
+    - `DispatchProxy` needs runtime code generation, and hides the call stack.
+    - Decorating with `ActivatorUtilities` would choose constructors and dispose instances
+      differently from the container.
+
+    Moving the registration to a keyed one keeps the container's behaviour. Singletons stay
+    unguarded, since a singleton can't read a scope's user. The check is on by default with
+    `AuthorizeInProcessCalls = false` to turn it off, because code that relied on the gap (a
+    background job calling an `[Authorize]` method) is the rarer case and should be a decision.
+17. **Inherited interfaces flatten into the remote interface.** `IProductRepository :
+    IRepository<Product>` is the common repository shape, and a closed generic base has concrete
+    types, so its methods can have routes and request classes like any other. The routes are the
+    derived interface's (`_remote/App.IProductRepository/GetAsync`), so two derived interfaces of
+    one base don't collide. An open generic remote interface or method stays an error: an endpoint
+    has one set of types, and the client can't send a type argument.
 
 ## 7. Investigations and findings
 
@@ -476,6 +521,11 @@ What changed for 0.1.0-preview.4:
 ## 9. Not done yet
 
 - Route parameters must be single required values (no optional, default or catch-all ones).
+- `Task<Stream>` downloads carry the bytes only, no file name or content type.
+- A route or query argument that can't be sent (a null route value) throws when the proxy method is
+  called, before the call filters run, rather than in the returned task.
+- In-process authorization covers `[Authorize]` on the interface and implementation only: route
+  group conventions and the fallback policy still apply only to the endpoints.
 - Streaming is server to client only; class-first authoring isn't supported.
 - Blazor Hybrid: iOS and Mac Catalyst builds weren't run (they need a Mac). NativeAOT is covered by
   a console client in CI (`tests/AotSmoke`), not by a MAUI app.

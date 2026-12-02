@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 The first stable version. Release candidates and preview builds are on NuGet:
 
+- `Blazor.AutoGen` 1.0.0-rc.2 (2026-12-02): the changes under "Since 1.0.0-rc.1" below: a security
+  fix (`[Authorize]` is checked for in-process calls too; **behaviour change** for code that relied
+  on the gap, with `AuthorizeInProcessCalls = false` to turn it off), inherited interfaces, no unused
+  proxies in libraries, and fixes for generated code that didn't compile.
 - `Blazor.AutoGen` 1.0.0-rc.1 (2026-12-02), the first release candidate: the changes under
   "Since 0.1.0-preview.14" below, which settle the public API before 1.0.0 (**breaking**:
   `AddRemoteServices(o => ...)` takes a `RemoteServerOptions`, and `RemoteHttpMethods` is renamed
@@ -43,7 +47,7 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
-**Since 1.0.0-rc.1:**
+**Since 1.0.0-rc.1** (1.0.0-rc.2):
 
 - **Fixed (security): `[Authorize]` is now checked for in-process calls.** Prerendering and
   Interactive Server call the service directly, so the attributes protected only the HTTP

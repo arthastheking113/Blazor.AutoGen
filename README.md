@@ -161,7 +161,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="1.0.0-rc.1" />
+<PackageReference Include="Blazor.AutoGen" Version="1.0.0-rc.2" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
