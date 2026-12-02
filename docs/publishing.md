@@ -72,8 +72,8 @@ first.
 
 ## Tags already used
 
-`v0.1.0-preview.1` (published as `InteractiveAutoCodeGen`), then `v0.1.0-preview.2` to `v0.1.0-preview.13`
-(`Blazor.AutoGen`). A tag can only be published once, so the next preview is `v0.1.0-preview.14`.
+`v0.1.0-preview.1` (published as `InteractiveAutoCodeGen`), then `v0.1.0-preview.2` to `v0.1.0-preview.14`
+(`Blazor.AutoGen`). A tag can only be published once, so the next preview is `v0.1.0-preview.15`.
 
 ## The old package ID
 
