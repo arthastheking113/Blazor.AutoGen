@@ -119,7 +119,7 @@ public sealed class AspNetCoreJsonBodyTests : IAsyncLifetime
     [Fact]
     public async Task Wire_options_apply_to_request_reading()
     {
-        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => o.AllowTrailingCommas = true));
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => o.Json.AllowTrailingCommas = true));
         var response = await app.GetTestClient().PostAsync(Add, Body("""{"a":1,"b":2,}"""u8.ToArray(), "application/json"));
         Assert.Equal("3", await response.Content.ReadAsStringAsync());
     }

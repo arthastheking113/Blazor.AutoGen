@@ -96,12 +96,12 @@ namespace Blazor.AutoGen
     /// </summary>
     /// <example><c>[assembly: RemoteConvention("api/[service]/[method]", Casing = RemoteRouteCasing.KebabCase)]</c>
     /// turns <c>IWeatherService.GetForecastAsync</c> into <c>POST api/weather/get-forecast</c>.
-    /// <c>[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]</c> keeps the default routes and makes
-    /// every method POST unless it says otherwise.</example>
+    /// <c>[assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)]</c> keeps the default
+    /// routes and makes every method POST unless it says otherwise.</example>
     [AttributeUsage(AttributeTargets.Assembly, Inherited = false)]
     public sealed class RemoteConventionAttribute : Attribute
     {
-        /// <summary>Keeps the default routes; use it to set only <see cref="HttpMethods"/>.</summary>
+        /// <summary>Keeps the default routes; use it to set only <see cref="HttpMethodInference"/>.</summary>
         public RemoteConventionAttribute() { }
 
         /// <summary>
@@ -125,20 +125,14 @@ namespace Blazor.AutoGen
 
         /// <summary>
         /// How methods without a <see cref="RemoteAttribute.Method"/> (on the method or its interface) get their
-        /// HTTP method. Default: <see cref="RemoteHttpMethods.FromName"/>.
+        /// HTTP method. Default: <see cref="RemoteHttpMethodInference.FromName"/>.
         /// </summary>
-        public RemoteHttpMethods HttpMethods { get; set; } = RemoteHttpMethods.FromName;
+        public RemoteHttpMethodInference HttpMethodInference { get; set; }
     }
 
-    /// <summary>See <see cref="RemoteConventionAttribute.HttpMethods"/>.</summary>
-    public enum RemoteHttpMethods
+    /// <summary>See <see cref="RemoteConventionAttribute.HttpMethodInference"/>.</summary>
+    public enum RemoteHttpMethodInference
     {
-        /// <summary>
-        /// Every method is POST unless it says otherwise: the behaviour before 0.1.0-preview.9. Use it to keep
-        /// endpoints from changing, or when Get/Find/List... methods may change data.
-        /// </summary>
-        Post,
-
         /// <summary>
         /// The method name decides, by its first word: Get, Find, List, Search, Count, Fetch and Load are GET;
         /// Delete and Remove are DELETE; Update and Replace are PUT; Patch is PATCH; anything else is POST.
@@ -149,7 +143,13 @@ namespace Blazor.AutoGen
         /// data [Remote(Method = RemoteHttpMethod.Post)]: with cookie authentication, another site can make a
         /// browser send a GET.
         /// </summary>
-        FromName,
+        FromName = 0,
+
+        /// <summary>
+        /// Every method is POST unless it says otherwise: the behaviour before 0.1.0-preview.9. Use it to keep
+        /// endpoints from changing, or when Get/Find/List... methods may change data.
+        /// </summary>
+        AlwaysPost = 1,
     }
 
     /// <summary>Casing applied by <see cref="RemoteConventionAttribute"/>.</summary>

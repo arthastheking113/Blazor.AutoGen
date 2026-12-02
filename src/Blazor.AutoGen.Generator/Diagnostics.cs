@@ -79,7 +79,7 @@ namespace Blazor.AutoGen.Generator
 
         public static readonly DiagnosticDescriptor StaysPost = new("BAG017",
             "Remote method stays POST: a parameter doesn't belong in a query string",
-            "'{0}' starts with '{1}', which RemoteHttpMethods.FromName makes {2}, but parameter '{3}' {4}, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
+            "'{0}' starts with '{1}', which RemoteHttpMethodInference.FromName makes {2}, but parameter '{3}' {4}, so the method stays POST. Set [Remote(Method = ...)] on it to choose explicitly.",
             Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
 
         public static readonly DiagnosticDescriptor NeedsNet8 = Error("BAG018",
@@ -94,8 +94,13 @@ namespace Blazor.AutoGen.Generator
             "Route parameter must name a simple parameter of the method",
             "Route '{0}' of '{1}' has {{{2}}}, which must name one of the method's parameters, once, whose type is a string, number, bool, char, enum, Guid, DateTime, DateTimeOffset, DateOnly, TimeOnly or TimeSpan");
 
+        public static readonly DiagnosticDescriptor VisibleGeneratedCopy = Warning("BAG022",
+            "Remote interface declared next to visible generated code",
+            "'{0}' is declared in this project, which can also see the code Blazor.AutoGen generated in '{1}' (InternalsVisibleTo), so this project generates its own copy and calls to {2} here are ambiguous (CS0121). Declare '{0}' in '{1}' or in a library it references, or set <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> in this project to use only the code generated in '{1}'.");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [VisibleGeneratedCopy.Id] = VisibleGeneratedCopy,
             [RouteParameter.Id] = RouteParameter,
             [AbstractType.Id] = AbstractType,
             [NeedsNet8.Id] = NeedsNet8,

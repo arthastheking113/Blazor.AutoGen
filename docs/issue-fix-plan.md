@@ -126,7 +126,7 @@ user will hit. **Medium** = a common footgun with a confusing symptom. **Low** =
   PUT/DELETE. Since preview.9, `UpdateAsync`/`DeleteAsync` use those verbs with no opt-in. Upgrading
   users on IIS see working POST calls turn into 405s.
 - **Fix:** docs only. Add a troubleshooting entry to the README with the `web.config` WebDAV removal and
-  the one-line `[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]` opt-out.
+  the one-line `[assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)]` opt-out.
 
 ### 8. A non-JSON success response becomes an unexplained `JsonException`
 - **Where:** `RemoteHttp.CallAsync`/`QueryAsync`/`SendAsync` read JSON without checking the content type.

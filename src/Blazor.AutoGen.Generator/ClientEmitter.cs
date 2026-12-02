@@ -215,7 +215,7 @@ namespace Blazor.AutoGen.Generator
                         /// <param name="httpClient">Creates the HttpClient for remote calls, once per scope. Use it for a named
                         /// IHttpClientFactory client, custom handlers, timeouts or another base address.
                         /// {{httpClientDoc}}</param>
-                        /// <param name="configureJson">Adjusts the wire JSON options. Pass the same method to the server's AddRemoteServices().
+                        /// <param name="configureJson">Adjusts the wire JSON options. Make the same changes in the server's AddRemoteServices(o => ...) on o.Json.
                         /// For NativeAOT, or with reflection turned off, add your source-generated context here:
                         /// <c>o => o.TypeInfoResolverChain.Add(AppJsonContext.Default)</c>.</param>
                         public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRemoteClients(

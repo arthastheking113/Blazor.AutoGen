@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.1.0 to build, test and publish that version to nuget.org.
+# Push a tag like v1.0.0 to build, test and publish that version to nuget.org.
 # Uses nuget.org trusted publishing (GitHub OIDC), so no API key is stored. Needs a trusted
 # publishing policy on nuget.org and the repository secret NUGET_USER (see docs/publishing.md).
 # The policy names this file: renaming it breaks publishing until the policy is updated.

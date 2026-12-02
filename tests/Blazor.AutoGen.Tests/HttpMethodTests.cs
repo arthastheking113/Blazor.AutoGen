@@ -323,9 +323,9 @@ public sealed class HttpMethodTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AddRemoteServices_refuseCrossSiteRequests_false_turns_the_check_off()
+    public async Task AddRemoteServices_RefuseCrossSiteRequests_false_turns_the_check_off()
     {
-        await using var app = await StartAsync(b => b.Services.AddRemoteServices(refuseCrossSiteRequests: false));
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => o.RefuseCrossSiteRequests = false));
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/items/item?id=5");
         request.Headers.Add("Sec-Fetch-Site", "cross-site");
         request.Headers.Add("Sec-Fetch-Mode", "navigate");

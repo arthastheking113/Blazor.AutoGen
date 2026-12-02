@@ -5,4 +5,4 @@
 // a browser send a GET; give such a method [Remote(Method = RemoteHttpMethod.Post)].
 //
 // To make every method POST unless it says otherwise, as before 0.1.0-preview.9:
-// [assembly: Blazor.AutoGen.RemoteConvention(HttpMethods = Blazor.AutoGen.RemoteHttpMethods.Post)]
+// [assembly: Blazor.AutoGen.RemoteConvention(HttpMethodInference = Blazor.AutoGen.RemoteHttpMethodInference.AlwaysPost)]

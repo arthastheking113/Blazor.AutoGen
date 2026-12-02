@@ -37,7 +37,7 @@ public class OrderBook : IOrderBook
 }
 
 /// <summary>
-/// [assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)] in a separate contracts library: the
+/// [assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.FromName)] in a separate contracts library: the
 /// client project (TestClient) and the server project (these tests) both read it from there and agree over HTTP.
 /// </summary>
 public sealed class NamedMethodTests : IAsyncLifetime

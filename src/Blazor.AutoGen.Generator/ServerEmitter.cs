@@ -21,26 +21,15 @@ namespace Blazor.AutoGen.Generator
                         /// An interface you have already registered is left alone.
                         /// </summary>
                         /// <param name="services">The service collection.</param>
-                        /// <param name="configureJson">Adjusts the wire JSON options. The endpoints deliberately ignore the app-wide
-                        /// ConfigureHttpJsonOptions / MVC (Newtonsoft) settings; pass the same method to the client's AddRemoteClients().</param>
-                        /// <param name="compressResponses">Compresses remote endpoint responses of 1 KB or more with Brotli (or gzip,
-                        /// when that's all the client accepts), for clients that send Accept-Encoding. Only these endpoints are
-                        /// affected, over HTTPS too. Off by default: over HTTPS, compressing a response that contains both a secret and
-                        /// text an attacker controls can leak the secret (BREACH). See the README's "Smaller responses" section.</param>
-                        /// <param name="refuseCrossSiteRequests">GET and DELETE endpoints answer 403 to a request the browser marks as
-                        /// cross-site that isn't a CORS fetch (a link, form, img or script on another site), so another site can't
-                        /// make a signed-in user's browser call them (CSRF). On by default. Turn it off only if other sites must reach
-                        /// these endpoints with plain links or embeds, and no GET or DELETE method changes data.</param>
-                        /// <remarks>For NativeAOT, or with reflection turned off, add your source-generated context in configureJson:
-                        /// <c>o => o.TypeInfoResolverChain.Add(AppJsonContext.Default)</c>.</remarks>
+                        /// <param name="configure">Sets the wire JSON options (the same changes the client makes in AddRemoteClients()),
+                        /// response compression and the cross-site check. See <see cref="global::Blazor.AutoGen.RemoteServerOptions"/>.</param>
                         public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRemoteServices(
                             this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services,
-                            global::System.Action<global::System.Text.Json.JsonSerializerOptions>? configureJson = null,
-                            bool compressResponses = false,
-                            bool refuseCrossSiteRequests = true)
+                            global::System.Action<global::Blazor.AutoGen.RemoteServerOptions>? configure = null)
                         {
-                            var json = NewJson(configureJson);
-                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(json, compressResponses, refuseCrossSiteRequests, services));
+                            var options = new global::Blazor.AutoGen.RemoteServerOptions();
+                            configure?.Invoke(options);
+                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(NewJson(options), options.CompressResponses, options.RefuseCrossSiteRequests, services));
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
@@ -199,16 +188,14 @@ namespace Blazor.AutoGen.Generator
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
-                        private static readonly WireJson DefaultWire = new(NewJson(null), false, true, null);
+                        private static readonly WireJson DefaultWire = new(NewJson(new global::Blazor.AutoGen.RemoteServerOptions()), false, true, null);
 
-                        // The same defaults ASP.NET Core uses for minimal APIs: web settings, and no escaping of non-ASCII text,
-                        // since responses are not embedded in HTML. Then the request types' metadata, ahead of the app's resolvers.
-                        private static global::System.Text.Json.JsonSerializerOptions NewJson(global::System.Action<global::System.Text.Json.JsonSerializerOptions>? configure)
+                        // The options' JSON (minimal API defaults plus the app's changes), with the request types' metadata ahead
+                        // of the app's resolvers.
+                        private static global::System.Text.Json.JsonSerializerOptions NewJson(global::Blazor.AutoGen.RemoteServerOptions options)
                         {
-                            var json = new global::System.Text.Json.JsonSerializerOptions(global::System.Text.Json.JsonSerializerDefaults.Web) { Encoder = global::System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-                            configure?.Invoke(json);
-                            Configure(json, new ServerJson());
-                            return json;
+                            Configure(options.Json, new ServerJson());
+                            return options.Json;
                         }
 
                         private static WireJson Wire(global::Microsoft.AspNetCore.Http.HttpContext context) =>
@@ -312,7 +299,7 @@ namespace Blazor.AutoGen.Generator
                             }
                         }
 
-                        // AddRemoteServices(compressResponses: true). Small bodies aren't worth it: compression has a fixed cost
+                        // AddRemoteServices(o => o.CompressResponses = true). Small bodies aren't worth it: compression has a fixed cost
                         // and can even make a few bytes larger.
                         private const int MinimumCompressedSize = 1024;
 

@@ -81,7 +81,7 @@ public class JsonTests
     [Fact]
     public async Task One_shared_configure_method_on_both_sides_customizes_the_wire()
     {
-        await using var app = await StartAsync(b => b.Services.AddRemoteServices(SharedJson));
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => SharedJson(o.Json)));
         using var client = app.ClientServices(json: SharedJson);
 
         Assert.Equal(Status.Archived, await client.GetRequiredService<IJsonService>().EchoStatusAsync(Status.Archived));

@@ -18,7 +18,9 @@ namespace Blazor.AutoGen.Generator
         bool HasDisableCookieRedirect,
         bool HasCookieAuthentication,
         bool HasSkipStatusCodePages,
-        bool Supported = true);  // the target has the .NET 8 APIs the generated code for this kind of project uses
+        bool Supported = true,   // the target has the .NET 8 APIs the generated code for this kind of project uses
+        bool FromReference = false,  // a referenced assembly's generated extensions are visible here and cover it all: use those
+        string? VisibleCopy = null); // the referenced assembly whose generated extensions are visible here (InternalsVisibleTo)
 
     internal sealed record InterfaceModel(
         string Fqn,          // global::Ns.IFoo

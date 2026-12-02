@@ -105,7 +105,7 @@ public class GeneratorTests
     [InlineData("BAG020", "public abstract class Shape { } [Remote] public interface I { Task M(Shape s); }")]
     [InlineData("BAG020", "public abstract class Shape { } public class Drawing { public List<Shape> Shapes { get; set; } = new(); } [Remote] public interface I { Task<Drawing> M(); }")]
     [InlineData("BAG015", "public class Dto { [System.Text.Json.Serialization.JsonExtensionData] public System.Text.Json.Nodes.JsonObject? X { get; set; } } [Remote] public interface I { Task M(Dto d); }")]
-    [InlineData("BAG009", "[Remote] public interface I { Task M(); } public class A : I { public Task M() => Task.CompletedTask; } public class B : I { public Task M() => Task.CompletedTask; }")]
+    [InlineData("BAG009", "[Remote] public interface I { Task M(); } public class A : I { public Task M() => Task.CompletedTask; } public class B : I { public Task M() => Task.CompletedTask; } static class Setup { static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection s) => Microsoft.AspNetCore.Builder.BlazorAutoGenServerExtensions.AddRemoteServices(s); }")]
     [InlineData("BAG016", "[Remote(Method = RemoteHttpMethod.Get)] public interface I { Task M(int a, Dictionary<string, int> d); }")]
     [InlineData("BAG016", "public record P(int X); public interface I { [Remote(RemoteHttpMethod.Delete)] Task M(P p); }")]
     [InlineData("BAG016", "[Remote(RemoteHttpMethod.Get)] public interface I { Task M(int?[] a); }")]            // a null item has no query form
@@ -428,6 +428,107 @@ public class GeneratorTests
         Assert.DoesNotContain("IBad", Generated(output, "Server.g.cs"));
     }
 
+    // A test project that references the server project (WebApplicationFactory) is an ASP.NET Core project too, so the
+    // generator runs there. Fakes of an interface are no reason to warn when nothing calls AddRemoteServices().
+    [Fact]
+    public void Several_implementations_without_an_AddRemoteServices_call_are_not_BAG009()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+            "[Remote] public interface I { Task M(); } public class FakeA : I { public Task M() => Task.CompletedTask; } public class FakeB : I { public Task M() => Task.CompletedTask; }",
+            ProjectKind.Server), out _, out var diagnostics);
+        Assert.Empty(diagnostics);
+    }
+
+    // With InternalsVisibleTo (as test projects usually get), the referenced project's generated extensions are visible.
+    // A second copy here would make every call ambiguous (CS0121), so the referencing project uses those instead.
+    [Theory]
+    [InlineData(ProjectKind.Server, "Microsoft.AspNetCore.Builder.BlazorAutoGenServerExtensions.MapRemoteServices(null!); Microsoft.AspNetCore.Builder.BlazorAutoGenServerExtensions.AddRemoteServices(null!);", "Server.g.cs")]
+    [InlineData(ProjectKind.BlazorWasm, "Microsoft.Extensions.DependencyInjection.BlazorAutoGenClientExtensions.AddRemoteClients(null!);", "Client.g.cs")]
+    public void A_project_that_sees_a_referenced_projects_generated_code_uses_it_instead_of_generating_a_copy(ProjectKind kind, string calls, string file)
+    {
+        var app = Compile("""
+            [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("AppTests")]
+            namespace App { [Remote] public interface IThing { Task M(); } public class Thing : IThing { public Task M() => Task.CompletedTask; } }
+            """, kind, name: "App");
+        Driver().RunGeneratorsAndUpdateCompilation(app, out var appOutput, out _);
+        using var image = new MemoryStream();
+        Assert.True(appOutput.Emit(image).Success);
+
+        var tests = Compile($$"""
+            public class FakeA : App.IThing { public Task M() => Task.CompletedTask; }
+            public class FakeB : App.IThing { public Task M() => Task.CompletedTask; }
+            static class Setup { static void Use() { {{calls}} } }
+            """, kind, extra: [MetadataReference.CreateFromImage(image.ToArray())], name: "AppTests");
+        var output = RunClean(tests);
+        Assert.Null(Generated(output, file));
+    }
+
+    // The referenced copy doesn't cover this project's own [Remote] interfaces: generate rather than leave them without
+    // endpoints or proxies. Calls here are then ambiguous (CS0121), so BAG022 says why, at the interface.
+    [Theory]
+    [InlineData(ProjectKind.Server, "Server.g.cs", "AddRemoteServices() and MapRemoteServices()")]
+    [InlineData(ProjectKind.BlazorWasm, "Client.g.cs", "AddRemoteClients()")]
+    public void A_project_with_its_own_remote_interfaces_generates_and_gets_BAG022_when_a_referenced_copy_is_visible(ProjectKind kind, string file, string calls)
+    {
+        var tests = Compile("[Remote] public interface IOwn { Task M(); }", kind, extra: [VisibleApp(kind)], name: "AppTests");
+        Driver().RunGeneratorsAndUpdateCompilation(tests, out var output, out var diagnostics);
+
+        Assert.Contains("IOwn", Generated(output, file));
+        var warning = Assert.Single(diagnostics);
+        Assert.Equal("BAG022", warning.Id);
+        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
+        Assert.Equal("Source.cs", warning.Location.GetLineSpan().Path);
+        Assert.Contains("'IOwn' is declared in this project, which can also see the code Blazor.AutoGen generated in 'App'", warning.GetMessage());
+        Assert.Contains($"calls to {calls} here are ambiguous (CS0121)", warning.GetMessage());
+    }
+
+    // Turning generation off is one of BAG022's fixes: the project then uses only the referenced project's code.
+    [Fact]
+    public void BlazorAutoGenEnabled_false_drops_BAG022()
+    {
+        var tests = Compile("[Remote] public interface IOwn { Task M(); }", ProjectKind.Server, extra: [VisibleApp(ProjectKind.Server)], name: "AppTests");
+        CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+                optionsProvider: new BuildProperties(new() { ["build_property.BlazorAutoGenEnabled"] = "false" }))
+            .RunGeneratorsAndUpdateCompilation(tests, out var output, out var diagnostics);
+        Assert.Empty(diagnostics);
+        Assert.Null(Generated(output, "Server.g.cs"));
+    }
+
+    // An "App" project of the given kind with InternalsVisibleTo("AppTests"), its generated code included.
+    private static MetadataReference VisibleApp(ProjectKind kind)
+    {
+        var app = Compile("""
+            [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("AppTests")]
+            namespace App { [Remote] public interface IThing { Task M(); } }
+            """, kind, name: "App");
+        Driver().RunGeneratorsAndUpdateCompilation(app, out var appOutput, out _);
+        using var image = new MemoryStream();
+        Assert.True(appOutput.Emit(image).Success);
+        return MetadataReference.CreateFromImage(image.ToArray());
+    }
+
+    [Fact]
+    public void A_conditional_AddRemoteServices_call_counts_for_BAG009()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+            "[Remote] public interface I { Task M(); } public class A : I { public Task M() => Task.CompletedTask; } public class B : I { public Task M() => Task.CompletedTask; } static class Setup { static void R(Microsoft.Extensions.DependencyInjection.IServiceCollection? s) => s?.AddRemoteServices(); }",
+            ProjectKind.Server), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG009");
+    }
+
+    // Without InternalsVisibleTo the referenced project's code is out of reach, so the project generates its own.
+    [Fact]
+    public void A_project_that_cannot_see_a_referenced_projects_generated_code_generates_its_own()
+    {
+        var app = Compile("namespace App { [Remote] public interface IThing { Task M(); } }", ProjectKind.Server, name: "App");
+        Driver().RunGeneratorsAndUpdateCompilation(app, out var appOutput, out _);
+        using var image = new MemoryStream();
+        Assert.True(appOutput.Emit(image).Success);
+
+        var output = RunClean(Compile("", ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())], name: "AppTests"));
+        Assert.NotNull(Generated(output, "Server.g.cs"));
+    }
+
     // ---- Incrementality: IDE typing must not regenerate ----
 
     [Fact]
@@ -449,7 +550,7 @@ public class GeneratorTests
     public void Query_methods_and_methods_named_by_convention_are_cached_too()
     {
         var compilation = Compile("""
-            [assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.FromName)]
+            [assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.FromName)]
             public enum E { A }
             [Remote] public interface I { Task<int> GetAsync(int id, E? e, string[] tags); Task DeleteAsync(Guid id); Task UpdateAsync(I2 x); }
             public record I2(int X);

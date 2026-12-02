@@ -91,12 +91,13 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 
 | Step | Source | What it produces | Cost on a keystroke |
 | --- | --- | --- | --- |
-| `capabilities` | `CompilationProvider` | `IsServer`, `IsClient`, `HasServerBaseUri` (a NavigationManager that isn't Blazor Hybrid's WebView), `HasAuthenticationState` and `HasDisableCookieRedirect`, found by type lookup | tiny, equatable |
+| `capabilities` | `CompilationProvider` | `IsServer`, `IsClient`, `HasServerBaseUri` (a NavigationManager that isn't Blazor Hybrid's WebView), `HasAuthenticationState` and `HasDisableCookieRedirect`, found by type lookup; `FromReference` when a referenced assembly's generated extension class is visible here (`InternalsVisibleTo`) | tiny, equatable |
 | `LocalInterfaces`, `LocalMethodInterfaces` | `ForAttributeWithMetadataName` on interfaces and on interface methods | raw `InterfaceModel` per interface (with diagnostics) | **re-runs for every interface on every edit** (Roslyn behaviour, measured), so `Build()` must be cheap |
 | `ReferencedInterfaces` | `CompilationProvider` | models for `[Remote]` interfaces in referenced assemblies that reference `Blazor.AutoGen` | walks only those assemblies |
 | `Interfaces` | merge + `Routes.Finish` | final models: keys, routes, route diagnostics | skipped when the raw models are unchanged |
 | `Classes` | `CreateSyntaxProvider` over classes with a base list, attributes or a `*Controller` name | `ClassInfo` holding implementations of remote interfaces and MVC controller routes. **Server projects only**: elsewhere nothing uses it, so the transform returns at once. Controllers are read only when MVC is referenced | per changed tree |
-| diagnostics output | interfaces + classes + capabilities, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014; maps locations to real syntax trees | re-runs, but only reports |
+| `CallsAddRemoteServices` | `CreateSyntaxProvider` over invocations named `AddRemoteServices` | whether the project makes the call (BAG009 is reported only then) | per changed tree, equatable `bool` |
+| diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022; maps locations to real syntax trees | re-runs, but only reports |
 | `EmitInput` → emit | interfaces + classes + capabilities, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
 | enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `Blazor.AutoGen.props` (in `build/` and `buildTransitive/`) | `false` turns the emit step off; diagnostics still run | tiny |
 
@@ -112,6 +113,7 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | otherwise `IServiceCollection` + `ServiceCollectionDescriptorExtensions` + `HttpClientJsonExtensions` | proxies, `RemoteHttp`, `AddRemoteClients` |
 | neither | nothing |
 | any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only) |
+| any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121). Unless it declares `[Remote]` interfaces of its own: then it generates, so they get code, and reports BAG022 at each of them |
 
 The switch exists for a shared library that declares the interfaces but also references DI, such
 as a Razor class library used by several hosts. Without it, that library gets proxies nobody
@@ -163,10 +165,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 
 ### Server (`Blazor.AutoGen.Server.g.cs`)
 
-- **`AddRemoteServices(configureJson, compressResponses, refuseCrossSiteRequests)`** registers the
+- **`AddRemoteServices(configure)`** (a `RemoteServerOptions`: `Json`, `CompressResponses`, `RefuseCrossSiteRequests`) registers the
   wire settings as a singleton (JSON options, compression off by default, the cross-site check on
   by default), and `TryAddScoped<IFoo, Foo>` for each implementation found in the project. An
-  interface with several implementations is skipped and gets BAG009. An app that doesn't call it
+  interface with several implementations is skipped and gets BAG009 (in a project that calls it). An app that doesn't call it
   gets the defaults, and `MapRemoteServices()` logs one warning since it can't read the
   registrations.
 - **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` and, on .NET 10+,
@@ -181,12 +183,12 @@ project. Two projects that both generate `AddRemoteClients` would then give call
      answer 403 to a request the browser marks as cross-site (`Sec-Fetch-Site: cross-site` or
      `same-site`) that isn't a CORS fetch (`Sec-Fetch-Mode` other than `cors`): the CSRF protection
      the JSON body gives the other methods, since a JSON content type can't be sent cross-site
-     without CORS. `AddRemoteServices(refuseCrossSiteRequests: false)` turns it off.
+     without CORS. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
   2. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
      `AuthenticationStateProvider` is one.
   3. Resolves the **interface** from DI, so your own registrations and decorators win.
   4. Calls the method and writes the result as JSON (Brotli- or gzip-compressed when
-     `compressResponses` is on and the client accepts it), or answers 204 for methods without one.
+     `CompressResponses` is on and the client accepts it), or answers 204 for methods without one.
 - **Metadata** comes from reflection at startup, so attribute subclasses and properties
   (`Roles`, `Policy`, `AuthenticationSchemes`) are preserved exactly. The sources:
   - the interface,
@@ -216,7 +218,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
    callers. A test initially treated that header as a bug.
 6. **The wire JSON is separate from the app's JSON.** Endpoints first used the app's
    `ConfigureHttpJsonOptions`. A server-only setting (for example enums as strings) then silently
-   broke WebAssembly clients. Now both sides use web defaults plus the same `configureJson` method.
+   broke WebAssembly clients. Now both sides use web defaults plus the same configuration method (`configureJson` on the client, `o.Json` on the server).
    A mismatch fails with 400.
 7. **The convention lives with the interfaces, and the server suggests it.** "Match the controller
    routes automatically" can't be fully automatic. The client computes the URL and never sees the
@@ -249,7 +251,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     cookie authentication another site can make a browser send a GET, so a method named like a read
     that changes data needs `[Remote(Method = RemoteHttpMethod.Post)]`. The README puts that warning
     first, the GET and DELETE handlers refuse cross-site requests that aren't CORS fetches (Fetch
-    Metadata, since 0.1.0-preview.13; antiforgery tokens would need the client to fetch one first), and `RemoteConvention(HttpMethods = RemoteHttpMethods.Post)` brings back POST everywhere.
+    Metadata, since 0.1.0-preview.13; antiforgery tokens would need the client to fetch one first), and `RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)` brings back POST everywhere.
     GET and DELETE are chosen only when every parameter fits in a query string, rather than by a
     parameter count, because that is what actually makes a GET possible; otherwise the method stays
     POST and BAG017 says why. `Update` maps to PUT, not PATCH: such methods send the whole object,

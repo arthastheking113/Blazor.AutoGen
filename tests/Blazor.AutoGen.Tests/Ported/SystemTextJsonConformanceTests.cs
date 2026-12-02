@@ -240,7 +240,7 @@ public sealed class SystemTextJsonConformanceTests : IAsyncLifetime
         AssertInnerException<ArgumentException>(await Assert.ThrowsAnyAsync<Exception>(() => _service.DoubleAsync(value)));
 
         static void Allow(JsonSerializerOptions o) => o.NumberHandling |= System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals;
-        await using var app = await StartAsync(b => b.Services.AddRemoteServices(Allow));
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => Allow(o.Json)));
         var result = await app.Client<IConformanceService>(json: Allow).DoubleAsync(value);
         Assert.Equal(value, result);
     }
@@ -348,7 +348,7 @@ public sealed class SystemTextJsonConformanceTests : IAsyncLifetime
         Assert.Contains("\"nonNullable\":null", (await Post("NullableAsync", """{"value":{"nonNullable":null}}""")).Body);
 
 #if NET9_0_OR_GREATER // RespectNullableAnnotations is new in System.Text.Json 9
-        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => o.RespectNullableAnnotations = true));
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => o.Json.RespectNullableAnnotations = true));
         var strict = await app.GetTestClient().PostAsync(Route + "NullableAsync", new StringContent("""{"value":{"nonNullable":null}}""", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.BadRequest, strict.StatusCode);
 #endif
@@ -398,7 +398,7 @@ public sealed class SystemTextJsonConformanceTests : IAsyncLifetime
         AssertInnerException<JsonException>(await Assert.ThrowsAnyAsync<Exception>(() => _service.NodeAsync(Chain(100))));
 
         static void Deep(JsonSerializerOptions o) => o.MaxDepth = 256;
-        await using var app = await StartAsync(b => b.Services.AddRemoteServices(Deep));
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => Deep(o.Json)));
         var result = await app.Client<IConformanceService>(json: Deep).NodeAsync(Chain(100));
         var depth = 0;
         for (var n = result.Next; n is not null; n = n.Next) depth++;

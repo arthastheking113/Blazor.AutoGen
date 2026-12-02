@@ -4,11 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] - 0.1.0
+## [Unreleased] - 1.0.0
 
-The first version. Preview builds are on NuGet:
+The first stable version. Release candidates and preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.14 (2026-12-01), the current preview: the changes under
+- `Blazor.AutoGen` 1.0.0-rc.1 (2026-12-02), the first release candidate: the changes under
+  "Since 0.1.0-preview.14" below, which settle the public API before 1.0.0 (**breaking**:
+  `AddRemoteServices(o => ...)` takes a `RemoteServerOptions`, and `RemoteHttpMethods` is renamed
+  `RemoteHttpMethodInference`). From here to 1.0.0 only fixes are planned, no breaking changes.
+- `Blazor.AutoGen` 0.1.0-preview.14 (2026-12-01): the changes under
   "Since 0.1.0-preview.13" below: route parameters, streaming, file uploads and downloads,
   NativeAOT, and .NET 8 and 9 tested in CI (**breaking** for clients other than the generated one
   that post files: upload endpoints require the `X-Blazor-AutoGen` header).
@@ -38,6 +42,36 @@ The first version. Preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 0.1.0-preview.14** (1.0.0-rc.1, settling the public API before a stable release):
+
+- **Breaking: `AddRemoteServices()` takes an options object.** `AddRemoteServices(configureJson,
+  compressResponses, refuseCrossSiteRequests)` is now `AddRemoteServices(o => ...)` with a
+  `RemoteServerOptions`: `o.Json` (the wire JSON options, starting from the same defaults as before),
+  `o.CompressResponses` and `o.RefuseCrossSiteRequests`. New settings can now be added without
+  more parameters. Upgrade: `AddRemoteServices(WireJson.Configure)` becomes
+  `AddRemoteServices(o => WireJson.Configure(o.Json))`, and `AddRemoteServices(compressResponses: true)`
+  becomes `AddRemoteServices(o => o.CompressResponses = true)`. `AddRemoteClients()` is unchanged.
+- **Breaking: `RemoteHttpMethods` is renamed `RemoteHttpMethodInference`**, so it no longer reads like
+  `RemoteHttpMethod`. `RemoteConvention.HttpMethods` is now `HttpMethodInference`, and
+  `RemoteHttpMethods.Post` is now `RemoteHttpMethodInference.AlwaysPost`. `FromName` is unchanged and
+  is still the default (now also the enum's zero value). Upgrade:
+  `[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]` becomes
+  `[assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)]`.
+- **Test projects build without setup.** A project that sees a referenced project's generated code
+  through `InternalsVisibleTo` (a test project of the server or of the `.Client` project), and declares
+  no `[Remote]` interfaces of its own, uses it
+  instead of generating a second copy, which made every `AddRemoteServices()`, `MapRemoteServices()`
+  or `AddRemoteClients()` call there ambiguous (CS0121). And BAG009 (several implementations of an
+  interface) is only reported in a project that calls `AddRemoteServices()`, so fakes in a test
+  project no longer break a build with `TreatWarningsAsErrors`.
+- **New warning BAG022.** A project that declares `[Remote]` interfaces of its own still generates
+  code for them, also when it can see a referenced project's generated code, so they don't go
+  without endpoints or proxies. Its calls to the generated extensions are then ambiguous (CS0121), so
+  BAG022, at each such interface, says why and how to fix it: declare the interface in the referenced
+  project (or a library it references), or set `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`.
+- A test that used a 300 ms `HttpClient.Timeout` for a cold first call was flaky; it now warms up
+  the endpoint first.
 
 **Since 0.1.0-preview.13:**
 
