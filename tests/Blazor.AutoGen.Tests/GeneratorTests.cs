@@ -464,22 +464,47 @@ public class GeneratorTests
     }
 
     // The referenced copy doesn't cover this project's own [Remote] interfaces: generate rather than leave them without
-    // endpoints (the build then fails loudly on the ambiguous calls instead of answering 404 at run time).
+    // endpoints or proxies. Calls here are then ambiguous (CS0121), so BAG022 says why, at the interface.
+    [Theory]
+    [InlineData(ProjectKind.Server, "Server.g.cs", "AddRemoteServices() and MapRemoteServices()")]
+    [InlineData(ProjectKind.BlazorWasm, "Client.g.cs", "AddRemoteClients()")]
+    public void A_project_with_its_own_remote_interfaces_generates_and_gets_BAG022_when_a_referenced_copy_is_visible(ProjectKind kind, string file, string calls)
+    {
+        var tests = Compile("[Remote] public interface IOwn { Task M(); }", kind, extra: [VisibleApp(kind)], name: "AppTests");
+        Driver().RunGeneratorsAndUpdateCompilation(tests, out var output, out var diagnostics);
+
+        Assert.Contains("IOwn", Generated(output, file));
+        var warning = Assert.Single(diagnostics);
+        Assert.Equal("BAG022", warning.Id);
+        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
+        Assert.Equal("Source.cs", warning.Location.GetLineSpan().Path);
+        Assert.Contains("'IOwn' is declared in this project, which can also see the code Blazor.AutoGen generated in 'App'", warning.GetMessage());
+        Assert.Contains($"calls to {calls} here are ambiguous (CS0121)", warning.GetMessage());
+    }
+
+    // Turning generation off is one of BAG022's fixes: the project then uses only the referenced project's code.
     [Fact]
-    public void A_project_with_its_own_remote_interfaces_generates_even_when_a_referenced_copy_is_visible()
+    public void BlazorAutoGenEnabled_false_drops_BAG022()
+    {
+        var tests = Compile("[Remote] public interface IOwn { Task M(); }", ProjectKind.Server, extra: [VisibleApp(ProjectKind.Server)], name: "AppTests");
+        CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+                optionsProvider: new BuildProperties(new() { ["build_property.BlazorAutoGenEnabled"] = "false" }))
+            .RunGeneratorsAndUpdateCompilation(tests, out var output, out var diagnostics);
+        Assert.Empty(diagnostics);
+        Assert.Null(Generated(output, "Server.g.cs"));
+    }
+
+    // An "App" project of the given kind with InternalsVisibleTo("AppTests"), its generated code included.
+    private static MetadataReference VisibleApp(ProjectKind kind)
     {
         var app = Compile("""
             [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("AppTests")]
             namespace App { [Remote] public interface IThing { Task M(); } }
-            """, ProjectKind.Server, name: "App");
+            """, kind, name: "App");
         Driver().RunGeneratorsAndUpdateCompilation(app, out var appOutput, out _);
         using var image = new MemoryStream();
         Assert.True(appOutput.Emit(image).Success);
-
-        var tests = Compile("[Remote] public interface IOwn { Task M(); }", ProjectKind.Server,
-            extra: [MetadataReference.CreateFromImage(image.ToArray())], name: "AppTests");
-        Driver().RunGeneratorsAndUpdateCompilation(tests, out var output, out _);
-        Assert.Contains("IOwn", Generated(output, "Server.g.cs"));
+        return MetadataReference.CreateFromImage(image.ToArray());
     }
 
     [Fact]

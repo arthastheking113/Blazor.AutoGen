@@ -38,7 +38,7 @@ namespace Blazor.AutoGen.Generator
                 HasCookieAuthentication: c.GetTypeByMetadataName("Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions") is not null,
                 HasSkipStatusCodePages: c.GetTypeByMetadataName("Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute") is { } skip
                                         && skip.AllInterfaces.Any(i => i.Name == "ISkipStatusCodePagesMetadata"),
-                FromReference: ProvidedByReference(c, IsServer(c))));
+                VisibleCopy: VisibleGeneratedCopy(c, IsServer(c))));
             var byInterface = context.SyntaxProvider
                 .ForAttributeWithMetadataName(AttributeName,
                     static (node, _) => node is InterfaceDeclarationSyntax,
@@ -53,13 +53,13 @@ namespace Blazor.AutoGen.Generator
                 .WithTrackingName("LocalMethodInterfaces")
                 .Collect();
 
-            // The referenced project's generated code only covers its own interfaces. A project that declares [Remote]
-            // interfaces of its own still generates, so those don't silently go without endpoints or proxies; the
-            // resulting ambiguous calls (CS0121) fail the build instead.
+            // With a referenced project's generated code visible, use it. It only covers that project's interfaces, though: a
+            // project that declares [Remote] interfaces of its own still generates, so those don't silently go without
+            // endpoints or proxies. Calls here are then ambiguous (CS0121), and BAG022 says why and what to do.
             capabilities = capabilities.Combine(byInterface.Combine(byMethod))
-                .Select(static (x, _) => x.Left.FromReference && (x.Right.Left.Any(i => i is not null) || x.Right.Right.Any(i => i is not null))
-                    ? x.Left with { FromReference = false }
-                    : x.Left);
+                .Select(static (x, _) => x.Left.VisibleCopy is null
+                    ? x.Left
+                    : x.Left with { FromReference = !(x.Right.Left.Any(i => i is not null) || x.Right.Right.Any(i => i is not null)) });
 
             // ponytail: walks referenced assemblies on every compilation change, but only the ones that
             // reference Blazor.AutoGen; move to MetadataReferencesProvider if it shows up in IDE traces.
@@ -187,6 +187,13 @@ namespace Blazor.AutoGen.Generator
             // The arguments are filled in where the diagnostic is reported, from the compilation.
             if (enabled && !caps.Supported && !caps.FromReference && models.Count > 0 && (caps.IsServer || caps.IsClient))
                 found.Add(new DiagnosticInfo(Diagnostics.NeedsNet8.Id, null, default));
+            // This project's own interfaces next to a referenced project's visible generated code: two copies of the
+            // extension class, so calls to it are ambiguous. Said once per interface, at its declaration.
+            if (enabled && caps.Supported && !caps.FromReference && caps.VisibleCopy is { } copy && (caps.IsServer || caps.IsClient))
+                foreach (var m in models.Where(m => m.Location is not null))
+                    found.Add(Diag(Diagnostics.VisibleGeneratedCopy, m.Location, m.RouteName, copy,
+                        caps.IsServer ? "AddRemoteServices() and MapRemoteServices()" : "AddRemoteClients()"));
+
             var routes = models.SelectMany(m => m.Routes).ToList();
 
             // Two remote endpoints with the same route and HTTP method (ASP.NET Core compares routes case-insensitively).
@@ -364,18 +371,19 @@ namespace Blazor.AutoGen.Generator
         }
 
         /// <summary>
-        /// True when a referenced assembly's generated extension class for this kind of project (server or client) is
-        /// accessible here, which only InternalsVisibleTo allows: a test project of the server or of the .Client project.
+        /// The name of a referenced assembly whose generated extension class for this kind of project (server or client)
+        /// is accessible here, which only InternalsVisibleTo allows (a test project of the server or of the .Client
+        /// project); null when there is none.
         /// </summary>
-        private static bool ProvidedByReference(Compilation c, bool server)
+        private static string? VisibleGeneratedCopy(Compilation c, bool server)
         {
             var name = server
                 ? "Microsoft.AspNetCore.Builder.BlazorAutoGenServerExtensions"
                 : "Microsoft.Extensions.DependencyInjection.BlazorAutoGenClientExtensions";
             foreach (var type in c.GetTypesByMetadataName(name))
                 if (!SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, c.Assembly) && c.IsSymbolAccessibleWithin(type, c.Assembly))
-                    return true;
-            return false;
+                    return type.ContainingAssembly.Name;
+            return null;
         }
 
         // Controllers can only clash with remote routes where MVC is referenced.

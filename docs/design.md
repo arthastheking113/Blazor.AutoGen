@@ -97,7 +97,7 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `Interfaces` | merge + `Routes.Finish` | final models: keys, routes, route diagnostics | skipped when the raw models are unchanged |
 | `Classes` | `CreateSyntaxProvider` over classes with a base list, attributes or a `*Controller` name | `ClassInfo` holding implementations of remote interfaces and MVC controller routes. **Server projects only**: elsewhere nothing uses it, so the transform returns at once. Controllers are read only when MVC is referenced | per changed tree |
 | `CallsAddRemoteServices` | `CreateSyntaxProvider` over invocations named `AddRemoteServices` | whether the project makes the call (BAG009 is reported only then) | per changed tree, equatable `bool` |
-| diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014; maps locations to real syntax trees | re-runs, but only reports |
+| diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022; maps locations to real syntax trees | re-runs, but only reports |
 | `EmitInput` → emit | interfaces + classes + capabilities, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
 | enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `Blazor.AutoGen.props` (in `build/` and `buildTransitive/`) | `false` turns the emit step off; diagnostics still run | tiny |
 
@@ -113,7 +113,7 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | otherwise `IServiceCollection` + `ServiceCollectionDescriptorExtensions` + `HttpClientJsonExtensions` | proxies, `RemoteHttp`, `AddRemoteClients` |
 | neither | nothing |
 | any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only) |
-| any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121) |
+| any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121). Unless it declares `[Remote]` interfaces of its own: then it generates, so they get code, and reports BAG022 at each of them |
 
 The switch exists for a shared library that declares the interfaces but also references DI, such
 as a Razor class library used by several hosts. Without it, that library gets proxies nobody

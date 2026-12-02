@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 499 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 501 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -242,6 +242,9 @@ registrations. These points came out of trying it on a large production app:
   `InternalsVisibleTo` they use the referenced project's generated `AddRemoteServices()`,
   `MapRemoteServices()` or `AddRemoteClients()` instead of generating a second, ambiguous copy (CS0121),
   and fakes of an interface aren't BAG009 in a project that never calls `AddRemoteServices()`.
+  A test project that declares `[Remote]` interfaces of its own still generates for them, which makes
+  those calls ambiguous; **BAG022** says so at each such interface. Move the interface into the
+  referenced project, or set the property above to use only that project's code.
 
 * **Middleware matched on `/api/*`** doesn't see the endpoints, which live under `/_remote/`.
   That includes IP rate limiting rules such as AspNetCoreRateLimit's `*:/api/*`. Either add the
@@ -998,6 +1001,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
+| The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 
 Interfaces can live in the `.Client` project or in a shared class library that both projects
 reference. Parameters are sent as one JSON object in the request body (for GET and DELETE, in the
@@ -1069,6 +1073,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG019 | Error (build) | The build uses the .NET 8 SDK / Visual Studio 17.8 or later, which can load the generator. Reported by the package's MSBuild targets, before compiling |
 | BAG020 | Warning | No interface or abstract class without `[JsonDerivedType]` (or a `[JsonConverter]`) is sent, at any depth: System.Text.Json can write one but not read it back |
 | BAG021 | Error | Each `{parameter}` of a route names one of the method's parameters, once, and that parameter is a single simple value |
+| BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes.
 

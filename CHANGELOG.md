@@ -65,6 +65,11 @@ The first stable version. Release candidates and preview builds are on NuGet:
   or `AddRemoteClients()` call there ambiguous (CS0121). And BAG009 (several implementations of an
   interface) is only reported in a project that calls `AddRemoteServices()`, so fakes in a test
   project no longer break a build with `TreatWarningsAsErrors`.
+- **New warning BAG022.** A project that declares `[Remote]` interfaces of its own still generates
+  code for them, also when it can see a referenced project's generated code, so they don't go
+  without endpoints or proxies. Its calls to the generated extensions are then ambiguous (CS0121), so
+  BAG022, at each such interface, says why and how to fix it: declare the interface in the referenced
+  project (or a library it references), or set `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`.
 - A test that used a 300 ms `HttpClient.Timeout` for a cold first call was flaky; it now warms up
   the endpoint first.
 
