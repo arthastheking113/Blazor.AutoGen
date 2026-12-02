@@ -463,6 +463,34 @@ public class GeneratorTests
         Assert.Null(Generated(output, file));
     }
 
+    // The referenced copy doesn't cover this project's own [Remote] interfaces: generate rather than leave them without
+    // endpoints (the build then fails loudly on the ambiguous calls instead of answering 404 at run time).
+    [Fact]
+    public void A_project_with_its_own_remote_interfaces_generates_even_when_a_referenced_copy_is_visible()
+    {
+        var app = Compile("""
+            [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("AppTests")]
+            namespace App { [Remote] public interface IThing { Task M(); } }
+            """, ProjectKind.Server, name: "App");
+        Driver().RunGeneratorsAndUpdateCompilation(app, out var appOutput, out _);
+        using var image = new MemoryStream();
+        Assert.True(appOutput.Emit(image).Success);
+
+        var tests = Compile("[Remote] public interface IOwn { Task M(); }", ProjectKind.Server,
+            extra: [MetadataReference.CreateFromImage(image.ToArray())], name: "AppTests");
+        Driver().RunGeneratorsAndUpdateCompilation(tests, out var output, out _);
+        Assert.Contains("IOwn", Generated(output, "Server.g.cs"));
+    }
+
+    [Fact]
+    public void A_conditional_AddRemoteServices_call_counts_for_BAG009()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+            "[Remote] public interface I { Task M(); } public class A : I { public Task M() => Task.CompletedTask; } public class B : I { public Task M() => Task.CompletedTask; } static class Setup { static void R(Microsoft.Extensions.DependencyInjection.IServiceCollection? s) => s?.AddRemoteServices(); }",
+            ProjectKind.Server), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG009");
+    }
+
     // Without InternalsVisibleTo the referenced project's code is out of reach, so the project generates its own.
     [Fact]
     public void A_project_that_cannot_see_a_referenced_projects_generated_code_generates_its_own()

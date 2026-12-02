@@ -59,7 +59,8 @@ The first stable version. Release candidates and preview builds are on NuGet:
   `[assembly: RemoteConvention(HttpMethods = RemoteHttpMethods.Post)]` becomes
   `[assembly: RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)]`.
 - **Test projects build without setup.** A project that sees a referenced project's generated code
-  through `InternalsVisibleTo` (a test project of the server or of the `.Client` project) uses it
+  through `InternalsVisibleTo` (a test project of the server or of the `.Client` project), and declares
+  no `[Remote]` interfaces of its own, uses it
   instead of generating a second copy, which made every `AddRemoteServices()`, `MapRemoteServices()`
   or `AddRemoteClients()` call there ambiguous (CS0121). And BAG009 (several implementations of an
   interface) is only reported in a project that calls `AddRemoteServices()`, so fakes in a test

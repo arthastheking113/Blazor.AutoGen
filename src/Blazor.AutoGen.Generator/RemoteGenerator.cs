@@ -53,6 +53,14 @@ namespace Blazor.AutoGen.Generator
                 .WithTrackingName("LocalMethodInterfaces")
                 .Collect();
 
+            // The referenced project's generated code only covers its own interfaces. A project that declares [Remote]
+            // interfaces of its own still generates, so those don't silently go without endpoints or proxies; the
+            // resulting ambiguous calls (CS0121) fail the build instead.
+            capabilities = capabilities.Combine(byInterface.Combine(byMethod))
+                .Select(static (x, _) => x.Left.FromReference && (x.Right.Left.Any(i => i is not null) || x.Right.Right.Any(i => i is not null))
+                    ? x.Left with { FromReference = false }
+                    : x.Left);
+
             // ponytail: walks referenced assemblies on every compilation change, but only the ones that
             // reference Blazor.AutoGen; move to MetadataReferencesProvider if it shows up in IDE traces.
             var referenced = context.CompilationProvider
@@ -80,9 +88,6 @@ namespace Blazor.AutoGen.Generator
                 .WithTrackingName("Classes")
                 .Collect();
 
-            // <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> (made visible by the package's
-            // build props) keeps a project to diagnostics only, e.g. a shared library that declares the interfaces
-            // but also references DI. ExcludeAssets="analyzers" doesn't reliably remove a package's generator.
             // Whether this project calls AddRemoteServices() anywhere. BAG009 is about what that call registers, so a
             // project that never makes it (a test project with fakes of an interface, say) has nothing to fix.
             var callsAddRemoteServices = context.SyntaxProvider
@@ -90,6 +95,7 @@ namespace Blazor.AutoGen.Generator
                     static (node, _) => node is InvocationExpressionSyntax
                     {
                         Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "AddRemoteServices" }
+                                    or MemberBindingExpressionSyntax { Name.Identifier.ValueText: "AddRemoteServices" } // services?.AddRemoteServices()
                                     or IdentifierNameSyntax { Identifier.ValueText: "AddRemoteServices" }
                     },
                     static (_, _) => true)
@@ -97,6 +103,9 @@ namespace Blazor.AutoGen.Generator
                 .Select(static (calls, _) => calls.Length > 0)
                 .WithTrackingName("CallsAddRemoteServices");
 
+            // <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> (made visible by the package's
+            // build props) keeps a project to diagnostics only, e.g. a shared library that declares the interfaces
+            // but also references DI. ExcludeAssets="analyzers" doesn't reliably remove a package's generator.
             var enabled = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
                 !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenEnabled", out var v)
                   && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
