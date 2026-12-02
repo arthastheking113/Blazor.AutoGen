@@ -35,7 +35,7 @@ and the DI registrations.
 * **Reference:** [How it works](#how-it-works) ·
   [Where the generated code lives](#where-the-generated-code-lives-and-why-it-isnt-in-git) ·
   [Rules the generator checks](#rules-the-generator-checks) ·
-  [Limitations](#limitations-v01) · [Performance](#performance) · [Sample](#sample) ·
+  [Limitations](#limitations) · [Performance](#performance) · [Sample](#sample) ·
   [Requirements](#requirements) · [Contributing](#contributing) · [License](#license)
 
 ## Features
@@ -160,7 +160,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="0.1.0-preview.14" />
+<PackageReference Include="Blazor.AutoGen" Version="1.0.0-rc.1" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -238,7 +238,7 @@ registrations. These points came out of trying it on a large production app:
   those projects to leave them out. It works there from 0.1.0-preview.5; earlier versions only
   read it in projects that reference the package directly.
 * **Test projects that reference the server or the `.Client` project** (with `WebApplicationFactory`
-  or bUnit, say) get the generator the same way. Since the release after 0.1.0-preview.14 they need nothing: with
+  or bUnit, say) get the generator the same way. Since 1.0.0-rc.1 they need nothing: with
   `InternalsVisibleTo` they use the referenced project's generated `AddRemoteServices()`,
   `MapRemoteServices()` or `AddRemoteClients()` instead of generating a second, ambiguous copy (CS0121),
   and fakes of an interface aren't BAG009 in a project that never calls `AddRemoteServices()`.
@@ -1075,7 +1075,7 @@ BAG003 ("no overloads") was retired: overloads now get their own routes.
 Diagnostics point at your source, so `#pragma warning disable BAG010` and `.editorconfig`
 severity settings both work.
 
-## Limitations (v0.1)
+## Limitations
 
 * Data crosses the wire as JSON. Return DTOs, not EF entities with cycles. With reflection-based
   System.Text.Json turned off (NativeAOT), every parameter and result type must be in your

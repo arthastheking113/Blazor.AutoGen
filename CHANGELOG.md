@@ -4,11 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] - 0.1.0
+## [Unreleased] - 1.0.0
 
-The first version. Preview builds are on NuGet:
+The first stable version. Release candidates and preview builds are on NuGet:
 
-- `Blazor.AutoGen` 0.1.0-preview.14 (2026-12-01), the current preview: the changes under
+- `Blazor.AutoGen` 1.0.0-rc.1 (2026-12-02), the first release candidate: the changes under
+  "Since 0.1.0-preview.14" below, which settle the public API before 1.0.0 (**breaking**:
+  `AddRemoteServices(o => ...)` takes a `RemoteServerOptions`, and `RemoteHttpMethods` is renamed
+  `RemoteHttpMethodInference`). From here to 1.0.0 only fixes are planned, no breaking changes.
+- `Blazor.AutoGen` 0.1.0-preview.14 (2026-12-01): the changes under
   "Since 0.1.0-preview.13" below: route parameters, streaming, file uploads and downloads,
   NativeAOT, and .NET 8 and 9 tested in CI (**breaking** for clients other than the generated one
   that post files: upload endpoints require the `X-Blazor-AutoGen` header).
@@ -39,7 +43,7 @@ The first version. Preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
-**Since 0.1.0-preview.14** (settling the public API before a stable release):
+**Since 0.1.0-preview.14** (1.0.0-rc.1, settling the public API before a stable release):
 
 - **Breaking: `AddRemoteServices()` takes an options object.** `AddRemoteServices(configureJson,
   compressResponses, refuseCrossSiteRequests)` is now `AddRemoteServices(o => ...)` with a

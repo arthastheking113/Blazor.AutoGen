@@ -47,33 +47,34 @@ the policy or publishing fails at the `NuGet/login` step.
 
    Optionally test it in a fresh Blazor Auto app with a local feed:
    `dotnet nuget add source ./artifacts -n local`, then
-   `dotnet add package Blazor.AutoGen --version 0.1.0` in **both** the server and the
+   `dotnet add package Blazor.AutoGen --version 1.0.0` in **both** the server and the
    `.Client` project. To check Blazor Hybrid too, use `dotnet new maui-blazor-web` and add the
    package to the Shared, Web, Web.Client and MAUI projects.
 3. Commit, then tag and push:
 
    ```powershell
-   git tag v0.1.0
+   git tag v1.0.0
    ```
 
    ```powershell
-   git push origin v0.1.0
+   git push origin v1.0.0
    ```
 
 4. `.github/workflows/release.yml` builds, runs the tests, packs with the version taken from the
-   tag (`v0.1.0` → `0.1.0`) and pushes to nuget.org. Watch it under the repository's **Actions**
+   tag (`v1.0.0` → `1.0.0`) and pushes to nuget.org. Watch it under the repository's **Actions**
    tab.
 5. nuget.org validates and indexes the package, usually within 15 minutes. The first version
    also reserves the package ID for your account.
 
 Versions on nuget.org can't be deleted or replaced, only unlisted. If a release is wrong, publish
-the next patch version. Use a pre-release tag such as `v0.1.0-preview.1` to try the pipeline
+the next patch version. Use a pre-release tag such as `v1.0.0-rc.1` to try the pipeline
 first.
 
 ## Tags already used
 
 `v0.1.0-preview.1` (published as `InteractiveAutoCodeGen`), then `v0.1.0-preview.2` to `v0.1.0-preview.14`
-(`Blazor.AutoGen`). A tag can only be published once, so the next preview is `v0.1.0-preview.15`.
+(`Blazor.AutoGen`). The next tag is `v1.0.0-rc.1`, then `v1.0.0-rc.2` and so on if a candidate needs fixes, and
+`v1.0.0` for the stable release. A tag can only be published once.
 
 ## The old package ID
 
@@ -101,5 +102,5 @@ dotnet pack src/Blazor.AutoGen/Blazor.AutoGen.csproj -c Release -o artifacts
 ```
 
 ```powershell
-dotnet nuget push artifacts/Blazor.AutoGen.0.1.0.nupkg --api-key <your key> --source https://api.nuget.org/v3/index.json
+dotnet nuget push artifacts/Blazor.AutoGen.1.0.0.nupkg --api-key <your key> --source https://api.nuget.org/v3/index.json
 ```
