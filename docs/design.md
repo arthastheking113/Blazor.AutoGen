@@ -273,7 +273,9 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     and a changed default costs least. The cost: on upgrade every `Get...`/`Delete...` endpoint
     changes method, so a WebAssembly app cached in a browser gets 405 until it reloads, and with
     cookie authentication another site can make a browser send a GET, so a method named like a read
-    that changes data needs `[Remote(Method = RemoteHttpMethod.Post)]`. The README puts that warning
+    that changes data needs `[Remote(Method = RemoteHttpMethod.Post)]`. A GET or DELETE also puts its
+    parameters in the URL, which request logs, proxies and monitoring record, so a read-named method
+    that takes a password, token or personal data needs POST too. The README puts both warnings
     first, the GET and DELETE handlers refuse cross-site requests without the generated client's header (Fetch
     Metadata, since 0.1.0-preview.13; antiforgery tokens would need the client to fetch one first), and `RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)` brings back POST everywhere.
     GET and DELETE are chosen only when every parameter fits in a query string, rather than by a
@@ -351,6 +353,11 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     the other methods. The check keys on `Sec-Fetch-Site`, which only browsers send, so native
     apps, Blazor Hybrid's `HttpClient`, curl and servers are unaffected. An antiforgery token would
     have needed an extra round trip and server state for the same result.
+    The preflight carries no cookies, so it has to reach the app's CORS middleware before
+    authorization does: an app that calls `UseCors()` but not `UseAuthorization()` (the Blazor
+    template doesn't) gets the automatic authorization middleware ahead of CORS, and every
+    `[Authorize]` endpoint answers the preflight with 401. The README's CORS example calls
+    `UseAuthentication()` and `UseAuthorization()` after `UseCors()` for that reason.
 
 ## 7. Investigations and findings
 
