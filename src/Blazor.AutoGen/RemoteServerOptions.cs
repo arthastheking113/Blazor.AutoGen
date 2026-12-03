@@ -42,6 +42,17 @@ namespace Blazor.AutoGen
         /// and no GET or DELETE method changes data.
         /// </summary>
         public bool RefuseCrossSiteRequests { get; set; } = true;
+
+        /// <summary>
+        /// Checks <c>[Authorize]</c> (on the interface method, the implementation class or method) for in-process calls
+        /// too: prerendering and Interactive Server call the service directly, without the endpoint. A user the policy
+        /// refuses gets <see cref="System.UnauthorizedAccessException"/>. The user is the AuthenticationStateProvider's;
+        /// outside a render or circuit (a background job), the request's when IHttpContextAccessor is registered, else
+        /// nobody. Applies to the registrations made before or by AddRemoteServices(), except singletons. Default: true.
+        /// Route group conventions (<c>MapRemoteServices().RequireAuthorization()</c>) and the fallback policy still
+        /// protect only the endpoints.
+        /// </summary>
+        public bool AuthorizeInProcessCalls { get; set; } = true;
     }
 }
 #endif

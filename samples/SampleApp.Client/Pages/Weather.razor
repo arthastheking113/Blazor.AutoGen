@@ -74,5 +74,9 @@ else
         {
             user = "401: sign in first. [Authorize] on the interface method protects the endpoint.";
         }
+        catch (UnauthorizedAccessException)
+        {
+            user = "Sign in first. [Authorize] on the interface method is checked in-process too (Interactive Server).";
+        }
     }
 }

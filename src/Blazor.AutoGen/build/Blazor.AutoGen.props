@@ -1,6 +1,8 @@
 <Project>
-  <!-- Lets the generator read <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>. -->
+  <!-- Lets the generator read <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>, and OutputType: a library that never
+       calls AddRemoteClients() gets no proxies. -->
   <ItemGroup>
     <CompilerVisibleProperty Include="BlazorAutoGenEnabled" />
+    <CompilerVisibleProperty Include="OutputType" />
   </ItemGroup>
 </Project>

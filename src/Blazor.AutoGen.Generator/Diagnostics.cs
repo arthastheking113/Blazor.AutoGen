@@ -34,9 +34,7 @@ namespace Blazor.AutoGen.Generator
             "Remote interface can only declare methods",
             "Remote interface '{0}' declares a property or event; only methods are supported");
 
-        public static readonly DiagnosticDescriptor NoBaseInterfaces = Error("BAG007",
-            "Remote interface cannot inherit other interfaces",
-            "Remote interface '{0}' inherits another interface; declare all methods on '{0}' itself");
+        // BAG007 (no inherited interfaces) was retired: inherited methods, closed generic bases included, are remote too.
 
         public static readonly DiagnosticDescriptor NotSerializable = Warning("BAG008",
             "Remote type will not survive JSON",
@@ -98,6 +96,14 @@ namespace Blazor.AutoGen.Generator
             "Remote interface declared next to visible generated code",
             "'{0}' is declared in this project, which can also see the code Blazor.AutoGen generated in '{1}' (InternalsVisibleTo), so this project generates its own copy and calls to {2} here are ambiguous (CS0121). Declare '{0}' in '{1}' or in a library it references, or set <BlazorAutoGenEnabled>false</BlazorAutoGenEnabled> in this project to use only the code generated in '{1}'.");
 
+        public static readonly DiagnosticDescriptor Inaccessible = Error("BAG023",
+            "Remote interface must be visible to the rest of its project",
+            "Remote interface '{0}' is private, protected or file-local (itself or a type it is nested in), so the generated proxy and endpoints can't implement or call it. Make it internal or public.");
+
+        public static readonly DiagnosticDescriptor ParameterNameCase = Error("BAG024",
+            "Remote method parameter names must differ in more than case",
+            "Parameters '{0}' and '{1}' of remote method '{2}' differ only in case; JSON names and query keys are matched case-insensitively, so every call would fail. Rename one.");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
             [VisibleGeneratedCopy.Id] = VisibleGeneratedCopy,
@@ -117,7 +123,8 @@ namespace Blazor.AutoGen.Generator
             [NoRefParameters.Id] = NoRefParameters,
             [NoGenericInterfaces.Id] = NoGenericInterfaces,
             [MethodsOnly.Id] = MethodsOnly,
-            [NoBaseInterfaces.Id] = NoBaseInterfaces,
+            [Inaccessible.Id] = Inaccessible,
+            [ParameterNameCase.Id] = ParameterNameCase,
             [NotSerializable.Id] = NotSerializable,
             [MultipleImplementations.Id] = MultipleImplementations,
         };

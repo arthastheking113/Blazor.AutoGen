@@ -50,6 +50,13 @@ public class SecureService(AuthenticationStateProvider auth) : ISecureService
     [Microsoft.AspNetCore.Authorization.Authorize(Roles = "auditor")] public Task<string> ProtectedByImplementationAsync() => Name();
 }
 
+public class PersonRepository : IPersonRepository
+{
+    public Task<Person?> GetAsync(int id) => Task.FromResult(id == 1 ? new Person("Ada", 36) : null);
+    public Task<List<Person>> ListAsync() => Task.FromResult(new List<Person> { new("Ada", 36) });
+    public Task<int> CountAsync() => Task.FromResult(1);
+}
+
 [Microsoft.AspNetCore.Authorization.Authorize]
 public class LockedService : ILockedService
 {

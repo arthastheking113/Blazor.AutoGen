@@ -141,8 +141,8 @@ public class RouteTests
     public void Server_picks_the_right_overload_for_endpoint_metadata()
     {
         var server = Generated(Run("namespace App { [Remote] public interface ISearch { Task FindAsync(string name); Task FindAsync(int id, CancellationToken ct); } }", ProjectKind.Server).Output, "Server.g.cs");
-        Assert.Contains("Metadata(type_App_ISearch, \"FindAsync\", new global::System.Type[] { typeof(string) }", server);
-        Assert.Contains("Metadata(type_App_ISearch, \"FindAsync\", new global::System.Type[] { typeof(int), typeof(global::System.Threading.CancellationToken) }", server);
+        Assert.Contains("Metadata(type_App_ISearch, typeof(global::App.ISearch), \"FindAsync\", new global::System.Type[] { typeof(string) }", server);
+        Assert.Contains("Metadata(type_App_ISearch, typeof(global::App.ISearch), \"FindAsync\", new global::System.Type[] { typeof(int), typeof(global::System.Threading.CancellationToken) }", server);
     }
 
     // ---- Duplicates ----

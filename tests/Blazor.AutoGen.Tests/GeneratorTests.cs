@@ -89,7 +89,6 @@ public class GeneratorTests
     [InlineData("BAG005", "[Remote] public interface I<T> { Task M(); }")]
     [InlineData("BAG006", "[Remote] public interface I { int P { get; } Task M(); }")]
     [InlineData("BAG006", "public interface I { event EventHandler E; [Remote] Task M(); }")]
-    [InlineData("BAG007", "public interface IBase { } [Remote] public interface I : IBase { Task M(); }")]
     [InlineData("BAG008", "[Remote] public interface I { Task<object> M(); }")]
     [InlineData("BAG008", "[Remote] public interface I { Task<(int, string)> M(); }")]
     [InlineData("BAG008", "[Remote] public interface I { Task<System.IO.MemoryStream> M(); }")] // only Task<Stream> itself is sent as the body
@@ -221,6 +220,97 @@ public class GeneratorTests
             out var output, out var diagnostics);
         Assert.Contains(diagnostics, d => d.Id == "BAG001");
         Assert.DoesNotContain(output.SyntaxTrees, t => t.FilePath.EndsWith(".g.cs"));
+    }
+
+    // A Razor class library with the interfaces and shared pages: proxies there would only ship unused to the browser.
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("static class Setup { static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection s) => s.AddRemoteClients(_ => new System.Net.Http.HttpClient()); }", true)]
+    public void A_library_gets_proxies_only_when_it_calls_AddRemoteClients(string setup, bool generates)
+    {
+        var driver = CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+            optionsProvider: new BuildProperties(new() { ["build_property.OutputType"] = "Library" }));
+        driver.RunGeneratorsAndUpdateCompilation(
+            Compile("using Microsoft.Extensions.DependencyInjection; [Remote] public interface I { Task M(); } " + setup, ProjectKind.PlainClient),
+            out var output, out var diagnostics);
+        Assert.Empty(diagnostics);
+        Assert.Equal(generates, output.SyntaxTrees.Any(t => t.FilePath.EndsWith("Client.g.cs")));
+        if (generates) Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+    }
+
+    // Repository-style contracts: the remote interface inherits methods, from a closed generic interface too.
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    [InlineData(ProjectKind.PlainClient)]
+    public void Inherited_interfaces_generate_and_compile(ProjectKind kind)
+    {
+        var output = RunClean(Compile("""
+            namespace App
+            {
+                public record Product(int Id, string Name);
+                public interface IRepository<T> { Task<T?> GetAsync(int id); Task<List<T>> ListAsync(); Task SaveAsync(T item); Task<int> CountAsync(); }
+                public interface IAudited { Task<string> LastChangeAsync(int id); }
+                [Remote] public interface IProducts : IRepository<Product>, IAudited
+                {
+                    new Task<int> CountAsync(); // hides the inherited one
+                    IAsyncEnumerable<Product> StreamAsync(CancellationToken ct);
+                }
+                public class Products : IProducts
+                {
+                    public Task<Product?> GetAsync(int id) => Task.FromResult<Product?>(null);
+                    public Task<List<Product>> ListAsync() => Task.FromResult(new List<Product>());
+                    public Task SaveAsync(Product item) => Task.CompletedTask;
+                    public Task<int> CountAsync() => Task.FromResult(0);
+                    public Task<string> LastChangeAsync(int id) => Task.FromResult("");
+                    public async IAsyncEnumerable<Product> StreamAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct) { await Task.Yield(); yield break; }
+                }
+                static class Setup { static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection s) => REGISTER; }
+            }
+            """.Replace("REGISTER", kind == ProjectKind.Server
+                ? "Microsoft.AspNetCore.Builder.BlazorAutoGenServerExtensions.AddRemoteServices(s)"
+                : "Microsoft.Extensions.DependencyInjection.BlazorAutoGenClientExtensions.AddRemoteClients(s, _ => new System.Net.Http.HttpClient())"), kind));
+        var code = Generated(output, kind == ProjectKind.Server ? "Server.g.cs" : "Client.g.cs")!;
+        foreach (var method in new[] { "GetAsync", "ListAsync", "SaveAsync", "CountAsync", "LastChangeAsync", "StreamAsync" })
+            Assert.Contains($"_remote/App.IProducts/{method}", code);
+    }
+
+    // Valid user code that used to make the generated code fail to compile.
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    public void Edge_shapes_compile(ProjectKind kind) => RunClean(Compile("""
+        namespace Repro.@event
+        {
+            public interface IMixed
+            {
+                [Remote] Task<int> GetAsync(int id);
+                [Remote, Obsolete("old clients only")] Task<int> OldAsync(int id);
+                [Remote(RemoteHttpMethod.Get)] Task<int> QueryAsync(int __q, int? __v0, int[] __e0);
+                T? Find<T>(string key) where T : class;
+                void Put<T>(T? value);
+                U? Pick<U>(U value) where U : struct;
+            }
+        }
+        """, kind));
+
+    [Theory]
+    [InlineData("BAG023", "public class Outer { [Remote] private interface I { Task M(); } }")]
+    [InlineData("BAG023", "public class Outer { [Remote] protected interface I { Task M(); } }")]
+    [InlineData("BAG024", "[Remote] public interface I { Task M(int id, int Id); }")]
+    public void Reports_shapes_the_generated_code_cannot_use(string id, string source)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == id);
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error && d.Location.SourceTree?.FilePath.EndsWith(".g.cs") == true);
+    }
+
+    [Fact]
+    public void Dynamic_gets_its_warning_but_the_generated_code_compiles()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile("[Remote] public interface I { Task<dynamic> M(dynamic x, List<dynamic> y); }", ProjectKind.Server), out var output, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG008");
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
     }
 
     private sealed class BuildProperties(Dictionary<string, string> values) : Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptionsProvider

@@ -29,10 +29,23 @@ namespace Blazor.AutoGen.Generator
                         {
                             var options = new global::Blazor.AutoGen.RemoteServerOptions();
                             configure?.Invoke(options);
-                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(NewJson(options), options.CompressResponses, options.RefuseCrossSiteRequests, services));
+                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(NewJson(options), options.CompressResponses, options.RefuseCrossSiteRequests, services) { AuthorizeInProcess = options.AuthorizeInProcessCalls });
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
+            // In-process calls (prerendering, Interactive Server) never reach the endpoint and its [Authorize]: a guard wraps
+            // the registered implementation and runs the same checks against the AuthenticationStateProvider's user.
+            var guards = caps.HasAuthenticationState && interfaces.Count > 0;
+            if (guards)
+            {
+                // The first call's options win, as for the rest of them.
+                sb.AppendLine("            var wire = Registered(services);");
+                sb.AppendLine("            if (wire.AuthorizeInProcess)");
+                sb.AppendLine("            {");
+                foreach (var i in interfaces)
+                    sb.AppendLine($"                Guard<{i.Fqn}>(services, wire, static (sp, inner) => new {i.SafeName}_Guard(sp, inner));");
+                sb.AppendLine("            }");
+            }
             // .NET 10 tells the cookie handler not to redirect API endpoints (DisableCookieRedirect, below). Before that it
             // answers a signed-out or forbidden call with a 302 to the login page; make it 401 and 403 for remote endpoints.
             var cookieFallback = caps.HasCookieAuthentication && !caps.HasDisableCookieRedirect;
@@ -69,7 +82,7 @@ namespace Blazor.AutoGen.Generator
             if (caps.HasSkipStatusCodePages) // UseStatusCodePagesWithReExecute (in the Blazor template) must not turn API errors into HTML pages
                 sb.AppendLine("            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(group, new global::Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute());");
 
-            sb.AppendLine("            var registered = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(endpoints.ServiceProvider)?.Services;");
+            sb.AppendLine("            var registered = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(endpoints.ServiceProvider);");
             // Without AddRemoteServices() the registrations can't be read: a class registered by hand (from another project, say)
             // would silently lose its [Authorize], leaving the endpoints open. One warning for the app, not one per interface.
             if (interfaces.Count > 0)
@@ -89,7 +102,7 @@ namespace Blazor.AutoGen.Generator
                     sb.AppendLine($$"""
                                     global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(
                                         global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.{{map}}(global::Microsoft.AspNetCore.Http.RequestDelegate){{Handler(i, m)}}),
-                                        Metadata(type_{{i.SafeName}}, "{{m.Name}}", {{ParameterTypes(m)}}, {{implementation}}));
+                                        Metadata(type_{{i.SafeName}}, typeof({{m.DeclaringTypeOf}}), "{{m.Name}}", {{ParameterTypes(m)}}, {{implementation}}));
                         """);
                 }
             }
@@ -126,15 +139,16 @@ namespace Blazor.AutoGen.Generator
 
                         // Endpoint metadata = attributes on the interface method, plus the implementation class and
                         // method found by AddRemoteServices (C# does not allow [Authorize] on an interface itself).
-                        private static object[] Metadata(global::System.Type contract, string method, global::System.Type[] parameterTypes, global::System.Type? implementation)
+                        // The method may be declared by an interface the contract inherits (declaring).
+                        private static object[] Metadata(global::System.Type contract, global::System.Type declaring, string method, global::System.Type[] parameterTypes, global::System.Type? implementation)
                         {
-                            var contractMethod = contract.GetMethod(method, parameterTypes)!; // parameter types pick the right overload
+                            var contractMethod = declaring.GetMethod(method, parameterTypes)!; // parameter types pick the right overload
                             var metadata = new global::System.Collections.Generic.List<object>(contract.GetCustomAttributes(true));
                             metadata.AddRange(contractMethod.GetCustomAttributes(true));
                             if (implementation is not null)
                             {
                                 metadata.AddRange(implementation.GetCustomAttributes(true));
-                                var map = implementation.GetInterfaceMap(contract);
+                                var map = implementation.GetInterfaceMap(declaring);
                                 metadata.AddRange(map.TargetMethods[global::System.Array.IndexOf(map.InterfaceMethods, contractMethod)].GetCustomAttributes(true));
                             }
                             return metadata.ToArray();
@@ -144,8 +158,9 @@ namespace Blazor.AutoGen.Generator
                         // endpoint metadata even when it lives in another project or was registered by hand. Falls back to the
                         // class this project declares when the registrations can't be read (no AddRemoteServices(), a factory).
                         private static global::System.Type? Implementation(global::System.IServiceProvider provider,
-                            global::Microsoft.Extensions.DependencyInjection.IServiceCollection? services, global::System.Type contract, global::System.Type? declared)
+                            WireJson? wire, global::System.Type contract, global::System.Type? declared)
                         {
+                            var services = wire?.Services;
                             if (global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>(provider) is { } check
                                 && !check.IsService(contract))
                             {
@@ -157,7 +172,9 @@ namespace Blazor.AutoGen.Generator
                             {
                                 var descriptor = services[i];
                                 if (descriptor.ServiceType != contract || descriptor.IsKeyedService) continue;
-                                if ((descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType()) is { } type) return type;
+                                // A guard (AuthorizeInProcessCalls) stands for the class it wraps; null when that was a factory.
+                                var guarded = wire!.Guarded.TryGetValue(descriptor, out var wrapped);
+                                if ((guarded ? wrapped : descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType()) is { } type) return type;
                                 Warn(provider, "{Interface} is registered with a factory, so attributes such as [Authorize] on its implementation class are not read. Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()).", contract);
                                 return declared;
                             }
@@ -185,6 +202,9 @@ namespace Blazor.AutoGen.Generator
                             public bool RefuseCrossSite { get; }
                             // The app's registrations, read once by MapRemoteServices() to find each contract's implementation.
                             public global::Microsoft.Extensions.DependencyInjection.IServiceCollection? Services { get; }
+                            // The guards AddRemoteServices() put in place of registrations, and the class each wraps (null: a factory).
+                            public global::System.Collections.Generic.Dictionary<global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor, global::System.Type?> Guarded { get; } = new();
+                            public bool AuthorizeInProcess { get; init; }
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
@@ -502,7 +522,7 @@ namespace Blazor.AutoGen.Generator
             var requests = new List<string>();
             foreach (var i in interfaces)
                 foreach (var m in i.Methods.Where(m => m.IsRemote))
-                    if (EmitHandler(sb, i, m) is { } request) requests.Add(request);
+                    if (EmitHandler(sb, i, m, guards) is { } request) requests.Add(request);
 
             // Hands System.Text.Json the metadata of the request types; everything else goes to the app's resolvers.
             sb.AppendLine("""
@@ -568,6 +588,11 @@ namespace Blazor.AutoGen.Generator
                     """);
             if (interfaces.Any(i => i.Methods.Any(m => m.IsRemote && m.Parameters.Any(p => p.File == "browser"))))
                 sb.AppendLine(BrowserFile);
+            if (guards)
+            {
+                sb.AppendLine(GuardHelpers);
+                foreach (var i in interfaces) EmitGuard(sb, i);
+            }
 
             sb.AppendLine("    }");
             sb.AppendLine("}");
@@ -601,17 +626,187 @@ namespace Blazor.AutoGen.Generator
 
         private static string Handler(InterfaceModel i, MethodModel m) => $"{i.SafeName}_{m.Key}";
 
+        // The endpoint has already authorized the request, so it calls the class the guard wraps.
+        private static string Unguard(InterfaceModel i, bool guards) =>
+            guards ? $"if (service is {i.SafeName}_Guard __g) service = __g.Inner;\n            " : "";
+
+        private const string GuardHelpers = """
+                    // Key of the registration a guard wraps: the app's own, moved aside.
+                    private static readonly object InnerKey = new();
+
+                    private static WireJson Registered(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
+                    {
+                        foreach (var d in services)
+                            if (d.ServiceType == typeof(WireJson) && !d.IsKeyedService) return (WireJson)d.ImplementationInstance!;
+                        throw new global::System.InvalidOperationException("Blazor.AutoGen: AddRemoteServices() registered no options.");
+                    }
+
+                    // Puts a guard in place of the last registration of T. That registration moves to a keyed one the guard
+                    // resolves, so the container still creates and disposes it. Registrations made after AddRemoteServices()
+                    // aren't guarded, nor are singletons: a singleton outlives every user and can't read a scope's.
+                    private static void Guard<T>(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services, WireJson wire,
+                        global::System.Func<global::System.IServiceProvider, T, T> wrap) where T : class
+                    {
+                        for (var i = services.Count - 1; i >= 0; i--)
+                        {
+                            var d = services[i];
+                            if (d.ServiceType != typeof(T) || d.IsKeyedService) continue;
+                            if (wire.Guarded.ContainsKey(d) || d.Lifetime == global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton) return;
+                            if (d.ImplementationType is { } type)
+                                services.Add(new global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor(typeof(T), InnerKey, type, d.Lifetime));
+                            else if (d.ImplementationFactory is { } factory)
+                                services.Add(new global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor(typeof(T), InnerKey, (sp, _) => factory(sp), d.Lifetime));
+                            else return;
+                            var guard = new global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor(typeof(T),
+                                sp => wrap(sp, (T)global::Microsoft.Extensions.DependencyInjection.ServiceProviderKeyedServiceExtensions.GetRequiredKeyedService(sp, typeof(T), InnerKey)),
+                                d.Lifetime);
+                            services[i] = guard;
+                            wire.Guarded[guard] = d.ImplementationType;
+                            return;
+                        }
+                    }
+
+                    // The [Authorize] data that applies to a method, as for its endpoint: from the interface method and the
+                    // implementation class and method. Null when there is none, or [AllowAnonymous] is there.
+                    private static global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]? Rule(global::System.Type contract, global::System.Type declaring,
+                        string method, global::System.Type[] parameterTypes, global::System.Type implementation)
+                    {
+                        var data = new global::System.Collections.Generic.List<global::Microsoft.AspNetCore.Authorization.IAuthorizeData>();
+                        foreach (var item in Metadata(contract, declaring, method, parameterTypes, implementation))
+                        {
+                            if (item is global::Microsoft.AspNetCore.Authorization.IAllowAnonymous) return null;
+                            if (item is global::Microsoft.AspNetCore.Authorization.IAuthorizeData a) data.Add(a);
+                        }
+                        return data.Count == 0 ? null : data.ToArray();
+                    }
+
+                    private static async global::System.Threading.Tasks.Task AuthorizeAsync(global::System.IServiceProvider services,
+                        global::Microsoft.AspNetCore.Authorization.IAuthorizeData[] rule, string method)
+                    {
+                        var policy = await global::Microsoft.AspNetCore.Authorization.AuthorizationPolicy.CombineAsync(
+                            global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Authorization.IAuthorizationPolicyProvider>(services), rule);
+                        var user = await CurrentUserAsync(services);
+                        var result = await global::Microsoft.AspNetCore.Authorization.AuthorizationServiceExtensions.AuthorizeAsync(
+                            global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Authorization.IAuthorizationService>(services),
+                            user, null, policy!);
+                        if (!result.Succeeded)
+                            throw new global::System.UnauthorizedAccessException(
+                                (user.Identity?.IsAuthenticated == true ? $"The user '{user.Identity.Name}' is not allowed to call " : "Sign in to call ") + method
+                                + ". Its [Authorize] (on the interface method or the implementation) is checked for in-process calls too: prerendering and Interactive Server.");
+                    }
+
+                    // The user of the render or circuit. Outside one (a controller, a background job): the request's when
+                    // IHttpContextAccessor is registered, else nobody.
+                    private static async global::System.Threading.Tasks.Task<global::System.Security.Claims.ClaimsPrincipal> CurrentUserAsync(global::System.IServiceProvider services)
+                    {
+                        if (global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>(services) is { } provider)
+                        {
+                            try { return (await provider.GetAuthenticationStateAsync()).User; }
+                            catch (global::System.InvalidOperationException) { } // the server's provider throws until a render or circuit sets the user
+                        }
+                        return global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.AspNetCore.Http.IHttpContextAccessor>(services)?.HttpContext?.User
+                               ?? new global::System.Security.Claims.ClaimsPrincipal(new global::System.Security.Claims.ClaimsIdentity());
+                    }
+            """;
+
+        /// <summary>
+        /// The guard of one interface: a [Remote] method with [Authorize] data checks the current user, then calls the
+        /// wrapped implementation; everything else goes straight through. Rules are read once per implementation class.
+        /// </summary>
+        private static void EmitGuard(StringBuilder sb, InterfaceModel i)
+        {
+            var guard = i.SafeName + "_Guard";
+            var remote = i.Methods.Where(m => m.IsRemote).ToList();
+            var rules = string.Join(",\n                    ", remote.Select(m =>
+                $"Rule(typeof({i.Fqn}), typeof({m.DeclaringTypeOf}), \"{m.Name}\", {ParameterTypes(m)}, t)"));
+            sb.AppendLine($$"""
+
+                        private sealed class {{guard}} : {{i.Fqn}}
+                        {
+                            private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<global::System.Type, global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[]> Rules = new();
+                            private readonly global::System.IServiceProvider _services;
+                            private readonly global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[] _rules;
+                            public readonly {{i.Fqn}} Inner;
+
+                            public {{guard}}(global::System.IServiceProvider services, {{i.Fqn}} inner)
+                            {
+                                _services = services;
+                                Inner = inner;
+                                _rules = Rules.GetOrAdd(inner.GetType(), static t => new global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[]
+                                {
+                                    {{rules}}
+                                });
+                            }
+                """);
+            var k = 0;
+            foreach (var m in i.Methods)
+            {
+                var call = $"{m.Name}{m.TypeParameters}({string.Join(", ", m.Parameters.Select(p => CallModifier(p.Modifier) + p.Name))})";
+                var signature = $"{m.RefReturn}{m.ReturnType} {m.Declaring}.{m.Name}{m.TypeParameters}({Shared.Parameters(m)}){m.Constraints}";
+                if (!m.IsRemote)
+                {
+                    sb.AppendLine($"            {signature} => {(m.RefReturn.Length > 0 ? "ref " : "")}this.Inner.{call};");
+                    continue;
+                }
+                // Public, like the client proxy, so one method also covers an inherited method it hides (new); explicit
+                // only where the name could clash with the guard's own members.
+                if (m.Name is not ("ToString" or "Equals" or "GetHashCode" or "GetType" or "Finalize" or "MemberwiseClone" or "ReferenceEquals" or "Inner" or "Rules")
+                    && !m.Name.StartsWith("_") && m.Name != guard)
+                    signature = $"public {m.ReturnType} {m.Name}({Shared.Parameters(m)})";
+                var label = $"{i.TypeName}.{m.Name}";
+                var check = $"__a{k}";
+                var parameters = Shared.Parameters(m);
+                var arguments = string.Join(", ", m.Parameters.Select(p => p.Name));
+                if (m.Kind == ReturnKind.AsyncEnumerable)
+                {
+                    sb.AppendLine($$"""
+
+                                    {{signature}} => this._rules[{{k}}] is null ? this.Inner.{{call}} : this.{{check}}({{arguments}});
+
+                                    private async {{m.ReturnType}} {{check}}({{parameters}}{{(parameters.Length == 0 ? "" : ", ")}}[global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken __ct = default)
+                                    {
+                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
+                                        var __items = this.Inner.{{call}};
+                                        if (__items is null) yield break;
+                                        await foreach (var __item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(__items, __ct))
+                                            yield return __item;
+                                    }
+                        """);
+                }
+                else
+                {
+                    var body = m.ResultType is null ? $"await this.Inner.{call};" : $"return await this.Inner.{call};";
+                    sb.AppendLine($$"""
+
+                                    {{signature}} => this._rules[{{k}}] is null ? this.Inner.{{call}} : this.{{check}}({{arguments}});
+
+                                    private async {{m.ReturnType}} {{check}}({{parameters}})
+                                    {
+                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
+                                        {{body}}
+                                    }
+                        """);
+                }
+                k++;
+            }
+            sb.AppendLine("        }");
+        }
+
+        // A ref readonly parameter is passed on with 'in'.
+        private static string CallModifier(string modifier) => modifier == "ref readonly " ? "in " : modifier;
+
+
         private static string ParameterTypes(MethodModel m) =>
             m.Parameters.Count == 0
                 ? "global::System.Type.EmptyTypes"
                 : "new global::System.Type[] { " + string.Join(", ", m.Parameters.Select(p => $"typeof({p.TypeOf})")) + " }";
 
         /// <summary>Emits the endpoint's handler; returns its JSON request type, if it has one.</summary>
-        private static string? EmitHandler(StringBuilder sb, InterfaceModel i, MethodModel m)
+        private static string? EmitHandler(StringBuilder sb, InterfaceModel i, MethodModel m, bool guards)
         {
             if (Routes.InQuery(m.HttpMethod))
             {
-                EmitQueryHandler(sb, i, m);
+                EmitQueryHandler(sb, i, m, guards);
                 return null;
             }
             var request = Handler(i, m) + "_Request";
@@ -645,7 +840,7 @@ namespace Blazor.AutoGen.Generator
             sb.AppendLine($$"""
                             SetUser(context);
                             var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
-                            {{Respond(m, string.Join(", ", args))}}
+                            {{Unguard(i, guards)}}{{Respond(m, string.Join(", ", args))}}
                         }
 
                         private sealed class {{request}}
@@ -711,7 +906,7 @@ namespace Blazor.AutoGen.Generator
         /// doesn't parse, or a repeated single value answers 400. A missing optional value is null; a missing
         /// collection is empty.
         /// </summary>
-        private static void EmitQueryHandler(StringBuilder sb, InterfaceModel i, MethodModel m)
+        private static void EmitQueryHandler(StringBuilder sb, InterfaceModel i, MethodModel m, bool guards)
         {
             var lines = new List<string>
             {
@@ -779,7 +974,7 @@ namespace Blazor.AutoGen.Generator
             sb.AppendLine($$"""
                             SetUser(context);
                             var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
-                            {{Respond(m, string.Join(", ", args))}}
+                            {{Unguard(i, guards)}}{{Respond(m, string.Join(", ", args))}}
                         }
                 """);
         }

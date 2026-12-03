@@ -340,3 +340,103 @@ public class JwtBearerTests
         Assert.Equal(401, await StatusOf(() => app.Client<ISecureService>().WhoAmIAsync()));
     }
 }
+
+// Prerendering and Interactive Server call the service in-process, without the endpoint: a guard runs the same checks.
+public class InProcessAuthorizationTests
+{
+    private static async Task<T> InProcess<T>(WebApplication app, ClaimsPrincipal? user, Func<IServiceProvider, Task<T>> call)
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        if (user is not null) // what a render or circuit does; a background job leaves it unset
+            ((Microsoft.AspNetCore.Components.Authorization.IHostEnvironmentAuthenticationStateProvider)scope.ServiceProvider
+                .GetRequiredService<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>())
+                .SetAuthenticationState(Task.FromResult(new Microsoft.AspNetCore.Components.Authorization.AuthenticationState(user)));
+        return await call(scope.ServiceProvider);
+    }
+
+    private static ClaimsPrincipal User(string name, string? role = null)
+    {
+        var claims = new List<Claim> { new(ClaimTypes.Name, name) };
+        if (role is not null) claims.Add(new Claim(ClaimTypes.Role, role));
+        return new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
+    }
+
+    private static readonly ClaimsPrincipal Anonymous = new(new ClaimsIdentity());
+
+    [Fact]
+    public async Task Authorize_is_enforced_for_in_process_calls()
+    {
+        await using var app = await StartWithHeaderAuthAsync();
+        static Task<string> WhoAmI(IServiceProvider sp) => sp.GetRequiredService<ISecureService>().WhoAmIAsync();
+
+        Assert.Equal("ada", await InProcess(app, User("ada"), WhoAmI));
+        var refused = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, Anonymous, WhoAmI));
+        Assert.Contains("ISecureService.WhoAmIAsync", refused.Message);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, null, WhoAmI)); // no user set: nobody
+        Assert.Equal("public", await InProcess(app, Anonymous, sp => sp.GetRequiredService<ISecureService>().PublicAsync()));
+    }
+
+    [Fact]
+    public async Task Roles_policies_implementation_attributes_and_AllowAnonymous_apply_in_process()
+    {
+        await using var app = await StartWithHeaderAuthAsync();
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, User("bob", "user"), sp => sp.GetRequiredService<ISecureService>().AdminAsync()));
+        Assert.Equal("ada", await InProcess(app, User("ada", "admin"), sp => sp.GetRequiredService<ISecureService>().AdminAsync()));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, User("kid"), sp => sp.GetRequiredService<ISecureService>().AdultAsync()));
+        // [Authorize(Roles = "auditor")] on the implementation method
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, User("bob", "user"), sp => sp.GetRequiredService<ISecureService>().ProtectedByImplementationAsync()));
+        Assert.Equal("ada", await InProcess(app, User("ada", "auditor"), sp => sp.GetRequiredService<ISecureService>().ProtectedByImplementationAsync()));
+        // [Authorize] on the implementation class, [AllowAnonymous] on one interface method
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, Anonymous, sp => sp.GetRequiredService<ILockedService>().SecretAsync()));
+        Assert.Equal("secret", await InProcess(app, User("ada"), sp => sp.GetRequiredService<ILockedService>().SecretAsync()));
+        Assert.Equal("open", await InProcess(app, Anonymous, sp => sp.GetRequiredService<ILockedService>().OpenAsync()));
+    }
+
+    [Fact]
+    public async Task Authorize_on_an_inherited_method_applies_in_process_and_over_HTTP()
+    {
+        await using var app = await StartWithHeaderAuthAsync();
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, Anonymous, sp => sp.GetRequiredService<IPersonRepository>().ListAsync()));
+        Assert.Single(await InProcess(app, User("ada"), sp => sp.GetRequiredService<IPersonRepository>().ListAsync()));
+        Assert.Equal(401, await StatusOf(() => app.Client<IPersonRepository>().ListAsync()));
+        Assert.Single(await app.Client<IPersonRepository>(As("ada")).ListAsync());
+        Assert.Equal(new Person("Ada", 36), await app.Client<IPersonRepository>().GetAsync(1));
+        Assert.Equal(1, await app.Client<IPersonRepository>().CountAsync());
+    }
+
+    [Fact]
+    public async Task AuthorizeInProcessCalls_false_turns_the_check_off()
+    {
+        // The first AddRemoteServices() call's options win, as for the other options.
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddRemoteServices(o => o.AuthorizeInProcessCalls = false);
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal("anonymous", await InProcess(app, Anonymous, sp => sp.GetRequiredService<ISecureService>().WhoAmIAsync()));
+    }
+
+    [Fact]
+    public async Task Registrations_made_before_AddRemoteServices_are_guarded_and_still_disposed()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddScoped<ILockedService, DisposableLocked>();
+            b.Services.AddAuthorization();
+        });
+        DisposableLocked.Disposed = 0;
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, Anonymous, sp => sp.GetRequiredService<ILockedService>().SecretAsync()));
+        Assert.Equal(1, DisposableLocked.Disposed);
+    }
+
+    [Microsoft.AspNetCore.Authorization.Authorize]
+    private sealed class DisposableLocked : ILockedService, IDisposable
+    {
+        public static int Disposed;
+        public Task<string> SecretAsync() => Task.FromResult("mine");
+        public Task<string> OpenAsync() => Task.FromResult("open");
+        public void Dispose() => Disposed++;
+    }
+}

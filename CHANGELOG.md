@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 The first stable version. Release candidates and preview builds are on NuGet:
 
+- `Blazor.AutoGen` 1.0.0-rc.2 (2026-12-02): the changes under "Since 1.0.0-rc.1" below: a security
+  fix (`[Authorize]` is checked for in-process calls too; **behaviour change** for code that relied
+  on the gap, with `AuthorizeInProcessCalls = false` to turn it off), inherited interfaces, no unused
+  proxies in libraries, and fixes for generated code that didn't compile.
 - `Blazor.AutoGen` 1.0.0-rc.1 (2026-12-02), the first release candidate: the changes under
   "Since 0.1.0-preview.14" below, which settle the public API before 1.0.0 (**breaking**:
   `AddRemoteServices(o => ...)` takes a `RemoteServerOptions`, and `RemoteHttpMethods` is renamed
@@ -42,6 +46,27 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 1.0.0-rc.1** (1.0.0-rc.2):
+
+- **Fixed (security): `[Authorize]` is now checked for in-process calls.** Prerendering and
+  Interactive Server call the service directly, so the attributes protected only the HTTP
+  endpoint, and a signed-out user of a Server-rendered page could call an `[Authorize]` method.
+  `AddRemoteServices()` now wraps each implementation in a guard that applies the same rules to the
+  AuthenticationStateProvider's user and throws `UnauthorizedAccessException`. Behaviour change for
+  code that relied on the old gap (a background job calling an `[Authorize]` method, say):
+  turn it off with `AddRemoteServices(o => o.AuthorizeInProcessCalls = false)`.
+- **Added: inherited interfaces.** A remote interface may inherit interfaces, closed generic ones
+  too (`IProductRepository : IRepository<Product>`); their methods are remote methods of it. BAG007
+  is retired.
+- **Changed: no unused proxies in libraries.** A library project that never calls
+  `AddRemoteClients()` (a Razor class library with the interfaces and shared pages) no longer gets
+  proxies, so `BlazorAutoGenEnabled=false` isn't needed there.
+- **Fixed: generated code that failed to compile** for valid code: a server-only generic method
+  using `T?`, a keyword namespace segment (`Repro.@event`), `dynamic` parameters (BAG008 still
+  warns), `[Obsolete]` remote methods with warnings as errors, and GET parameters named `__q`.
+- **Added: BAG023** (a private, protected or file-local remote interface, which the generated code
+  can't use) and **BAG024** (two parameters that differ only in case, which failed on every call).
 
 **Since 0.1.0-preview.14** (1.0.0-rc.1, settling the public API before a stable release):
 
