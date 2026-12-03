@@ -418,6 +418,58 @@ public class InProcessAuthorizationTests
         Assert.Equal("anonymous", await InProcess(app, Anonymous, sp => sp.GetRequiredService<ISecureService>().WhoAmIAsync()));
     }
 
+    [Microsoft.AspNetCore.Authorization.Authorize]
+    private sealed class LockedCalculator : ICalculator
+    {
+        public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public Task<string> EchoAsync(string @class) => Task.FromResult(@class);
+    }
+
+    [Fact]
+    public async Task A_factory_registration_keeps_its_class_Authorize_over_HTTP()
+    {
+        // The endpoint can't read a factory's class, so it has the discovered Calculator's metadata (no [Authorize]); the
+        // in-process guard, which knows the real class, still refuses a caller its [Authorize] doesn't allow.
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddScoped<ICalculator>(_ => new LockedCalculator());
+            b.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null);
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 2)));
+        Assert.Equal(3, await app.Client<ICalculator>(As("ada")).AddAsync(1, 2));
+    }
+
+    // A provider that knows nothing of the request (as in an API host): the endpoint hands the guard the request's user.
+    private sealed class NobodyProvider : Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider
+    {
+        public override Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> GetAuthenticationStateAsync() =>
+            Task.FromResult(new Microsoft.AspNetCore.Components.Authorization.AuthenticationState(new System.Security.Claims.ClaimsPrincipal()));
+    }
+
+    [Fact]
+    public async Task A_factory_registration_sees_the_request_user_whatever_the_AuthenticationStateProvider()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddScoped<ICalculator>(_ => new LockedCalculator());
+        builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider, NobodyProvider>();
+        builder.Services.AddRemoteServices();
+        builder.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+            .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null);
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        app.MapRemoteServices();
+        await app.StartAsync();
+
+        Assert.Equal(3, await app.Client<ICalculator>(As("ada")).AddAsync(1, 2));
+        Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 2)));
+    }
+
     // StrictAuthorization: a registration whose [Authorize] rules can't all be applied stops the app at startup.
     [Fact]
     public async Task StrictAuthorization_refuses_a_factory_registration()

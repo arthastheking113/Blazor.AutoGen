@@ -25,6 +25,8 @@ public class ValidatedService : IValidatedService
     public Task<string> StampAsync(Stamped stamped) => Task.FromResult(stamped.Code ?? "");
     public Task<string> ShipAsync(Parcel parcel) => Task.FromResult($"{parcel.Label}:{parcel.Weight}");
 
+    public Task<int> PickyAsync(Picky picky) => Task.FromResult(picky.N);
+
     public async Task<int> CountLinesAsync(IAsyncEnumerable<Line> lines)
     {
         var count = 0;
@@ -144,6 +146,17 @@ public sealed class ValidationAndDescriptionTests
         var errors = await Errors(await http.PostAsync("/api/validated/CountLinesAsync", new StringContent(
             """{"lines":[{"quantity":1,"sku":"a"},{"quantity":0,"sku":"b"}]}""", Encoding.UTF8, "application/json")));
         Assert.Equal(["lines[1].quantity"], errors.Keys);
+    }
+
+    [Fact]
+    public async Task A_value_a_DTO_constructor_refuses_is_a_400_not_a_500()
+    {
+        await using var app = await StartValidating();
+        var response = await app.GetTestClient().PostAsync("/api/validated/PickyAsync",
+            new StringContent("""{"picky":{"n":-1}}""", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("n can't be negative.", await response.Content.ReadAsStringAsync());
+        Assert.Equal(2, await app.Client<IValidatedService>().PickyAsync(new Picky(2)));
     }
 
     [Fact]

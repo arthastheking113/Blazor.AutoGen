@@ -12,7 +12,7 @@ namespace Blazor.AutoGen
     /// [Remote("api/orders")]               // every method under api/orders/...
     /// public interface IOrderService
     /// {
-    ///     Task&lt;Order[]&gt; ListAsync();          // POST api/orders/ListAsync (or as the RemoteConvention says)
+    ///     Task&lt;Order[]&gt; ListAsync();          // GET api/orders/ListAsync: List... is a GET (or as the RemoteConvention says)
     ///     [Remote("recent")]                 // POST api/orders/recent
     ///     Task&lt;Order[]&gt; RecentAsync();
     ///     [Remote("/api/v2/orders/export")]  // leading '/': absolute, ignores the interface route
@@ -112,7 +112,7 @@ namespace Blazor.AutoGen
     /// <summary>The HTTP method of a remote endpoint. See <see cref="RemoteAttribute.Method"/>.</summary>
     public enum RemoteHttpMethod
     {
-        /// <summary>POST, parameters in a JSON body. The default.</summary>
+        /// <summary>POST, parameters in a JSON body. The default when the method name doesn't pick another.</summary>
         Post,
         /// <summary>GET, parameters in the query string.</summary>
         Get,
@@ -181,7 +181,7 @@ namespace Blazor.AutoGen
         FromName = 0,
 
         /// <summary>
-        /// Every method is POST unless it says otherwise: the behaviour before 0.1.0-preview.9. Use it to keep
+        /// Every method is POST unless it says otherwise, whatever its name. Use it to keep
         /// endpoints from changing, or when Get/Find/List... methods may change data.
         /// </summary>
         AlwaysPost = 1,

@@ -1,22 +1,22 @@
 # Blazor.AutoGen
 
 [![CI](https://github.com/arthastheking113/Blazor.AutoGen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/arthastheking113/Blazor.AutoGen/actions/workflows/ci.yml)
-[![NuGet](https://img.shields.io/nuget/vpre/Blazor.AutoGen?label=nuget)](https://www.nuget.org/packages/Blazor.AutoGen)
+[![NuGet](https://img.shields.io/nuget/v/Blazor.AutoGen?label=nuget)](https://www.nuget.org/packages/Blazor.AutoGen)
 [![Downloads](https://img.shields.io/nuget/dt/Blazor.AutoGen?label=downloads)](https://www.nuget.org/packages/Blazor.AutoGen)
 [![GitHub stars](https://img.shields.io/github/stars/arthastheking113/Blazor.AutoGen?style=flat)](https://github.com/arthastheking113/Blazor.AutoGen/stargazers)
-[![License: MIT](https://img.shields.io/github/license/arthastheking113/Blazor.AutoGen)](LICENSE)
+[![License: MIT](https://img.shields.io/github/license/arthastheking113/Blazor.AutoGen)](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/LICENSE)
 
 **Write Blazor Interactive Auto service logic once.** You write an interface and a server
 implementation. A source generator writes the WebAssembly `HttpClient` proxy, the API endpoints
 and the DI registrations.
 
 **Docs:**
-* [How it works and why](docs/design.md): architecture, generated code, design decisions,
+* [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 586 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 600 tests cover, and the
   performance numbers.
-* [Publishing to NuGet](docs/publishing.md): for maintainers.
-* [Changelog](CHANGELOG.md).
+* [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
+* [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
 
 **Contents:**
 * **Overview:** [Features](#features)
@@ -43,7 +43,7 @@ and the DI registrations.
 ## Features
 
 Everything below is generated at build time from your `[Remote]` interfaces. Features marked
-**new** arrived in 0.1.0-preview.6 or later; **opt-in** ones are off until you turn them on.
+**opt-in** are off until you turn them on.
 
 **Write the service once**
 
@@ -59,7 +59,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Server-only methods stay server-only.** Put `[Remote]` on single methods instead of the
   interface; the others get no endpoint and throw if called from WebAssembly.
   [Opt in per method](#opt-in-per-method)
-* **Hand-write one method** (new). `[Remote(Exclude = true)]` leaves a method out; write its client
+* **Hand-write one method**. `[Remote(Exclude = true)]` leaves a method out; write its client
   in a `[RemoteClient]` class next to the generated ones, and the build fails until you do.
   [Leaving one method out](#leaving-one-method-out-and-writing-its-client-yourself)
 * **Contracts anywhere.** Interfaces can live in the `.Client` project or a shared library, and
@@ -72,34 +72,34 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Routes your way.** Default `_remote/...` routes, a route per interface or method, or one
   `RemoteConvention` line that matches your controllers' naming. Overloads get their own routes.
   [Routes](#routes)
-* **Every HTTP method** (new). `[Remote(Method = RemoteHttpMethod.Get)]` and Put, Patch, Delete.
+* **Every HTTP method**. `[Remote(Method = RemoteHttpMethod.Get)]` and Put, Patch, Delete.
   POST, PUT and PATCH send a JSON body; GET and DELETE send the parameters in the query string,
   formatted so they arrive exactly as sent (dates, enums, decimals, arrays and lists).
   [HTTP methods](#http-methods)
-* **HTTP methods from method names** (new, on by default). `GetAsync` is a GET, `DeleteAsync` a
+* **HTTP methods from method names** (on by default). `GetAsync` is a GET, `DeleteAsync` a
   DELETE, `UpdateAsync` a PUT and `PatchAsync` a PATCH with nothing to set up; a method stays POST
   when its parameters can't go in a query string or include a collection, and one line turns it off.
   [Methods from names](#choosing-the-http-method-from-the-method-name-the-default)
-* **Route parameters** (new). `[Remote(RemoteHttpMethod.Get, "{id}")]` puts a parameter in the path,
+* **Route parameters**. `[Remote(RemoteHttpMethod.Get, "{id}")]` puts a parameter in the path,
   `api/orders/42`, with constraints such as `{id:int}`; on the interface's route too.
   [Route parameters](#route-parameters)
-* **Streaming, uploads and downloads** (new). Return `IAsyncEnumerable<T>` and items reach the
+* **Streaming, uploads and downloads**. Return `IAsyncEnumerable<T>` and items reach the
   client as the server produces them; take a `Stream` or Blazor's `IBrowserFile` to upload a file;
-  return `Task<Stream>` to download one, or `Task<RemoteFile>` (new) to send its file name and content
+  return `Task<Stream>` to download one, or `Task<RemoteFile>` to send its file name and content
   type too. [Streaming and files](#streaming-uploads-and-downloads)
 * **Correct HTTP errors.** 400 for bad input, 415 for a body that isn't JSON, and 405 with an
-  `Allow` header for the wrong HTTP method (new), even in apps that turn errors into HTML pages.
+  `Allow` header for the wrong HTTP method, even in apps that turn errors into HTML pages.
   400 and 415 come as problem details saying what was wrong, and the client puts the `detail` of any
-  problem details response into its exception message (new). [Returning errors](#returning-errors-to-the-client)
-* **NativeAOT and trimming** (new). The generated code needs no reflection-based JSON: add your
+  problem details response into its exception message. [Returning errors](#returning-errors-to-the-client)
+* **NativeAOT and trimming**. The generated code needs no reflection-based JSON: add your
   source-generated `JsonSerializerContext` and the client runs with reflection off, as NativeAOT
   requires. [NativeAOT](#nativeaot-trimming-and-source-generated-json)
-* **Validation** (new, on by default). The endpoints check
+* **Validation** (on by default). The endpoints check
   `[Required]`, `[Range]` and the rest of DataAnnotations, on parameters and nested DTOs, and answers
   400 with the errors by JSON path. [Validating requests](#validating-requests)
-* **OpenAPI** (new, opt-in). `AddRemoteServices(o => o.DescribeEndpoints = true)` lists the endpoints
+* **OpenAPI** (opt-in). `AddRemoteServices(o => o.DescribeEndpoints = true)` lists the endpoints
   in your OpenAPI document as they travel. [OpenAPI](#openapi-descriptions-opt-in)
-* **Smaller responses** (new, opt-in). `AddRemoteServices(o => o.CompressResponses = true)` sends large
+* **Smaller responses** (opt-in). `AddRemoteServices(o => o.CompressResponses = true)` sends large
   responses Brotli- or gzip-compressed, about 80% smaller for typical lists.
   [Smaller responses](#smaller-responses-compression-opt-in)
 
@@ -110,7 +110,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   a redirect, and your service sees the user through `AuthenticationStateProvider`. The same
   rules are checked for in-process calls (prerendering, Interactive Server).
   [Authorization](#authorization-and-the-current-user)
-* **CSRF protection for GET and DELETE** (new, on by default). A link, form, `<img>` or `<script>`
+* **CSRF protection for GET and DELETE** (on by default). A link, form, `<img>` or `<script>`
   on another site gets 403 instead of calling the endpoint with the user's cookies, and so does a
   cross-site `fetch` without the `X-Blazor-AutoGen` header the generated client sends. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
   [HTTP methods](#http-methods)
@@ -131,7 +131,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 24 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 25 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -166,18 +166,18 @@ the server would pick it up from `.Client`; a reference in each project keeps th
 explicit.
 
 ```powershell
-dotnet add package Blazor.AutoGen --prerelease
+dotnet add package Blazor.AutoGen
 ```
 
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="1.0.0-rc.3" />
+<PackageReference Include="Blazor.AutoGen" Version="1.0.0" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
 replace the package reference and change `using InteractiveAutoCodeGen;` to
-`using Blazor.AutoGen;`. See the [changelog](CHANGELOG.md) for the other renamed names.
+`using Blazor.AutoGen;`. See the [changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md) for the other renamed names.
 
 **2. Mark an interface in the `.Client` project with `[Remote]`.**
 
@@ -723,7 +723,11 @@ the generator found in the server project: a registration made with a factory, a
 doesn't call `AddRemoteServices()`. The app logs a warning at startup for both: one for each
 interface registered with a factory, and a single one for the app when `AddRemoteServices()` wasn't
 called (since 0.1.0-preview.13). In those, put the attributes on the interface methods or the route
-group instead. To stop the app at startup instead of logging the warning for a factory registration,
+group instead. A factory registration made before `AddRemoteServices()` (and not a singleton) is still
+protected: each call to its endpoints goes through the in-process check of its class's `[Authorize]`
+(see below), which answers 401 or 403. Endpoint-level authorization (authentication schemes, route group
+conventions, OpenAPI) still doesn't see those attributes, so the warning stays. To stop the app at startup
+instead of logging the warning for a factory registration,
 set `AddRemoteServices(o => o.StrictAuthorization = true)` (since 1.0.0-rc.3; see below).
 
 **What's tested** (`tests/Blazor.AutoGen.Tests/AuthTests.cs`):
@@ -959,6 +963,17 @@ builder.Services.AddRemoteClients();
 
 Use a `DelegatingHandler` for plain HTTP concerns. Use a filter when you need to know which
 method is being called or want to work with the typed arguments and result.
+
+* **Lifetime:** filters are resolved once per DI scope (in WebAssembly, once for the app), transient
+  ones too, and shared by concurrent calls. Keep per-call state in `context.Items`.
+* **What a filter can change:** the arguments, headers, options, version, and the URI. The body and
+  the HTTP method belong to the proxy: a `Content` or `Method` set on `context.Request` isn't sent.
+* **Timeouts on streamed results:** for `IAsyncEnumerable<T>`, `Task<Stream>` and `Task<RemoteFile>`,
+  `next` returns when the response headers arrive, so a token a filter puts on `context.CancellationToken`
+  covers the call up to there, not the reading of the items or the body. Pass a token to the method
+  itself, or use `HttpClient.Timeout`, to bound the whole download.
+* A filter's result must fit the method: returning `null` for a `Task<int>`, or another type, fails
+  the call with an `InvalidOperationException` that names the method.
 
 ## Returning errors to the client
 
@@ -1357,7 +1372,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG004 | Error | No `ref`, `out` or `in` parameters |
 | BAG005 | Error | A remote interface is not generic |
 | BAG006 | Error | A remote interface declares only methods |
-| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop. A `Stream` or `IBrowserFile` parameter and a `Task<Stream>` result are fine: they're sent as files |
+| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop. A `Stream` or `IBrowserFile` parameter and a `Task<Stream>` or `Task<RemoteFile>` result are fine: they're sent as files |
 | BAG009 | Warning | One implementation per interface in a project that calls `AddRemoteServices()`, otherwise register it yourself |
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
 | BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
@@ -1371,11 +1386,12 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG019 | Error (build) | The build uses the .NET 8 SDK / Visual Studio 17.8 or later, which can load the generator. Reported by the package's MSBuild targets, before compiling |
 | BAG020 | Warning | No interface or abstract class without `[JsonDerivedType]` (or a `[JsonConverter]`) is sent, at any depth: System.Text.Json can write one but not read it back |
 | BAG021 | Error | Each `{parameter}` of a route names one of the method's parameters, once, and that parameter is a single simple value |
+| BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
 | BAG023 | Error | A remote interface isn't private, protected or file-local (nor nested in such a type): the generated code must be able to implement and call it |
 | BAG024 | Error | No two parameters of a remote method sent in the body or query string differ only in case: JSON names and query keys are matched case-insensitively |
 | BAG025 | Error | Every `[Remote(Exclude = true)]` method has a client implementation in the interface's `[RemoteClient]` class, in the project that generates the client; the message gives the signature to add |
 | BAG026 | Error | A `[RemoteClient]` class is in the project that generates the client, names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes (publicly or not), matches the interface's return types, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
-| BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
+| BAG027 | Error | A remote interface doesn't inherit one method (same name and parameters) from two unrelated interfaces: a call to it would be ambiguous. Re-declare it on the remote interface with `new` |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see
@@ -1401,14 +1417,14 @@ severity settings both work.
   other assemblies aren't checked; ASP.NET Core reports those collisions at request time.
 * Streaming is one way, server to client: an `IAsyncEnumerable<T>` parameter isn't streamed (it is
   sent as one JSON array).
-* Not supported yet: deriving the interface from a class.
+* Class-first authoring (`[Remote]` on a class instead of an interface) isn't supported.
 * A remote interface or method can't be generic itself (BAG005, BAG002): an endpoint has one
   route and one set of types, and the client can't send a type argument. Inherit a closed generic
   interface instead (`IProductRepository : IRepository<Product>`).
 
 ## Performance
 
-Measured with [`benchmarks/`](benchmarks/Blazor.AutoGen.Benchmarks) (BenchmarkDotNet,
+Measured with [`benchmarks/`](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/benchmarks/Blazor.AutoGen.Benchmarks) (BenchmarkDotNet,
 .NET 10, Release, one developer machine). Use the numbers to compare against each other, not as
 absolutes.
 
@@ -1524,9 +1540,10 @@ pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300   # plus 300 more
 
 ## Sample
 
-[`samples/SampleApp`](samples/SampleApp) is the stock `dotnet new blazor -int Auto -au Individual`
+[`samples/SampleApp`](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/samples/SampleApp) is the stock `dotnet new blazor -int Auto -au Individual`
 template, with the Weather page moved to the `.Client` project and backed by `IWeatherService`, and a
-Products page backed by `IProductService` that covers every scenario in this README:
+Products page backed by `IProductService` that shows the common ones (the tests cover the rest:
+streaming, files, OpenAPI, hand-written client methods):
 
 | Scenario | Where |
 | --- | --- |
@@ -1535,6 +1552,7 @@ Products page backed by `IProductService` that covers every scenario in this REA
 | POST with a DTO body (explicit, since a DTO can't go in a query string) | Products: **Up to 10.00** |
 | POST, PUT, PATCH (explicit `Method`, custom route) and DELETE | Products: **Add**, **+1 stock**, **Set**, **Delete** |
 | `[Authorize]` on a DELETE endpoint | Products: **Delete** while signed out answers 401 |
+| Request validation (on by default) | `NewProduct`'s rules; Products: **Add** with an empty name answers 400 with the error |
 | Response compression (`o.CompressResponses = true`) | `SampleApp/Program.cs`; Products: **Load all** comes back Brotli-compressed |
 | An `IRemoteCallFilter` | `SampleApp.Client/Services/CallLog.cs` logs each call's HTTP method on the Products page |
 
@@ -1562,8 +1580,8 @@ the browser's network tab, or the call log at the bottom of the Products page.
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues and pull requests are welcome. See [CONTRIBUTING.md](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/LICENSE)

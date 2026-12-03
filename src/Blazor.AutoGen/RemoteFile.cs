@@ -30,7 +30,7 @@ namespace Blazor.AutoGen
             Content = content ?? throw new ArgumentNullException(nameof(content));
             FileName = fileName;
             ContentType = contentType;
-            Length = length;
+            Length = length is null or >= 0 ? length : throw new ArgumentOutOfRangeException(nameof(length), length, "A file's length can't be negative.");
         }
 
         /// <summary>The bytes. On the client, the response body, read as it arrives.</summary>

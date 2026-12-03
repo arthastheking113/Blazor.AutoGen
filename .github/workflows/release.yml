@@ -8,6 +8,11 @@ on:
   push:
     tags: ['v*']
 
+# One release at a time: two tags pushed together don't race to nuget.org.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -35,8 +40,11 @@ jobs:
         id: login
         with:
           user: ${{ secrets.NUGET_USER }}
+      # Pushes each .snupkg (symbols) next to its .nupkg.
       - run: dotnet nuget push "artifacts/*.nupkg" --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nupkg
-          path: artifacts/*.nupkg
+          path: |
+            artifacts/*.nupkg
+            artifacts/*.snupkg

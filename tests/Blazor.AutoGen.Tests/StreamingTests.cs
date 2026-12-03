@@ -568,6 +568,14 @@ public sealed class StreamingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_file_with_a_media_type_that_doesnt_parse_goes_out_as_octet_stream()
+    {
+        await using var file = await _app.Client<IStreamingService>().ExportAsync("x", "a.bin", "not a media type");
+        Assert.Equal("application/octet-stream", file.ContentType);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RemoteFile(Stream.Null, length: -1));
+    }
+
+    [Fact]
     public async Task A_login_or_fallback_page_is_no_file()
     {
         // HTML without the Content-Disposition every RemoteFile response has: the request didn't reach its endpoint.

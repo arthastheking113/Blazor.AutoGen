@@ -18,6 +18,7 @@ public interface IValidatedService
     Task<string> StampAsync(Stamped stamped);
     Task<string> ShipAsync(Parcel parcel);
     Task<int> CountLinesAsync(IAsyncEnumerable<Line> lines);
+    Task<int> PickyAsync(Picky picky);
 }
 
 // Members JSON fills without a setter: a constructor parameter, a [JsonInclude] field. Both are validated.
@@ -62,6 +63,13 @@ public sealed class NewOrder : IValidatableObject
 public record struct Box([property: Range(1, 9)] int Size);
 
 public sealed record Line([property: Range(1, 99)] int Quantity, [property: Required] string? Sku);
+
+// A DTO whose constructor refuses a value: that's the caller's 400, not the server's 500.
+public sealed class Picky
+{
+    public Picky(int n) => N = n >= 0 ? n : throw new ArgumentOutOfRangeException(nameof(n), "n can't be negative.");
+    public int N { get; }
+}
 
 // A positional record's rules written on its parameters (no 'property:' target): read from the constructor.
 public sealed record Parcel([Range(1, 9)] int Weight, [Required, Display(Name = "Parcel label")] string? Label);

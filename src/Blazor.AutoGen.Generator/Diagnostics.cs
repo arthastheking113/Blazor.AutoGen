@@ -112,8 +112,13 @@ namespace Blazor.AutoGen.Generator
             "Invalid [RemoteClient] class or Exclude",
             "{0}");
 
+        public static readonly DiagnosticDescriptor AmbiguousInheritedMethod = Error("BAG027",
+            "Remote interface inherits one method from two interfaces",
+            "Remote interface '{0}' inherits two '{1}' methods with the same parameters ({2}), so a call to it is ambiguous and the generated code can't pick one. Declare it on '{0}' with 'new' to make it one method, or rename one of them.");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [AmbiguousInheritedMethod.Id] = AmbiguousInheritedMethod,
             [MissingClientMethod.Id] = MissingClientMethod,
             [InvalidClientSetup.Id] = InvalidClientSetup,
             [VisibleGeneratedCopy.Id] = VisibleGeneratedCopy,

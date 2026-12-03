@@ -4,6 +4,11 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
 
+  <!-- Deterministic paths in CI builds: published packages and their symbols don't carry the build machine's paths. -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
   <!-- The tests' target framework. CI also runs them on the older supported ones:
        dotnet test -p:TestTargetFramework=net8.0 (ASP.NET Core packages then float to that release's latest). -->
   <PropertyGroup>

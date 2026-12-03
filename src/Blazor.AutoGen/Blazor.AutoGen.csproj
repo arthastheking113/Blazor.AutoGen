@@ -9,10 +9,15 @@
     <Nullable>enable</Nullable>
 
     <PackageId>Blazor.AutoGen</PackageId>
-    <Version>1.0.0-rc.3</Version>
+    <Version>1.0.0</Version>
     <Authors>arthastheking113 and contributors</Authors>
     <Description>Write Blazor Interactive Auto service logic once. A source generator that turns a [Remote] interface into a WebAssembly HttpClient proxy, minimal API endpoints and DI registrations.</Description>
-    <PackageTags>blazor;interactive-auto;webassembly;source-generator;rpc</PackageTags>
+    <PackageTags>blazor;interactive-auto;webassembly;source-generator;rpc;minimal-api;validation;openapi</PackageTags>
+    <PackageReleaseNotes>https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Copyright>Copyright (c) arthastheking113 and contributors</Copyright>
+    <!-- Symbols go to nuget.org next to the package (a .snupkg), so debuggers can step into the library. -->
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/arthastheking113/Blazor.AutoGen</PackageProjectUrl>

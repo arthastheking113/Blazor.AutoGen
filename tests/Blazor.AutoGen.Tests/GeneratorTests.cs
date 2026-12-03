@@ -397,6 +397,65 @@ public class GeneratorTests
             [RemoteClient(typeof(I))] internal partial class C : Base { }
             """, ProjectKind.BlazorWasm));
 
+    // Names the generated code used to trip over: keyword method names; method names that matched generated members.
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    public void Keyword_and_look_alike_method_names_compile(ProjectKind kind) => RunClean(Compile("""
+        public class Entity { }
+        [Remote] public interface I
+        {
+            Task @lock(); Task<int> @class(int @event);
+            Task Guard(); Task Get(); Task Get_Request(); Task Get_Shape(); Task Find(int a); Task Find(string b); Task Find_2();
+        }
+        public interface IWithStub { [Remote] Task A(); Task<T?> Pick<T>() where T : Entity; }
+        public class Impl : I
+        {
+            public Task @lock() => Task.CompletedTask; public Task<int> @class(int @event) => Task.FromResult(@event);
+            public Task Guard() => Task.CompletedTask; public Task Get() => Task.CompletedTask; public Task Get_Request() => Task.CompletedTask;
+            public Task Get_Shape() => Task.CompletedTask; public Task Find(int a) => Task.CompletedTask; public Task Find(string b) => Task.CompletedTask;
+            public Task Find_2() => Task.CompletedTask;
+        }
+        public class Stubbed : IWithStub { public Task A() => Task.CompletedTask; public Task<T?> Pick<T>() where T : Entity => Task.FromResult<T?>(null); }
+        """, kind));
+
+    [Fact]
+    public void A_method_inherited_from_two_unrelated_interfaces_is_BAG027()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+            "public interface IA { Task Ping(); } public interface IB { Task Ping(); } [Remote] public interface IC : IA, IB { }",
+            ProjectKind.Server), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG027");
+    }
+
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    public void A_method_hidden_by_a_derived_interface_or_redeclared_with_new_is_one_method(ProjectKind kind) => RunClean(Compile("""
+        public interface IA { Task Ping(); } public interface IB : IA { new Task Ping(); } [Remote] public interface IC : IB, IA { }
+        public interface IX { Task Pong(); } public interface IY { Task Pong(); } [Remote] public interface IZ : IX, IY { new Task Pong(); }
+        public class C : IC { public Task Ping() => Task.CompletedTask; }
+        public class Z : IZ { public Task Pong() => Task.CompletedTask; }
+        """, kind));
+
+    [Theory]
+    // ({key:int} next to a plain {id} isn't a clash: ASP.NET Core tries the constrained one first.)
+    [InlineData("orders/{id}", "orders/{key}")]
+    [InlineData("orders/{id:int}", "orders/{key:int}")]
+    [InlineData("orders/{id?}", "orders/{key}")]
+    public void A_remote_route_with_a_parameter_that_a_controller_also_has_is_BAG012(string controllerRoute, string remoteRoute)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile($$"""
+            [Microsoft.AspNetCore.Mvc.ApiController, Microsoft.AspNetCore.Mvc.Route("api")]
+            public class OrdersController : Microsoft.AspNetCore.Mvc.ControllerBase
+            {
+                [Microsoft.AspNetCore.Mvc.HttpGet("{{controllerRoute}}")] public int Get(int id) => id;
+            }
+            [Remote("api")] public interface I { [Remote(RemoteHttpMethod.Get, "{{remoteRoute}}")] Task<int> FindAsync(int key); }
+            """, ProjectKind.Server), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG012");
+    }
+
     [Theory]
     // Unusable for the generator, but its own code (which uses HttpClient and Services) still compiles: BAG026 is the only error.
     [InlineData("[RemoteClient(typeof(I))] public partial class C { public Task B() => HttpClient.GetStringAsync(Services.ToString()); }")]

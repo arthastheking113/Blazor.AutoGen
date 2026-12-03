@@ -51,7 +51,7 @@ src/Blazor.AutoGen.Generator/    incremental source generator (netstandard2.0, R
   Controllers.cs                         reads MVC controller attribute routes
   ClientEmitter.cs / ServerEmitter.cs    generated code
   Model.cs                               equatable pipeline model
-  Diagnostics.cs                         BAG001-BAG017
+  Diagnostics.cs                         BAG001-BAG027
 samples/SampleApp, SampleApp.Client      stock Interactive Auto + Individual auth template using the generator
 tests/TestContracts                      plain contracts library (must generate nothing; has a RemoteConvention)
 tests/TestClient                         plays the .Client project: interfaces + generated proxies
@@ -217,7 +217,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     gets the user from `AuthenticationStateProvider` (or `IHttpContextAccessor`, or nobody), calls
     `IAuthorizationService`, and throws `UnauthorizedAccessException` when refused. Other methods
     return the implementation's task directly: no `async` state machine.
-  - The endpoint handlers unwrap the guard, since the endpoint has already authorized the request.
+  - The endpoint handlers unwrap the guard when the service is the class whose attributes the endpoint read
+    (the endpoint has already authorized the request). Another class (a factory registration, one the endpoint
+    couldn't see) keeps the guard, which checks that class's `[Authorize]` against the request's user; a refusal,
+    there or in a guarded service it calls, answers 401 or 403.
   - `MapRemoteServices()` reads the class a guard wraps as the implementation, for endpoint metadata.
 - **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` (unless
   `DescribeEndpoints` is on) and, on .NET 10+, `DisableCookieRedirect()`. It then maps each remote
@@ -315,7 +318,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     parameters stay out (BAG013), since each needs the client to know which part of the template a
     missing value drops.
 12. **HTTP methods from names, on by default, decided by parameter types.** It shipped opt-in in
-    0.1.0-preview.6 and became the default in 0.1.0-preview.9, while the package is still a preview
+    0.1.0-preview.6 and became the default in 0.1.0-preview.9, while the package was still a preview
     and a changed default costs least. The cost: on upgrade every `Get...`/`Delete...` endpoint
     changes method, so a WebAssembly app cached in a browser gets 405 until it reloads, and with
     cookie authentication another site can make a browser send a GET, so a method named like a read

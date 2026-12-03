@@ -38,7 +38,10 @@ the policy or publishing fails at the `NuGet/login` step.
 ## Releasing a version
 
 1. Move the `[Unreleased]` notes in `CHANGELOG.md` under the new version and date, and set
-   `<Version>` in `src/Blazor.AutoGen/Blazor.AutoGen.csproj` to match.
+   `<Version>` in `src/Blazor.AutoGen/Blazor.AutoGen.csproj` to match. For a stable version, also move
+   the rules in `src/Blazor.AutoGen.Generator/AnalyzerReleases.Unshipped.md` under a `## Release x.y.z`
+   heading in `AnalyzerReleases.Shipped.md`, and update the version in the README's and the site's
+   install snippets.
 2. Check the package locally:
 
    ```powershell
@@ -50,10 +53,15 @@ the policy or publishing fails at the `NuGet/login` step.
    `dotnet add package Blazor.AutoGen --version 1.0.0` in **both** the server and the
    `.Client` project. To check Blazor Hybrid too, use `dotnet new maui-blazor-web` and add the
    package to the Shared, Web, Web.Client and MAUI projects.
-3. Commit, then tag and push:
+3. Commit and merge the release PR into `main` (the workflow refuses a tag that isn't on `main`), then
+   tag `main` and push the tag:
 
    ```powershell
-   git tag v1.0.0
+   git fetch origin
+   ```
+
+   ```powershell
+   git tag v1.0.0 origin/main
    ```
 
    ```powershell
@@ -63,7 +71,7 @@ the policy or publishing fails at the `NuGet/login` step.
 4. `.github/workflows/release.yml` first checks that the tag's commit is on `main` and that the tag
    matches `<Version>` (`v1.0.0` needs `<Version>1.0.0</Version>`), and stops otherwise. Then it
    builds, runs the tests, packs with the version taken from the tag (`v1.0.0` → `1.0.0`) and
-   pushes to nuget.org. Watch it under the repository's **Actions** tab.
+   pushes the package and its symbols (`.snupkg`) to nuget.org. Watch it under the repository's **Actions** tab.
 5. nuget.org validates and indexes the package, usually within 15 minutes. The first version
    also reserves the package ID for your account.
 6. Create the GitHub release for the tag. The workflow doesn't, so this step is easy to miss
@@ -75,8 +83,8 @@ the policy or publishing fails at the `NuGet/login` step.
    gh release create v1.0.0 --title "1.0.0" --verify-tag --notes-file notes.md
    ```
 
-7. In a follow-up PR, date the version's entry in `CHANGELOG.md` and move its tag to
-   [Tags already used](#tags-already-used) below.
+7. In a follow-up PR, add the tag to [Tags already used](#tags-already-used) below, and fix the
+   date of the version's `CHANGELOG.md` entry if it was published on another day.
 
 Versions on nuget.org can't be deleted or replaced, only unlisted. If a release is wrong, publish
 the next patch version. Use a pre-release tag such as `v1.0.0-rc.1` to try the pipeline

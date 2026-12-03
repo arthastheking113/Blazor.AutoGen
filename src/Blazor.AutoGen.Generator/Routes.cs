@@ -194,9 +194,14 @@ namespace Blazor.AutoGen.Generator
             {
                 var end = trimmed[i] == '{' ? trimmed.IndexOf('}', i) : -1;
                 if (end < 0) { sb.Append(trimmed[i]); continue; }
-                var colon = trimmed.IndexOf(':', i, end - i);
+                // A controller's {id?}, {id=1} or {*path} also matches a value there: compared as a plain parameter.
+                var token = trimmed.Substring(i + 1, end - i - 1).TrimStart('*');
+                var equals = token.IndexOf('=');
+                if (equals >= 0) token = token.Substring(0, equals);
+                token = token.TrimEnd('?');
+                var colon = token.IndexOf(':');
                 // "5" passes int, long, float, double and decimal alike: two of those are as ambiguous as one twice.
-                var constraint = colon < 0 ? "" : NumberConstraint.Replace(trimmed.Substring(colon, end - colon), ":number");
+                var constraint = colon < 0 ? "" : NumberConstraint.Replace(token.Substring(colon), ":number");
                 sb.Append('{').Append(constraint).Append('}');
                 i = end;
             }

@@ -4,9 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] - 1.0.0
+## [Unreleased]
 
-The first stable version. Release candidates and preview builds are on NuGet:
+## [1.0.0] - 2026-12-03
+
+The first stable version. It, and the release candidates and previews before it, are on NuGet:
+
+- `Blazor.AutoGen` 1.0.0 (2026-12-03): the changes under "Since 1.0.0-rc.3" below: request validation
+  (**behaviour change**: on by default), OpenAPI descriptions, `RemoteFile` downloads, hand-written
+  client methods (`[Remote(Exclude = true)]` and `[RemoteClient]`), a security fix for factory
+  registrations, and fixes for generated code that didn't compile.
 
 - `Blazor.AutoGen` 1.0.0-rc.3 (2026-12-02): the changes under "Since 1.0.0-rc.2" below: security hardening
   (**behaviour change**: cross-site and same-site GET and DELETE requests, including from another
@@ -21,7 +28,7 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `Blazor.AutoGen` 1.0.0-rc.1 (2026-12-02), the first release candidate: the changes under
   "Since 0.1.0-preview.14" below, which settle the public API before 1.0.0 (**breaking**:
   `AddRemoteServices(o => ...)` takes a `RemoteServerOptions`, and `RemoteHttpMethods` is renamed
-  `RemoteHttpMethodInference`). From here to 1.0.0 only fixes are planned, no breaking changes.
+  `RemoteHttpMethodInference`). No public API was removed or renamed after it; 1.0.0 adds APIs and one behaviour change (validation on by default).
 - `Blazor.AutoGen` 0.1.0-preview.14 (2026-12-01): the changes under
   "Since 0.1.0-preview.13" below: route parameters, streaming, file uploads and downloads,
   NativeAOT, and .NET 8 and 9 tested in CI (**breaking** for clients other than the generated one
@@ -53,7 +60,7 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
-**Since 1.0.0-rc.3** (not released yet):
+**Since 1.0.0-rc.3** (1.0.0):
 
 - **Added: request validation, on by default (behaviour change).** The endpoints check
   DataAnnotations before the service is called: attributes on the interface method's parameters
@@ -91,7 +98,30 @@ The first stable version. Release candidates and preview builds are on NuGet:
   including a method with the right parameters but another return type, or a non-public one where the
   generator writes a public one.
 - **Added: analyzer release tracking.** The generator's diagnostics are listed in
-  `AnalyzerReleases.Unshipped.md`, and the build fails if one is added or changed without an entry.
+  `AnalyzerReleases.Shipped.md` under Release 1.0.0, and the build fails if one is added or changed
+  without an entry.
+- **Fixed (security): a factory registration's class-level `[Authorize]` is enforced over HTTP.**
+  With `AddScoped<IFoo>(sp => ...)` the endpoint can't read the class's attributes and used the class the
+  generator found in the server project instead, so it was anonymous when the factory made another class
+  (from another project, say) unless the attributes were on the interface (a startup warning said so). The endpoint now keeps the
+  in-process check, which reads the real class, and answers 401 or 403. Registrations made after
+  `AddRemoteServices()` or as singletons still only get the warning (or fail with `StrictAuthorization`).
+- **Added: BAG027.** A remote interface that inherits one method from two unrelated interfaces is an
+  error; it used to generate code that didn't compile. Re-declaring it with `new` makes it one method.
+- **Fixed: generated code that didn't compile** for a method named like a keyword (`Task @lock()`),
+  methods whose names matched generated members (`Guard`, `Get` next to `Get_Request`, `Find_2` next to
+  `Find` overloads), and a server-only generic method with a class-type constraint returning `T?`.
+- **Fixed: BAG012 also checks controller routes with parameters** (`orders/{id}`, `{id?}`), now that
+  remote routes can have them too.
+- **Fixed: client errors that answered 500.** A body past `MaxRequestBodySize` or too slow is 413 or
+  408, a value a DTO's constructor or setter refuses is 400, and a refusal by the in-process
+  `[Authorize]` check inside an endpoint call is 401 or 403. A download with a content type that
+  doesn't parse goes out as `application/octet-stream`.
+- **Fixed: the client's filter pipeline.** A filter that throws before awaiting fails the returned task
+  (it threw from the call for methods without a result), and a filter result that doesn't fit the method
+  fails with an `InvalidOperationException` naming it instead of a bare `NullReferenceException`.
+- **Changed:** `RemoteCallContext`'s constructor is hidden from IntelliSense (only generated code calls
+  it), and `RemoteFile` rejects a negative length. The package ships symbols (`.snupkg`).
 
 **Since 1.0.0-rc.2** (1.0.0-rc.3):
 
@@ -587,4 +617,3 @@ An optimization pass, profiled with `dotnet-trace` and measured with BenchmarkDo
 
 - Route parameters must be single required values (no optional, default or catch-all ones).
 - Streaming is server to client only; class-first authoring isn't supported.
-- Analyzer release tracking isn't done yet (`RS2008` is suppressed).

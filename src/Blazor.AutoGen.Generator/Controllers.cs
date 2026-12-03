@@ -65,7 +65,8 @@ namespace Blazor.AutoGen.Generator
                     foreach (var full in Combine(classTemplates, template))
                     {
                         var route = full.Replace("[controller]", controllerName).Replace("[action]", action);
-                        if (route.Contains('[') || route.Contains('{')) continue; // [area] or {parameters}: literal routes win anyway
+                        if (route.Contains('[')) continue; // [area] and other tokens can't be resolved here
+                        // {parameters} are compared too (Routes.Comparable): a remote route can have them as well.
                         foreach (var httpMethod in methods)
                             found.Add(new RouteInfo(Routes.Trim(route), $"{type.Name}.{method.Name}", LocationInfo.From(method, lineSpan: false), httpMethod));
                     }

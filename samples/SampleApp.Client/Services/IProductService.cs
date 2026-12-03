@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using Blazor.AutoGen;
 using Microsoft.AspNetCore.Authorization;
 
@@ -6,7 +7,13 @@ namespace SampleApp.Client.Services;
 public enum Category { Office, Art, Kitchen, Garden }
 
 public record Product(int Id, string Name, Category Category, decimal Price, int Stock);
-public record NewProduct(string Name, Category Category, decimal Price, int Stock);
+// The endpoints check these rules (RemoteServerOptions.ValidateRequests, on by default): an empty name answers 400 with
+// the error, which the Products page shows.
+public record NewProduct(
+    [Required, StringLength(100)] string Name,
+    Category Category,
+    [Range(typeof(decimal), "0", "10000")] decimal Price,
+    [Range(0, 100000)] int Stock);
 public record ProductFilter(string? Text, decimal MaxPrice);
 
 // Every HTTP method in one contract. The comments show what the WebAssembly proxy sends; on the server

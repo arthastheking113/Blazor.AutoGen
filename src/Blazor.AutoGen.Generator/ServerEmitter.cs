@@ -95,6 +95,7 @@ namespace Blazor.AutoGen.Generator
                 var declared = implementations.TryGetValue(i.Fqn, out var cls) ? $"typeof({cls})" : "null";
                 var implementation = $"impl_{i.SafeName}";
                 sb.AppendLine($"            var {implementation} = Implementation(endpoints.ServiceProvider, registered, type_{i.SafeName}, {declared}, {(guards ? $"{i.SafeName}_Guard.__Protects" : "null")});");
+                if (guards) sb.AppendLine($"            if (registered is not null) registered.Endpoints[type_{i.SafeName}] = {implementation};");
                 foreach (var m in i.Methods.Where(m => m.IsRemote))
                 {
                     var map = m.HttpMethod == "POST"
@@ -184,7 +185,10 @@ namespace Blazor.AutoGen.Generator
                                 // A factory gets one message (it names the factory, the real cause), not one for each problem.
                                 if (type is null)
                                 {
-                                    Unverifiable(provider, wire, "{Interface} is registered with a factory, so attributes such as [Authorize] on its implementation class are not read. Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization())."
+                                    Unverifiable(provider, wire, "{Interface} is registered with a factory, so its endpoints can't read the attributes of the class it makes, such as [Authorize]."
+                                        + (guarded
+                                            ? " They are still checked for each call, endpoint calls included, by the in-process check of the class's [Authorize]; but endpoint-level authorization (schemes, route group conventions, OpenAPI) doesn't see them. Register the class itself (AddScoped<IMyService, MyService>()) or put the attributes on the interface methods."
+                                            : " Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()), or register the class itself (AddScoped<IMyService, MyService>()) before AddRemoteServices().")
                                         + (inProcessUnchecked ? " It is also registered as a singleton or after AddRemoteServices(), so [Authorize] isn't checked for its in-process calls (prerendering, Interactive Server)." : ""), contract);
                                     return declared;
                                 }
@@ -461,8 +465,11 @@ namespace Blazor.AutoGen.Generator
                                         foreach (var r in results) AddError(ref errors, name, r.ErrorMessage);
                                 }
                                 if (value is not null && ShapeOf(value.GetType(), wire.Options).Kind != 0)
-                                    ValidateValue(value, name, context.RequestServices, wire.Options, ref errors,
-                                        seen ??= new global::System.Collections.Generic.HashSet<object>(global::System.Collections.Generic.ReferenceEqualityComparer.Instance), wire.MaxValidated, 0);
+                                {
+                                    seen ??= new global::System.Collections.Generic.HashSet<object>(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);
+                                    var path = new global::System.Collections.Generic.List<(string? Name, int Index, object? Key)> { (name, -1, null) };
+                                    ValidateValue(value, path, context.RequestServices, wire.Options, ref errors, seen, wire.MaxValidated, 0);
+                                }
                             }
                             if (errors is null) return true;
                             await ValidationProblem(context, errors);
@@ -471,7 +478,8 @@ namespace Blazor.AutoGen.Generator
 
                         // Recursive, like MVC's validation: the object's own rules, then its properties, collection items and dictionary values.
                         [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The server isn't trimmed.")]
-                        private static void ValidateValue(object value, string path, global::System.IServiceProvider services, global::System.Text.Json.JsonSerializerOptions json,
+                        // path: the JSON path as segments (a name, an index or a dictionary key), made into text only for an error.
+                        private static void ValidateValue(object value, global::System.Collections.Generic.List<(string? Name, int Index, object? Key)> path, global::System.IServiceProvider services, global::System.Text.Json.JsonSerializerOptions json,
                             ref global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors, global::System.Collections.Generic.HashSet<object> seen, int limit, int depth)
                         {
                             var shape = ShapeOf(value.GetType(), json);
@@ -490,7 +498,8 @@ namespace Blazor.AutoGen.Generator
                                 if (value is global::System.Collections.IDictionary dictionary)
                                 {
                                     foreach (global::System.Collections.DictionaryEntry entry in dictionary)
-                                        if (entry.Value is { } item) ValidateValue(item, $"{path}[{entry.Key}]", services, json, ref errors, seen, limit, depth + 1);
+                                        if (entry.Value is { } item)
+                                            Descend(item, (null, -1, entry.Key), path, services, json, ref errors, seen, limit, depth);
                                     return;
                                 }
                                 // An IAsyncEnumerable<T> inside a DTO (only parameters are read ahead) isn't walked.
@@ -498,26 +507,26 @@ namespace Blazor.AutoGen.Generator
                                 var index = 0;
                                 foreach (var each in sequence)
                                 {
-                                    var at = $"{path}[{index++}]";
+                                    (string? Name, int Index, object? Key) at = (null, index++, null);
                                     var item = each;
                                     if (item is null) continue;
                                     // A pair of a generic dictionary that isn't an IDictionary (IReadOnlyDictionary): its value, at its key.
                                     var type = item.GetType();
                                     if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(global::System.Collections.Generic.KeyValuePair<,>))
                                     {
-                                        at = $"{path}[{type.GetProperty("Key")!.GetValue(item)}]";
+                                        at = (null, -1, type.GetProperty("Key")!.GetValue(item));
                                         item = type.GetProperty("Value")!.GetValue(item);
                                         if (item is null) continue;
                                     }
-                                    ValidateValue(item, at, services, json, ref errors, seen, limit, depth + 1);
+                                    Descend(item, at, path, services, json, ref errors, seen, limit, depth);
                                 }
                                 return;
                             }
                             // Like Validator.TryValidateObject, but over the members JSON fills (not computed or ignored ones): the
                             // members' rules, then, if they pass, the type's rules, then, if those pass, IValidatableObject.
-                            var results = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
+                            global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? results = null;
                             var failed = false;
-                            var values = new object?[shape.Members.Length];
+                            var values = shape.Members.Length == 0 ? global::System.Array.Empty<object?>() : new object?[shape.Members.Length];
                             for (var m = 0; m < shape.Members.Length; m++)
                             {
                                 var member = shape.Members[m];
@@ -526,17 +535,18 @@ namespace Blazor.AutoGen.Generator
                                 if (member.Rules.Length == 0 && type.IsValueType && ShapeOf(type, json).Kind == 0) continue;
                                 var child = values[m] = member.Get(value);
                                 if (member.Rules.Length == 0) continue;
-                                results.Clear();
+                                (results ??= new()).Clear();
                                 var context = new global::System.ComponentModel.DataAnnotations.ValidationContext(value, services, null) { MemberName = member.Info.Name, DisplayName = member.Display };
                                 if (!global::System.ComponentModel.DataAnnotations.Validator.TryValidateValue(child!, context, results, member.Rules))
                                 {
                                     failed = true;
-                                    foreach (var r in results) AddError(ref errors, path + "." + member.Name, r.ErrorMessage);
+                                    var key = PathText(path, member.Name);
+                                    foreach (var r in results) AddError(ref errors, key, r.ErrorMessage);
                                 }
                             }
-                            if (!failed)
+                            if (!failed && (shape.Rules.Length > 0 || value is global::System.ComponentModel.DataAnnotations.IValidatableObject))
                             {
-                                results.Clear();
+                                (results ??= new()).Clear();
                                 var context = new global::System.ComponentModel.DataAnnotations.ValidationContext(value, services, null);
                                 if (shape.Rules.Length > 0 && !global::System.ComponentModel.DataAnnotations.Validator.TryValidateValue(value, context, results, shape.Rules))
                                     failed = true;
@@ -550,14 +560,37 @@ namespace Blazor.AutoGen.Generator
                                     {
                                         any = true;
                                         var wireName = global::System.Array.Find(shape.Members, x => x.Info.Name == name)?.Name ?? json.PropertyNamingPolicy?.ConvertName(name) ?? name;
-                                        AddError(ref errors, path + "." + wireName, r.ErrorMessage);
+                                        AddError(ref errors, PathText(path, wireName), r.ErrorMessage);
                                     }
-                                    if (!any) AddError(ref errors, path, r.ErrorMessage);
+                                    if (!any) AddError(ref errors, PathText(path, null), r.ErrorMessage);
                                 }
                             }
                             for (var m = 0; m < shape.Members.Length; m++)
                                 if (values[m] is { } child)
-                                    ValidateValue(child, path + "." + shape.Members[m].Name, services, json, ref errors, seen, limit, depth + 1);
+                                    Descend(child, (shape.Members[m].Name, -1, null), path, services, json, ref errors, seen, limit, depth);
+                        }
+
+                        private static void Descend(object value, (string? Name, int Index, object? Key) segment, global::System.Collections.Generic.List<(string? Name, int Index, object? Key)> path,
+                            global::System.IServiceProvider services, global::System.Text.Json.JsonSerializerOptions json,
+                            ref global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors, global::System.Collections.Generic.HashSet<object> seen, int limit, int depth)
+                        {
+                            path.Add(segment);
+                            ValidateValue(value, path, services, json, ref errors, seen, limit, depth + 1);
+                            path.RemoveAt(path.Count - 1);
+                        }
+
+                        // order.lines[1].quantity, dictionary values as lines[key]; then the member name, if any.
+                        private static string PathText(global::System.Collections.Generic.List<(string? Name, int Index, object? Key)> path, string? member)
+                        {
+                            var text = new global::System.Text.StringBuilder();
+                            foreach (var (name, index, key) in path)
+                            {
+                                if (name is not null) text.Append(text.Length == 0 ? "" : ".").Append(name);
+                                else if (index >= 0) text.Append('[').Append(index).Append(']');
+                                else text.Append('[').Append(key).Append(']');
+                            }
+                            if (member is not null) text.Append(text.Length == 0 ? "" : ".").Append(member);
+                            return text.ToString();
                         }
 
                         private static void AddError(ref global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors, string key, string? message)
@@ -634,6 +667,9 @@ namespace Blazor.AutoGen.Generator
                             public bool AuthorizeInProcess { get; init; }
                             public bool Strict { get; init; }
                             public bool Validate { get; init; }
+                            // The class each contract's endpoint metadata ([Authorize]) was read from (MapRemoteServices), so an
+                            // endpoint keeps the in-process guard when the service is another class (a factory registration).
+                            public global::System.Collections.Generic.Dictionary<global::System.Type, global::System.Type?> Endpoints { get; } = new();
                             public int MaxValidated { get; init; } = 100000;
                             public bool Describe { get; init; }
                         }
@@ -814,7 +850,8 @@ namespace Blazor.AutoGen.Generator
                             await using (file)
                             {
                                 var stream = file.Content;
-                                context.Response.ContentType = string.IsNullOrEmpty(file.ContentType) ? "application/octet-stream" : file.ContentType;
+                                // A media type that doesn't parse (an upload's own header, say) would fail the response: octet-stream then.
+                                context.Response.ContentType = global::Microsoft.Net.Http.Headers.MediaTypeHeaderValue.TryParse(file.ContentType, out var media) ? media.ToString() : "application/octet-stream";
                                 // Always an attachment, never sniffed: the content type may come from an upload, and a browser
                                 // opening this URL must not render HTML (or script) as the app's own page.
                                 var disposition = new global::Microsoft.Net.Http.Headers.ContentDispositionHeaderValue("attachment");
@@ -918,6 +955,16 @@ namespace Blazor.AutoGen.Generator
                                 await Problem(context, 400, e.Message);
                                 return null;
                             }
+                            catch (global::System.ArgumentException e) // a DTO's constructor or setter refused a value
+                            {
+                                await Problem(context, 400, e.Message);
+                                return null;
+                            }
+                            catch (global::Microsoft.AspNetCore.Http.BadHttpRequestException e) // past MaxRequestBodySize (413), too slow (408)
+                            {
+                                await Problem(context, e.StatusCode, e.Message);
+                                return null;
+                            }
                         }
 
                         // A body with files: multipart/form-data from the generated client, the JSON fields in its "json" part.
@@ -954,6 +1001,11 @@ namespace Blazor.AutoGen.Generator
                                 await Problem(context, 400, e.Message);
                                 return (null, null);
                             }
+                            catch (global::System.ArgumentException e) // a DTO's constructor or setter refused a value
+                            {
+                                await Problem(context, 400, e.Message);
+                                return (null, null);
+                            }
                             catch (global::System.IO.InvalidDataException e) // a malformed body, or past FormOptions' limits
                             {
                                 await Problem(context, 400, e.Message);
@@ -974,7 +1026,7 @@ namespace Blazor.AutoGen.Generator
                             using (var writer = new global::System.Text.Json.Utf8JsonWriter(body, new global::System.Text.Json.JsonWriterOptions { Encoder = global::System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
                             {
                                 writer.WriteStartObject();
-                                writer.WriteString("title", status switch { 415 => "Unsupported Media Type", 403 => "Forbidden", 413 => "Payload Too Large", _ => "Bad Request" });
+                                writer.WriteString("title", status switch { 415 => "Unsupported Media Type", 403 => "Forbidden", 413 => "Payload Too Large", 408 => "Request Timeout", _ => "Bad Request" });
                                 writer.WriteNumber("status", status);
                                 writer.WriteString("detail", detail);
                                 writer.WriteEndObject();
@@ -1133,11 +1185,37 @@ namespace Blazor.AutoGen.Generator
                     }
             """;
 
-        private static string Handler(InterfaceModel i, MethodModel m) => $"{i.SafeName}_{m.Key}";
+        // The method's name with '_' escaped as "_1" (as SafeName does), and "__n" for the n-th overload, after a "__": no method
+        // name (Guard, Get_Request, Find_2 next to Find overloads) can collide with another or with the generated members
+        // (_Guard, _Request, _Info, _Shape, _Checks), since only these separators produce "__".
+        private static string Handler(InterfaceModel i, MethodModel m) =>
+            $"{i.SafeName}__{m.Name.Replace("_", "_1")}{(m.Key == m.Name ? "" : "__" + m.Key.Substring(m.Key.LastIndexOf('_') + 1))}";
 
-        // The endpoint has already authorized the request, so it calls the class the guard wraps.
-        private static string Unguard(InterfaceModel i, bool guards) =>
-            guards ? $"if (service is {i.SafeName}_Guard __g) service = __g.Inner;\n            " : "";
+        /// <summary>
+        /// Calls the service and writes the answer. With in-process guards: the endpoint has already authorized the request
+        /// against the metadata of the class it read, so it calls the class the guard wraps when that is the one; another
+        /// class (a factory registration, one the endpoint couldn't see) keeps the guard, which checks that class's
+        /// [Authorize] against the request's user. A refusal, there or in a guarded service it calls, is 401 or 403.
+        /// </summary>
+        private static string Call(InterfaceModel i, MethodModel m, bool guards, string args)
+        {
+            if (!guards) return Respond(m, args);
+            return $$"""
+                if (service is {{i.SafeName}}_Guard __g)
+                {
+                    if (wire.Endpoints.TryGetValue(typeof({{i.Fqn}}), out var __e) && __e == __g.Inner.GetType()) service = __g.Inner;
+                    else __g.__Caller = context.User;
+                }
+                            try
+                            {
+                                {{Respond(m, args).Replace("\n", "\n    ")}}
+                            }
+                            catch (global::System.UnauthorizedAccessException e) when (e.Data.Contains(RefusedMarker) && !context.Response.HasStarted)
+                            {
+                                context.Response.StatusCode = context.User.Identity?.IsAuthenticated == true ? 403 : 401;
+                            }
+                """;
+        }
 
         private const string GuardHelpers = """
                     // Key of the registration a guard wraps: the app's own, moved aside.
@@ -1199,18 +1277,29 @@ namespace Blazor.AutoGen.Generator
                     }
 
                     private static async global::System.Threading.Tasks.Task AuthorizeAsync(global::System.IServiceProvider services,
-                        global::Microsoft.AspNetCore.Authorization.IAuthorizeData[] rule, string method)
+                        global::Microsoft.AspNetCore.Authorization.IAuthorizeData[] rule, string method, global::System.Security.Claims.ClaimsPrincipal? caller = null)
                     {
                         var policy = await global::Microsoft.AspNetCore.Authorization.AuthorizationPolicy.CombineAsync(
                             global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Authorization.IAuthorizationPolicyProvider>(services), rule);
-                        var user = await CurrentUserAsync(services);
+                        var user = caller ?? await CurrentUserAsync(services); // an endpoint call hands over the request's user
                         var result = await global::Microsoft.AspNetCore.Authorization.AuthorizationServiceExtensions.AuthorizeAsync(
                             global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Authorization.IAuthorizationService>(services),
                             user, null, policy!);
                         if (!result.Succeeded)
-                            throw new global::System.UnauthorizedAccessException(
+                            throw Refused(
                                 (user.Identity?.IsAuthenticated == true ? $"The user '{user.Identity.Name}' is not allowed to call " : "Sign in to call ") + method
                                 + ". Its [Authorize] (on the interface method or the implementation) is checked for in-process calls too: prerendering and Interactive Server.");
+                    }
+
+                    // A refusal by the in-process [Authorize] check: an UnauthorizedAccessException for callers, told apart from the
+                    // runtime's own (a file the process may not open), which an endpoint must not turn into 401/403.
+                    private const string RefusedMarker = "Blazor.AutoGen.Refused";
+
+                    private static global::System.UnauthorizedAccessException Refused(string message)
+                    {
+                        var e = new global::System.UnauthorizedAccessException(message);
+                        e.Data[RefusedMarker] = true;
+                        return e;
                     }
 
                     // The user of the render or circuit. Outside one (a controller, a background job): the request's when
@@ -1245,6 +1334,8 @@ namespace Blazor.AutoGen.Generator
                             private readonly global::System.IServiceProvider _services;
                             private readonly global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[] _rules;
                             public readonly {{i.Fqn}} Inner;
+                            // Set by an endpoint that calls through the guard: the request's user, whatever AuthenticationStateProvider says.
+                            public global::System.Security.Claims.ClaimsPrincipal? __Caller;
 
                             public {{guard}}(global::System.IServiceProvider services, {{i.Fqn}} inner)
                             {
@@ -1264,8 +1355,8 @@ namespace Blazor.AutoGen.Generator
             var k = 0;
             foreach (var m in i.Methods)
             {
-                var call = $"{m.Name}{m.TypeParameters}({string.Join(", ", m.Parameters.Select(p => CallModifier(p.Modifier) + p.Name))})";
-                var signature = $"{m.RefReturn}{m.ReturnType} {m.Declaring}.{m.Name}{m.TypeParameters}({Shared.Parameters(m)}){m.Constraints}";
+                var call = $"{m.Identifier}{m.TypeParameters}({string.Join(", ", m.Parameters.Select(p => CallModifier(p.Modifier) + p.Name))})";
+                var signature = $"{m.RefReturn}{m.ReturnType} {m.Declaring}.{m.Identifier}{m.TypeParameters}({Shared.Parameters(m)}){m.Constraints}";
                 if (!m.IsRemote)
                 {
                     sb.AppendLine($"            {signature} => {(m.RefReturn.Length > 0 ? "ref " : "")}this.Inner.{call};");
@@ -1275,7 +1366,7 @@ namespace Blazor.AutoGen.Generator
                 // only where the name could clash with the guard's own members.
                 if (m.Name is not ("ToString" or "Equals" or "GetHashCode" or "GetType" or "Finalize" or "MemberwiseClone" or "ReferenceEquals" or "Inner" or "Rules")
                     && !m.Name.StartsWith("_") && m.Name != guard)
-                    signature = $"public {m.ReturnType} {m.Name}({Shared.Parameters(m)})";
+                    signature = $"public {m.ReturnType} {m.Identifier}({Shared.Parameters(m)})";
                 var label = $"{i.TypeName}.{m.Name}";
                 var check = $"__a{k}";
                 var parameters = Shared.Parameters(m);
@@ -1288,7 +1379,7 @@ namespace Blazor.AutoGen.Generator
 
                                     private async {{m.ReturnType}} {{check}}({{parameters}}{{(parameters.Length == 0 ? "" : ", ")}}[global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken __ct = default)
                                     {
-                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
+                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}", this.__Caller);
                                         var __items = this.Inner.{{call}};
                                         if (__items is null) yield break;
                                         await foreach (var __item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(__items, __ct))
@@ -1305,7 +1396,7 @@ namespace Blazor.AutoGen.Generator
 
                                     private async {{m.ReturnType}} {{check}}({{parameters}})
                                     {
-                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
+                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}", this.__Caller);
                                         {{body}}
                                     }
                         """);
@@ -1375,7 +1466,7 @@ namespace Blazor.AutoGen.Generator
             else shape.Add($"[__BodyValue] {request} __body");
             sb.AppendLine($$"""
                             var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
-                            {{Unguard(i, guards)}}{{Respond(m, string.Join(", ", args))}}
+                            {{Call(i, m, guards, string.Join(", ", args))}}
                         }
 
                         private sealed class {{request}}
@@ -1477,7 +1568,7 @@ namespace Blazor.AutoGen.Generator
 
         private static string Respond(MethodModel m, string args)
         {
-            var invoke = $"service.{m.Name}({args})";
+            var invoke = $"service.{m.Identifier}({args})";
             if (m.Kind == ReturnKind.AsyncEnumerable)
                 return $"await WriteItemsAsync<{m.ResultType}>(context, {invoke}, wire);";
             if (m.FileResult)
@@ -1566,7 +1657,7 @@ namespace Blazor.AutoGen.Generator
                 .Select(p => $"[{(p.InRoute ? "__RouteValue" : "__QueryValue")}] {p.Type}{(LenientQuery(p) ? "?" : "")} {p.Name}");
             sb.AppendLine($$"""
                             var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
-                            {{Unguard(i, guards)}}{{Respond(m, string.Join(", ", args))}}
+                            {{Call(i, m, guards, string.Join(", ", args))}}
                         }
 
                         private static void {{Handler(i, m)}}_Shape({{string.Join(", ", shape)}}) { }

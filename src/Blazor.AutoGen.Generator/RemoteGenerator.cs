@@ -612,8 +612,9 @@ namespace Blazor.AutoGen.Generator
         // An explicit implementation repeats only what decides what T? means: 'class' makes it a nullable reference,
         // 'default' (no class or struct constraint) keeps it T's own nullable form instead of Nullable<T>.
         private static string Constraint(ITypeParameterSymbol t) =>
-            t.HasReferenceTypeConstraint ? $" where {Escape(t.Name)} : class"
-            : t.HasValueTypeConstraint || t.HasUnmanagedTypeConstraint || t.ConstraintTypes.Any(c => c.TypeKind == TypeKind.Class) ? ""
+            // A class-type constraint (where T : Entity) makes T a reference type too: 'class' says so, else T? means Nullable<T>.
+            t.HasReferenceTypeConstraint || t.IsReferenceType ? $" where {Escape(t.Name)} : class"
+            : t.HasValueTypeConstraint || t.HasUnmanagedTypeConstraint || t.IsValueType ? ""
             : $" where {Escape(t.Name)} : default";
 
         private static WireInfo Wire(ITypeSymbol t) => WireCache.GetValue(t, static s => new WireInfo(
@@ -668,7 +669,18 @@ namespace Blazor.AutoGen.Generator
                     if (!m.IsAbstract || m.IsStatic) continue;
                     if (m is IMethodSymbol { MethodKind: MethodKind.Ordinary } ordinary)
                     {
-                        if (!methods.Exists(e => SameSignature(e, ordinary))) methods.Add(ordinary);
+                        var at = methods.FindIndex(e => SameSignature(e, ordinary));
+                        if (at < 0) methods.Add(ordinary);
+                        // Inherited twice: the more derived declaration hides the other, as in C#. From two unrelated
+                        // interfaces, a call to it is ambiguous and the generated code can't pick one (BAG027).
+                        else if (!SymbolEqualityComparer.Default.Equals(methods[at].ContainingType, type))
+                        {
+                            var have = methods[at].ContainingType;
+                            if (ordinary.ContainingType.AllInterfaces.Contains(have, SymbolEqualityComparer.Default)) methods[at] = ordinary;
+                            else if (!have.AllInterfaces.Contains(ordinary.ContainingType, SymbolEqualityComparer.Default))
+                                Report(Diagnostics.AmbiguousInheritedMethod, type, name, ordinary.Name, SymbolEqualityComparer.Default.Equals(have, ordinary.ContainingType)
+                                    ? $"both from '{have.ToDisplayString()}'" : $"from '{have.ToDisplayString()}' and '{ordinary.ContainingType.ToDisplayString()}'");
+                        }
                     }
                     else if (m is IPropertySymbol or IEventSymbol) hasPropertyOrEvent = true;
                 }
@@ -795,6 +807,7 @@ namespace Blazor.AutoGen.Generator
                     FileResult: isRemote && fileResult,
                     Excluded: excluded,
                     ClientKey: ClientKey(method, method.Name),
+                    Identifier: Escape(method.Name),
                     Declaring: Display(method.ContainingType),
                     DeclaringTypeOf: TypeOf(method.ContainingType));
             }

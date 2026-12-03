@@ -81,7 +81,7 @@ namespace Blazor.AutoGen.Generator
                     {
                         sb.AppendLine($$"""
 
-                                {{m.RefReturn}}{{m.ReturnType}} {{m.Declaring}}.{{m.Name}}{{m.TypeParameters}}({{Shared.Parameters(m)}}){{m.Constraints}} =>
+                                {{m.RefReturn}}{{m.ReturnType}} {{m.Declaring}}.{{m.Identifier}}{{m.TypeParameters}}({{Shared.Parameters(m)}}){{m.Constraints}} =>
                                     throw new global::System.NotSupportedException("{{i.RouteName}}.{{m.Name}} is not [Remote]; it can only be called on the server.");
                         """);
                         continue;
@@ -173,8 +173,8 @@ namespace Blazor.AutoGen.Generator
                     // name. Explicit implementation (stored as Namespace.IInterface.Method) only where a public member
                     // with that name could clash.
                     var signature = ImplementImplicitly(m.Name, proxy)
-                        ? $"public {m.ReturnType} {m.Name}({Shared.Parameters(m)})"
-                        : $"{m.ReturnType} {m.Declaring}.{m.Name}({Shared.Parameters(m)})";
+                        ? $"public {m.ReturnType} {m.Identifier}({Shared.Parameters(m)})"
+                        : $"{m.ReturnType} {m.Declaring}.{m.Identifier}({Shared.Parameters(m)})";
 
                     // Only what differs from the defaults is passed, to keep each method's descriptor small.
                     var options = new List<string>();
@@ -652,8 +652,14 @@ namespace Blazor.AutoGen.Generator
                     // The filter path of a method with a result: one shared generic method, not an async helper per proxy
                     // method, which keeps the generated code (and the WebAssembly download) small.
                     public async global::System.Threading.Tasks.Task<TResult> InvokeAsync<TRequest, TResult>(
-                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken) =>
-                        (TResult)(await InvokeAsync(method, arguments, cancellationToken).ConfigureAwait(false))!;
+                        RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken)
+                    {
+                        var result = await InvokeAsync(method, arguments, cancellationToken).ConfigureAwait(false);
+                        // A filter's own result must fit the method: say which method, not a bare NullReference or InvalidCast.
+                        return result is TResult typed ? typed
+                            : result is null && default(TResult) is null ? default!
+                            : throw new global::System.InvalidOperationException($"A filter returned {result?.GetType().ToString() ?? "null"} for {method.InterfaceName}.{method.Name}, which returns {typeof(TResult)}.");
+                    }
 
                     // Everything here is per call (context, pipeline, messages), so one RemoteHttp serves concurrent calls.
                     // owned collects the responses a Read hands on unread (Stream, IAsyncEnumerable) with what it made of
@@ -675,7 +681,10 @@ namespace Blazor.AutoGen.Generator
                             var next = pipeline;
                             pipeline = c => filter.InvokeAsync(c, next);
                         }
-                        return pipeline(context);
+                        // A filter that throws before its first await fails the returned task, as an async one does, not the call.
+                        try { return pipeline(context); }
+                        catch (global::System.OperationCanceledException e) { return global::System.Threading.Tasks.Task.FromCanceled<object?>(e.CancellationToken.IsCancellationRequested ? e.CancellationToken : new global::System.Threading.CancellationToken(true)); }
+                        catch (global::System.Exception e) { return global::System.Threading.Tasks.Task.FromException<object?>(e); }
                     }
 
                     private async global::System.Threading.Tasks.Task<object?> SendAsync<TRequest>(
