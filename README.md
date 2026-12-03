@@ -29,7 +29,7 @@ and the DI registrations.
   [Calling from other clients](#calling-the-endpoints-from-other-clients) ·
   [Intercepting calls](#intercepting-calls-iremotecallfilter) ·
   [Returning errors](#returning-errors-to-the-client) ·
-  [Validating requests](#validating-requests-opt-in) · [OpenAPI](#openapi-descriptions-opt-in) ·
+  [Validating requests](#validating-requests) · [OpenAPI](#openapi-descriptions-opt-in) ·
   [Cookies and token refresh](#cookies-and-token-refresh) · [Thread safety](#thread-safety)
 * **JSON and DI:** [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it) ·
   [Smaller responses](#smaller-responses-compression-opt-in) ·
@@ -91,9 +91,9 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **NativeAOT and trimming** (new). The generated code needs no reflection-based JSON: add your
   source-generated `JsonSerializerContext` and the client runs with reflection off, as NativeAOT
   requires. [NativeAOT](#nativeaot-trimming-and-source-generated-json)
-* **Validation** (new, opt-in). `AddRemoteServices(o => o.ValidateRequests = true)` checks
+* **Validation** (new, on by default). The endpoints check
   `[Required]`, `[Range]` and the rest of DataAnnotations, on parameters and nested DTOs, and answers
-  400 with the errors by JSON path. [Validating requests](#validating-requests-opt-in)
+  400 with the errors by JSON path. [Validating requests](#validating-requests)
 * **OpenAPI** (new, opt-in). `AddRemoteServices(o => o.DescribeEndpoints = true)` lists the endpoints
   in your OpenAPI document as they travel. [OpenAPI](#openapi-descriptions-opt-in)
 * **Smaller responses** (new, opt-in). `AddRemoteServices(o => o.CompressResponses = true)` sends large
@@ -939,14 +939,10 @@ sealed class BusinessErrorHandler(IProblemDetailsService problems) : IExceptionH
 Only map exceptions whose message is meant for users. An unhandled exception stays a 500, and in
 production `AddProblemDetails()` doesn't put its message in the response.
 
-## Validating requests (opt-in)
+## Validating requests
 
-Blazor's `EditForm` validates in the browser, but anyone can call the endpoints with anything. Turn
-on server-side validation in the server's `Program.cs`:
-
-```csharp
-builder.Services.AddRemoteServices(o => o.ValidateRequests = true);
-```
+Blazor's `EditForm` validates in the browser, but anyone can call the endpoints with anything, so the
+endpoints check the same DataAnnotations on the server. Nothing to set up:
 
 ```csharp
 [Remote]
@@ -985,8 +981,8 @@ public sealed class NewOrder
   `Validator.TryValidateObject`. Its `ValidationContext` can resolve services from the request.
 * Only HTTP calls are validated. In-process calls (prerendering, Interactive Server) come from your
   own code, which `EditForm` or the service itself validates.
-* It's off by default because turning it on can refuse requests that worked before: a DTO with
-  `[Required]` properties that some method sends half-filled, say.
+* **Turning it off:** `AddRemoteServices(o => o.ValidateRequests = false)`, for example when some
+  method sends a DTO with `[Required]` properties half-filled on purpose.
 
 ## OpenAPI descriptions (opt-in)
 

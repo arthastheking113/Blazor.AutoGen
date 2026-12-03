@@ -489,7 +489,7 @@ namespace Blazor.AutoGen.Generator
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
-                        private static readonly WireJson DefaultWire = new(NewJson(new global::Blazor.AutoGen.RemoteServerOptions()), false, true, null);
+                        private static readonly WireJson DefaultWire = new(NewJson(new global::Blazor.AutoGen.RemoteServerOptions()), false, true, null) { Validate = true };
 
                         // The options' JSON (minimal API defaults plus the app's changes), with the request types' metadata ahead
                         // of the app's resolvers.

@@ -28,12 +28,12 @@ public sealed class ValidationAndDescriptionTests
 {
     private static readonly NewOrder Valid = new() { Customer = "ada", Lines = [new Line(2, "pen")] };
 
-    private static Task<WebApplication> StartValidating() => StartAsync(b => b.Services.AddRemoteServices(o => o.ValidateRequests = true));
+    private static Task<WebApplication> StartValidating() => StartAsync(); // on by default
 
     [Fact]
-    public async Task Requests_arent_validated_unless_turned_on()
+    public async Task Validation_can_be_turned_off()
     {
-        await using var app = await StartAsync();
+        await using var app = await StartAsync(b => b.Services.AddRemoteServices(o => o.ValidateRequests = false));
         Assert.Equal(":0:0", await app.Client<IValidatedService>().PlaceAsync(new NewOrder(), 0));
     }
 

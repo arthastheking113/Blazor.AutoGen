@@ -55,12 +55,14 @@ The first stable version. Release candidates and preview builds are on NuGet:
 
 **Since 1.0.0-rc.3** (not released yet):
 
-- **Added: request validation (opt-in).** `AddRemoteServices(o => o.ValidateRequests = true)` checks
+- **Added: request validation, on by default (behaviour change).** The endpoints check
   DataAnnotations before the service is called: attributes on the interface method's parameters
   (`[Range(1, 100)] int page`), and the attributes and `IValidatableObject` of the DTOs they carry,
   nested objects, collection items and dictionary values included. A request that fails gets 400 with
   validation problem details (`errors` keyed by JSON path, such as `order.lines[1].quantity`), and
-  the client's exception message lists them. In-process calls aren't validated.
+  the client's exception message lists them. In-process calls aren't validated. A request that breaks
+  a DataAnnotations rule your DTOs already declare now gets 400 instead of reaching the service; turn it
+  off with `AddRemoteServices(o => o.ValidateRequests = false)`.
 - **Added: OpenAPI descriptions (opt-in).** `AddRemoteServices(o => o.DescribeEndpoints = true)` puts
   the endpoints in ApiExplorer, so `AddOpenApi()`, Swashbuckle and NSwag describe them as they travel:
   route and query parameters, the JSON body object, multipart uploads, the result (204 for methods

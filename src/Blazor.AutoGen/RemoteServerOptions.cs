@@ -71,9 +71,9 @@ namespace Blazor.AutoGen
         /// <c>IValidatableObject</c> of the DTOs they carry, nested objects and collection items included. A request that
         /// fails gets 400 with validation problem details (an <c>errors</c> object keyed by the JSON path, such as
         /// <c>order.lines[0].quantity</c>), and the client's exception message lists them. In-process calls (prerendering,
-        /// Interactive Server) aren't validated: the caller is your own code. Default: false.
+        /// Interactive Server) aren't validated: the caller is your own code. Default: true.
         /// </summary>
-        public bool ValidateRequests { get; set; }
+        public bool ValidateRequests { get; set; } = true;
 
         /// <summary>
         /// Lists the remote endpoints in ApiExplorer, so OpenAPI documents (<c>AddOpenApi()</c>, Swashbuckle, NSwag)
