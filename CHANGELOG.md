@@ -58,7 +58,7 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - **Added: request validation, on by default (behaviour change).** The endpoints check
   DataAnnotations before the service is called: attributes on the interface method's parameters
   (`[Range(1, 100)] int page`), and the attributes and `IValidatableObject` of the DTOs they carry,
-  nested objects, collection items and dictionary values included. Only members JSON fills are checked
+  nested objects, collection items, dictionary values and the items of `IAsyncEnumerable<T>` parameters included. Only members JSON fills are checked
   (settable properties, constructor parameters, `[JsonInclude]` fields...), so a `[JsonIgnore]` or
   computed property with `[Required]` never fails a request. Rules on a positional record's parameters
   (`record Line([Range(1, 99)] int Quantity)`) count, as in MVC. A request that fails gets 400 with

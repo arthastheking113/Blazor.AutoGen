@@ -177,9 +177,16 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     BAG025 fails the build when it isn't, and the generated part still gets a throwing stub so the
     compiler reports only BAG025, not also CS0535. A runtime `NotSupportedException` was the other
     option, and the reason for the attribute was not finding out at runtime.
+  - While BAG026 stands (an unusable class, or one that gets an interface method wrong), the class isn't the
+    client: the generated proxy is, and the class gets a part with throwing `HttpClient` and `Services`, so the
+    code written against them still compiles and BAG026 is the only error (only the members the class doesn't declare
+    itself; in a project that generates no client, a separate `ClientStubs.g.cs` holds them).
   - The class must be `internal` because the generated constructor takes the internal `RemoteHttp`,
     and DI needs it public; `partial`, not nested, generic, static or abstract, and alone for its
     interface (BAG026).
+- **Only what an app uses is emitted.** Code for route parameters on the filter path, for `RemoteFile` results
+  of filters, and for `[RemoteClient]` classes sits behind `//@` markers in the shared helpers and is spliced
+  in only when a method needs it; the app assembly isn't trimmed, so anything emitted is downloaded.
 - **`AddRemoteClients(httpClient, configureJson)`** creates one `JsonSerializerOptions` for the
   app, applies `configureJson`, and registers `RemoteHttp` and the proxies with `TryAddScoped`.
   - **WebAssembly:** `httpClient` is optional and defaults to
@@ -236,14 +243,16 @@ project. Two projects that both generate `AddRemoteClients` would then give call
      protection the JSON body gives the other methods, since neither a JSON content type nor a
      custom header can be sent cross-site without a CORS preflight. A simple CORS fetch without the
      header is refused too: the browser hides its answer, but the GET would still run. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
-  2. With `ValidateRequests`, validates the values it read: each parameter's DataAnnotations
+  2. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
+     `AuthenticationStateProvider` is one. First, so that a validator reading the user (through the `ValidationContext`'s services) sees the request's.
+  3. With `ValidateRequests`, validates the values it read: each parameter's DataAnnotations
      (read once per method from the interface method), then the objects they carry, recursively
      (per object, like `Validator.TryValidateObject` but over the members JSON fills: their rules, then the type's, then `IValidatableObject`; then its members, collection items and dictionary
      values, with a visited set; past `MaxValidatedObjects` (default 100,000) objects for the whole request or the wire JSON's `MaxDepth` the request gets 400, so nothing goes through unchecked). Which types are looked into is decided once per
      type: numbers, strings and framework types aren't, nor are collections of them. A failure
-     answers 400 with `errors` by JSON path.
-  3. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
-     `AuthenticationStateProvider` is one.
+     answers 400 with `errors` by JSON path. A method whose parameters can't carry rules (only numbers, strings,
+     `Guid`s, lists of them...) is known once and skips validation without allocating; elsewhere the visited set
+     is made only when an object is walked.
   4. Resolves the **interface** from DI, so your own registrations and decorators win.
   5. Calls the method and writes the result as JSON (Brotli- or gzip-compressed when
      `CompressResponses` is on and the client accepts it), or answers 204 for methods without one.

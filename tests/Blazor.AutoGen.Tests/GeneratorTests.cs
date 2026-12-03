@@ -372,6 +372,9 @@ public class GeneratorTests
     // What the generated part would clash with: a constructor, a base class it can't call, a member it adds.
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { public C() { } }")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] internal partial record C;")]
+    // Members the generated public method would clash with: a static method, a property.
+    [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] internal partial class C { public static Task A() => Task.CompletedTask; }")]
+    [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] internal partial class C { public int A => 1; }")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } internal class B { public B(int x) { } } [RemoteClient(typeof(I))] partial class C : B { }")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { private object Services => null!; }")]
     // The right parameters with another return type; a non-public method where the generator writes a public one.
@@ -393,6 +396,61 @@ public class GeneratorTests
             internal class Base { public Task<int> B(int x) => Task.FromResult(x); }
             [RemoteClient(typeof(I))] internal partial class C : Base { }
             """, ProjectKind.BlazorWasm));
+
+    [Theory]
+    // Unusable for the generator, but its own code (which uses HttpClient and Services) still compiles: BAG026 is the only error.
+    [InlineData("[RemoteClient(typeof(I))] public partial class C { public Task B() => HttpClient.GetStringAsync(Services.ToString()); }")]
+    [InlineData("[RemoteClient(typeof(I))] internal partial class C { public C() { } public Task B() => HttpClient.GetStringAsync(Services.ToString()); }")]
+    [InlineData("[RemoteClient(typeof(I))] internal partial class C { public Task B() => HttpClient.GetStringAsync(\"x\"); public int A() => 1; }")]
+    [InlineData("[RemoteClient(typeof(I))] internal partial class C { public Task B() => HttpClient.GetStringAsync(\"x\"); } [RemoteClient(typeof(I))] internal partial class D { public Task B() => HttpClient.GetStringAsync(\"x\"); }")]
+    // It declares Services itself (BAG026), and still gets a stand-in HttpClient.
+    [InlineData("[RemoteClient(typeof(I))] internal partial class C { private object Services => 1; public Task B() => HttpClient.GetStringAsync(\"x\"); }")]
+    public void An_unusable_client_class_reports_only_BAG026(string client)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+            "[Remote] public interface I { Task A(); [Remote(Exclude = true)] Task B(); } " + client, ProjectKind.BlazorWasm), out var output, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG026");
+        var errors = output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+    }
+
+    [Fact]
+    public void Route_and_file_code_is_emitted_only_for_apps_that_use_them()
+    {
+        var plain = Generated(RunClean(Compile("[Remote] public interface I { Task<int> A(int x); Task<System.IO.Stream> B(); }", ProjectKind.BlazorWasm)), "Client.g.cs")!;
+        Assert.DoesNotContain("method.Path(", plain);              // no route parameters
+        Assert.DoesNotContain("global::Blazor.AutoGen.RemoteFile", plain);                // a Stream download, no RemoteFile
+        Assert.DoesNotContain("HttpClient Client =>", plain);      // no [RemoteClient] class
+        Assert.DoesNotContain("//@", plain);                       // no leftover markers
+        var all = Generated(RunClean(Compile("""
+            [Remote] public interface I { [Remote(RemoteHttpMethod.Get, "{x}")] Task<int> A(int x); Task<RemoteFile> B(); [Remote(Exclude = true)] Task C(); }
+            [RemoteClient(typeof(I))] internal partial class K { public Task C() => HttpClient.GetAsync("c"); }
+            """, ProjectKind.BlazorWasm)), "Client.g.cs")!;
+        Assert.Contains("method.Path(", all);
+        Assert.Contains("global::Blazor.AutoGen.RemoteFile file", all);
+        Assert.Contains("HttpClient Client =>", all);
+        Assert.DoesNotContain("//@", all);
+    }
+
+    [Fact]
+    public void An_explicit_implementation_next_to_an_unrelated_public_method_is_fine() =>
+        RunClean(Compile("""
+            [Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<int> B(int x); }
+            [RemoteClient(typeof(I))] internal partial class C { Task<int> I.B(int x) => Task.FromResult(x); public int B(int x) => x; }
+            """, ProjectKind.BlazorWasm));
+
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.Contracts)]
+    public void A_client_class_where_no_client_is_generated_is_BAG026(ProjectKind kind)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+            "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] internal partial class C { public Task B() => HttpClient.GetAsync(Services.ToString()); }", kind), out var output, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG026" && d.GetMessage().Contains("doesn't generate the client"));
+        // Its own code still compiles there (stand-in HttpClient and Services): BAG026 is the error to fix.
+        var errors = output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+    }
 
     [Fact]
     public void A_client_class_in_a_keyword_namespace_compiles() =>

@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 573 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 586 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -343,7 +343,8 @@ app.MapGet("api/orders/export/{year:int}", async (int year, IOrderService orders
   BAG026, and so is a non-public method with that signature. Mark that method
   `[Remote(Exclude = true)]` if you want to write it. A method with an interface method's name and
   parameters but another return type is BAG026 too. While BAG026 says the class itself can't be used (or gets an interface method's signature wrong), the generator uses its own
-  proxy class and leaves yours alone.
+  proxy class, and gives yours only stand-ins for `HttpClient` and `Services`, so your own code keeps
+  compiling and BAG026 is the one error to fix.
 * The generator gives the class two private properties for your methods: `HttpClient` (the one the
   generated methods use, with the app's base address and handlers) and `Services` (the scope's
   service provider). It also adds the constructor, so the class can't have one of its own, nor
@@ -661,7 +662,8 @@ content type. On the server, return `new RemoteFile(stream, "report-2026.csv", "
 travels in `Content-Disposition` (as `filename` and the UTF-8 `filename*`, so any name works) and the
 type in `Content-Type` (`application/octet-stream` when you give none). The client gets a `RemoteFile`
 with `Content` (the body, read as it arrives), `FileName`, `ContentType` and `Length`; dispose it. A
-`null` file is a 204 and arrives as `null`. `FileName` is only ever a name: path parts the response
+`null` file is a 204 and arrives as `null`. Any content type works, `text/html` included. The server always sends `Content-Disposition` with a file,
+so an HTML answer without it (a login or fallback page) is still refused, as for JSON results. `FileName` is only ever a name: path parts the response
 carries (`../`, `C:\`) are dropped.
 
 ```csharp
@@ -1020,7 +1022,8 @@ public sealed class NewOrder
   JSON populates; not `[JsonIgnore]`. Computed properties never run, and their rules (or those of an
   ignored property) aren't checked: the client can't set them. `[Display(Name = ...)]` names a member
   in the messages. Framework types (`string`, `Guid`, `List<int>`...) aren't looked
-  into, nor are file and `CancellationToken` parameters. Nullable structs (`Box?`) are.
+  into, nor are file and `CancellationToken` parameters. Nullable structs (`Box?`) are, and so are the
+  items of an `IAsyncEnumerable<T>` parameter (JSON reads it as one array, so the service still gets them all).
 * **Limits:** a request with more than `MaxValidatedObjects` objects to check (default 100,000, for
   the whole request; raise it for bulk endpoints), or nested deeper than the wire JSON's `MaxDepth`, gets 400 with an error under `$` instead of going through partly unchecked.
 * On a positional record, the attribute can go on the parameter (`record Line([Range(1, 99)] int
@@ -1371,7 +1374,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG023 | Error | A remote interface isn't private, protected or file-local (nor nested in such a type): the generated code must be able to implement and call it |
 | BAG024 | Error | No two parameters of a remote method sent in the body or query string differ only in case: JSON names and query keys are matched case-insensitively |
 | BAG025 | Error | Every `[Remote(Exclude = true)]` method has a client implementation in the interface's `[RemoteClient]` class, in the project that generates the client; the message gives the signature to add |
-| BAG026 | Error | A `[RemoteClient]` class names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes (publicly or not), matches the interface's return types, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
+| BAG026 | Error | A `[RemoteClient]` class is in the project that generates the client, names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes (publicly or not), matches the interface's return types, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
 | BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited

@@ -6,19 +6,21 @@ namespace Blazor.AutoGen.Generator
 {
     internal static class ClientEmitter
     {
-        public static string Emit(IReadOnlyList<InterfaceModel> interfaces, Capabilities caps, IReadOnlyList<ClientClassModel> clients)
+        public static string Emit(IReadOnlyList<InterfaceModel> interfaces, Capabilities caps, IReadOnlyList<ClientClassModel> clients,
+            IReadOnlyList<ClientClassModel> stubs)
         {
             var sb = new StringBuilder();
             sb.AppendLine(Shared.Header);
             sb.AppendLine("#pragma warning disable CS8618 // request fields are always set by the proxy");
             sb.AppendLine("namespace Blazor.AutoGen.Generated");
             sb.AppendLine("{");
-            sb.Append(RemoteHttp);
             // Helpers only some methods need, emitted only then: the app assembly isn't trimmed, so anything here stays
             // in the WebAssembly download, along with the framework code it uses (multipart, streaming JSON).
             var remote = interfaces.SelectMany(i => i.Methods).Where(m => m.IsRemote).ToList();
+            var anyRouted = remote.Any(m => m.Parameters.Any(p => p.InRoute));
+            sb.Append(Splice(Splice(RemoteHttp, "route-start", anyRouted ? RouteStart : null), "route-rebuild", anyRouted ? RouteRebuild : null));
             if (remote.Any(m => m.Kind == ReturnKind.AsyncEnumerable)) sb.Append(ItemHelpers);
-            if (remote.Any(m => m.StreamResult)) sb.Append(StreamHelpers);
+            if (remote.Any(m => m.StreamResult)) sb.Append(Splice(StreamHelpers, "file-owned", remote.Any(m => m.FileResult) ? FileOwned : null));
             if (remote.Any(m => m.FileResult)) sb.Append(FileHelpers);
             if (clients.Count > 0) sb.Append(ClientClassHelpers);
             if (remote.Any(m => m.Parameters.Any(p => p.File is not null))) sb.Append(UploadHelpers);
@@ -181,6 +183,7 @@ namespace Blazor.AutoGen.Generator
                     if (routed) options.Add($"path: static a => {path}({string.Join(", ", payload.Where(p => p.InRoute).Select(Arg))})");
                     if (files.Count > 0) options.Add($"content: {content}");
                     if (items || m.StreamResult) options.Add("streams: true");
+                    if (m.FileResult) options.Add("anyContent: true");
 
                     sb.AppendLine($$"""
 
@@ -220,6 +223,10 @@ namespace Blazor.AutoGen.Generator
                 sb.AppendLine("    }");
                 if (ns.Length > 0) sb.AppendLine("}");
             }
+
+            // [RemoteClient] classes that aren't the client while a diagnostic stands (BAG026, or their interface has errors):
+            // the properties their own code uses, so that code keeps compiling and the diagnostic is the error to fix.
+            sb.Append(Stubs(stubs.Concat(clients.Where(c => !interfaces.Any(i => i.Fqn == c.InterfaceFqn)))));
 
             // Hands System.Text.Json the metadata of the request types; everything else goes to the app's resolvers.
             sb.AppendLine("namespace Blazor.AutoGen.Generated\n{");
@@ -303,6 +310,26 @@ namespace Blazor.AutoGen.Generator
         // A query string that refuses a value: a collection of strings, whose null items can't be sent.
         private static bool CanRefuse(MethodModel m) =>
             m.Parameters.Any(p => !p.InRoute && p.Query is { Kind: "string", Collection.Length: > 0 });
+
+        /// <summary>
+        /// Stand-in HttpClient and Services (whichever the class doesn't declare) for [RemoteClient] classes that aren't
+        /// the client, so the code written against them compiles and the Blazor.AutoGen error is the one to fix.
+        /// </summary>
+        public static string Stubs(IEnumerable<ClientClassModel> classes)
+        {
+            var sb = new StringBuilder();
+            foreach (var stub in classes.Where(c => c.CanStub && (c.StubHttpClient || c.StubServices)))
+            {
+                var error = $"throw new global::System.InvalidOperationException(\"{stub.Name} isn't the generated client: see the Blazor.AutoGen error on it.\")";
+                if (stub.Namespace.Length > 0) sb.AppendLine($"namespace {stub.Namespace}\n{{");
+                sb.AppendLine($"    partial class {stub.Name}\n    {{");
+                if (stub.StubHttpClient) sb.AppendLine($"        private global::System.Net.Http.HttpClient HttpClient => {error};");
+                if (stub.StubServices) sb.AppendLine($"        private global::System.IServiceProvider Services => {error};");
+                sb.AppendLine("    }");
+                if (stub.Namespace.Length > 0) sb.AppendLine("}");
+            }
+            return sb.ToString();
+        }
 
         // Members an implicit implementation could clash with: object's, the proxy's own, and the generated ones (__...).
         private static bool ImplementImplicitly(string name, string proxy) =>
@@ -443,13 +470,14 @@ namespace Blazor.AutoGen.Generator
                     public readonly global::System.Func<object?[], string>? Path;   // a route with {parameters}: the path from the arguments
                     public readonly global::System.Func<TRequest, global::System.Text.Json.JsonSerializerOptions, global::System.Net.Http.HttpContent>? Content; // files: multipart
                     public readonly bool Streams;                                   // read the response as it arrives (Stream, IAsyncEnumerable)
+                    public readonly bool AnyContent;                                // RemoteFile: any media type is the answer (text/html too)
 
                     public RemoteMethod(string route, global::System.Net.Http.HttpMethod method, string interfaceName, string name,
                         string parameterNames, global::System.Func<object?[], TRequest> build, bool inQuery, global::System.Type? resultType,
                         global::System.Func<global::System.Net.Http.HttpResponseMessage, global::System.Text.Json.JsonSerializerOptions, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task<object?>>? read = null,
                         global::System.Func<object?[], string>? path = null,
                         global::System.Func<TRequest, global::System.Text.Json.JsonSerializerOptions, global::System.Net.Http.HttpContent>? content = null,
-                        bool streams = false)
+                        bool streams = false, bool anyContent = false)
                     {
                         Route = new global::System.Uri(route, global::System.UriKind.Relative);
                         Method = method;
@@ -463,6 +491,7 @@ namespace Blazor.AutoGen.Generator
                         Path = path;
                         Content = content;
                         Streams = streams;
+                        AnyContent = anyContent;
                     }
                 }
 
@@ -549,7 +578,7 @@ namespace Blazor.AutoGen.Generator
 
                     // Sends, and checks the answer is a success from the endpoint. The caller owns the response.
                     private async global::System.Threading.Tasks.Task<global::System.Net.Http.HttpResponseMessage> SendAsync(global::System.Net.Http.HttpRequestMessage message,
-                        bool streams, string interfaceName, string name, global::System.Threading.CancellationToken cancellationToken)
+                        bool streams, string interfaceName, string name, global::System.Threading.CancellationToken cancellationToken, bool anyContent = false)
                     {
                         if (streams) message.Options.Set(BrowserStreaming, true);
                         var response = await _client.SendAsync(message,
@@ -558,7 +587,9 @@ namespace Blazor.AutoGen.Generator
                         try
                         {
                             if (!response.IsSuccessStatusCode) throw await FailureAsync(response, interfaceName, name, cancellationToken).ConfigureAwait(false);
-                            EnsureJson(response, interfaceName, name);
+                            // A RemoteFile may be any media type, HTML too, but always comes with Content-Disposition: without it, a login or
+                            // fallback page answered, as for JSON results.
+                            if (!anyContent || response.Content.Headers.ContentDisposition is null) EnsureJson(response, interfaceName, name);
                             return response;
                         }
                         catch
@@ -631,12 +662,8 @@ namespace Blazor.AutoGen.Generator
                         RemoteMethod<TRequest> method, object?[] arguments, global::System.Threading.CancellationToken cancellationToken,
                         global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>? owned = null)
                     {
-                        // A route value a path segment can't carry leaves the route template here; SendAsync builds the
-                        // path again after the filters ran (they may fix the value), and throws then, in the returned task.
                         var start = method.Route;
-                        if (method.Path is not null)
-                            try { start = new global::System.Uri(method.Path(arguments), global::System.UriKind.Relative); }
-                            catch (global::System.ArgumentException) { }
+                        //@route-start
                         var template = new global::System.Net.Http.HttpRequestMessage(method.Method, start);
                         var context = new global::Blazor.AutoGen.RemoteCallContext(
                             method.InterfaceName, method.Name, method.ParameterNames, arguments, method.ResultType, template, _services, cancellationToken);
@@ -660,26 +687,7 @@ namespace Blazor.AutoGen.Generator
                         // too, unless a filter replaced the URI.
                         var template = context.Request;
                         var uri = template.RequestUri;
-                        if (method.Path is not null && ReferenceEquals(uri, start))
-                            uri = new global::System.Uri(method.Path(context.Arguments), global::System.UriKind.Relative);
-                        // The path couldn't be built before the filters (start is the route template) and a filter changed the
-                        // URI (added a query or a prefix, made it absolute...): build the path now, throwing if a value still
-                        // can't be sent, so the template never goes out, and put it where the template is.
-                        else if (method.Path is not null && ReferenceEquals(start, method.Route) && uri is not null)
-                        {
-                            var path = method.Path(context.Arguments);
-                            var text = uri.OriginalString;
-                            var pattern = start.OriginalString;
-                            var at = text.IndexOf(pattern, global::System.StringComparison.Ordinal);
-                            if (at < 0) // escaped on the way ({id} as %7Bid%7D: UriBuilder, AbsoluteUri)
-                            {
-                                pattern = pattern.Replace("{", "%7B").Replace("}", "%7D");
-                                at = text.IndexOf(pattern, global::System.StringComparison.OrdinalIgnoreCase);
-                            }
-                            // Not found at all: the filter replaced the URI with one of its own, which is sent as it is.
-                            if (at >= 0)
-                                uri = new global::System.Uri(text.Substring(0, at) + path + text.Substring(at + pattern.Length), global::System.UriKind.RelativeOrAbsolute);
-                        }
+                        //@route-rebuild
                         using var message = Message(method, uri, method.Build(context.Arguments));
                         message.Method = template.Method;
                         message.Version = template.Version;
@@ -692,7 +700,7 @@ namespace Blazor.AutoGen.Generator
                             foreach (var option in options)
                                 ((global::System.Collections.Generic.IDictionary<string, object?>)message.Options)[option.Key] = option.Value;
 
-                        var response = await SendAsync(message, method.Streams, context.InterfaceName, context.MethodName, context.CancellationToken).ConfigureAwait(false);
+                        var response = await SendAsync(message, method.Streams, context.InterfaceName, context.MethodName, context.CancellationToken, method.AnyContent).ConfigureAwait(false);
                         if (method.Read is not null)
                         {
                             var result = await method.Read(response, _json, context.CancellationToken).ConfigureAwait(false);
@@ -786,18 +794,16 @@ namespace Blazor.AutoGen.Generator
                             lock (owned)
                             {
                                 var keep = owned.FindIndex(o => ReferenceEquals(o.Result, result));
-                                if (keep < 0 && result is global::System.IO.Stream or global::Blazor.AutoGen.RemoteFile && owned.Count > 0)
+                                if (keep < 0 && result is global::System.IO.Stream wrapper && owned.Count > 0)
                                 {
                                     if (owned.Count == 1) keep = 0;
                                     else
                                     {
-                                        var responses = owned.ConvertAll(o => o.Response);
-                                        result = result is global::Blazor.AutoGen.RemoteFile file
-                                            ? new global::Blazor.AutoGen.RemoteFile(new OwningStream(file.Content, responses), file.FileName, file.ContentType, file.Length)
-                                            : new OwningStream((global::System.IO.Stream)result!, responses);
+                                        result = new OwningStream(wrapper, owned.ConvertAll(o => o.Response));
                                         owned.Clear();
                                     }
                                 }
+                                //@file-owned
                                 for (var i = 0; i < owned.Count; i++)
                                     if (i != keep) owned[i].Response.Dispose();
                             }
@@ -871,6 +877,55 @@ namespace Blazor.AutoGen.Generator
 
             """;
 
+        // Spliced into RemoteHttp and StreamHelpers at their //@ markers, only for apps whose methods need them: the app
+        // assembly isn't trimmed, so whatever is emitted stays in the WebAssembly download.
+        private const string RouteStart = """
+                                // A route value a path segment can't carry leaves the route template here; SendAsync builds the
+                                // path again after the filters ran (they may fix the value), and throws then, in the returned task.
+                                if (method.Path is not null)
+                                    try { start = new global::System.Uri(method.Path(arguments), global::System.UriKind.Relative); }
+                                    catch (global::System.ArgumentException) { }
+            """;
+
+        private const string RouteRebuild = """
+                                if (method.Path is not null && ReferenceEquals(uri, start))
+                                    uri = new global::System.Uri(method.Path(context.Arguments), global::System.UriKind.Relative);
+                                // The path couldn't be built before the filters (start is the route template) and a filter changed the
+                                // URI (added a query or a prefix, made it absolute...): build the path now, throwing if a value still
+                                // can't be sent, so the template never goes out, and put it where the template is.
+                                else if (method.Path is not null && ReferenceEquals(start, method.Route) && uri is not null)
+                                {
+                                    var path = method.Path(context.Arguments);
+                                    var text = uri.OriginalString;
+                                    var pattern = start.OriginalString;
+                                    var at = text.IndexOf(pattern, global::System.StringComparison.Ordinal);
+                                    if (at < 0) // escaped on the way ({id} as %7Bid%7D: UriBuilder, AbsoluteUri)
+                                    {
+                                        pattern = pattern.Replace("{", "%7B").Replace("}", "%7D");
+                                        at = text.IndexOf(pattern, global::System.StringComparison.OrdinalIgnoreCase);
+                                    }
+                                    // Not found at all: the filter replaced the URI with one of its own, which is sent as it is.
+                                    if (at >= 0)
+                                        uri = new global::System.Uri(text.Substring(0, at) + path + text.Substring(at + pattern.Length), global::System.UriKind.RelativeOrAbsolute);
+                                }
+            """;
+
+        // A RemoteFile a filter rebuilt around one of several responses' streams (after a retry): they all go with its content.
+        private const string FileOwned = """
+                                        if (keep < 0 && result is global::Blazor.AutoGen.RemoteFile file && owned.Count > 0)
+                                        {
+                                            if (owned.Count == 1) keep = 0;
+                                            else
+                                            {
+                                                result = new global::Blazor.AutoGen.RemoteFile(new OwningStream(file.Content, owned.ConvertAll(o => o.Response)), file.FileName, file.ContentType, file.Length);
+                                                owned.Clear();
+                                            }
+                                        }
+            """;
+
+        private static string Splice(string code, string marker, string? replacement) =>
+            System.Text.RegularExpressions.Regex.Replace(code, @"[ \t]*//@" + marker + @"\r?\n", replacement is null ? "" : replacement + "\n");
+
         private const string ClientClassHelpers = """
                     // For the methods a [RemoteClient] class writes itself.
                     public global::System.Net.Http.HttpClient Client => _client;
@@ -884,7 +939,7 @@ namespace Blazor.AutoGen.Generator
                         RemoteMethod<TRequest> method, global::System.Uri uri, TRequest request, global::System.Threading.CancellationToken cancellationToken)
                     {
                         using var message = Message(method, uri, request);
-                        var response = await SendAsync(message, true, method.InterfaceName, method.Name, cancellationToken).ConfigureAwait(false);
+                        var response = await SendAsync(message, true, method.InterfaceName, method.Name, cancellationToken, anyContent: true).ConfigureAwait(false);
                         return (TResult)(await ReadFile(response, _json, cancellationToken).ConfigureAwait(false))!;
                     }
 

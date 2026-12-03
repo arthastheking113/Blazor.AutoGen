@@ -534,6 +534,12 @@ public sealed class StreamingTests : IAsyncLifetime
                 Assert.Null(file.FileName);
                 Assert.Equal("application/octet-stream", file.ContentType);
             }
+            // Any media type is the answer to a file, HTML too (the client's "got HTML, not JSON" check doesn't apply).
+            await using (var file = await service.ExportAsync("<b>hi</b>", "page.html", "text/html"))
+            {
+                Assert.Equal("text/html", file.ContentType);
+                Assert.Equal("<b>hi</b>", await new StreamReader(file.Content).ReadToEndAsync());
+            }
             await using (var file = await service.ExportAsync("x", "../../etc/evil.txt", null))
                 Assert.Equal("evil.txt", file.FileName); // a name, never a path
             // GET with a route value; a stream that can't seek, with its length given.
@@ -559,6 +565,22 @@ public sealed class StreamingTests : IAsyncLifetime
         Assert.Equal("attachment", html.Content.Headers.ContentDisposition?.DispositionType);
         Assert.Equal("nosniff", Assert.Single(html.Headers.GetValues("X-Content-Type-Options")));
         Assert.Equal(HttpStatusCode.NoContent, (await _app.GetTestClient().GetAsync("/api/stream/files/none")).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_login_or_fallback_page_is_no_file()
+    {
+        // HTML without the Content-Disposition every RemoteFile response has: the request didn't reach its endpoint.
+        var service = _app.ClientServices(httpClient: _ => new HttpClient(new HtmlPage()) { BaseAddress = new Uri("http://localhost/") })
+            .GetRequiredService<IStreamingService>();
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => service.ExportAsync("x", "a.txt", null));
+        Assert.Contains("text/html", error.Message);
+    }
+
+    private sealed class HtmlPage : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>sign in</html>", Encoding.UTF8, "text/html") });
     }
 
     [Fact]

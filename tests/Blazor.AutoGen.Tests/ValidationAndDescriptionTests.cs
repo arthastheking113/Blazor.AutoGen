@@ -24,6 +24,13 @@ public class ValidatedService : IValidatedService
     public Task<int> BatchAsync(Batch batch) => Task.FromResult(batch.Lines.Count);
     public Task<string> StampAsync(Stamped stamped) => Task.FromResult(stamped.Code ?? "");
     public Task<string> ShipAsync(Parcel parcel) => Task.FromResult($"{parcel.Label}:{parcel.Weight}");
+
+    public async Task<int> CountLinesAsync(IAsyncEnumerable<Line> lines)
+    {
+        var count = 0;
+        await foreach (var _ in lines) count++;
+        return count;
+    }
 }
 
 /// <summary>RemoteServerOptions.ValidateRequests and DescribeEndpoints.</summary>
@@ -124,6 +131,19 @@ public sealed class ValidationAndDescriptionTests
         var error = await Assert.ThrowsAsync<HttpRequestException>(() => service.ShipAsync(new Parcel(0, null)));
         Assert.Contains("parcel.weight:", error.Message);
         Assert.Contains("parcel.label: The Parcel label field is required.", error.Message); // the parameter's [Display] name
+    }
+
+    [Fact]
+    public async Task The_items_of_an_IAsyncEnumerable_parameter_are_validated_and_still_reach_the_service()
+    {
+        await using var app = await StartValidating();
+        var http = app.GetTestClient();
+        var ok = await http.PostAsync("/api/validated/CountLinesAsync", new StringContent(
+            """{"lines":[{"quantity":1,"sku":"a"},{"quantity":2,"sku":"b"}]}""", Encoding.UTF8, "application/json"));
+        Assert.Equal("2", await ok.Content.ReadAsStringAsync()); // read for validation, and again by the service
+        var errors = await Errors(await http.PostAsync("/api/validated/CountLinesAsync", new StringContent(
+            """{"lines":[{"quantity":1,"sku":"a"},{"quantity":0,"sku":"b"}]}""", Encoding.UTF8, "application/json")));
+        Assert.Equal(["lines[1].quantity"], errors.Keys);
     }
 
     [Fact]

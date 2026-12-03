@@ -67,7 +67,9 @@ namespace Blazor.AutoGen.Generator
     /// <param name="Members">Signature keys (see ClientKeys) of the methods the class implements itself.</param>
     /// <param name="Problem">Why the class can't be used (BAG026), or null.</param>
     internal sealed record ClientClassModel(string InterfaceFqn, string Namespace, string Name, string Fqn,
-        EquatableArray<string> Members, string? Problem, LocationInfo? Location, EquatableArray<string> Notes);
+        EquatableArray<string> Members, string? Problem, LocationInfo? Location, EquatableArray<string> Notes,
+        bool CanStub = false,  // a partial, non-nested, non-generic, non-static class: while BAG026 stands, it gets stand-ins
+        bool StubHttpClient = false, bool StubServices = false); // which stand-ins: the members the class doesn't declare itself
 
     /// <param name="Scalar">How the value is written as text (a route value), or null when it isn't a simple value.</param>
     /// <param name="File">"stream" for Stream, "browser" for IBrowserFile: sent as a multipart file part. Null otherwise.</param>

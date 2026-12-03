@@ -264,6 +264,18 @@ namespace Blazor.AutoGen.Generator
                                 _types = types;
                             }
 
+                            // Whether a call can have anything to validate: a parameter with rules, or one whose type is walked
+                            // (a DTO, a collection of them). Methods taking only numbers, strings, Guids... skip validation, with no
+                            // allocation. Decided once: whether a type is walked doesn't depend on the JSON options.
+                            private int _needed; // 0 unknown, 1 no, 2 yes
+                            public bool Needed(global::System.Text.Json.JsonSerializerOptions json)
+                            {
+                                if (_needed == 0)
+                                    _needed = global::System.Array.Exists(Parameters, p => p.Rules.Length > 0)
+                                              || global::System.Array.Exists(_types, t => !NotValidated(t) && (t == typeof(object) || (t.IsInterface || t.IsAbstract) && !typeof(global::System.Collections.IEnumerable).IsAssignableFrom(t) || ShapeOf(t, json).Kind != 0)) ? 2 : 1; // an interface or base type (not a collection) may carry a DTO
+                                return _needed == 2;
+                            }
+
                             [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The server isn't trimmed.")]
                             public (string Name, global::System.ComponentModel.DataAnnotations.ValidationAttribute[] Rules)[] Parameters => _parameters ??= global::System.Array.ConvertAll(
                                 _declaring.GetMethod(_method, _types)!.GetParameters(),
@@ -312,6 +324,8 @@ namespace Blazor.AutoGen.Generator
                         {
                             var t = global::System.Nullable.GetUnderlyingType(key) ?? key;
                             if (Plain(t)) return Shape.Skip;
+                            // IAsyncEnumerable<T> (a parameter JSON reads as one array): its items, when they can hold rules.
+                            if (AsyncItem(t) is { } asyncItem) return Plain(global::System.Nullable.GetUnderlyingType(asyncItem) ?? asyncItem) ? Shape.Skip : Shape.Items;
                             if (typeof(global::System.Collections.IEnumerable).IsAssignableFrom(t))
                             {
                                 // Only collections of something validatable: a byte[] or List<int> isn't walked item by item.
@@ -393,7 +407,34 @@ namespace Blazor.AutoGen.Generator
                         // object and framework collections are looked into.
                         private static bool Plain(global::System.Type t) =>
                             t.IsPrimitive || t.IsEnum || t.IsPointer || t == typeof(string) || t == typeof(decimal)
-                            || Framework(t) && t != typeof(object) && !typeof(global::System.Collections.IEnumerable).IsAssignableFrom(t);
+                            || Framework(t) && t != typeof(object) && !typeof(global::System.Collections.IEnumerable).IsAssignableFrom(t) && AsyncItem(t) is null;
+
+                        // T of an IAsyncEnumerable<T>, or null.
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The server isn't trimmed.")]
+                        private static global::System.Type? AsyncItem(global::System.Type t)
+                        {
+                            if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(global::System.Collections.Generic.IAsyncEnumerable<>)) return t.GetGenericArguments()[0];
+                            foreach (var i in t.GetInterfaces())
+                                if (i.IsGenericType && i.GetGenericTypeDefinition() == typeof(global::System.Collections.Generic.IAsyncEnumerable<>)) return i.GetGenericArguments()[0];
+                            return null;
+                        }
+
+                        // The items of an IAsyncEnumerable<T> argument, to validate. JSON reads such a parameter into a list it
+                        // enumerates again for the service, so reading it here takes nothing away.
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "The server isn't trimmed.")]
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The server isn't compiled ahead of time.")]
+                        private static async global::System.Threading.Tasks.Task<object> BufferAsync(object items, global::System.Type item)
+                        {
+                            var list = new global::System.Collections.Generic.List<object?>();
+                            var method = typeof(BlazorAutoGenServerExtensions).GetMethod(nameof(BufferItemsAsync), global::System.Reflection.BindingFlags.NonPublic | global::System.Reflection.BindingFlags.Static)!.MakeGenericMethod(item);
+                            await (global::System.Threading.Tasks.Task)method.Invoke(null, new object[] { items, list })!;
+                            return list;
+                        }
+
+                        private static async global::System.Threading.Tasks.Task BufferItemsAsync<T>(global::System.Collections.Generic.IAsyncEnumerable<T> items, global::System.Collections.Generic.List<object?> into)
+                        {
+                            await foreach (var each in items) into.Add(each);
+                        }
 
                         private static bool Framework(global::System.Type t) =>
                             t.Namespace is { } ns && (ns == "System" || ns.StartsWith("System.") || ns == "Microsoft" || ns.StartsWith("Microsoft."));
@@ -405,11 +446,13 @@ namespace Blazor.AutoGen.Generator
                             global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors = null;
                             var parameters = checks.Parameters;
                             // One budget for the whole request, not one per argument.
-                            var seen = new global::System.Collections.Generic.HashSet<object>(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);
+                            global::System.Collections.Generic.HashSet<object>? seen = null; // made when an object is walked
                             for (var i = 0; i < arguments.Length; i++)
                             {
                                 var (name, rules) = parameters[i];
                                 var value = arguments[i];
+                                if (value is not null && ShapeOf(value.GetType(), wire.Options).Kind == 1 && AsyncItem(value.GetType()) is { } item) // cached check first
+                                    value = await BufferAsync(value, item);
                                 if (rules.Length > 0)
                                 {
                                     var results = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
@@ -417,8 +460,9 @@ namespace Blazor.AutoGen.Generator
                                     if (!global::System.ComponentModel.DataAnnotations.Validator.TryValidateValue(value!, validation, results, rules))
                                         foreach (var r in results) AddError(ref errors, name, r.ErrorMessage);
                                 }
-                                if (value is not null)
-                                    ValidateValue(value, name, context.RequestServices, wire.Options, ref errors, seen, wire.MaxValidated, 0);
+                                if (value is not null && ShapeOf(value.GetType(), wire.Options).Kind != 0)
+                                    ValidateValue(value, name, context.RequestServices, wire.Options, ref errors,
+                                        seen ??= new global::System.Collections.Generic.HashSet<object>(global::System.Collections.Generic.ReferenceEqualityComparer.Instance), wire.MaxValidated, 0);
                             }
                             if (errors is null) return true;
                             await ValidationProblem(context, errors);
@@ -449,8 +493,10 @@ namespace Blazor.AutoGen.Generator
                                         if (entry.Value is { } item) ValidateValue(item, $"{path}[{entry.Key}]", services, json, ref errors, seen, limit, depth + 1);
                                     return;
                                 }
+                                // An IAsyncEnumerable<T> inside a DTO (only parameters are read ahead) isn't walked.
+                                if (value is not global::System.Collections.IEnumerable sequence) return;
                                 var index = 0;
-                                foreach (var each in (global::System.Collections.IEnumerable)value)
+                                foreach (var each in sequence)
                                 {
                                     var at = $"{path}[{index++}]";
                                     var item = each;
@@ -1361,7 +1407,7 @@ namespace Blazor.AutoGen.Generator
             sb.AppendLine("            SetUser(context);");
             var values = m.Parameters.Select((p, n) => p.IsCancellationToken || p.File is not null ? "null" : args[n]).ToList();
             if (values.All(v => v == "null")) return;
-            sb.AppendLine($"            if (wire.Validate && !await ValidAsync(context, wire, {Handler(i, m)}_Checks, new object?[] {{ {string.Join(", ", values)} }})) return;");
+            sb.AppendLine($"            if (wire.Validate && {Handler(i, m)}_Checks.Needed(wire.Options) && !await ValidAsync(context, wire, {Handler(i, m)}_Checks, new object?[] {{ {string.Join(", ", values)} }})) return;");
         }
 
         private static void EmitChecks(StringBuilder sb, InterfaceModel i, MethodModel m)

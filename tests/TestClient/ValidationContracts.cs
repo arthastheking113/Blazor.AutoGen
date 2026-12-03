@@ -17,6 +17,7 @@ public interface IValidatedService
     Task<int> BatchAsync(Batch batch);
     Task<string> StampAsync(Stamped stamped);
     Task<string> ShipAsync(Parcel parcel);
+    Task<int> CountLinesAsync(IAsyncEnumerable<Line> lines);
 }
 
 // Members JSON fills without a setter: a constructor parameter, a [JsonInclude] field. Both are validated.
