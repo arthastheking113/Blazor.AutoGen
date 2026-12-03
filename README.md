@@ -131,7 +131,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 22 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 24 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -339,7 +339,10 @@ app.MapGet("api/orders/export/{year:int}", (int year, IOrderService orders) => o
   implementation (`Task<byte[]> IOrderService.ExportAsync(int year)`), in the class or a base class
   it inherits from.
 * Don't write the methods the generator writes: one with the same signature as a remote method is
-  BAG026. Mark that method `[Remote(Exclude = true)]` if you want to write it.
+  BAG026, and so is a non-public method with that signature. Mark that method
+  `[Remote(Exclude = true)]` if you want to write it. A method with an interface method's name and
+  parameters but another return type is BAG026 too. While BAG026 stands, the generator uses its own
+  proxy class and leaves yours alone.
 * The generator gives the class two private properties for your methods: `HttpClient` (the one the
   generated methods use, with the app's base address and handlers) and `Services` (the scope's
   service provider). It also adds the constructor, so the class can't have one of its own, nor
@@ -1019,8 +1022,8 @@ public sealed class NewOrder
   into, nor are file and `CancellationToken` parameters. Nullable structs (`Box?`) are.
 * **Limits:** a request with more than `MaxValidatedObjects` objects to check (default 100,000, for
   the whole request; raise it for bulk endpoints), or nested deeper than the wire JSON's `MaxDepth`, gets 400 with an error under `$` instead of going through partly unchecked.
-* On a positional record, put the attribute on the property: `record Line([property: Range(1, 99)]
-  int Quantity)`. A parameter attribute that compares with other values (`[Compare]`) doesn't work
+* On a positional record, the attribute can go on the parameter (`record Line([Range(1, 99)] int
+  Quantity)`) or on the property (`[property: Range(1, 99)]`); both are checked. A parameter attribute that compares with other values (`[Compare]`) doesn't work
   on interface method parameters; use `IValidatableObject` on a DTO for that.
 * **What fails:** a request that breaks a rule gets **400** with validation problem details, the same
   shape as ASP.NET Core's `ValidationProblemDetails`: `errors` keyed by the JSON path
@@ -1367,7 +1370,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG023 | Error | A remote interface isn't private, protected or file-local (nor nested in such a type): the generated code must be able to implement and call it |
 | BAG024 | Error | No two parameters of a remote method sent in the body or query string differ only in case: JSON names and query keys are matched case-insensitively |
 | BAG025 | Error | Every `[Remote(Exclude = true)]` method has a client implementation in the interface's `[RemoteClient]` class, in the project that generates the client; the message gives the signature to add |
-| BAG026 | Error | A `[RemoteClient]` class names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
+| BAG026 | Error | A `[RemoteClient]` class names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes (publicly or not), matches the interface's return types, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
 | BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
