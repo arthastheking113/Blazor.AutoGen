@@ -72,6 +72,41 @@ namespace Blazor.AutoGen
         /// On an interface it is the default for its methods; a method that sets its own wins.
         /// </summary>
         public RemoteHttpMethod Method { get; set; }
+
+        /// <summary>
+        /// On a method of a [Remote] interface: leave it out. It gets no endpoint and no generated client code; its
+        /// client side is yours to write, in an internal partial class marked
+        /// <c>[RemoteClient(typeof(IYourService))]</c> in the client project. The build fails (BAG025) until that
+        /// class has the method. Map its server endpoint yourself. Not allowed on an interface (BAG026).
+        /// </summary>
+        public bool Exclude { get; set; }
+    }
+
+    /// <summary>
+    /// Makes this class the generated client (proxy) of a [Remote] interface, so you can write methods the generator
+    /// leaves out (<c>[Remote(Exclude = true)]</c>) next to the generated ones. The class must be an internal,
+    /// non-nested, non-generic <c>partial</c> class in the project that generates the client (the .Client project, a
+    /// Blazor Hybrid app...). The generator adds the interface, a constructor, the remote methods, and two private
+    /// properties for your methods: <c>HttpClient</c> (the one the generated methods use) and <c>Services</c> (the
+    /// scope's service provider). Call filters don't run around the methods you write.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// [RemoteClient(typeof(IOrderService))]
+    /// internal partial class OrderServiceClient
+    /// {
+    ///     public Task&lt;byte[]&gt; ExportAsync(int year) => HttpClient.GetByteArrayAsync($"api/orders/export/{year}");
+    /// }
+    /// </code>
+    /// </example>
+    [AttributeUsage(AttributeTargets.Class, Inherited = false)]
+    public sealed class RemoteClientAttribute : Attribute
+    {
+        /// <param name="contract">The [Remote] interface this class is the client of.</param>
+        public RemoteClientAttribute(Type contract) => Contract = contract;
+
+        /// <summary>The [Remote] interface this class is the client of.</summary>
+        public Type Contract { get; }
     }
 
     /// <summary>The HTTP method of a remote endpoint. See <see cref="RemoteAttribute.Method"/>.</summary>

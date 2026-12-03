@@ -6,7 +6,7 @@ namespace Blazor.AutoGen.Generator
 {
     internal static class ClientEmitter
     {
-        public static string Emit(IReadOnlyList<InterfaceModel> interfaces, Capabilities caps)
+        public static string Emit(IReadOnlyList<InterfaceModel> interfaces, Capabilities caps, IReadOnlyList<ClientClassModel> clients)
         {
             var sb = new StringBuilder();
             sb.AppendLine(Shared.Header);
@@ -25,30 +25,54 @@ namespace Blazor.AutoGen.Generator
             if (remote.Any(m => m.Kind == ReturnKind.AsyncEnumerable && (m.Parameters.Any(p => p.InRoute) || Routes.InQuery(m.HttpMethod) && CanRefuse(m))))
                 sb.Append(FailHelpers);
             sb.AppendLine("    }");
+            sb.AppendLine("}");
 
             // Request types, for the JSON metadata resolver below: (type, metadata method).
             var requestTypes = new List<(string Type, string Info)>();
 
             foreach (var i in interfaces)
             {
-                var proxy = i.SafeName + "_RemoteClient";
+                // The proxy: a generated class, or the app's [RemoteClient] class, which writes the methods the generator
+                // leaves out ([Remote(Exclude = true)]) and gets the rest from here.
+                var own = clients.FirstOrDefault(c => c.InterfaceFqn == i.Fqn);
+                var proxy = own?.Name ?? i.SafeName + "_RemoteClient";
+                var proxyFqn = own?.Fqn ?? "global::Blazor.AutoGen.Generated." + proxy;
+                var ns = own is null ? "Blazor.AutoGen.Generated" : own.Namespace;
+                if (ns.Length > 0) sb.AppendLine($"namespace {ns}\n{{");
                 // Generated members have short names (__m0, __R0...): every name is stored in the assembly the
                 // browser downloads, once per method. Comments name the method each one belongs to.
+                sb.AppendLine(own is null
+                    ? $$"""
+
+                        [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
+                        internal sealed class {{proxy}} : {{i.Fqn}}
+                        {
+                    """
+                    : $$"""
+
+                        sealed partial class {{proxy}} : {{i.Fqn}}
+                        {
+                            /// <summary>The HttpClient the generated methods use, for the ones you write.</summary>
+                            private global::System.Net.Http.HttpClient HttpClient => this.__http.Client;
+
+                            /// <summary>The client's scoped service provider.</summary>
+                            private global::System.IServiceProvider Services => this.__http.Services;
+
+                    """);
                 sb.AppendLine($$"""
+                            private readonly global::Blazor.AutoGen.Generated.RemoteHttp __http;
 
-                    [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
-                    internal sealed class {{proxy}} : {{i.Fqn}}
-                    {
-                        private readonly global::Blazor.AutoGen.Generated.RemoteHttp __http;
+                            public {{proxy}}(global::Blazor.AutoGen.Generated.RemoteHttp http) { __http = http; }
 
-                        public {{proxy}}(global::Blazor.AutoGen.Generated.RemoteHttp http) { __http = http; }
-
-                        private const string __i = "{{i.RouteName}}";
-                """);
+                            private const string __i = "{{i.RouteName}}";
+                    """);
 
                 var n = 0;
                 foreach (var m in i.Methods)
                 {
+                    // The [RemoteClient] class writes this one itself (an excluded method, or a server-only one it implements).
+                    if (!m.IsRemote && own is not null && own.Members.Contains(RemoteGenerator.ClientKey(m)))
+                        continue;
                     if (!m.IsRemote)
                     {
                         sb.AppendLine($$"""
@@ -185,16 +209,18 @@ namespace Blazor.AutoGen.Generator
                                 internal static global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<{{request}}> __j{{n}}(global::System.Text.Json.JsonSerializerOptions o) =>
                                     global::Blazor.AutoGen.Generated.RemoteHttp.Object<{{request}}>(o, null{{string.Concat(json.Select(p => $",\n                global::Blazor.AutoGen.Generated.RemoteHttp.Field<{request}, {p.Type}>(o, \"{p.Name.TrimStart('@')}\", static r => (({request})r).{p.Name})"))}});
                         """);
-                        requestTypes.Add(($"{proxy}.{request}", $"{proxy}.__j{n}"));
+                        requestTypes.Add(($"{proxyFqn}.{request}", $"{proxyFqn}.__j{n}"));
                         if (files.Count > 0)
                             EmitContent(sb, content, request, files);
                     }
                     n++;
                 }
                 sb.AppendLine("    }");
+                if (ns.Length > 0) sb.AppendLine("}");
             }
 
             // Hands System.Text.Json the metadata of the request types; everything else goes to the app's resolvers.
+            sb.AppendLine("namespace Blazor.AutoGen.Generated\n{");
             sb.AppendLine("""
 
                     [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
@@ -262,7 +288,7 @@ namespace Blazor.AutoGen.Generator
                                     sp{{(hasDefault ? ", httpClient is null" : "")}}));
                 """);
             foreach (var i in interfaces)
-                sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{i.Fqn}, global::Blazor.AutoGen.Generated.{i.SafeName}_RemoteClient>(services);");
+                sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{i.Fqn}, {clients.FirstOrDefault(c => c.InterfaceFqn == i.Fqn)?.Fqn ?? $"global::Blazor.AutoGen.Generated.{i.SafeName}_RemoteClient"}>(services);");
             sb.AppendLine("""
                             return services;
                         }
@@ -485,6 +511,10 @@ namespace Blazor.AutoGen.Generator
                     }
 
                     public bool HasFilters => _filters.Length != 0;
+
+                    // For the methods a [RemoteClient] class writes itself.
+                    public global::System.Net.Http.HttpClient Client => _client;
+                    public global::System.IServiceProvider Services => _services;
 
             """ + Shared.JsonHelpers + """
                     // Fast path, used when no IRemoteCallFilter is registered: one message, typed body, typed read.

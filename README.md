@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 540 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 555 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -59,6 +59,9 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Server-only methods stay server-only.** Put `[Remote]` on single methods instead of the
   interface; the others get no endpoint and throw if called from WebAssembly.
   [Opt in per method](#opt-in-per-method)
+* **Hand-write one method** (new). `[Remote(Exclude = true)]` leaves a method out; write its client
+  in a `[RemoteClient]` class next to the generated ones, and the build fails until you do.
+  [Leaving one method out](#leaving-one-method-out-and-writing-its-client-yourself)
 * **Contracts anywhere.** Interfaces can live in the `.Client` project or a shared library, and
   the projects that reference them generate the code. [How it works](#how-it-works)
 * **Every Blazor host.** WebAssembly, .NET MAUI, WPF and WinForms Blazor Hybrid, and any .NET app
@@ -128,7 +131,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 20 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 22 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -302,6 +305,48 @@ public interface IOrderService
     Task PurgeOldOrdersAsync();   // server only
 }
 ```
+
+### Leaving one method out, and writing its client yourself
+
+The other way round: keep `[Remote]` on the interface and put `[Remote(Exclude = true)]` on the
+method to leave out. It gets no endpoint and no generated client code. You write its client side
+in an `internal partial class` marked `[RemoteClient]` in the project that generates the client
+(the `.Client` project); the generator makes that class the interface's client and adds the
+remote methods to it, so it holds both:
+
+```csharp
+[Remote("api/orders")]
+public interface IOrderService
+{
+    Task<OrderDto[]> GetMyOrdersAsync();                        // generated
+    [Remote(Exclude = true)] Task<byte[]> ExportAsync(int year); // yours
+}
+
+// .Client project
+[RemoteClient(typeof(IOrderService))]
+internal partial class OrderServiceClient
+{
+    public Task<byte[]> ExportAsync(int year) => HttpClient.GetByteArrayAsync($"api/orders/export/{year}");
+}
+
+// Server Program.cs: the excluded method's endpoint is yours too.
+app.MapGet("api/orders/export/{year:int}", (int year, IOrderService orders) => orders.ExportAsync(year));
+```
+
+* **A missing method fails the build (BAG025)**, not the call: if an excluded method has no
+  implementation in the `[RemoteClient]` class (or there is no such class), the error names the
+  method and the exact signature to add. Write it as a public method, or as an explicit interface
+  implementation (`Task<byte[]> IOrderService.ExportAsync(int year)`).
+* The generator gives the class two private properties for your methods: `HttpClient` (the one the
+  generated methods use, with the app's base address and handlers) and `Services` (the scope's
+  service provider). It also adds the constructor, so the class can't have one of its own, nor
+  members named `HttpClient` or `Services`.
+* `IRemoteCallFilter`s don't run around the methods you write; they're plain C#.
+* The class must be `internal`, `partial`, not nested, generic, static or abstract, and there can
+  be one per interface (BAG026 says what's wrong). It can also implement the methods of a
+  per-method interface that have no `[Remote]`, which then stop throwing `NotSupportedException`.
+* On the server, an excluded method is an ordinary method of your service: prerendering and
+  Interactive Server call it in-process, with `[Authorize]` checked as for the others.
 
 ## Inherited interfaces
 
@@ -1312,6 +1357,8 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG021 | Error | Each `{parameter}` of a route names one of the method's parameters, once, and that parameter is a single simple value |
 | BAG023 | Error | A remote interface isn't private, protected or file-local (nor nested in such a type): the generated code must be able to implement and call it |
 | BAG024 | Error | No two parameters of a remote method sent in the body or query string differ only in case: JSON names and query keys are matched case-insensitively |
+| BAG025 | Error | Every `[Remote(Exclude = true)]` method has a client implementation in the interface's `[RemoteClient]` class, in the project that generates the client; the message gives the signature to add |
+| BAG026 | Error | A `[RemoteClient]` class names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface; `Exclude` is on methods, not on an interface |
 | BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited

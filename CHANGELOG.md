@@ -75,6 +75,12 @@ The first stable version. Release candidates and preview builds are on NuGet:
   collection, fails the returned task** (or, for `IAsyncEnumerable<T>`, the enumeration) with
   `ArgumentException`, instead of throwing from the proxy method. With filters it's checked after they ran, so a filter can fix the value; before, the
   call failed before any filter saw it. Code that awaits the call sees the same exception.
+- **Added: `[Remote(Exclude = true)]` and `[RemoteClient]`.** Exclude leaves one method of a `[Remote]`
+  interface out of the generated code (no endpoint, no client code). Its client side goes in an
+  internal partial class marked `[RemoteClient(typeof(IMyService))]`, which becomes the interface's
+  client and gets the generated methods, plus private `HttpClient` and `Services` properties for the
+  ones you write. **BAG025** fails the build when an excluded method has no implementation there, with
+  the signature to add; **BAG026** reports a `[RemoteClient]` class or an `Exclude` that can't work.
 - **Added: analyzer release tracking.** The generator's diagnostics are listed in
   `AnalyzerReleases.Unshipped.md`, and the build fails if one is added or changed without an entry.
 

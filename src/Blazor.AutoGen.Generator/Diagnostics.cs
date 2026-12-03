@@ -104,8 +104,18 @@ namespace Blazor.AutoGen.Generator
             "Remote method parameter names must differ in more than case",
             "Parameters '{0}' and '{1}' of remote method '{2}' differ only in case; JSON names and query keys are matched case-insensitively, so every call would fail. Rename one.");
 
+        public static readonly DiagnosticDescriptor MissingClientMethod = Error("BAG025",
+            "Excluded method has no client implementation",
+            "'{0}' is [Remote(Exclude = true)], so its client side is yours to write, and the client of '{1}' doesn't have it: add '{2}' to {3}");
+
+        public static readonly DiagnosticDescriptor InvalidClientSetup = Error("BAG026",
+            "Invalid [RemoteClient] class or Exclude",
+            "{0}");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [MissingClientMethod.Id] = MissingClientMethod,
+            [InvalidClientSetup.Id] = InvalidClientSetup,
             [VisibleGeneratedCopy.Id] = VisibleGeneratedCopy,
             [RouteParameter.Id] = RouteParameter,
             [AbstractType.Id] = AbstractType,

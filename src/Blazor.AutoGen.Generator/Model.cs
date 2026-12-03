@@ -57,7 +57,16 @@ namespace Blazor.AutoGen.Generator
         bool StreamResult = false, // Task<Stream> / ValueTask<Stream>: the response body itself, not JSON
         string Declaring = "",     // the interface that declares it (the remote interface itself, or one it inherits), as Fqn
         string DeclaringTypeOf = "", // the same without nullable annotations, for typeof()
-        bool FileResult = false);  // Task<RemoteFile>: like StreamResult (also set), plus the file name and content type
+        bool FileResult = false,   // Task<RemoteFile>: like StreamResult (also set), plus the file name and content type
+        bool Excluded = false);    // [Remote(Exclude = true)]: not remote; the [RemoteClient] class must implement it
+
+    /// <summary>
+    /// A class marked [RemoteClient(typeof(IFoo))]: the generated client of IFoo is emitted as (a part of) it.
+    /// </summary>
+    /// <param name="Members">Signature keys (see ClientKeys) of the methods the class implements itself.</param>
+    /// <param name="Problem">Why the class can't be used (BAG026), or null.</param>
+    internal sealed record ClientClassModel(string InterfaceFqn, string Namespace, string Name, string Fqn,
+        EquatableArray<string> Members, string? Problem, LocationInfo? Location);
 
     /// <param name="Scalar">How the value is written as text (a route value), or null when it isn't a simple value.</param>
     /// <param name="File">"stream" for Stream, "browser" for IBrowserFile: sent as a multipart file part. Null otherwise.</param>

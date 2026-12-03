@@ -28,3 +28,5 @@ BAG021 | Blazor.AutoGen | Error | Diagnostics
 BAG022 | Blazor.AutoGen | Warning | Diagnostics
 BAG023 | Blazor.AutoGen | Error | Diagnostics
 BAG024 | Blazor.AutoGen | Error | Diagnostics
+BAG025 | Blazor.AutoGen | Error | Diagnostics
+BAG026 | Blazor.AutoGen | Error | Diagnostics

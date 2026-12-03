@@ -88,6 +88,36 @@ namespace Blazor.AutoGen.Generator
                 .WithTrackingName("Classes")
                 .Collect();
 
+            // Classes marked [RemoteClient(typeof(IFoo))]: the generated client of IFoo goes into them.
+            var clientClasses = context.SyntaxProvider
+                .ForAttributeWithMetadataName("Blazor.AutoGen.RemoteClientAttribute",
+                    static (node, _) => node is ClassDeclarationSyntax,
+                    static (ctx, _) => ReadClientClass(ctx))
+                .Collect()
+                .Select(static (x, _) => new EquatableArray<ClientClassModel>(x.OrderBy(c => c.Fqn, System.StringComparer.Ordinal)))
+                .WithTrackingName("ClientClasses");
+
+            // A library project (a Razor class library with the interfaces and shared pages, say) that never calls
+            // AddRemoteClients() has no use for proxies: they are internal, and would only ship unused to the browser. The
+            // apps that reference it generate their own. OutputType is visible through the package's build props.
+            var callsAddRemoteClients = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => node is InvocationExpressionSyntax
+                    {
+                        Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "AddRemoteClients" }
+                                    or MemberBindingExpressionSyntax { Name.Identifier.ValueText: "AddRemoteClients" }
+                                    or IdentifierNameSyntax { Identifier.ValueText: "AddRemoteClients" }
+                    },
+                    static (_, _) => true)
+                .Collect()
+                .Select(static (calls, _) => calls.Length > 0);
+            var unusedLibrary = context.AnalyzerConfigOptionsProvider
+                .Select(static (o, _) => o.GlobalOptions.TryGetValue("build_property.OutputType", out var v)
+                                         && string.Equals(v.Trim(), "Library", System.StringComparison.OrdinalIgnoreCase))
+                .Combine(callsAddRemoteClients)
+                .Select(static (x, _) => x.Left && !x.Right)
+                .WithTrackingName("UnusedLibrary");
+
             // Whether this project calls AddRemoteServices() anywhere. BAG009 is about what that call registers, so a
             // project that never makes it (a test project with fakes of an interface, say) has nothing to fix.
             var callsAddRemoteServices = context.SyntaxProvider
@@ -113,10 +143,13 @@ namespace Blazor.AutoGen.Generator
             // Diagnostics: their own output, joined with the compilation so they get real source locations
             // (squiggles, #pragma suppression). Re-runs on every edit but only reports; emitting code stays cached.
             var diagnostics = interfaces.Combine(classes).Combine(capabilities).Combine(enabled).Combine(callsAddRemoteServices)
+                .Combine(clientClasses).Combine(unusedLibrary)
                 .Select(static (x, _) =>
                 {
-                    var ((((models, classInfos), caps), on), calls) = x;
-                    return new EquatableArray<DiagnosticInfo>(ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on, calls));
+                    var ((((((models, classInfos), caps), on), calls), clients), unused) = x;
+                    var found = ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on, calls);
+                    found.AddRange(ClientDiagnostics(models, clients, generatesClient: on && caps.Supported && !caps.FromReference && caps.IsClient && !caps.IsServer && !unused));
+                    return new EquatableArray<DiagnosticInfo>(found);
                 })
                 .Combine(context.CompilationProvider);
 
@@ -137,10 +170,14 @@ namespace Blazor.AutoGen.Generator
             });
 
             // Code: inputs without locations, so edits that only move code around never regenerate it.
-            var emitInput = interfaces.Combine(classes).Combine(capabilities)
+            var emitInput = interfaces.Combine(classes).Combine(capabilities).Combine(clientClasses)
                 .Select(static (x, _) =>
                 {
-                    var ((models, classInfos), caps) = x;
+                    var (((models, classInfos), caps), clientInfos) = x;
+                    // The usable [RemoteClient] classes, one per interface (BAG026 reports the rest), without locations.
+                    var clients = new EquatableArray<ClientClassModel>(clientInfos
+                        .Where(c => c.Problem is null).GroupBy(c => c.InterfaceFqn).Where(g => g.Count() == 1)
+                        .Select(g => g.First() with { Location = null }));
                     var implementations = classInfos.SelectMany(c => c!.Implementations).ToList();
                     var valid = models.Where(m => !m.HasErrors)
                         .Select(m => m with
@@ -158,30 +195,9 @@ namespace Blazor.AutoGen.Generator
                         .Select(i => i with { Location = null })
                         .Distinct()
                         .OrderBy(i => i.InterfaceFqn, System.StringComparer.Ordinal);
-                    return (Interfaces: new EquatableArray<InterfaceModel>(valid), Registrations: new EquatableArray<ImplementationModel>(registrations), Caps: caps);
+                    return (Interfaces: new EquatableArray<InterfaceModel>(valid), Registrations: new EquatableArray<ImplementationModel>(registrations), Caps: caps, Clients: clients);
                 })
                 .WithTrackingName("EmitInput");
-
-            // A library project (a Razor class library with the interfaces and shared pages, say) that never calls
-            // AddRemoteClients() has no use for proxies: they are internal, and would only ship unused to the browser. The
-            // apps that reference it generate their own. OutputType is visible through the package's build props.
-            var callsAddRemoteClients = context.SyntaxProvider
-                .CreateSyntaxProvider(
-                    static (node, _) => node is InvocationExpressionSyntax
-                    {
-                        Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "AddRemoteClients" }
-                                    or MemberBindingExpressionSyntax { Name.Identifier.ValueText: "AddRemoteClients" }
-                                    or IdentifierNameSyntax { Identifier.ValueText: "AddRemoteClients" }
-                    },
-                    static (_, _) => true)
-                .Collect()
-                .Select(static (calls, _) => calls.Length > 0);
-            var unusedLibrary = context.AnalyzerConfigOptionsProvider
-                .Select(static (o, _) => o.GlobalOptions.TryGetValue("build_property.OutputType", out var v)
-                                         && string.Equals(v.Trim(), "Library", System.StringComparison.OrdinalIgnoreCase))
-                .Combine(callsAddRemoteClients)
-                .Select(static (x, _) => x.Left && !x.Right)
-                .WithTrackingName("UnusedLibrary");
 
             context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary), static (spc, input) =>
             {
@@ -193,7 +209,7 @@ namespace Blazor.AutoGen.Generator
                 if (x.Caps.IsServer)
                     spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps));
                 else if (x.Caps.IsClient && !unused)
-                    spc.AddSource("Blazor.AutoGen.Client.g.cs", ClientEmitter.Emit(x.Interfaces.ToList(), x.Caps));
+                    spc.AddSource("Blazor.AutoGen.Client.g.cs", ClientEmitter.Emit(x.Interfaces.ToList(), x.Caps, x.Clients.ToList()));
             });
         }
 
@@ -261,6 +277,34 @@ namespace Blazor.AutoGen.Generator
             return found;
         }
 
+        // BAG026 for [RemoteClient] classes that can't be used; BAG025 for excluded methods a project that generates the
+        // client has no implementation of.
+        private static IEnumerable<DiagnosticInfo> ClientDiagnostics(EquatableArray<InterfaceModel> models, EquatableArray<ClientClassModel> clients, bool generatesClient)
+        {
+            foreach (var c in clients.Where(c => c.Problem is not null))
+                yield return Diag(Diagnostics.InvalidClientSetup, c.Location, c.Problem!);
+            var usable = clients.Where(c => c.Problem is null).GroupBy(c => c.InterfaceFqn).ToList();
+            foreach (var group in usable.Where(g => g.Count() > 1))
+                foreach (var c in group)
+                    yield return Diag(Diagnostics.InvalidClientSetup, c.Location,
+                        $"Several [RemoteClient] classes name '{c.InterfaceFqn.Replace("global::", "")}' ({string.Join(", ", group.Select(o => o.Name))}); keep one.");
+            if (!generatesClient) yield break;
+            foreach (var m in models.Where(m => !m.HasErrors))
+            {
+                var client = usable.FirstOrDefault(g => g.Key == m.Fqn && g.Count() == 1)?.First();
+                foreach (var method in m.Methods.Where(x => x.Excluded))
+                {
+                    if (client is not null && client.Members.Contains(ClientKey(method))) continue;
+                    var signature = $"public {method.RefReturn}{method.ReturnType} {method.Name}{method.TypeParameters}({Shared.Parameters(method)})";
+                    var where = client is not null
+                        ? $"'{client.Name}'"
+                        : $"an internal partial class marked [RemoteClient(typeof({m.TypeName}))] in this project";
+                    yield return Diag(Diagnostics.MissingClientMethod, client?.Location ?? method.Location ?? m.Location,
+                        $"{m.TypeName}.{method.Name}", m.TypeName, signature, where);
+                }
+            }
+        }
+
         private static IEnumerable<IGrouping<string, ImplementationModel>> Ambiguous(IEnumerable<ImplementationModel> implementations) =>
             implementations
                 .GroupBy(i => (i.InterfaceFqn, i.ClassFqn)).Select(g => g.First()) // partial classes appear once per declaration
@@ -273,6 +317,55 @@ namespace Blazor.AutoGen.Generator
             foreach (var attribute in symbol.GetAttributes())
                 if (Is(attribute.AttributeClass, "RemoteAttribute", "Blazor", "AutoGen")) return true;
             return false;
+        }
+
+        private static bool IsExcluded(ISymbol symbol)
+        {
+            foreach (var attribute in symbol.GetAttributes())
+                if (Is(attribute.AttributeClass, "RemoteAttribute", "Blazor", "AutoGen"))
+                    foreach (var named in attribute.NamedArguments)
+                        if (named.Key == "Exclude" && named.Value.Value is true) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// The key a [RemoteClient] class's method and an interface method share when one implements the other: name,
+        /// type parameter count, and parameter types (without nullable annotations) with their ref kinds.
+        /// </summary>
+        internal static string ClientKey(string name, int arity, IEnumerable<string> parameters) =>
+            $"{name}`{arity}({string.Join(",", parameters)})";
+
+        internal static string ClientKey(MethodModel m) =>
+            ClientKey(m.Name, m.TypeParameters.Length == 0 ? 0 : m.TypeParameters.Count(c => c == ',') + 1,
+                m.Parameters.Select(p => p.Modifier + p.TypeOf));
+
+        // A class marked [RemoteClient(typeof(IFoo))]: what it implements itself, and why it can't be used, if it can't.
+        private static ClientClassModel ReadClientClass(GeneratorAttributeSyntaxContext ctx)
+        {
+            var type = (INamedTypeSymbol)ctx.TargetSymbol;
+            var contract = ctx.Attributes[0].ConstructorArguments.FirstOrDefault().Value as INamedTypeSymbol;
+            var label = $"[RemoteClient] class '{type.Name}'";
+            string? problem =
+                contract is null || !IsRemoteInterface(contract) ? $"{label} must name a [Remote] interface: [RemoteClient(typeof(IMyService))]."
+                : !((ClassDeclarationSyntax)ctx.TargetNode).Modifiers.Any(SyntaxKind.PartialKeyword) ? $"{label} must be partial: the generator writes the rest of it."
+                : type.ContainingType is not null ? $"{label} must not be nested in another type."
+                : type.IsGenericType || type.IsStatic || type.IsAbstract ? $"{label} must not be generic, static or abstract."
+                : type.DeclaredAccessibility == Accessibility.Public ? $"{label} must be internal: its generated constructor takes an internal type."
+                : null;
+            var members = new List<string>();
+            foreach (var member in type.GetMembers())
+            {
+                if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation, IsStatic: false } method) continue;
+                var name = method.MethodKind == MethodKind.ExplicitInterfaceImplementation
+                    ? method.ExplicitInterfaceImplementations.FirstOrDefault()?.Name
+                    : method.DeclaredAccessibility == Accessibility.Public ? method.Name : null; // implicit: must be public
+                if (name is not null)
+                    members.Add(ClientKey(name, method.Arity, method.Parameters.Select(p => Modifier(p.RefKind) + TypeOf(p.Type))));
+            }
+            var ns = type.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : "";
+            return new ClientClassModel(contract is null ? "" : Display(contract), ns,
+                type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), Display(type),
+                new EquatableArray<string>(members), problem, LocationInfo.From(type, lineSpan: false));
         }
 
         /// <summary>True when <paramref name="type"/> is <c>{ns}.{name}</c>, e.g. Is(t, "Task", "System", "Threading", "Tasks").</summary>
@@ -458,6 +551,9 @@ namespace Blazor.AutoGen.Generator
             }
 
             var name = type.ToDisplayString();
+            if (IsExcluded(type))
+                Report(Diagnostics.InvalidClientSetup, type,
+                    $"[Remote(Exclude = true)] on interface '{name}' has no effect: Exclude leaves out a single method. Remove [Remote] from the interface instead, or put Exclude on the methods to leave out.");
             // '@' escapes a keyword in a namespace (Repro.@event); it is not part of the name, nor valid in an identifier.
             var fullName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "").Replace("@", "");
             if (type.IsGenericType) Report(Diagnostics.NoGenericInterfaces, type, name);
@@ -504,8 +600,10 @@ namespace Blazor.AutoGen.Generator
             {
                 var method = methods[index];
                 var parameters = method.Parameters;
-                var methodHasRemote = HasRemote(method);
-                var isRemote = typeIsRemote || methodHasRemote;
+                // [Remote(Exclude = true)]: left out of the generated code; the [RemoteClient] class writes the client side.
+                var excluded = IsExcluded(method);
+                var methodHasRemote = HasRemote(method) && !excluded;
+                var isRemote = !excluded && (typeIsRemote || methodHasRemote);
                 anyRemote |= isRemote;
                 var (kind, result) = Classify(method.ReturnType);
                 var fileResult = result is not null && kind != ReturnKind.AsyncEnumerable && Is(result, "RemoteFile", "Blazor", "AutoGen");
@@ -583,7 +681,7 @@ namespace Blazor.AutoGen.Generator
                     parameterModels[i] = new ParameterModel(
                         Name: Escape(p.Name),
                         Type: Display(p.Type),
-                        TypeOf: isRemote ? TypeOf(p.Type) : "",
+                        TypeOf: TypeOf(p.Type), // non-remote methods too: matched against the [RemoteClient] class's methods
                         Modifier: Modifier(p.RefKind),
                         IsCancellationToken: IsCancellationToken(p.Type),
                         Query: inQuery && !IsCancellationToken(p.Type) ? Query(p.Type) : null,
@@ -596,7 +694,7 @@ namespace Blazor.AutoGen.Generator
                     Key: method.Name,
                     Route: "",
                     DeclaredRoute: methodHasRemote ? Routes.Declared(method) : null,
-                    Location: isRemote && withDiagnostics ? LocationInfo.From(method, lineSpan: false) : null,
+                    Location: (isRemote || excluded) && withDiagnostics ? LocationInfo.From(method, lineSpan: false) : null,
                     IsRemote: isRemote,
                     Kind: kind,
                     ReturnType: Display(method.ReturnType),
@@ -609,6 +707,7 @@ namespace Blazor.AutoGen.Generator
                     HttpMethod: httpMethod,
                     StreamResult: isRemote && streamResult,
                     FileResult: isRemote && fileResult,
+                    Excluded: excluded,
                     Declaring: Display(method.ContainingType),
                     DeclaringTypeOf: TypeOf(method.ContainingType));
             }
