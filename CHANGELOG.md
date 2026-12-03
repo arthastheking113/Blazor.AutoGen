@@ -58,28 +58,27 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - **Fixed (security): cross-site CORS fetches no longer reach GET and DELETE endpoints without the
   generated client's header.** A plain `fetch()` from another site ran a GET with the user's cookies
   (the browser only hid the answer). Cross-site and same-site GET and DELETE requests now need the
-  `X-Blazor-AutoGen` header, which the generated client sends with every call; from another origin it
-  makes the browser ask the app's CORS policy first. **Behaviour change** for other clients that call
-  GET or DELETE endpoints cross-origin from a browser: send the header, or turn the check off with
-  `RefuseCrossSiteRequests = false`. A generated client on another origin (a WebAssembly app hosted
-  elsewhere) now also needs a preflight for GET and DELETE. **A CORS policy that lists its allowed
-  headers (`WithHeaders(...)`) must add `X-Blazor-AutoGen`, or every call from that origin fails,
-  POST, PUT and PATCH included**, since the client sends the header with every call
-  (`AllowAnyHeader()` already allows it). Native apps (iOS,
-  Android, .NET MAUI and Blazor Hybrid through `HttpClient`), curl and servers don't send
-  `Sec-Fetch-Site`, so they aren't affected. The README's new "Calling the endpoints from other
-  clients" section covers every kind of client.
+  `X-Blazor-AutoGen` header, which the generated client sends with every call; from another origin
+  it makes the browser ask the app's CORS policy first. **Behaviour change** for other clients that
+  call GET or DELETE endpoints cross-origin from a browser: send the header, or turn the check off
+  with `RefuseCrossSiteRequests = false`. A generated client on another origin (a WebAssembly app
+  hosted elsewhere) now also needs a preflight for GET and DELETE. **A CORS policy that lists its
+  allowed headers (`WithHeaders(...)`) must add `X-Blazor-AutoGen`, or every call from that origin
+  fails, POST, PUT and PATCH included**, since the client sends the header with every call
+  (`AllowAnyHeader()` already allows it). Native apps (iOS, Android, .NET MAUI and Blazor Hybrid
+  through `HttpClient`), curl and servers don't send `Sec-Fetch-Site`, so they aren't affected. The
+  README's new "Calling the endpoints from other clients" section covers every kind of client.
 - **Changed: an enum value the enum doesn't define is a 400** in a query string or route, unless the
   enum is `[Flags]`; so is a combination such as `Red,Green` for an enum that isn't `[Flags]`.
   **Behaviour change** for callers that sent undefined values on purpose.
 - **Added: `RemoteServerOptions.StrictAuthorization`.** Throws at startup instead of logging a
-  warning when `[Authorize]` can't be fully verified: a factory registration (the endpoint can't read
-  the class's attributes, so it fails even with no `[Authorize]` in sight), or a singleton or a registration made after `AddRemoteServices()` whose
-  methods have `[Authorize]` (in-process calls aren't checked). Off by default. Those registrations
-  without any `[Authorize]` no longer warn either.
-  Singletons are checked in `AddRemoteServices()`, so an app that never calls `MapRemoteServices()`
-  (Interactive Server only) fails for them too; registrations made after `AddRemoteServices()` and
-  factories are only checked by `MapRemoteServices()`.
+  warning when `[Authorize]` can't be fully verified: a factory registration (the endpoint can't
+  read the class's attributes, so it fails even with no `[Authorize]` in sight), or a singleton or a
+  registration made after `AddRemoteServices()` whose methods have `[Authorize]` (in-process calls
+  aren't checked). Off by default. Those registrations without any `[Authorize]` no longer warn
+  either. Singletons are checked in `AddRemoteServices()`, so an app that never calls
+  `MapRemoteServices()` (Interactive Server only) fails for them too; registrations made after
+  `AddRemoteServices()` and factories are only checked by `MapRemoteServices()`.
 - **Fixed: routes with `.` or `..` segments are BAG013.** The client resolved them away, the server
   kept them, so every call got 404.
 - **Performance:** compressed responses are serialized into a pooled buffer instead of a new array

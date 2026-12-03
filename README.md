@@ -681,12 +681,14 @@ straight through.
   `InvalidOperationException` at startup, instead of logging a warning, for every registration whose
   `[Authorize]` rules can't all be verified: one made with a factory (the endpoint can't read the
   class's attributes, so even one with no `[Authorize]` in sight fails, as in
-  `AddScoped<IFoo>(sp => sp.GetRequiredService<Foo>())`; register `AddScoped<IFoo, Foo>()` instead), or a singleton or one made after `AddRemoteServices()` whose methods have
-  `[Authorize]` (in-process calls aren't checked; without any `[Authorize]` there is nothing to
-  skip, so those start, and don't warn). `AddRemoteServices()` checks for singletons, so an app that
-  never calls `MapRemoteServices()` (Interactive Server only) is covered for those; registrations made
-  after it and factories are only found by `MapRemoteServices()`, so such an app isn't checked for them. Register remote services as scoped or transient, with
-  a type, before `AddRemoteServices()`.
+  `AddScoped<IFoo>(sp => sp.GetRequiredService<Foo>())`; register `AddScoped<IFoo, Foo>()` instead),
+  or a singleton or one made after `AddRemoteServices()` whose methods have `[Authorize]`
+  (in-process calls aren't checked; without any `[Authorize]` there is nothing to skip, so those
+  start, and don't warn).
+  `AddRemoteServices()` checks for singletons, so an app that never calls `MapRemoteServices()`
+  (Interactive Server only) is covered for those; registrations made after it and factories are only
+  found by `MapRemoteServices()`, so such an app isn't checked for them. Register remote services as
+  scoped or transient, with a type, before `AddRemoteServices()`.
 
 ## Your own HttpClient
 
