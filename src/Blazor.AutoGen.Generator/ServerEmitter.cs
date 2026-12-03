@@ -730,7 +730,8 @@ namespace Blazor.AutoGen.Generator
                             if (d.Lifetime == global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton)
                             {
                                 // MapRemoteServices() warns about one that has [Authorize]. StrictAuthorization fails here already, so an
-                                // app that never maps the endpoints (Interactive Server only) is covered too.
+                                // app that never maps the endpoints (Interactive Server only) is covered for singletons registered before
+                                // AddRemoteServices(); registrations made after it (and factories) are only seen by MapRemoteServices().
                                 if (wire.Strict && protects(d.ImplementationType ?? d.ImplementationInstance?.GetType()))
                                     throw new global::System.InvalidOperationException($"Blazor.AutoGen: {typeof(T).FullName} is registered as a singleton, so [Authorize] isn't checked for its in-process calls (prerendering, Interactive Server). Register it as scoped or transient. RemoteServerOptions.StrictAuthorization makes this an error; turn it off to only log a warning.");
                                 return;

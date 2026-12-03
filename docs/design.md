@@ -333,9 +333,11 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     methods have `[Authorize]`, a factory registration whose class the endpoint can't read) log a
     warning; `StrictAuthorization = true` (since 1.0.0-rc.3) turns them into a startup error.
     Singletons are caught in `AddRemoteServices()`, so an Interactive Server app that never maps the
-    endpoints is covered; later registrations can only be seen by `MapRemoteServices()`. It's opt-in because a singleton or factory
-    registration without any `[Authorize]` is fine, and failing those apps by default would break
-    them for nothing.
+    endpoints is covered for them; later registrations and factories can only be seen by
+    `MapRemoteServices()`. Strict mode fails a factory registration even with no `[Authorize]` in
+    sight, since the class's attributes can't be read. It's opt-in because a singleton without any
+    `[Authorize]`, or a factory whose class has none, is fine, and failing those apps by default
+    would break them for nothing.
 17. **Inherited interfaces flatten into the remote interface.** `IProductRepository :
     IRepository<Product>` is the common repository shape, and a closed generic base has concrete
     types, so its methods can have routes and request classes like any other. The routes are the

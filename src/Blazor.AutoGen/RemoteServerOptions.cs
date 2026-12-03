@@ -56,10 +56,12 @@ namespace Blazor.AutoGen
 
         /// <summary>
         /// Fails at startup, with <see cref="System.InvalidOperationException"/>, instead of logging a warning, when the
-        /// <c>[Authorize]</c> rules of a remote interface can't all be applied: its implementation is registered with a
-        /// factory (the endpoint can't read the class's attributes), or, with <see cref="AuthorizeInProcessCalls"/>, it has
-        /// <c>[Authorize]</c> and is registered as a singleton or after <c>AddRemoteServices()</c> (its in-process calls
-        /// aren't checked). Default: false.
+        /// <c>[Authorize]</c> rules of a remote interface can't all be verified: its implementation is registered with a
+        /// factory (the endpoint can't read the class's attributes, so this fails even when no <c>[Authorize]</c> is
+        /// visible), or, with <see cref="AuthorizeInProcessCalls"/>, it has <c>[Authorize]</c> and is registered as a
+        /// singleton or after <c>AddRemoteServices()</c> (its in-process calls aren't checked). Singletons registered
+        /// before it fail in <c>AddRemoteServices()</c>; the other cases are found by <c>MapRemoteServices()</c>, so an
+        /// app that never calls it (Interactive Server only) isn't checked for them. Default: false.
         /// </summary>
         public bool StrictAuthorization { get; set; }
     }

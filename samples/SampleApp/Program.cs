@@ -54,6 +54,8 @@ builder.Services.AddScoped<SampleApp.Client.Services.CallLog>();
 var app = builder.Build();
 
 // The sign-in database (Data/app.db, not in git: accounts you create stay on your machine) is created on first run.
+// SQLite doesn't create the folder, which a build or publish folder doesn't have.
+Directory.CreateDirectory("Data");
 using (var scope = app.Services.CreateScope())
     scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.Migrate();
 
