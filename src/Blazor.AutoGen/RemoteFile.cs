@@ -24,7 +24,7 @@ namespace Blazor.AutoGen
         /// <param name="fileName">The file name, without a path. Null sends none.</param>
         /// <param name="contentType">The media type. Null sends application/octet-stream.</param>
         /// <param name="length">The size in bytes, when known. On the server, a seekable stream's remaining length is
-        /// used when this is null.</param>
+        /// used instead; for a stream that can't seek it is sent as Content-Length, so it must be exact.</param>
         public RemoteFile(Stream content, string? fileName = null, string? contentType = null, long? length = null)
         {
             Content = content ?? throw new ArgumentNullException(nameof(content));

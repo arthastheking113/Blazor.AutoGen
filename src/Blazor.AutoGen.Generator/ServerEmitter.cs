@@ -333,32 +333,43 @@ namespace Blazor.AutoGen.Generator
                                 // What JSON fills: a settable property, [JsonInclude], a constructor parameter, or (with Populate)
                                 // a read-only object or collection. Computed getters are never run (they may throw, or return a
                                 // new object each time and never end), nor are their rules checked: the client can't set them.
-                                var fills = p.GetSetMethod() is not null || Has<global::System.Text.Json.Serialization.JsonIncludeAttribute>(p) || bound.Contains(p.Name)
+                                var fills = p.GetSetMethod() is not null || Has<global::System.Text.Json.Serialization.JsonIncludeAttribute>(p) || bound.ContainsKey(p.Name)
                                             || !p.PropertyType.IsValueType && (populate || Has<global::System.Text.Json.Serialization.JsonObjectCreationHandlingAttribute>(p, a => a.Handling == global::System.Text.Json.Serialization.JsonObjectCreationHandling.Populate));
-                                if (fills) Add(members, p, p.PropertyType, json);
+                                if (fills) Add(members, p, p.PropertyType, json, bound);
                             }
                             foreach (var f in t.GetFields(global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.Instance))
-                                if ((json.IncludeFields || Has<global::System.Text.Json.Serialization.JsonIncludeAttribute>(f)) && (!f.IsInitOnly || bound.Contains(f.Name)))
-                                    Add(members, f, f.FieldType, json);
+                                if ((json.IncludeFields || Has<global::System.Text.Json.Serialization.JsonIncludeAttribute>(f)) && (!f.IsInitOnly || bound.ContainsKey(f.Name)))
+                                    Add(members, f, f.FieldType, json, bound);
                             return new Shape(2, members.ToArray(), (global::System.ComponentModel.DataAnnotations.ValidationAttribute[])global::System.Attribute.GetCustomAttributes(t, typeof(global::System.ComponentModel.DataAnnotations.ValidationAttribute), true));
                         }, json);
 
-                        private static void Add(global::System.Collections.Generic.List<Member> members, global::System.Reflection.MemberInfo m, global::System.Type type, global::System.Text.Json.JsonSerializerOptions json)
+                        private static void Add(global::System.Collections.Generic.List<Member> members, global::System.Reflection.MemberInfo m, global::System.Type type, global::System.Text.Json.JsonSerializerOptions json,
+                            global::System.Collections.Generic.Dictionary<string, global::System.Reflection.ParameterInfo> bound)
                         {
                             if (Has<global::System.Text.Json.Serialization.JsonIgnoreAttribute>(m, a => a.Condition == global::System.Text.Json.Serialization.JsonIgnoreCondition.Always)) return;
                             var name = (global::System.Attribute.GetCustomAttribute(m, typeof(global::System.Text.Json.Serialization.JsonPropertyNameAttribute)) as global::System.Text.Json.Serialization.JsonPropertyNameAttribute)?.Name
                                        ?? json.PropertyNamingPolicy?.ConvertName(m.Name) ?? m.Name;
                             var display = (global::System.Attribute.GetCustomAttribute(m, typeof(global::System.ComponentModel.DataAnnotations.DisplayAttribute)) as global::System.ComponentModel.DataAnnotations.DisplayAttribute)?.GetName() ?? m.Name;
-                            members.Add(new Member(m, type, name, display, (global::System.ComponentModel.DataAnnotations.ValidationAttribute[])global::System.Attribute.GetCustomAttributes(m, typeof(global::System.ComponentModel.DataAnnotations.ValidationAttribute), true)));
+                            var rules = (global::System.ComponentModel.DataAnnotations.ValidationAttribute[])global::System.Attribute.GetCustomAttributes(m, typeof(global::System.ComponentModel.DataAnnotations.ValidationAttribute), true);
+                            // A positional record's rules sit on its constructor parameter (record Line([Range(1, 9)] int Quantity)), as MVC reads them.
+                            if (bound.TryGetValue(m.Name, out var parameter)
+                                && global::System.Attribute.GetCustomAttributes(parameter, typeof(global::System.ComponentModel.DataAnnotations.ValidationAttribute), true) is { Length: > 0 } more)
+                            {
+                                var all = new global::System.ComponentModel.DataAnnotations.ValidationAttribute[rules.Length + more.Length];
+                                rules.CopyTo(all, 0);
+                                more.CopyTo(all, rules.Length);
+                                rules = all;
+                            }
+                            members.Add(new Member(m, type, name, display, rules));
                         }
 
                         private static bool Has<T>(global::System.Reflection.MemberInfo m, global::System.Func<T, bool>? test = null) where T : global::System.Attribute =>
                             global::System.Attribute.GetCustomAttribute(m, typeof(T)) is T a && (test is null || test(a));
 
-                        // The names of the constructor parameters JSON fills members through (matched ignoring case, as JSON does):
+                        // The constructor parameters (by name) JSON fills members through (matched ignoring case, as JSON does):
                         // a [JsonConstructor] one, else, for a class without a public parameterless constructor, its only public one.
                         [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The server isn't trimmed.")]
-                        private static global::System.Collections.Generic.HashSet<string> Bound(global::System.Type t)
+                        private static global::System.Collections.Generic.Dictionary<string, global::System.Reflection.ParameterInfo> Bound(global::System.Type t)
                         {
                             global::System.Reflection.ConstructorInfo? ctor = null;
                             foreach (var c in t.GetConstructors(global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic | global::System.Reflection.BindingFlags.Instance))
@@ -368,10 +379,10 @@ namespace Blazor.AutoGen.Generator
                                 var open = t.GetConstructors();
                                 if (open.Length == 1 && open[0].GetParameters().Length > 0) ctor = open[0];
                             }
-                            var names = new global::System.Collections.Generic.HashSet<string>(global::System.StringComparer.OrdinalIgnoreCase);
+                            var names = new global::System.Collections.Generic.Dictionary<string, global::System.Reflection.ParameterInfo>(global::System.StringComparer.OrdinalIgnoreCase);
                             if (ctor is not null)
                                 foreach (var p in ctor.GetParameters())
-                                    if (p.Name is { } n) names.Add(n);
+                                    if (p.Name is { } n) names[n] = p;
                             return names;
                         }
 
@@ -761,7 +772,8 @@ namespace Blazor.AutoGen.Generator
                                 if (!string.IsNullOrEmpty(file.FileName)) disposition.SetHttpFileName(file.FileName);
                                 context.Response.Headers.ContentDisposition = disposition.ToString();
                                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-                                context.Response.ContentLength = file.Length ?? (stream.CanSeek ? stream.Length - stream.Position : null);
+                                // A seekable stream's own length wins: a wrong Length would abort the response mid-body.
+                                context.Response.ContentLength = stream.CanSeek ? stream.Length - stream.Position : file.Length;
                                 await stream.CopyToAsync(context.Response.Body, context.RequestAborted);
                             }
                         }

@@ -373,6 +373,9 @@ public class GeneratorTests
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { public C() { } }")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } internal class B { public B(int x) { } } [RemoteClient(typeof(I))] partial class C : B { }")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { private object Services => null!; }")]
+    // The right parameters with another return type; a non-public method where the generator writes a public one.
+    [InlineData("BAG026", "[Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<int> B(int x); } [RemoteClient(typeof(I))] partial class C { public int B(int x) => x; }")]
+    [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { private Task A() => Task.CompletedTask; }")]
     public void Reports_client_classes_and_exclusions_that_dont_work(string id, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out var output, out var diagnostics);

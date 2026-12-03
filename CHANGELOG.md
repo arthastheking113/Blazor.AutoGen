@@ -60,13 +60,14 @@ The first stable version. Release candidates and preview builds are on NuGet:
   (`[Range(1, 100)] int page`), and the attributes and `IValidatableObject` of the DTOs they carry,
   nested objects, collection items and dictionary values included. Only members JSON fills are checked
   (settable properties, constructor parameters, `[JsonInclude]` fields...), so a `[JsonIgnore]` or
-  computed property with `[Required]` never fails a request. A request that fails gets 400 with
+  computed property with `[Required]` never fails a request. Rules on a positional record's parameters
+  (`record Line([Range(1, 99)] int Quantity)`) count, as in MVC. A request that fails gets 400 with
   validation problem details (`errors` keyed by JSON path, such as `order.lines[1].quantity`), and
   the client's exception message lists them. In-process calls aren't validated. A request that breaks
   a DataAnnotations rule your DTOs already declare now gets 400 instead of reaching the service; turn it
   off with `AddRemoteServices(o => o.ValidateRequests = false)`.
   A request with more than `MaxValidatedObjects` (default 100,000) objects to check gets 400 rather
-  than going through partly unchecked; raise it for bulk endpoints.
+  than going through partly unchecked; raise it for bulk endpoints (it must be at least 1).
 - **Added: OpenAPI descriptions (opt-in).** `AddRemoteServices(o => o.DescribeEndpoints = true)` puts
   the endpoints in ApiExplorer, so `AddOpenApi()`, Swashbuckle and NSwag describe them as they travel:
   route and query parameters, the JSON body object, multipart uploads, the result (204 for methods
@@ -86,7 +87,9 @@ The first stable version. Release candidates and preview builds are on NuGet:
   internal partial class marked `[RemoteClient(typeof(IMyService))]`, which becomes the interface's
   client and gets the generated methods, plus private `HttpClient` and `Services` properties for the
   ones you write. **BAG025** fails the build when an excluded method has no implementation there, with
-  the signature to add; **BAG026** reports a `[RemoteClient]` class or an `Exclude` that can't work.
+  the signature to add; **BAG026** reports a `[RemoteClient]` class or an `Exclude` that can't work,
+  including a method with the right parameters but another return type, or a non-public one where the
+  generator writes a public one.
 - **Added: analyzer release tracking.** The generator's diagnostics are listed in
   `AnalyzerReleases.Unshipped.md`, and the build fails if one is added or changed without an entry.
 

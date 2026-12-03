@@ -23,6 +23,7 @@ public class ValidatedService : IValidatedService
     public async Task<string> AttachAsync(Stream file, int count) => $"{await new StreamReader(file).ReadToEndAsync()}x{count}";
     public Task<int> BatchAsync(Batch batch) => Task.FromResult(batch.Lines.Count);
     public Task<string> StampAsync(Stamped stamped) => Task.FromResult(stamped.Code ?? "");
+    public Task<string> ShipAsync(Parcel parcel) => Task.FromResult($"{parcel.Label}:{parcel.Weight}");
 }
 
 /// <summary>RemoteServerOptions.ValidateRequests and DescribeEndpoints.</summary>
@@ -113,6 +114,21 @@ public sealed class ValidationAndDescriptionTests
             """{"batch":{"lines":[{"quantity":0,"sku":"a"}],"first":{"quantity":1},"extra":{"quantity":100,"sku":"x"}}}""", Encoding.UTF8, "application/json")));
         Assert.Equal(["batch.extra.quantity", "batch.first.sku", "batch.lines[0].quantity"], errors.Keys.Order());
     }
+
+    [Fact]
+    public async Task Rules_on_positional_record_parameters_are_validated()
+    {
+        await using var app = await StartValidating();
+        var service = app.Client<IValidatedService>();
+        Assert.Equal("box:3", await service.ShipAsync(new Parcel(3, "box")));
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => service.ShipAsync(new Parcel(0, null)));
+        Assert.Contains("parcel.weight:", error.Message);
+        Assert.Contains("parcel.label:", error.Message);
+    }
+
+    [Fact]
+    public void The_validation_budget_must_be_positive() =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RemoteServerOptions { MaxValidatedObjects = 0 });
 
     [Fact]
     public async Task Members_json_doesnt_fill_arent_validated()

@@ -16,6 +16,7 @@ public interface IValidatedService
     Task<string> AttachAsync([Required] Stream file, [Range(1, 5)] int count);
     Task<int> BatchAsync(Batch batch);
     Task<string> StampAsync(Stamped stamped);
+    Task<string> ShipAsync(Parcel parcel);
 }
 
 // Members JSON fills without a setter: a constructor parameter, a [JsonInclude] field. Both are validated.
@@ -60,3 +61,6 @@ public sealed class NewOrder : IValidatableObject
 public record struct Box([property: Range(1, 9)] int Size);
 
 public sealed record Line([property: Range(1, 99)] int Quantity, [property: Required] string? Sku);
+
+// A positional record's rules written on its parameters (no 'property:' target): read from the constructor.
+public sealed record Parcel([Range(1, 9)] int Weight, [Required, Display(Name = "Label")] string? Label);

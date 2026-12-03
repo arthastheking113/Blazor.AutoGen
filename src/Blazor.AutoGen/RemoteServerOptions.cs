@@ -78,9 +78,16 @@ namespace Blazor.AutoGen
         /// <summary>
         /// With <see cref="ValidateRequests"/>, the most objects (DTOs, collections, boxed structs) one request's
         /// validation walks. A request with more gets 400: what isn't walked isn't validated. Raise it for bulk
-        /// endpoints. Default: 100000.
+        /// endpoints. Must be at least 1. Default: 100000.
         /// </summary>
-        public int MaxValidatedObjects { get; set; } = 100000;
+        public int MaxValidatedObjects
+        {
+            get => _maxValidatedObjects;
+            set => _maxValidatedObjects = value >= 1 ? value
+                : throw new System.ArgumentOutOfRangeException(nameof(value), value, "MaxValidatedObjects must be at least 1; to skip validation, set ValidateRequests to false.");
+        }
+
+        private int _maxValidatedObjects = 100000;
 
         /// <summary>
         /// Lists the remote endpoints in ApiExplorer, so OpenAPI documents (<c>AddOpenApi()</c>, Swashbuckle, NSwag)

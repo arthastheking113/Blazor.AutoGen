@@ -3,7 +3,7 @@
 **Contents:**
 * [Running](#running)
 * [How the tests are set up](#how-the-tests-are-set-up)
-* [What's covered](#whats-covered-566-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-144-tests)
+* [What's covered](#whats-covered-570-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-144-tests)
 * [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) ·
   [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks) ·
   [download size](#download-size-benchmarkssizemeasureps1)
@@ -84,7 +84,7 @@ the native binary against a canned `HttpListener` server: a GET with a route val
 POST body, an `IAsyncEnumerable<T>` and a `Task<Stream>`, all with reflection off. `tests/TestClient`
 is built with `IsAotCompatible`, so any trim or AOT warning in the generated client fails the build.
 
-## What's covered: 566 tests
+## What's covered: 570 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |

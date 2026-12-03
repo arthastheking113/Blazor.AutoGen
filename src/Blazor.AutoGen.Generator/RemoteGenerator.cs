@@ -177,7 +177,8 @@ namespace Blazor.AutoGen.Generator
                     // The usable [RemoteClient] classes, one per interface (BAG026 reports the rest), without locations.
                     var clients = new EquatableArray<ClientClassModel>(clientInfos
                         .Where(c => c.Problem is null).GroupBy(c => c.InterfaceFqn).Where(g => g.Count() == 1)
-                        .Select(g => g.First() with { Location = null }));
+                        .Select(g => g.First()).Where(c => !c.Notes.Any()) // a class that gets the contract wrong (BAG026): the generated proxy stands alone
+                        .Select(c => c with { Location = null }));
                     var implementations = classInfos.SelectMany(c => c!.Implementations).ToList();
                     var valid = models.Where(m => !m.HasErrors)
                         .Select(m => m with
@@ -293,6 +294,9 @@ namespace Blazor.AutoGen.Generator
             {
                 var client = usable.FirstOrDefault(g => g.Key == m.Fqn && g.Count() == 1)?.First();
                 if (client is not null)
+                    foreach (var note in client.Notes)
+                        yield return Diag(Diagnostics.InvalidClientSetup, client.Location, note);
+                if (client is not null)
                     foreach (var method in m.Methods.Where(x => x.IsRemote && client.Members.Contains(x.ClientKey)))
                         yield return Diag(Diagnostics.InvalidClientSetup, client.Location,
                             $"'{client.Name}' declares '{method.Name}', which the generator writes for it: remove it, or mark '{m.TypeName}.{method.Name}' [Remote(Exclude = true)] to write it yourself.");
@@ -339,15 +343,18 @@ namespace Blazor.AutoGen.Generator
         /// <remarks>The method's own type parameters are written by position (``0), so Foo&lt;T&gt;(T) and Foo&lt;U&gt;(U) match.</remarks>
         private static string ClientKey(IMethodSymbol method, string name)
         {
-            var parameters = method.Parameters.Select(p =>
-            {
-                var type = TypeOf(p.Type);
-                for (var i = 0; i < method.TypeParameters.Length; i++)
-                    type = System.Text.RegularExpressions.Regex.Replace(type,
-                        $@"(?<![\w.:@]){System.Text.RegularExpressions.Regex.Escape(method.TypeParameters[i].Name)}\b", "``" + i);
-                return Modifier(p.RefKind) + type;
-            });
+            var parameters = method.Parameters.Select(p => Modifier(p.RefKind) + Positional(method, p.Type));
             return $"{name}`{method.Arity}({string.Join(",", parameters)})";
+        }
+
+        // The type as TypeOf writes it, with the method's own type parameters by position (``0).
+        private static string Positional(IMethodSymbol method, ITypeSymbol t)
+        {
+            var type = TypeOf(t);
+            for (var i = 0; i < method.TypeParameters.Length; i++)
+                type = System.Text.RegularExpressions.Regex.Replace(type,
+                    $@"(?<![\w.:@]){System.Text.RegularExpressions.Regex.Escape(method.TypeParameters[i].Name)}\b", "``" + i);
+            return type;
         }
 
         // A class marked [RemoteClient(typeof(IFoo))]: what it implements itself, and why it can't be used, if it can't.
@@ -370,6 +377,11 @@ namespace Blazor.AutoGen.Generator
                     ? $"{label} must not declare '{clash.Name}': the generator adds a member with that name."
                 : null;
             var members = new List<string>();
+            var returns = new Dictionary<string, (string Type, string Display)>(); // implicit implementations' return types, by key
+            var hidden = new HashSet<string>(); // non-public methods declared here: they clash with a generated public one
+            foreach (var member in type.GetMembers())
+                if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false } own && own.DeclaredAccessibility != Accessibility.Public)
+                    hidden.Add(ClientKey(own, own.Name));
             // Its own methods and those it inherits: a base class can implement the interface's methods too.
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
             {
@@ -383,14 +395,35 @@ namespace Blazor.AutoGen.Generator
                             && (SymbolEqualityComparer.Default.Equals(x.ContainingType, contract)
                                 || contract.AllInterfaces.Contains(x.ContainingType, SymbolEqualityComparer.Default)))?.Name
                         : method.DeclaredAccessibility == Accessibility.Public ? method.Name : null; // implicit: must be public
-                    if (name is not null)
-                        members.Add(ClientKey(method, name));
+                    if (name is null) continue;
+                    var key = ClientKey(method, name);
+                    members.Add(key);
+                    // The most derived one wins, as it does for the compiler.
+                    if (method.MethodKind == MethodKind.Ordinary && !returns.ContainsKey(key))
+                        returns[key] = (method.RefKind + Positional(method, method.ReturnType), method.ReturnType.ToDisplayString());
+                }
+            }
+            // What the class gets wrong about the contract's methods (BAG026): the right name and parameters with another
+            // return type (else CS0738), or a non-public method where the generator writes a public one (else CS0111).
+            var notes = new List<string>();
+            if (contract is not null && problem is null)
+            {
+                var contractName = contract.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                foreach (var m in new[] { contract }.Concat(contract.AllInterfaces).SelectMany(i => i.GetMembers().OfType<IMethodSymbol>())
+                             .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic))
+                {
+                    var key = ClientKey(m, m.Name);
+                    if (returns.TryGetValue(key, out var r) && r.Type != m.RefKind + Positional(m, m.ReturnType))
+                        notes.Add($"{label} declares '{m.Name}' returning '{r.Display}', but '{contractName}.{m.Name}' returns '{m.ReturnType.ToDisplayString()}': change its return type.");
+                    else if (!members.Contains(key) && hidden.Contains(key))
+                        notes.Add($"{label} declares a non-public '{m.Name}' with the parameters of '{contractName}.{m.Name}', which the generator writes as a public method: rename it, or make it public{(IsExcluded(m) ? "" : $" and mark '{contractName}.{m.Name}' [Remote(Exclude = true)]")}.");
                 }
             }
             var ns = type.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : "";
             return new ClientClassModel(contract is null ? "" : Display(contract), ns,
                 type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), Display(type),
-                new EquatableArray<string>(members.Distinct()), problem, LocationInfo.From(type, lineSpan: false));
+                new EquatableArray<string>(members.Distinct()), problem, LocationInfo.From(type, lineSpan: false),
+                new EquatableArray<string>(notes.Distinct()));
         }
 
         /// <summary>True when <paramref name="type"/> is <c>{ns}.{name}</c>, e.g. Is(t, "Task", "System", "Threading", "Tasks").</summary>
