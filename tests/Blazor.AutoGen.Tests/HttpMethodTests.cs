@@ -137,12 +137,18 @@ public sealed class HttpMethodTests : IAsyncLifetime
         Assert.Contains("shade=Blue&access=Read%2C%20Write", Assert.Single(_seen.Seen).RequestUri!.Query);
     }
 
+    // In a query string an enum must be one it defines; only a [Flags] enum takes other values (combinations), as numbers.
     [Fact]
-    public async Task Undefined_enum_values_travel_as_numbers()
+    public async Task Undefined_enum_values_are_refused_unless_the_enum_is_Flags()
     {
         var actual = await _items.TimesAsync(Guid.Empty, DateTime.MinValue, DateTime.MinValue, DateTime.MinValue, DateTimeOffset.MinValue,
-            DateOnly.MinValue, TimeOnly.MinValue, TimeSpan.Zero, (Shade)42, (Access)8);
-        Assert.Equal(((Shade)42, (Access)8), (actual.Shade, actual.Access));
+            DateOnly.MinValue, TimeOnly.MinValue, TimeSpan.Zero, Shade.Blue, (Access)8);
+        Assert.Equal((Shade.Blue, (Access)8), (actual.Shade, actual.Access));
+
+        var refused = await Assert.ThrowsAsync<HttpRequestException>(() => _items.TimesAsync(Guid.Empty, DateTime.MinValue, DateTime.MinValue,
+            DateTime.MinValue, DateTimeOffset.MinValue, DateOnly.MinValue, TimeOnly.MinValue, TimeSpan.Zero, (Shade)42, Access.Read));
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Contains("Query parameter 'shade'", refused.Message);
     }
 
     [Fact]
@@ -295,22 +301,26 @@ public sealed class HttpMethodTests : IAsyncLifetime
     // ---- Raw HTTP: what other clients (curl, a browser) see ----
 
     // Fetch Metadata (CSRF): a SameSite=Lax cookie still goes with a link from another site, so a GET or DELETE endpoint
-    // refuses cross-site requests that aren't CORS fetches. The generated client (fetch, mode cors) and non-browser clients pass.
+    // refuses cross-site requests without the X-Blazor-AutoGen header. A CORS fetch without it is refused too: the browser
+    // would hide the answer, but the GET would still run. With the header, a cross-origin fetch had to pass a preflight.
     [Theory]
-    [InlineData("GET", "cross-site", "navigate", HttpStatusCode.Forbidden)]   // a link or redirect on another site
-    [InlineData("GET", "cross-site", "no-cors", HttpStatusCode.Forbidden)]    // <img src> / <script src>
-    [InlineData("GET", "same-site", "navigate", HttpStatusCode.Forbidden)]    // a sibling subdomain
-    [InlineData("DELETE", "cross-site", "no-cors", HttpStatusCode.Forbidden)]
-    [InlineData("GET", "cross-site", "cors", HttpStatusCode.OK)]              // a CORS fetch: CORS decides
-    [InlineData("GET", "same-origin", "cors", HttpStatusCode.OK)]             // the generated client in the browser
-    [InlineData("GET", "same-origin", "navigate", HttpStatusCode.OK)]
-    [InlineData("GET", "none", "navigate", HttpStatusCode.OK)]                // the user typed the URL
-    [InlineData("GET", null, null, HttpStatusCode.OK)]                        // curl, HttpClient, old browsers
-    public async Task Cross_site_requests_that_are_not_CORS_fetches_are_refused(string method, string? site, string? mode, HttpStatusCode expected)
+    [InlineData("GET", "cross-site", "navigate", false, HttpStatusCode.Forbidden)]   // a link or redirect on another site
+    [InlineData("GET", "cross-site", "no-cors", false, HttpStatusCode.Forbidden)]    // <img src> / <script src>
+    [InlineData("GET", "same-site", "navigate", false, HttpStatusCode.Forbidden)]    // a sibling subdomain
+    [InlineData("DELETE", "cross-site", "no-cors", false, HttpStatusCode.Forbidden)]
+    [InlineData("GET", "cross-site", "cors", false, HttpStatusCode.Forbidden)]       // a simple CORS fetch: no preflight
+    [InlineData("GET", "cross-site", "cors", true, HttpStatusCode.OK)]               // the generated client on another origin
+    [InlineData("GET", "same-origin", "cors", true, HttpStatusCode.OK)]              // the generated client in the browser
+    [InlineData("GET", "same-origin", "cors", false, HttpStatusCode.OK)]
+    [InlineData("GET", "same-origin", "navigate", false, HttpStatusCode.OK)]
+    [InlineData("GET", "none", "navigate", false, HttpStatusCode.OK)]                // the user typed the URL
+    [InlineData("GET", null, null, false, HttpStatusCode.OK)]                        // curl, HttpClient, old browsers
+    public async Task Cross_site_requests_without_the_header_are_refused(string method, string? site, string? mode, bool header, HttpStatusCode expected)
     {
         using var request = new HttpRequestMessage(new HttpMethod(method), method == "GET" ? "/api/items/item?id=5" : "/api/items/item?id=0");
         if (site is not null) request.Headers.Add("Sec-Fetch-Site", site);
         if (mode is not null) request.Headers.Add("Sec-Fetch-Mode", mode);
+        if (header) request.Headers.Add("X-Blazor-AutoGen", "1");
 
         var response = await _app.GetTestClient().SendAsync(request);
 
@@ -318,8 +328,15 @@ public sealed class HttpMethodTests : IAsyncLifetime
         if (expected == HttpStatusCode.Forbidden)
         {
             Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
-            Assert.Contains("Cross-site requests must use fetch with CORS", await response.Content.ReadAsStringAsync());
+            Assert.Contains("Cross-site requests must be CORS fetches with the X-Blazor-AutoGen header", await response.Content.ReadAsStringAsync());
         }
+    }
+
+    [Fact]
+    public async Task The_generated_client_sends_the_header_with_every_call()
+    {
+        await _items.CountAsync();
+        Assert.Equal("1", Assert.Single(_seen.Seen[^1].Headers.GetValues("X-Blazor-AutoGen")));
     }
 
     [Fact]
@@ -359,6 +376,8 @@ public sealed class HttpMethodTests : IAsyncLifetime
     [InlineData("GET", "/api/items/CollectionsAsync?ids=1&ids=x", HttpStatusCode.BadRequest, "Query parameter 'ids' has an item that isn't a valid number.")]
     [InlineData("GET", "/api/items/OptionalsAsync?shade=green", HttpStatusCode.OK, """{"number":null,"text":null,"shade":1,"day":null}""")]
     [InlineData("GET", "/api/items/OptionalsAsync?shade=2", HttpStatusCode.OK, """{"number":null,"text":null,"shade":2,"day":null}""")]
+    [InlineData("GET", "/api/items/OptionalsAsync?shade=7", HttpStatusCode.BadRequest, "Query parameter 'shade'")]           // not defined
+    [InlineData("GET", "/api/items/OptionalsAsync?shade=Red,Green", HttpStatusCode.BadRequest, "Query parameter 'shade'")]   // adds up to Green, but isn't [Flags]
     [InlineData("POST", "/api/items/CountAsync", HttpStatusCode.MethodNotAllowed, "")]     // only the declared method
     [InlineData("HEAD", "/api/items/CountAsync", HttpStatusCode.MethodNotAllowed, "")]
     public async Task Query_endpoints_answer_raw_requests(string method, string uri, HttpStatusCode status, string body)

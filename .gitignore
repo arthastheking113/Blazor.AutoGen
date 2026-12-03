@@ -488,3 +488,6 @@ $RECYCLE.BIN/
 
 # Local Claude Code settings
 .claude/
+
+# The sample's sign-in database, created on first run
+samples/SampleApp/Data/app.db*

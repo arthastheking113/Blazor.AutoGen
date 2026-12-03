@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 The first stable version. Release candidates and preview builds are on NuGet:
 
+- `Blazor.AutoGen` 1.0.0-rc.3: the changes under "Since 1.0.0-rc.2" below: security hardening
+  (**behaviour change**: cross-site and same-site GET and DELETE requests, including from another
+  subdomain, need the `X-Blazor-AutoGen` header the generated client sends, and undefined enum
+  values in a query string or route are a 400; a CORS policy that lists its headers must allow
+  `X-Blazor-AutoGen`, or every call from that origin fails), the `StrictAuthorization` option, and
+  performance fixes.
 - `Blazor.AutoGen` 1.0.0-rc.2 (2026-12-02): the changes under "Since 1.0.0-rc.1" below: a security
   fix (`[Authorize]` is checked for in-process calls too; **behaviour change** for code that relied
   on the gap, with `AuthorizeInProcessCalls = false` to turn it off), inherited interfaces, no unused
@@ -46,6 +52,43 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 1.0.0-rc.2** (1.0.0-rc.3):
+
+- **Fixed (security): cross-site CORS fetches no longer reach GET and DELETE endpoints without the
+  generated client's header.** A plain `fetch()` from another site ran a GET with the user's cookies
+  (the browser only hid the answer). Cross-site and same-site GET and DELETE requests now need the
+  `X-Blazor-AutoGen` header, which the generated client sends with every call; from another origin
+  it makes the browser ask the app's CORS policy first. **Behaviour change** for other clients that
+  call GET or DELETE endpoints cross-origin from a browser: send the header, or turn the check off
+  with `RefuseCrossSiteRequests = false`. A generated client on another origin (a WebAssembly app
+  hosted elsewhere) now also needs a preflight for GET and DELETE. **A CORS policy that lists its
+  allowed headers (`WithHeaders(...)`) must add `X-Blazor-AutoGen`, or every call from that origin
+  fails, POST, PUT and PATCH included**, since the client sends the header with every call
+  (`AllowAnyHeader()` already allows it). Native apps (iOS, Android, .NET MAUI and Blazor Hybrid
+  through `HttpClient`), curl and servers don't send `Sec-Fetch-Site`, so they aren't affected. The
+  README's new "Calling the endpoints from other clients" section covers every kind of client.
+- **Changed: an enum value the enum doesn't define is a 400** in a query string or route, unless the
+  enum is `[Flags]`; so is a combination such as `Red,Green` for an enum that isn't `[Flags]`.
+  **Behaviour change** for callers that sent undefined values on purpose.
+- **Added: `RemoteServerOptions.StrictAuthorization`.** Throws at startup instead of logging a
+  warning when `[Authorize]` can't be fully verified: a factory registration (the endpoint can't
+  read the class's attributes, so it fails even with no `[Authorize]` in sight), or a singleton or a
+  registration made after `AddRemoteServices()` whose methods have `[Authorize]` (in-process calls
+  aren't checked). Off by default. Those registrations without any `[Authorize]` no longer warn
+  either. Singletons are checked in `AddRemoteServices()`, so an app that never calls
+  `MapRemoteServices()` (Interactive Server only) fails for them too; registrations made after
+  `AddRemoteServices()` and factories are only checked by `MapRemoteServices()`.
+- **Fixed: routes with `.` or `..` segments are BAG013.** The client resolved them away, the server
+  kept them, so every call got 404.
+- **Performance:** compressed responses are serialized into a pooled buffer instead of a new array
+  per response; the generator walks each referenced assembly once instead of on every edit, and reads
+  controllers without computing line positions.
+- **Fixed:** the default `HttpClient` the proxies create (no `httpClient` factory) is disposed with
+  its scope.
+- **Sample and release:** the sample's sign-in database is created on first run instead of being in
+  git, and its catalog limit holds under concurrent creates; the release workflow only publishes a tag
+  that is on `main` and matches the project's `<Version>`.
 
 **Since 1.0.0-rc.1** (1.0.0-rc.2):
 

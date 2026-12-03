@@ -61,8 +61,7 @@ namespace Blazor.AutoGen.Generator
                     ? x.Left
                     : x.Left with { FromReference = !(x.Right.Left.Any(i => i is not null) || x.Right.Right.Any(i => i is not null)) });
 
-            // ponytail: walks referenced assemblies on every compilation change, but only the ones that
-            // reference Blazor.AutoGen; move to MetadataReferencesProvider if it shows up in IDE traces.
+            // Referenced assemblies that reference Blazor.AutoGen, each walked once (see FromReferences).
             var referenced = context.CompilationProvider
                 .Select(static (c, ct) => FromReferences(c, ct))
                 .WithTrackingName("ReferencedInterfaces");
@@ -303,6 +302,10 @@ namespace Blazor.AutoGen.Generator
                 a is ISourceAssemblySymbol || a.Name == AttributeAssembly
                 || a.Modules.Any(m => m.ReferencedAssemblies.Any(r => r.Name == AttributeAssembly)))).Value;
 
+        // A referenced assembly's symbol is shared by every compilation with the same references (Roslyn reuses them), so
+        // each assembly is walked once, not on every edit. Only the accessibility check depends on the compilation.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, List<(INamedTypeSymbol Type, InterfaceModel Model)>> ReferenceCache = new();
+
         private static EquatableArray<InterfaceModel> FromReferences(Compilation compilation, CancellationToken ct)
         {
             var found = new List<InterfaceModel>();
@@ -310,9 +313,18 @@ namespace Blazor.AutoGen.Generator
             {
                 if (!assembly.Modules.Any(m => m.ReferencedAssemblies.Any(r => r.Name == AttributeAssembly)))
                     continue;
-                Walk(assembly.GlobalNamespace);
+                foreach (var (type, model) in ReferenceCache.GetValue(assembly, a => Remote(a, ct)))
+                    if (compilation.IsSymbolAccessibleWithin(type, compilation.Assembly)) found.Add(model);
             }
             return new EquatableArray<InterfaceModel>(found);
+        }
+
+        // A cancelled walk throws out of the cache's factory, so nothing partial is stored.
+        private static List<(INamedTypeSymbol, InterfaceModel)> Remote(IAssemblySymbol assembly, CancellationToken ct)
+        {
+            var found = new List<(INamedTypeSymbol, InterfaceModel)>();
+            Walk(assembly.GlobalNamespace);
+            return found;
 
             void Walk(INamespaceOrTypeSymbol container)
             {
@@ -321,11 +333,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     if (member is INamespaceSymbol ns) { Walk(ns); continue; }
                     if (member is not INamedTypeSymbol type) continue;
-                    if (IsRemoteInterface(type) && compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
-                    {
-                        var model = Build(type, withDiagnostics: false, ct);
-                        if (model is not null) found.Add(model);
-                    }
+                    if (IsRemoteInterface(type) && Build(type, withDiagnostics: false, ct) is { } model) found.Add((type, model));
                     Walk(type);
                 }
             }
@@ -702,7 +710,8 @@ namespace Blazor.AutoGen.Generator
                 _ when Is(type, "TimeSpan", "System") => "timespan",
                 _ => null,
             };
-            return kind is null ? null : new QueryInfo(kind, TypeOf(type), nullable || kind == "string", "");
+            return kind is null ? null : new QueryInfo(kind, TypeOf(type), nullable || kind == "string", "",
+                Flags: kind == "enum" && type.GetAttributes().Any(a => Is(a.AttributeClass, "FlagsAttribute", "System")));
         }
 
         private static bool SurvivesJson(ITypeSymbol type)

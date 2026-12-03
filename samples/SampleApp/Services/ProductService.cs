@@ -56,13 +56,18 @@ public class ProductService : IProductService
     // [Authorize] on these methods, as DeleteAsync has.
     private const int MaxProducts = 1_000;
     private const int MaxNameLength = 100;
+    private static readonly Lock CreateLock = new();
 
     public Task<Product> CreateAsync(NewProduct product)
     {
-        if (Catalog.Count >= MaxProducts) throw new InvalidOperationException($"The demo catalog is full ({MaxProducts} products).");
-        var created = new Product(Interlocked.Increment(ref _lastId), CleanName(product.Name), product.Category, product.Price, product.Stock);
-        Catalog[created.Id] = created;
-        return Task.FromResult(created);
+        var name = CleanName(product.Name);
+        lock (CreateLock) // the count check and the add together, so concurrent calls can't pass MaxProducts
+        {
+            if (Catalog.Count >= MaxProducts) throw new InvalidOperationException($"The demo catalog is full ({MaxProducts} products).");
+            var created = new Product(++_lastId, name, product.Category, product.Price, product.Stock);
+            Catalog[created.Id] = created;
+            return Task.FromResult(created);
+        }
     }
 
     // Only an existing product: a PUT with a new id would otherwise add products past MaxProducts.

@@ -68,7 +68,8 @@ namespace Blazor.AutoGen.Generator
     /// <param name="Element">The value type without nullable annotations, e.g. int or global::System.Guid.</param>
     /// <param name="Optional">The value may be absent: Nullable&lt;T&gt; or string.</param>
     /// <param name="Collection">"" for one value, "array" for T[] and the interfaces it implements, "list" for List&lt;T&gt;.</param>
-    internal sealed record QueryInfo(string Kind, string Element, bool Optional, string Collection);
+    /// <param name="Flags">An enum with [Flags]: values it doesn't define (combinations) are valid.</param>
+    internal sealed record QueryInfo(string Kind, string Element, bool Optional, string Collection, bool Flags = false);
 
     /// <param name="Method">The HTTP method: POST, GET, PUT, PATCH, DELETE, HEAD or OPTIONS; "*" for a controller action that takes any.</param>
     internal sealed record RouteInfo(string Route, string Display, LocationInfo? Location, string Method);

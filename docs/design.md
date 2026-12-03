@@ -203,9 +203,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
      for malformed or `null` JSON); for GET and DELETE from the query string, parsed with the
      invariant culture (400 for a missing, unparsable or repeated value). GET and DELETE first
      answer 403 to a request the browser marks as cross-site (`Sec-Fetch-Site: cross-site` or
-     `same-site`) that isn't a CORS fetch (`Sec-Fetch-Mode` other than `cors`): the CSRF protection
-     the JSON body gives the other methods, since a JSON content type can't be sent cross-site
-     without CORS. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
+     `same-site`) without the `X-Blazor-AutoGen` header the generated client always sends: the CSRF
+     protection the JSON body gives the other methods, since neither a JSON content type nor a
+     custom header can be sent cross-site without a CORS preflight. A simple CORS fetch without the
+     header is refused too: the browser hides its answer, but the GET would still run. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
   2. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
      `AuthenticationStateProvider` is one.
   3. Resolves the **interface** from DI, so your own registrations and decorators win.
@@ -273,7 +274,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     changes method, so a WebAssembly app cached in a browser gets 405 until it reloads, and with
     cookie authentication another site can make a browser send a GET, so a method named like a read
     that changes data needs `[Remote(Method = RemoteHttpMethod.Post)]`. The README puts that warning
-    first, the GET and DELETE handlers refuse cross-site requests that aren't CORS fetches (Fetch
+    first, the GET and DELETE handlers refuse cross-site requests without the generated client's header (Fetch
     Metadata, since 0.1.0-preview.13; antiforgery tokens would need the client to fetch one first), and `RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)` brings back POST everywhere.
     GET and DELETE are chosen only when every parameter fits in a query string, rather than by a
     parameter count, because that is what actually makes a GET possible; otherwise the method stays
@@ -328,12 +329,28 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     unguarded, since a singleton can't read a scope's user. The check is on by default with
     `AuthorizeInProcessCalls = false` to turn it off, because code that relied on the gap (a
     background job calling an `[Authorize]` method) is the rarer case and should be a decision.
+    The gaps that remain (a singleton or a registration made after `AddRemoteServices()` whose
+    methods have `[Authorize]`, a factory registration whose class the endpoint can't read) log a
+    warning; `StrictAuthorization = true` (since 1.0.0-rc.3) turns them into a startup error.
+    Singletons are caught in `AddRemoteServices()`, so an Interactive Server app that never maps the
+    endpoints is covered for them; later registrations and factories can only be seen by
+    `MapRemoteServices()`. Strict mode fails a factory registration even with no `[Authorize]` in
+    sight, since the class's attributes can't be read. It's opt-in because a singleton without any
+    `[Authorize]`, or a factory whose class has none, is fine, and failing those apps by default
+    would break them for nothing.
 17. **Inherited interfaces flatten into the remote interface.** `IProductRepository :
     IRepository<Product>` is the common repository shape, and a closed generic base has concrete
     types, so its methods can have routes and request classes like any other. The routes are the
     derived interface's (`_remote/App.IProductRepository/GetAsync`), so two derived interfaces of
     one base don't collide. An open generic remote interface or method stays an error: an endpoint
     has one set of types, and the client can't send a type argument.
+18. **Cross-site GET and DELETE need the generated client's header** (since 1.0.0-rc.3). Fetch
+    Metadata alone (refusing `Sec-Fetch-Mode` other than `cors`) let a simple cross-site `fetch()`
+    run a GET with the user's cookies; the browser only hides the answer. Requiring a custom header
+    makes any cross-origin caller pass a CORS preflight first, the same rule the JSON body gives
+    the other methods. The check keys on `Sec-Fetch-Site`, which only browsers send, so native
+    apps, Blazor Hybrid's `HttpClient`, curl and servers are unaffected. An antiforgery token would
+    have needed an extra round trip and server state for the same result.
 
 ## 7. Investigations and findings
 

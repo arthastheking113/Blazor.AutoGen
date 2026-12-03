@@ -198,6 +198,8 @@ public class RouteTests
     [InlineData("[Remote] public interface I { [Remote(\"a?b=1\")] Task GoAsync(); }")]
     [InlineData("[Remote] public interface I { [Remote(\"a//b\")] Task GoAsync(); }")]
     [InlineData("[Remote] public interface I { [Remote(\"a\\\"b\")] Task GoAsync(); }")] // a quote would break the generated string literal
+    [InlineData("[Remote] public interface I { [Remote(\"a/../b\")] Task GoAsync(); }")] // the client's URI would resolve it away
+    [InlineData("[Remote(\"./api\")] public interface I { Task GoAsync(); }")]
     public void Routes_must_be_valid_paths(string source) =>
         Assert.Contains(Diagnostics(source), d => d.Id == "BAG013" && d.Severity == DiagnosticSeverity.Error);
 

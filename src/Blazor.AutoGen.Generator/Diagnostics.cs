@@ -60,7 +60,7 @@ namespace Blazor.AutoGen.Generator
 
         public static readonly DiagnosticDescriptor InvalidRoute = Error("BAG013",
             "Remote route must be a path",
-            "Route '{0}' of '{1}' must be a non-empty path of literal segments and {{parameter}} or {{parameter:constraint}} tokens: no [tokens], '?', '#', spaces, empty segments, or optional, default or catch-all parameters");
+            "Route '{0}' of '{1}' must be a non-empty path of literal segments and {{parameter}} or {{parameter:constraint}} tokens: no [tokens], '?', '#', spaces, empty, '.' or '..' segments, or optional, default or catch-all parameters");
 
         public static readonly DiagnosticDescriptor ConventionSuggestion = new("BAG014",
             "Remote endpoints can follow your controller route naming",
