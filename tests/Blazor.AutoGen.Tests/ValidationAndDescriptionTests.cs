@@ -123,7 +123,7 @@ public sealed class ValidationAndDescriptionTests
         Assert.Equal("box:3", await service.ShipAsync(new Parcel(3, "box")));
         var error = await Assert.ThrowsAsync<HttpRequestException>(() => service.ShipAsync(new Parcel(0, null)));
         Assert.Contains("parcel.weight:", error.Message);
-        Assert.Contains("parcel.label:", error.Message);
+        Assert.Contains("parcel.label: The Parcel label field is required.", error.Message); // the parameter's [Display] name
     }
 
     [Fact]

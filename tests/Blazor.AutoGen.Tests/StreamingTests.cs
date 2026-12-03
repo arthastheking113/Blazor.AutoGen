@@ -211,6 +211,26 @@ public sealed class StreamingTests : IAsyncLifetime
             s.AddSingleton<IRemoteCallFilter>(new Extend());
         }).GetRequiredService<ITenantOrders>();
         Assert.Equal("acme:1:False", await fixedAndExtended.GetAsync("a/b", 1, false));
+
+        // Nor does one that rewrites it some other way (here: an absolute path): the template never goes out.
+        var prefixing = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(new Prefix())).GetRequiredService<ITenantOrders>();
+        await Assert.ThrowsAsync<ArgumentException>(() => prefixing.GetAsync("a/b", 1, false));
+        var fixedAndPrefixed = _app.ClientServices(s =>
+        {
+            s.AddSingleton<IRemoteCallFilter>(new Change("tenant", "acme"));
+            s.AddSingleton<IRemoteCallFilter>(new Prefix());
+        }).GetRequiredService<ITenantOrders>();
+        Assert.Equal("acme:1:False", await fixedAndPrefixed.GetAsync("a/b", 1, false));
+    }
+
+    // Makes the URI it gets an absolute path.
+    private sealed class Prefix : IRemoteCallFilter
+    {
+        public Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next)
+        {
+            context.Request.RequestUri = new Uri("/" + context.Request.RequestUri!.OriginalString, UriKind.Relative);
+            return next(context);
+        }
     }
 
     // Appends a query value of its own to whatever URI it gets; the generated query comes after it.

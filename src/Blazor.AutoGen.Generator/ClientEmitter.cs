@@ -665,11 +665,17 @@ namespace Blazor.AutoGen.Generator
                         var uri = template.RequestUri;
                         if (method.Path is not null && ReferenceEquals(uri, start))
                             uri = new global::System.Uri(method.Path(context.Arguments), global::System.UriKind.Relative);
-                        // The path couldn't be built before the filters (start is the route template) and a filter extended the
-                        // template (a query, say): build it now, throwing if a value still can't be sent, and keep the extension.
-                        else if (method.Path is not null && ReferenceEquals(start, method.Route) && uri is not null
-                                 && uri.OriginalString.StartsWith(start.OriginalString, global::System.StringComparison.Ordinal))
-                            uri = new global::System.Uri(method.Path(context.Arguments) + uri.OriginalString.Substring(start.OriginalString.Length), global::System.UriKind.Relative);
+                        // The path couldn't be built before the filters (start is the route template) and a filter changed the
+                        // URI (added a query or a prefix, made it absolute...): build the path now, throwing if a value still
+                        // can't be sent, so the template never goes out, and put it where the template is.
+                        else if (method.Path is not null && ReferenceEquals(start, method.Route) && uri is not null)
+                        {
+                            var path = method.Path(context.Arguments);
+                            var text = uri.OriginalString;
+                            var at = text.IndexOf(start.OriginalString, global::System.StringComparison.Ordinal);
+                            if (at >= 0)
+                                uri = new global::System.Uri(text.Substring(0, at) + path + text.Substring(at + start.OriginalString.Length), global::System.UriKind.RelativeOrAbsolute);
+                        }
                         using var message = Message(method, uri, method.Build(context.Arguments));
                         message.Method = template.Method;
                         message.Version = template.Version;

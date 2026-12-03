@@ -63,4 +63,4 @@ public record struct Box([property: Range(1, 9)] int Size);
 public sealed record Line([property: Range(1, 99)] int Quantity, [property: Required] string? Sku);
 
 // A positional record's rules written on its parameters (no 'property:' target): read from the constructor.
-public sealed record Parcel([Range(1, 9)] int Weight, [Required, Display(Name = "Label")] string? Label);
+public sealed record Parcel([Range(1, 9)] int Weight, [Required, Display(Name = "Parcel label")] string? Label);

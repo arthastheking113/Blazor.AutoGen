@@ -349,10 +349,13 @@ namespace Blazor.AutoGen.Generator
                             if (Has<global::System.Text.Json.Serialization.JsonIgnoreAttribute>(m, a => a.Condition == global::System.Text.Json.Serialization.JsonIgnoreCondition.Always)) return;
                             var name = (global::System.Attribute.GetCustomAttribute(m, typeof(global::System.Text.Json.Serialization.JsonPropertyNameAttribute)) as global::System.Text.Json.Serialization.JsonPropertyNameAttribute)?.Name
                                        ?? json.PropertyNamingPolicy?.ConvertName(m.Name) ?? m.Name;
-                            var display = (global::System.Attribute.GetCustomAttribute(m, typeof(global::System.ComponentModel.DataAnnotations.DisplayAttribute)) as global::System.ComponentModel.DataAnnotations.DisplayAttribute)?.GetName() ?? m.Name;
+                            bound.TryGetValue(m.Name, out var parameter);
+                            var display = (global::System.Attribute.GetCustomAttribute(m, typeof(global::System.ComponentModel.DataAnnotations.DisplayAttribute)) as global::System.ComponentModel.DataAnnotations.DisplayAttribute)?.GetName()
+                                          ?? (parameter is null ? null : (global::System.Attribute.GetCustomAttribute(parameter, typeof(global::System.ComponentModel.DataAnnotations.DisplayAttribute)) as global::System.ComponentModel.DataAnnotations.DisplayAttribute)?.GetName())
+                                          ?? m.Name;
                             var rules = (global::System.ComponentModel.DataAnnotations.ValidationAttribute[])global::System.Attribute.GetCustomAttributes(m, typeof(global::System.ComponentModel.DataAnnotations.ValidationAttribute), true);
                             // A positional record's rules sit on its constructor parameter (record Line([Range(1, 9)] int Quantity)), as MVC reads them.
-                            if (bound.TryGetValue(m.Name, out var parameter)
+                            if (parameter is not null
                                 && global::System.Attribute.GetCustomAttributes(parameter, typeof(global::System.ComponentModel.DataAnnotations.ValidationAttribute), true) is { Length: > 0 } more)
                             {
                                 var all = new global::System.ComponentModel.DataAnnotations.ValidationAttribute[rules.Length + more.Length];
