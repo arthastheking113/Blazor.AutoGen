@@ -1023,7 +1023,7 @@ public sealed class NewOrder
 * **Limits:** a request with more than `MaxValidatedObjects` objects to check (default 100,000, for
   the whole request; raise it for bulk endpoints), or nested deeper than the wire JSON's `MaxDepth`, gets 400 with an error under `$` instead of going through partly unchecked.
 * On a positional record, the attribute can go on the parameter (`record Line([Range(1, 99)] int
-  Quantity)`) or on the property (`[property: Range(1, 99)]`); both are checked. A parameter attribute that compares with other values (`[Compare]`) doesn't work
+  Quantity)`) or on the property (`[property: Range(1, 99)]`); both are checked. On a `record struct`, put it on the property. A parameter attribute that compares with other values (`[Compare]`) doesn't work
   on interface method parameters; use `IValidatableObject` on a DTO for that.
 * **What fails:** a request that breaks a rule gets **400** with validation problem details, the same
   shape as ASP.NET Core's `ValidationProblemDetails`: `errors` keyed by the JSON path

@@ -394,6 +394,13 @@ public class GeneratorTests
             """, ProjectKind.BlazorWasm));
 
     [Fact]
+    public void A_private_helper_named_like_a_server_only_method_is_fine() =>
+        RunClean(Compile("""
+            public interface I { [Remote] Task A(); Task B(int x); }
+            [RemoteClient(typeof(I))] internal partial class C { private Task B(int x) => Task.CompletedTask; }
+            """, ProjectKind.BlazorWasm));
+
+    [Fact]
     public void A_client_class_can_be_derived_from_and_name_type_parameters_its_own_way() =>
         RunClean(Compile("""
             [Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<T> B<T>(T x, List<T> y); }

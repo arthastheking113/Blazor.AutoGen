@@ -415,7 +415,9 @@ namespace Blazor.AutoGen.Generator
                     var key = ClientKey(m, m.Name);
                     if (returns.TryGetValue(key, out var r) && r.Type != m.RefKind + Positional(m, m.ReturnType))
                         notes.Add($"{label} declares '{m.Name}' returning '{r.Display}', but '{contractName}.{m.Name}' returns '{m.ReturnType.ToDisplayString()}': change its return type.");
-                    else if (!members.Contains(key) && hidden.Contains(key))
+                    // Only where the generator writes a public method (remote ones) or the class must (excluded ones): a
+                    // server-only method of a per-method interface gets an explicit stub, which a private helper doesn't clash with.
+                    else if (!members.Contains(key) && hidden.Contains(key) && (IsExcluded(m) || HasRemote(contract) || HasRemote(m)))
                         notes.Add($"{label} declares a non-public '{m.Name}' with the parameters of '{contractName}.{m.Name}', which the generator writes as a public method: rename it, or make it public{(IsExcluded(m) ? "" : $" and mark '{contractName}.{m.Name}' [Remote(Exclude = true)]")}.");
                 }
             }
