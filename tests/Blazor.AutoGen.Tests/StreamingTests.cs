@@ -514,6 +514,12 @@ public sealed class StreamingTests : IAsyncLifetime
         Assert.Equal("attachment", disposition.DispositionType);
         Assert.Equal("résumé.txt", disposition.FileNameStar);
         Assert.NotNull(disposition.FileName); // an ASCII fallback for clients that don't read filename*
+        Assert.Equal("nosniff", Assert.Single(raw.Headers.GetValues("X-Content-Type-Options")));
+        // HTML from the service, with no name: still an attachment, never rendered as the app's own page.
+        var html = await _app.GetTestClient().PostAsync("/api/stream/ExportAsync", new StringContent(
+            """{"text":"<script>alert(1)</script>","name":"","type":"text/html"}""", Encoding.UTF8, "application/json"));
+        Assert.Equal("attachment", html.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal("nosniff", Assert.Single(html.Headers.GetValues("X-Content-Type-Options")));
         Assert.Equal(HttpStatusCode.NoContent, (await _app.GetTestClient().GetAsync("/api/stream/files/none")).StatusCode);
     }
 

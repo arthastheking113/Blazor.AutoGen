@@ -111,6 +111,18 @@ public sealed class ValidationAndDescriptionTests
         Assert.Equal(["$"], (await Errors(response)).Keys);
     }
 
+    [Fact]
+    public async Task The_validation_budget_can_be_raised_for_bulk_requests()
+    {
+        var big = string.Concat(Enumerable.Repeat("""{"quantity":1,"sku":"a"},""", 150_000));
+        var bulk = $$"""{"order":{"customer":"ada","lines":[{{big}}{"quantity":1,"sku":"a"}]},"priority":1}""";
+        await using (var app = await StartAsync(b => b.Services.AddRemoteServices(o => o.MaxValidatedObjects = 200_000)))
+        {
+            var response = await app.GetTestClient().PostAsync("/api/validated/PlaceAsync", new StringContent(bulk, Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+    }
+
     private static async Task<Dictionary<string, string[]>> Errors(HttpResponseMessage response)
     {
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);

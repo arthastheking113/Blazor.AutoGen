@@ -327,7 +327,7 @@ public class GeneratorTests
             [Remote] public interface IOther { Task<int> OneAsync(); }
             """, kind));
         var client = Generated(output, "Client.g.cs")!;
-        Assert.Contains("sealed partial class OrdersClient : global::App.IOrders", client);
+        Assert.Contains("partial class OrdersClient : global::App.IOrders", client);
         Assert.Contains("TryAddScoped<global::App.IOrders, global::App.OrdersClient>", client);
         Assert.Contains("TryAddScoped<global::IPlain, global::PlainClient>", client);
         Assert.Contains("TryAddScoped<global::IOther, global::Blazor.AutoGen.Generated.IOther_RemoteClient>", client);
@@ -367,6 +367,10 @@ public class GeneratorTests
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { } [RemoteClient(typeof(I))] partial class D { }")]
     // A remote method the generator writes, written again by hand.
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { public Task A() => Task.CompletedTask; }")]
+    // What the generated part would clash with: a constructor, a base class it can't call, a member it adds.
+    [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { public C() { } }")]
+    [InlineData("BAG026", "[Remote] public interface I { Task A(); } internal class B { public B(int x) { } } [RemoteClient(typeof(I))] partial class C : B { }")]
+    [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { private object Services => null!; }")]
     public void Reports_client_classes_and_exclusions_that_dont_work(string id, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out var output, out var diagnostics);
@@ -382,6 +386,14 @@ public class GeneratorTests
             [Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<int> B(int x); }
             internal class Base { public Task<int> B(int x) => Task.FromResult(x); }
             [RemoteClient(typeof(I))] internal partial class C : Base { }
+            """, ProjectKind.BlazorWasm));
+
+    [Fact]
+    public void A_client_class_can_be_derived_from_and_name_type_parameters_its_own_way() =>
+        RunClean(Compile("""
+            [Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<T> B<T>(T x, List<T> y); }
+            [RemoteClient(typeof(I))] internal partial class C { public Task<U> B<U>(U x, List<U> y) => Task.FromResult(x); }
+            internal class D : C { public D() : base(null!) { } }
             """, ProjectKind.BlazorWasm));
 
     [Fact]

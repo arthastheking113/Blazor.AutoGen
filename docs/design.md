@@ -167,10 +167,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   - Non-remote methods throw `NotSupportedException`, unless the `[RemoteClient]` class implements
     them (below).
 - **`[RemoteClient(typeof(IFoo))]` classes.** When the app marks an `internal partial class` with it,
-  that class is the proxy: the generator emits the same members into a `sealed partial` part of it,
+  that class is the proxy: the generator emits the same members into a `partial` part of it,
   in its namespace, adds the interface to its bases, and registers it in `AddRemoteClients()`. It
   leaves out the methods the class implements itself, which it knows by a signature key (name,
-  arity, parameter types without nullable annotations and ref kinds) matched against the class's
+  arity, parameter types without nullable annotations and ref kinds, the method's own type parameters by position) matched against the class's
   public and explicit methods. Two private properties, `HttpClient` and `Services`, give those
   methods the generated ones' client and scope.
   - A `[Remote(Exclude = true)]` method is a non-remote method that must be implemented there:
@@ -239,7 +239,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   2. With `ValidateRequests`, validates the values it read: each parameter's DataAnnotations
      (read once per method from the interface method), then the objects they carry, recursively
      (`Validator.TryValidateObject` per object, then its properties, collection items and dictionary
-     values, with a visited set; past 100,000 objects or the wire JSON's `MaxDepth` the request gets 400, so nothing goes through unchecked). Which types are looked into is decided once per
+     values, with a visited set; past `MaxValidatedObjects` (default 100,000) objects for the whole request or the wire JSON's `MaxDepth` the request gets 400, so nothing goes through unchecked). Which types are looked into is decided once per
      type: numbers, strings and framework types aren't, nor are collections of them. A failure
      answers 400 with `errors` by JSON path.
   3. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's

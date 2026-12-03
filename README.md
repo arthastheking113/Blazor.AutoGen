@@ -1013,8 +1013,8 @@ public sealed class NewOrder
   Only properties JSON fills are looked into (settable, or `[JsonInclude]`; not `[JsonIgnore]`), so
   computed properties never run. Framework types (`string`, `Guid`, `List<int>`...) aren't looked
   into, nor are file and `CancellationToken` parameters. Nullable structs (`Box?`) are.
-* **Limits:** a request with more than 100,000 objects to check, or nested deeper than the wire
-  JSON's `MaxDepth`, gets 400 with an error under `$` instead of going through partly unchecked.
+* **Limits:** a request with more than `MaxValidatedObjects` objects to check (default 100,000, for
+  the whole request; raise it for bulk endpoints), or nested deeper than the wire JSON's `MaxDepth`, gets 400 with an error under `$` instead of going through partly unchecked.
 * On a positional record, put the attribute on the property: `record Line([property: Range(1, 99)]
   int Quantity)`. A parameter attribute that compares with other values (`[Compare]`) doesn't work
   on interface method parameters; use `IValidatableObject` on a DTO for that.
@@ -1363,7 +1363,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG023 | Error | A remote interface isn't private, protected or file-local (nor nested in such a type): the generated code must be able to implement and call it |
 | BAG024 | Error | No two parameters of a remote method sent in the body or query string differ only in case: JSON names and query keys are matched case-insensitively |
 | BAG025 | Error | Every `[Remote(Exclude = true)]` method has a client implementation in the interface's `[RemoteClient]` class, in the project that generates the client; the message gives the signature to add |
-| BAG026 | Error | A `[RemoteClient]` class names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, and doesn't write a method the generator writes; `Exclude` is on methods, not on an interface |
+| BAG026 | Error | A `[RemoteClient]` class names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
 | BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited

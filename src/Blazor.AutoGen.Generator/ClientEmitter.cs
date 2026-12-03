@@ -50,7 +50,7 @@ namespace Blazor.AutoGen.Generator
                     """
                     : $$"""
 
-                        sealed partial class {{proxy}} : {{i.Fqn}}
+                        partial class {{proxy}} : {{i.Fqn}}
                         {
                             /// <summary>The HttpClient the generated methods use, for the ones you write.</summary>
                             private global::System.Net.Http.HttpClient HttpClient => this.__http.Client;
@@ -72,7 +72,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     // The [RemoteClient] class writes this one itself: an excluded method, a server-only one it implements, or a
                     // remote one it shouldn't (BAG026 says so; leaving it out here keeps that the only error).
-                    if (own is not null && own.Members.Contains(RemoteGenerator.ClientKey(m)))
+                    if (own is not null && own.Members.Contains(m.ClientKey))
                         continue;
                     if (!m.IsRemote)
                     {

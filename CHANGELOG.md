@@ -63,8 +63,8 @@ The first stable version. Release candidates and preview builds are on NuGet:
   the client's exception message lists them. In-process calls aren't validated. A request that breaks
   a DataAnnotations rule your DTOs already declare now gets 400 instead of reaching the service; turn it
   off with `AddRemoteServices(o => o.ValidateRequests = false)`.
-  A request with more than 100,000 objects to check gets 400 rather than going through partly
-  unchecked.
+  A request with more than `MaxValidatedObjects` (default 100,000) objects to check gets 400 rather
+  than going through partly unchecked; raise it for bulk endpoints.
 - **Added: OpenAPI descriptions (opt-in).** `AddRemoteServices(o => o.DescribeEndpoints = true)` puts
   the endpoints in ApiExplorer, so `AddOpenApi()`, Swashbuckle and NSwag describe them as they travel:
   route and query parameters, the JSON body object, multipart uploads, the result (204 for methods
@@ -72,6 +72,8 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - **Added: `RemoteFile` downloads.** Return `Task<RemoteFile>` (or `Task<RemoteFile?>`) to send a file
   name and content type with the bytes: they travel as `Content-Disposition` (with the UTF-8
   `filename*` form) and `Content-Type`, and the client's `RemoteFile` has them, with the length.
+  The server always sends it as an attachment with `X-Content-Type-Options: nosniff`, so a file's
+  content type (`text/html`, say) never makes a browser render it as one of the app's pages.
   `Task<Stream>` is unchanged.
 - **Changed: a route value that can't be a path segment, or a null string inside a query-string
   collection, fails the returned task** (or, for `IAsyncEnumerable<T>`, the enumeration) with

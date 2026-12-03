@@ -58,7 +58,8 @@ namespace Blazor.AutoGen.Generator
         string Declaring = "",     // the interface that declares it (the remote interface itself, or one it inherits), as Fqn
         string DeclaringTypeOf = "", // the same without nullable annotations, for typeof()
         bool FileResult = false,   // Task<RemoteFile>: like StreamResult (also set), plus the file name and content type
-        bool Excluded = false);    // [Remote(Exclude = true)]: not remote; the [RemoteClient] class must implement it
+        bool Excluded = false,     // [Remote(Exclude = true)]: not remote; the [RemoteClient] class must implement it
+        string ClientKey = "");    // matched against the [RemoteClient] class's methods (RemoteGenerator.ClientKey)
 
     /// <summary>
     /// A class marked [RemoteClient(typeof(IFoo))]: the generated client of IFoo is emitted as (a part of) it.

@@ -76,6 +76,13 @@ namespace Blazor.AutoGen
         public bool ValidateRequests { get; set; } = true;
 
         /// <summary>
+        /// With <see cref="ValidateRequests"/>, the most objects (DTOs, collections, boxed structs) one request's
+        /// validation walks. A request with more gets 400: what isn't walked isn't validated. Raise it for bulk
+        /// endpoints. Default: 100000.
+        /// </summary>
+        public int MaxValidatedObjects { get; set; } = 100000;
+
+        /// <summary>
         /// Lists the remote endpoints in ApiExplorer, so OpenAPI documents (<c>AddOpenApi()</c>, Swashbuckle, NSwag)
         /// describe them as they travel: route and query parameters, the JSON body (one object with a property per
         /// parameter), multipart uploads, and the result. Needs <c>AddEndpointsApiExplorer()</c> (or an OpenAPI package

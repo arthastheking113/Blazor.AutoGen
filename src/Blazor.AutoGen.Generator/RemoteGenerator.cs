@@ -293,12 +293,12 @@ namespace Blazor.AutoGen.Generator
             {
                 var client = usable.FirstOrDefault(g => g.Key == m.Fqn && g.Count() == 1)?.First();
                 if (client is not null)
-                    foreach (var method in m.Methods.Where(x => x.IsRemote && client.Members.Contains(ClientKey(x))))
+                    foreach (var method in m.Methods.Where(x => x.IsRemote && client.Members.Contains(x.ClientKey)))
                         yield return Diag(Diagnostics.InvalidClientSetup, client.Location,
                             $"'{client.Name}' declares '{method.Name}', which the generator writes for it: remove it, or mark '{m.TypeName}.{method.Name}' [Remote(Exclude = true)] to write it yourself.");
                 foreach (var method in m.Methods.Where(x => x.Excluded))
                 {
-                    if (client is not null && client.Members.Contains(ClientKey(method))) continue;
+                    if (client is not null && client.Members.Contains(method.ClientKey)) continue;
                     var signature = $"public {method.RefReturn}{method.ReturnType} {method.Name}{method.TypeParameters}({Shared.Parameters(method)})";
                     var where = client is not null
                         ? $"'{client.Name}'"
@@ -336,12 +336,19 @@ namespace Blazor.AutoGen.Generator
         /// The key a [RemoteClient] class's method and an interface method share when one implements the other: name,
         /// type parameter count, and parameter types (without nullable annotations) with their ref kinds.
         /// </summary>
-        internal static string ClientKey(string name, int arity, IEnumerable<string> parameters) =>
-            $"{name}`{arity}({string.Join(",", parameters)})";
-
-        internal static string ClientKey(MethodModel m) =>
-            ClientKey(m.Name, m.TypeParameters.Length == 0 ? 0 : m.TypeParameters.Count(c => c == ',') + 1,
-                m.Parameters.Select(p => p.Modifier + p.TypeOf));
+        /// <remarks>The method's own type parameters are written by position (``0), so Foo&lt;T&gt;(T) and Foo&lt;U&gt;(U) match.</remarks>
+        private static string ClientKey(IMethodSymbol method, string name)
+        {
+            var parameters = method.Parameters.Select(p =>
+            {
+                var type = TypeOf(p.Type);
+                for (var i = 0; i < method.TypeParameters.Length; i++)
+                    type = System.Text.RegularExpressions.Regex.Replace(type,
+                        $@"(?<![\w.:@]){System.Text.RegularExpressions.Regex.Escape(method.TypeParameters[i].Name)}\b", "``" + i);
+                return Modifier(p.RefKind) + type;
+            });
+            return $"{name}`{method.Arity}({string.Join(",", parameters)})";
+        }
 
         // A class marked [RemoteClient(typeof(IFoo))]: what it implements itself, and why it can't be used, if it can't.
         private static ClientClassModel ReadClientClass(GeneratorAttributeSyntaxContext ctx)
@@ -355,6 +362,12 @@ namespace Blazor.AutoGen.Generator
                 : type.ContainingType is not null ? $"{label} must not be nested in another type."
                 : type.IsGenericType || type.IsStatic || type.IsAbstract ? $"{label} must not be generic, static or abstract."
                 : type.DeclaredAccessibility == Accessibility.Public ? $"{label} must be internal: its generated constructor takes an internal type."
+                : type.InstanceConstructors.Any(c => !c.IsImplicitlyDeclared) ? $"{label} must not declare a constructor: the generator writes it (get services from the 'Services' property)."
+                : type.BaseType is { SpecialType: not SpecialType.System_Object } b
+                  && !b.InstanceConstructors.Any(c => c.Parameters.All(p => p.IsOptional || p.IsParams) && c.DeclaredAccessibility is not Accessibility.Private)
+                    ? $"{label} needs a base class with a parameterless constructor: the generated constructor calls it."
+                : type.GetMembers().FirstOrDefault(x => !x.IsImplicitlyDeclared && x.Name is "HttpClient" or "Services" or "__http" or "__i") is { } clash
+                    ? $"{label} must not declare '{clash.Name}': the generator adds a member with that name."
                 : null;
             var members = new List<string>();
             // Its own methods and those it inherits: a base class can implement the interface's methods too.
@@ -367,7 +380,7 @@ namespace Blazor.AutoGen.Generator
                         ? method.ExplicitInterfaceImplementations.FirstOrDefault()?.Name
                         : method.DeclaredAccessibility == Accessibility.Public ? method.Name : null; // implicit: must be public
                     if (name is not null)
-                        members.Add(ClientKey(name, method.Arity, method.Parameters.Select(p => Modifier(p.RefKind) + TypeOf(p.Type))));
+                        members.Add(ClientKey(method, name));
                 }
             }
             var ns = type.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : "";
@@ -716,6 +729,7 @@ namespace Blazor.AutoGen.Generator
                     StreamResult: isRemote && streamResult,
                     FileResult: isRemote && fileResult,
                     Excluded: excluded,
+                    ClientKey: ClientKey(method, method.Name),
                     Declaring: Display(method.ContainingType),
                     DeclaringTypeOf: TypeOf(method.ContainingType));
             }

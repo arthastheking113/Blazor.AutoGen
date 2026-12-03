@@ -29,7 +29,7 @@ namespace Blazor.AutoGen.Generator
                         {
                             var options = new global::Blazor.AutoGen.RemoteServerOptions();
                             configure?.Invoke(options);
-                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(NewJson(options), options.CompressResponses, options.RefuseCrossSiteRequests, services) { AuthorizeInProcess = options.AuthorizeInProcessCalls, Strict = options.StrictAuthorization, Validate = options.ValidateRequests, Describe = options.DescribeEndpoints });
+                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(NewJson(options), options.CompressResponses, options.RefuseCrossSiteRequests, services) { AuthorizeInProcess = options.AuthorizeInProcessCalls, Strict = options.StrictAuthorization, Validate = options.ValidateRequests, MaxValidated = options.MaxValidatedObjects, Describe = options.DescribeEndpoints });
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
@@ -338,6 +338,8 @@ namespace Blazor.AutoGen.Generator
                         {
                             global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors = null;
                             var parameters = checks.Parameters;
+                            // One budget for the whole request, not one per argument.
+                            var seen = new global::System.Collections.Generic.HashSet<object>(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);
                             for (var i = 0; i < arguments.Length; i++)
                             {
                                 var (name, rules) = parameters[i];
@@ -350,29 +352,26 @@ namespace Blazor.AutoGen.Generator
                                         foreach (var r in results) AddError(ref errors, name, r.ErrorMessage);
                                 }
                                 if (value is not null)
-                                    ValidateValue(value, name, context.RequestServices, wire.Options, ref errors, new global::System.Collections.Generic.HashSet<object>(global::System.Collections.Generic.ReferenceEqualityComparer.Instance), 0);
+                                    ValidateValue(value, name, context.RequestServices, wire.Options, ref errors, seen, wire.MaxValidated, 0);
                             }
                             if (errors is null) return true;
                             await ValidationProblem(context, errors);
                             return false;
                         }
 
-                        // ponytail: fixed budget; make it an option if real requests carry more validatable objects than this.
-                        private const int MaxValidatedObjects = 100000;
-
                         // Recursive, like MVC's validation: the object's own rules, then its properties, collection items and dictionary values.
                         [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The server isn't trimmed.")]
                         private static void ValidateValue(object value, string path, global::System.IServiceProvider services, global::System.Text.Json.JsonSerializerOptions json,
-                            ref global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors, global::System.Collections.Generic.HashSet<object> seen, int depth)
+                            ref global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors, global::System.Collections.Generic.HashSet<object> seen, int limit, int depth)
                         {
                             var shape = ShapeOf(value.GetType(), json);
                             if (shape.Kind == 0) return;
                             // The depth cap (JSON's own, so whatever it reads is walked) and the node budget (seen holds every object
                             // visited) bound the walk. Past either, the request fails: what isn't walked isn't validated.
-                            if (depth >= (json.MaxDepth == 0 ? 64 : json.MaxDepth) || seen.Count >= MaxValidatedObjects)
+                            if (depth >= (json.MaxDepth == 0 ? 64 : json.MaxDepth) || seen.Count >= limit)
                             {
                                 if (errors?.ContainsKey("$") != true)
-                                    AddError(ref errors, "$", $"The request holds too many objects (over {MaxValidatedObjects}) or is nested too deeply to validate. Send less, or turn off RemoteServerOptions.ValidateRequests.");
+                                    AddError(ref errors, "$", $"The request holds too many objects (over {limit}) or is nested too deeply to validate. Send less, raise RemoteServerOptions.MaxValidatedObjects, or turn off RemoteServerOptions.ValidateRequests.");
                                 return;
                             }
                             if (!seen.Add(value)) return;
@@ -381,7 +380,7 @@ namespace Blazor.AutoGen.Generator
                                 if (value is global::System.Collections.IDictionary dictionary)
                                 {
                                     foreach (global::System.Collections.DictionaryEntry entry in dictionary)
-                                        if (entry.Value is { } item) ValidateValue(item, $"{path}[{entry.Key}]", services, json, ref errors, seen, depth + 1);
+                                        if (entry.Value is { } item) ValidateValue(item, $"{path}[{entry.Key}]", services, json, ref errors, seen, limit, depth + 1);
                                     return;
                                 }
                                 var index = 0;
@@ -398,7 +397,7 @@ namespace Blazor.AutoGen.Generator
                                         item = type.GetProperty("Value")!.GetValue(item);
                                         if (item is null) continue;
                                     }
-                                    ValidateValue(item, at, services, json, ref errors, seen, depth + 1);
+                                    ValidateValue(item, at, services, json, ref errors, seen, limit, depth + 1);
                                 }
                                 return;
                             }
@@ -421,7 +420,7 @@ namespace Blazor.AutoGen.Generator
                                 var type = global::System.Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
                                 if (!type.IsValueType || ShapeOf(type, json).Kind != 0)
                                     if (property.GetValue(value) is { } child)
-                                        ValidateValue(child, path + "." + name, services, json, ref errors, seen, depth + 1);
+                                        ValidateValue(child, path + "." + name, services, json, ref errors, seen, limit, depth + 1);
                             }
                         }
 
@@ -499,6 +498,7 @@ namespace Blazor.AutoGen.Generator
                             public bool AuthorizeInProcess { get; init; }
                             public bool Strict { get; init; }
                             public bool Validate { get; init; }
+                            public int MaxValidated { get; init; } = 100000;
                             public bool Describe { get; init; }
                         }
 
@@ -679,12 +679,12 @@ namespace Blazor.AutoGen.Generator
                             {
                                 var stream = file.Content;
                                 context.Response.ContentType = string.IsNullOrEmpty(file.ContentType) ? "application/octet-stream" : file.ContentType;
-                                if (!string.IsNullOrEmpty(file.FileName))
-                                {
-                                    var disposition = new global::Microsoft.Net.Http.Headers.ContentDispositionHeaderValue("attachment");
-                                    disposition.SetHttpFileName(file.FileName);
-                                    context.Response.Headers.ContentDisposition = disposition.ToString();
-                                }
+                                // Always an attachment, never sniffed: the content type may come from an upload, and a browser
+                                // opening this URL must not render HTML (or script) as the app's own page.
+                                var disposition = new global::Microsoft.Net.Http.Headers.ContentDispositionHeaderValue("attachment");
+                                if (!string.IsNullOrEmpty(file.FileName)) disposition.SetHttpFileName(file.FileName);
+                                context.Response.Headers.ContentDisposition = disposition.ToString();
+                                context.Response.Headers["X-Content-Type-Options"] = "nosniff";
                                 context.Response.ContentLength = file.Length ?? (stream.CanSeek ? stream.Length - stream.Position : null);
                                 await stream.CopyToAsync(context.Response.Body, context.RequestAborted);
                             }
@@ -1299,6 +1299,8 @@ namespace Blazor.AutoGen.Generator
             var noContent = $"{Metadata}(204, typeof(void), global::System.Array.Empty<string>())";
             var produces = m switch
             {
+                // A RemoteFile's media type is whatever the service sets, known only at run time; ProducesResponseTypeMetadata
+                // refuses wildcards (*/*), so it is described as the default, application/octet-stream.
                 { StreamResult: true } => $"{Metadata}(200, typeof(global::System.IO.Stream), new[] {{ \"application/octet-stream\" }})"
                                           + (m.ResultType!.EndsWith("?") ? ", " + noContent : ""), // a null stream or file is 204
                 { ResultTypeOf: null } => noContent,
