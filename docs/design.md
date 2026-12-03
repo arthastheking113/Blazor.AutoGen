@@ -330,8 +330,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     `AuthorizeInProcessCalls = false` to turn it off, because code that relied on the gap (a
     background job calling an `[Authorize]` method) is the rarer case and should be a decision.
     The gaps that remain (a singleton or a registration made after `AddRemoteServices()` whose
-    methods have `[Authorize]`, a factory registration whose class the endpoint can't read) log a warning; `StrictAuthorization = true`
-    (since 1.0.0-rc.3) turns them into a startup error. It's opt-in because a singleton or factory
+    methods have `[Authorize]`, a factory registration whose class the endpoint can't read) log a
+    warning; `StrictAuthorization = true` (since 1.0.0-rc.3) turns them into a startup error.
+    Singletons are caught in `AddRemoteServices()`, so an Interactive Server app that never maps the
+    endpoints is covered; later registrations can only be seen by `MapRemoteServices()`. It's opt-in because a singleton or factory
     registration without any `[Authorize]` is fine, and failing those apps by default would break
     them for nothing.
 17. **Inherited interfaces flatten into the remote interface.** `IProductRepository :

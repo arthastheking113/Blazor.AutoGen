@@ -43,7 +43,7 @@ namespace Blazor.AutoGen.Generator
                 sb.AppendLine("            if (wire.AuthorizeInProcess)");
                 sb.AppendLine("            {");
                 foreach (var i in interfaces)
-                    sb.AppendLine($"                Guard<{i.Fqn}>(services, wire, static (sp, inner) => new {i.SafeName}_Guard(sp, inner));");
+                    sb.AppendLine($"                Guard<{i.Fqn}>(services, wire, static (sp, inner) => new {i.SafeName}_Guard(sp, inner), {i.SafeName}_Guard.__Protects);");
                 sb.AppendLine("            }");
             }
             // .NET 10 tells the cookie handler not to redirect API endpoints (DisableCookieRedirect, below). Before that it
@@ -183,7 +183,7 @@ namespace Blazor.AutoGen.Generator
                                 if (type is null)
                                 {
                                     Unverifiable(provider, wire, "{Interface} is registered with a factory, so attributes such as [Authorize] on its implementation class are not read. Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization())."
-                                        + (inProcessUnchecked ? " It is also registered after AddRemoteServices(), so [Authorize] isn't checked for its in-process calls (prerendering, Interactive Server)." : ""), contract);
+                                        + (inProcessUnchecked ? " It is also registered as a singleton or after AddRemoteServices(), so [Authorize] isn't checked for its in-process calls (prerendering, Interactive Server)." : ""), contract);
                                     return declared;
                                 }
                                 if (inProcessUnchecked)
@@ -720,14 +720,21 @@ namespace Blazor.AutoGen.Generator
                     // resolves, so the container still creates and disposes it. Registrations made after AddRemoteServices()
                     // aren't guarded, nor are singletons: a singleton outlives every user and can't read a scope's.
                     private static void Guard<T>(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services, WireJson wire,
-                        global::System.Func<global::System.IServiceProvider, T, T> wrap) where T : class
+                        global::System.Func<global::System.IServiceProvider, T, T> wrap, global::System.Func<global::System.Type?, bool> protects) where T : class
                     {
                         for (var i = services.Count - 1; i >= 0; i--)
                         {
                             var d = services[i];
                             if (d.ServiceType != typeof(T) || d.IsKeyedService) continue;
-                            // MapRemoteServices() warns about an unguarded one that has [Authorize] (an error with StrictAuthorization).
-                            if (wire.Guarded.ContainsKey(d) || d.Lifetime == global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton) return;
+                            if (wire.Guarded.ContainsKey(d)) return;
+                            if (d.Lifetime == global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton)
+                            {
+                                // MapRemoteServices() warns about one that has [Authorize]. StrictAuthorization fails here already, so an
+                                // app that never maps the endpoints (Interactive Server only) is covered too.
+                                if (wire.Strict && protects(d.ImplementationType ?? d.ImplementationInstance?.GetType()))
+                                    throw new global::System.InvalidOperationException($"Blazor.AutoGen: {typeof(T).FullName} is registered as a singleton, so [Authorize] isn't checked for its in-process calls (prerendering, Interactive Server). Register it as scoped or transient. RemoteServerOptions.StrictAuthorization makes this an error; turn it off to only log a warning.");
+                                return;
+                            }
                             if (d.ImplementationType is { } type)
                                 services.Add(new global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor(typeof(T), InnerKey, type, d.Lifetime));
                             else if (d.ImplementationFactory is { } factory)

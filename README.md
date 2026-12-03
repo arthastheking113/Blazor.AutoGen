@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 528 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 529 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -681,8 +681,11 @@ straight through.
   `InvalidOperationException` at startup, instead of logging a warning, for every registration whose
   `[Authorize]` rules can't all be applied: one made with a factory (the endpoint can't read the
   class's attributes), or a singleton or one made after `AddRemoteServices()` whose methods have
-  `[Authorize]` (in-process calls aren't checked; without any `[Authorize]` there is nothing to skip,
-  so those start, and don't warn). Register remote services as scoped or transient, with a type, before `AddRemoteServices()`.
+  `[Authorize]` (in-process calls aren't checked; without any `[Authorize]` there is nothing to
+  skip, so those start, and don't warn). `AddRemoteServices()` checks for singletons, so an app that
+  never calls `MapRemoteServices()` (Interactive Server only) is covered too; registrations made
+  after it are found by `MapRemoteServices()`. Register remote services as scoped or transient, with
+  a type, before `AddRemoteServices()`.
 
 ## Your own HttpClient
 

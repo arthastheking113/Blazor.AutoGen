@@ -457,6 +457,16 @@ public class InProcessAuthorizationTests
         Assert.Contains("after AddRemoteServices()", e.Message);
     }
 
+    // AddRemoteServices() itself refuses it, so an Interactive Server app that never calls MapRemoteServices() is covered.
+    [Fact]
+    public void StrictAuthorization_refuses_a_singleton_without_MapRemoteServices()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<ILockedService, DisposableLocked>();
+        var e = Assert.Throws<InvalidOperationException>(() => services.AddRemoteServices(o => o.StrictAuthorization = true));
+        Assert.Contains("singleton", e.Message);
+    }
+
     // Nothing to skip: a singleton with no [Authorize] anywhere is fine, strict or not.
     [Fact]
     public async Task StrictAuthorization_accepts_a_singleton_without_Authorize()

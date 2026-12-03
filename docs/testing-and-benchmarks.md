@@ -3,7 +3,7 @@
 **Contents:**
 * [Running](#running)
 * [How the tests are set up](#how-the-tests-are-set-up)
-* [What's covered](#whats-covered-528-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-144-tests)
+* [What's covered](#whats-covered-529-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-144-tests)
 * [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) ·
   [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks) ·
   [download size](#download-size-benchmarkssizemeasureps1)
@@ -84,7 +84,7 @@ the native binary against a canned `HttpListener` server: a GET with a route val
 POST body, an `IAsyncEnumerable<T>` and a `Task<Stream>`, all with reflection off. `tests/TestClient`
 is built with `IsAotCompatible`, so any trim or AOT warning in the generated client fails the build.
 
-## What's covered: 528 tests
+## What's covered: 529 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |
@@ -93,7 +93,7 @@ is built with `IsAotCompatible`, so any trim or AOT warning in the generated cli
 | `NoAuthenticationTests` | 2 | App with no auth at all; `[Authorize]` without middleware fails loudly (500) instead of running unprotected |
 | `HeaderSchemeAuthorizationTests` | 10 | Authenticated user required; roles (single and any-of); policies; implementation-method `[Authorize]`; implementation-class `[Authorize]` with interface-method `[AllowAnonymous]`; fallback policy; `RequireAuthorization()` on the group; group policy combined with method roles; `[Authorize]` read from a hand-registered implementation the generator can't see, and not from the discovered class it replaced |
 | `CookieAuthenticationTests` | 6 | Signed out → 401 (not 302); signed-in cookie reaches the service; wrong role → 403 (not a redirect); on .NET 8 and 9, where the generated fallback replaces `DisableCookieRedirect`, the app's `EventsType` and events set in a later `PostConfigure` still run (also one that calls the handler it replaced) |
-| `InProcessAuthorizationTests` | 10 | In-process calls (as prerendering and Interactive Server make them) through the generated guard: `[Authorize]` refuses a signed-out user and an unset one (a background job), and lets the signed-in one through; roles, policies, `[Authorize]` on the implementation class and method, `[AllowAnonymous]` on the interface; `[Authorize]` on a method inherited from a closed generic interface, in-process and over HTTP; `AuthorizeInProcessCalls = false`; a registration made before `AddRemoteServices()` is guarded and still disposed; `StrictAuthorization` stops startup for a factory registration, a singleton and a registration made after `AddRemoteServices()`, which otherwise only warn, and lets a singleton without `[Authorize]` start |
+| `InProcessAuthorizationTests` | 11 | In-process calls (as prerendering and Interactive Server make them) through the generated guard: `[Authorize]` refuses a signed-out user and an unset one (a background job), and lets the signed-in one through; roles, policies, `[Authorize]` on the implementation class and method, `[AllowAnonymous]` on the interface; `[Authorize]` on a method inherited from a closed generic interface, in-process and over HTTP; `AuthorizeInProcessCalls = false`; a registration made before `AddRemoteServices()` is guarded and still disposed; `StrictAuthorization` stops startup for a factory registration, a singleton and a registration made after `AddRemoteServices()`, which otherwise only warn (a singleton already in `AddRemoteServices()`, for apps that never map the endpoints), and lets a singleton without `[Authorize]` start |
 | `JwtBearerTests` | 3 | Valid, invalid and missing tokens and roles; cookie default plus `[Authorize(AuthenticationSchemes = "Bearer")]`; default policy accepting either scheme |
 | `HttpClientConfigurationTests` | 3 | Named `IHttpClientFactory` client with handlers and a `/api/v2/` base; default headers and `Timeout`; reuse an already-registered `HttpClient` |
 | `RemoteCallFilterTests` | 8 | Change arguments by name or position; mutate an object argument; headers and request options; registration order; replace the result or skip the server; catch and retry; replace the cancellation token; scoped filters using scoped services |
