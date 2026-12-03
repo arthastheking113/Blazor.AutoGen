@@ -9,7 +9,7 @@
     <Nullable>enable</Nullable>
 
     <PackageId>Blazor.AutoGen</PackageId>
-    <Version>1.0.0-rc.2</Version>
+    <Version>1.0.0-rc.3</Version>
     <Authors>arthastheking113 and contributors</Authors>
     <Description>Write Blazor Interactive Auto service logic once. A source generator that turns a [Remote] interface into a WebAssembly HttpClient proxy, minimal API endpoints and DI registrations.</Description>
     <PackageTags>blazor;interactive-auto;webassembly;source-generator;rpc</PackageTags>

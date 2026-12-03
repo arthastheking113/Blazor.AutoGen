@@ -26,6 +26,7 @@ and the DI registrations.
 * **Auth and HTTP:** [Authorization and the current user](#authorization-and-the-current-user) ·
   [Your own HttpClient](#your-own-httpclient) ·
   [.NET MAUI Blazor Hybrid](#net-maui-blazor-hybrid-and-wpf--winforms) ·
+  [Calling from other clients](#calling-the-endpoints-from-other-clients) ·
   [Intercepting calls](#intercepting-calls-iremotecallfilter) ·
   [Returning errors](#returning-errors-to-the-client) ·
   [Cookies and token refresh](#cookies-and-token-refresh) · [Thread safety](#thread-safety)
@@ -161,7 +162,7 @@ dotnet add package Blazor.AutoGen --prerelease
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="1.0.0-rc.2" />
+<PackageReference Include="Blazor.AutoGen" Version="1.0.0-rc.3" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -462,7 +463,7 @@ too:
 * Values use the invariant culture and come back exactly: numbers as `1234.5`, dates and times in
   ISO 8601 (`2026-11-29`, `13:45:30.1234567`, `DateTime` keeps its `Kind`), `TimeSpan` as
   `-3.00:00:00`, enums by name (`Blue`, flags as `Read, Write`; a number is accepted too). A value
-  the enum doesn't define gets 400, unless the enum is `[Flags]` (since 1.0.0).
+  the enum doesn't define gets 400, unless the enum is `[Flags]` (since 1.0.0-rc.3).
 * Names are the parameter names, compared case-insensitively. Values are URL-encoded.
 * A `null` value is left out and arrives as `null`. An empty string stays an empty string.
 * A collection repeats its name once per item: `ids=1&ids=2`. A `null` or empty collection
@@ -496,8 +497,9 @@ endpoints with the same route *and* method, and **BAG012** checks controllers pe
 > `X-Blazor-AutoGen` header gets **403**. The generated client sends it with every call, so it works
 > from your other origins too (the custom header makes the browser ask your CORS policy first). A
 > URL typed into the address bar and non-browser clients still get through. A plain cross-site
-> `fetch()` without the header is refused as well (since 1.0.0): the browser would hide the answer
-> from the other site, but the GET would still run with the user's cookies.
+> `fetch()` without the header is refused as well (since 1.0.0-rc.3): the browser would hide the answer
+> from the other site, but the GET would still run with the user's cookies. Other clients: see
+> [Calling from other clients](#calling-the-endpoints-from-other-clients).
 > Browsers without Fetch Metadata headers (older than 2023) aren't covered, so the advice above still
 > stands. If other sites must reach these endpoints with plain links or embeds, and no GET or DELETE
 > method changes data, turn the check off with
@@ -607,7 +609,8 @@ the other parameters as JSON in a part named `json`. Route parameters still go i
 * **CSRF:** a form on another site can post `multipart/form-data` with the user's cookies, so
   upload endpoints require an `X-Blazor-AutoGen` header, which the generated client sends and a
   cross-site form can't (a custom header needs a CORS preflight). Without it they answer 403. Other
-  clients (curl, tests) must send it too.
+  clients (curl, tests, mobile apps) must send it too; see
+  [Calling from other clients](#calling-the-endpoints-from-other-clients).
 
 ## Authorization and the current user
 
@@ -635,7 +638,7 @@ doesn't call `AddRemoteServices()`. The app logs a warning at startup for both: 
 interface registered with a factory, and a single one for the app when `AddRemoteServices()` wasn't
 called (since 0.1.0-preview.13). In those, put the attributes on the interface methods or the route
 group instead. To stop the app at startup instead of logging the warning for a factory registration,
-set `AddRemoteServices(o => o.StrictAuthorization = true)` (since 1.0.0; see below).
+set `AddRemoteServices(o => o.StrictAuthorization = true)` (since 1.0.0-rc.3; see below).
 
 **What's tested** (`tests/Blazor.AutoGen.Tests/AuthTests.cs`):
 
@@ -674,7 +677,7 @@ straight through.
 * Route group conventions (`MapRemoteServices().RequireAuthorization()`) and the fallback policy
   still protect only the endpoints: put `[Authorize]` on the pages, or on the methods.
 * To turn it off: `AddRemoteServices(o => o.AuthorizeInProcessCalls = false)`.
-* **Strict mode** (since 1.0.0): `AddRemoteServices(o => o.StrictAuthorization = true)` throws
+* **Strict mode** (since 1.0.0-rc.3): `AddRemoteServices(o => o.StrictAuthorization = true)` throws
   `InvalidOperationException` at startup, instead of logging a warning, for every registration whose
   `[Authorize]` rules can't all be applied: one made with a factory (the endpoint can't read the
   class's attributes), a singleton, or one made after `AddRemoteServices()` (in-process calls aren't
@@ -736,6 +739,9 @@ is a compile error (CS7036) rather than calls that go nowhere.
 * **Local development:** the Android emulator reaches your machine at `10.0.2.2`, not
   `localhost`, and Android and iOS block plain `http://` unless you allow it. Use the HTTPS
   address with a trusted dev certificate, or allow cleartext for debug builds only.
+* **CSRF header:** nothing to do. The proxy calls through .NET's `HttpClient`, not the WebView, so
+  the WebView's `https://0.0.0.0` address never reaches the server, and the proxy sends
+  `X-Blazor-AutoGen` anyway. See [Calling from other clients](#calling-the-endpoints-from-other-clients).
 * **Offline or on-device logic:** register your own implementation before
   `AddRemoteClients()`. Existing registrations win, so the app calls it in-process.
 * **Trimming and NativeAOT:** add a source-generated `JsonSerializerContext` with your DTOs; see
@@ -744,6 +750,80 @@ is a compile error (CS7036) rather than calls that go nowhere.
 This was checked with a real `maui-blazor-web` app on .NET 11: the MAUI Windows app's page called
 the web server's generated endpoint (200), and the app builds for Android and Windows. iOS and Mac
 Catalyst use the same generated code but weren't built here (they need a Mac).
+
+## Calling the endpoints from other clients
+
+The endpoints are plain HTTP, so anything can call them: a native mobile app, a JavaScript page,
+another server, curl. Parameters travel as the [HTTP methods](#http-methods) section describes (a
+JSON body for POST, PUT and PATCH; the query string for GET and DELETE). One header matters:
+`X-Blazor-AutoGen`.
+
+**Why the header exists.** It protects signed-in users from cross-site request forgery (CSRF): another
+website making the user's browser call your API with the user's cookies. A page on another site can
+send a link, a form or a simple `fetch()`, but it can't add a custom header without the browser first
+asking your CORS policy (a preflight). So a cross-site request *without* the header is one another site
+started, and the endpoint answers **403**. The generated client sends `X-Blazor-AutoGen: 1` with every
+call; the value isn't checked, only that the header is there.
+
+**When it's required:**
+
+* **Uploads** (endpoints with a `Stream` or `IBrowserFile` parameter, sent as
+  `multipart/form-data`): always, from every client, since a cross-site HTML form can post multipart
+  with the user's cookies.
+* **GET and DELETE**: only when the request comes from a browser that marks it as cross-site or
+  same-site (`Sec-Fetch-Site: cross-site` or `same-site`). Browsers add `Sec-Fetch-Site` themselves;
+  native HTTP stacks don't, so their requests pass without the header.
+* **POST, PUT and PATCH with a JSON body**: never. A JSON content type already needs a CORS preflight
+  cross-site.
+
+| Client | Sends `Sec-Fetch-Site`? | Needs the header for GET and DELETE? |
+| --- | --- | --- |
+| The generated proxy (WebAssembly, Blazor Hybrid, any .NET app) | in WebAssembly only | sends it anyway |
+| .NET MAUI or Blazor Hybrid using `HttpClient` | no | no |
+| Native iOS and Android, Flutter, React Native `fetch` | no | no |
+| curl, Postman, server-to-server | no | no |
+| JavaScript in a browser page on another origin | yes (`cross-site` or `same-site`) | yes, plus a CORS policy that allows it |
+| JavaScript inside a hybrid WebView (Capacitor, Cordova, Ionic, JS interop in Blazor Hybrid) | yes, usually `cross-site` | yes, plus a CORS policy that allows it |
+| JavaScript on a page your own server serves | `same-origin` | no |
+
+**Blazor Hybrid and `https://0.0.0.0`.** A hybrid app's WebView shows its pages at `https://0.0.0.0/`,
+but your components run as .NET code in the app's process, and the generated proxy sends its requests
+through `HttpClient` and the platform's own networking (`AndroidMessageHandler`, `NSUrlSessionHandler`,
+`SocketsHttpHandler`), not through the WebView's `fetch()`. So the server sees no `Sec-Fetch-Site` and no
+`Origin: https://0.0.0.0`, and the header is sent anyway. Only JavaScript running inside the WebView that
+calls your API itself is cross-site, like any other website.
+
+**From JavaScript on another origin:**
+
+```js
+const response = await fetch("https://api.example.com/api/products/SearchAsync?text=pen&page=1&pageSize=20", {
+  headers: { "X-Blazor-AutoGen": "1" },
+  credentials: "include", // only if the call needs the user's cookies
+});
+```
+
+```csharp
+// The server: let that origin through the preflight the header triggers.
+builder.Services.AddCors(o => o.AddPolicy("app", p => p
+    .WithOrigins("https://app.example.com", "capacitor://localhost", "https://localhost")
+    .WithHeaders("Content-Type", "X-Blazor-AutoGen")
+    .AllowAnyMethod()
+    .AllowCredentials()));
+// ...
+app.UseCors();
+app.MapRemoteServices().RequireCors("app");
+```
+
+**An upload from another client:**
+
+```powershell
+curl.exe -H "X-Blazor-AutoGen: 1" -F 'json={"name":"report"}' -F "file=@report.csv" https://localhost:5001/api/files/ImportAsync
+```
+
+The `json` part holds the method's other parameters; each file part is named after its parameter.
+
+**Turning the GET and DELETE check off:** `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)`.
+Do it only if no GET or DELETE method changes data. The upload check stays on.
 
 ## Intercepting calls (`IRemoteCallFilter`)
 
@@ -1291,7 +1371,8 @@ Products page backed by `IProductService` that covers every scenario in this REA
 dotnet run --project samples/SampleApp --launch-profile http
 ```
 
-Open `/weather` or `/products`. Each page shows whether it's rendered by Server or WebAssembly
+The sign-in database (`Data/app.db`) is created on first run and isn't in git, so accounts you
+register stay on your machine. Open `/weather` or `/products`. Each page shows whether it's rendered by Server or WebAssembly
 (the first visit uses Server while WebAssembly downloads, so reload once). Use the buttons and watch
 the browser's network tab, or the call log at the bottom of the Products page.
 

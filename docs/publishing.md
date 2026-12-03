@@ -60,8 +60,10 @@ the policy or publishing fails at the `NuGet/login` step.
    git push origin v1.0.0
    ```
 
-4. `.github/workflows/release.yml` builds, runs the tests, packs with the version taken from the
-   tag (`v1.0.0` → `1.0.0`) and pushes to nuget.org. Watch it under the repository's **Actions**
+4. `.github/workflows/release.yml` first checks that the tag's commit is on `main` and that the tag
+   matches `<Version>` (`v1.0.0` needs `<Version>1.0.0</Version>`), and stops otherwise. Then it
+   builds, runs the tests, packs with the version taken from the tag (`v1.0.0` → `1.0.0`) and
+   pushes to nuget.org. Watch it under the repository's **Actions**
    tab.
 5. nuget.org validates and indexes the package, usually within 15 minutes. The first version
    also reserves the package ID for your account.
@@ -72,8 +74,8 @@ first.
 
 ## Tags already used
 
-`v0.1.0-preview.1` (published as `InteractiveAutoCodeGen`), then `v0.1.0-preview.2` to `v0.1.0-preview.14`, `v1.0.0-rc.1`
-and `v1.0.0-rc.2` (`Blazor.AutoGen`). The next tag is `v1.0.0-rc.3` if the candidate needs fixes
+`v0.1.0-preview.1` (published as `InteractiveAutoCodeGen`), then `v0.1.0-preview.2` to `v0.1.0-preview.14`, `v1.0.0-rc.1`,
+`v1.0.0-rc.2` and `v1.0.0-rc.3` (`Blazor.AutoGen`). The next tag is `v1.0.0-rc.4` if the candidate needs fixes
 (and so on), or `v1.0.0` for the stable release. A tag can only be published once.
 
 ## The old package ID

@@ -329,12 +329,24 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     unguarded, since a singleton can't read a scope's user. The check is on by default with
     `AuthorizeInProcessCalls = false` to turn it off, because code that relied on the gap (a
     background job calling an `[Authorize]` method) is the rarer case and should be a decision.
+    The gaps that remain (a singleton, a registration made after `AddRemoteServices()`, a factory
+    registration whose class the endpoint can't read) log a warning; `StrictAuthorization = true`
+    (since 1.0.0-rc.3) turns them into a startup error. It's opt-in because a singleton or factory
+    registration without any `[Authorize]` is fine, and failing those apps by default would break
+    them for nothing.
 17. **Inherited interfaces flatten into the remote interface.** `IProductRepository :
     IRepository<Product>` is the common repository shape, and a closed generic base has concrete
     types, so its methods can have routes and request classes like any other. The routes are the
     derived interface's (`_remote/App.IProductRepository/GetAsync`), so two derived interfaces of
     one base don't collide. An open generic remote interface or method stays an error: an endpoint
     has one set of types, and the client can't send a type argument.
+18. **Cross-site GET and DELETE need the generated client's header** (since 1.0.0-rc.3). Fetch
+    Metadata alone (refusing `Sec-Fetch-Mode` other than `cors`) let a simple cross-site `fetch()`
+    run a GET with the user's cookies; the browser only hides the answer. Requiring a custom header
+    makes any cross-origin caller pass a CORS preflight first, the same rule the JSON body gives
+    the other methods. The check keys on `Sec-Fetch-Site`, which only browsers send, so native
+    apps, Blazor Hybrid's `HttpClient`, curl and servers are unaffected. An antiforgery token would
+    have needed an extra round trip and server state for the same result.
 
 ## 7. Investigations and findings
 

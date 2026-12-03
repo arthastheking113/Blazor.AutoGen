@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 The first stable version. Release candidates and preview builds are on NuGet:
 
+- `Blazor.AutoGen` 1.0.0-rc.3: the changes under "Since 1.0.0-rc.2" below: security hardening
+  (**behaviour change**: cross-site GET and DELETE requests need the `X-Blazor-AutoGen` header the
+  generated client sends, and undefined enum values in a query string or route are a 400), the
+  `StrictAuthorization` option, and performance fixes.
 - `Blazor.AutoGen` 1.0.0-rc.2 (2026-12-02): the changes under "Since 1.0.0-rc.1" below: a security
   fix (`[Authorize]` is checked for in-process calls too; **behaviour change** for code that relied
   on the gap, with `AuthorizeInProcessCalls = false` to turn it off), inherited interfaces, no unused
@@ -47,7 +51,7 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
-**Since 1.0.0-rc.2:**
+**Since 1.0.0-rc.2** (1.0.0-rc.3):
 
 - **Fixed (security): cross-site CORS fetches no longer reach GET and DELETE endpoints without the
   generated client's header.** A plain `fetch()` from another site ran a GET with the user's cookies
@@ -55,7 +59,9 @@ The first stable version. Release candidates and preview builds are on NuGet:
   `X-Blazor-AutoGen` header, which the generated client sends with every call; from another origin it
   makes the browser ask the app's CORS policy first. **Behaviour change** for other clients that call
   GET or DELETE endpoints cross-origin from a browser: send the header, or turn the check off with
-  `RefuseCrossSiteRequests = false`.
+  `RefuseCrossSiteRequests = false`. Native apps (iOS, Android, .NET MAUI and Blazor Hybrid through
+  `HttpClient`), curl and servers don't send `Sec-Fetch-Site`, so they aren't affected. The README's
+  new "Calling the endpoints from other clients" section covers every kind of client.
 - **Changed: an enum value the enum doesn't define is a 400** in a query string or route, unless the
   enum is `[Flags]`. **Behaviour change** for callers that sent undefined values on purpose.
 - **Added: `RemoteServerOptions.StrictAuthorization`.** Throws at startup instead of logging a
