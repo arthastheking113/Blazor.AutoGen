@@ -178,11 +178,17 @@ namespace Blazor.AutoGen.Generator
                                 var guarded = wire!.Guarded.TryGetValue(descriptor, out var wrapped);
                                 var type = guarded ? wrapped : descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType();
                                 // Only when there is an [Authorize] to skip: a singleton without one loses nothing.
-                                if (protects is not null && wire.AuthorizeInProcess && !guarded && protects(type))
+                                var inProcessUnchecked = protects is not null && wire.AuthorizeInProcess && !guarded && protects(type);
+                                // A factory gets one message (it names the factory, the real cause), not one for each problem.
+                                if (type is null)
+                                {
+                                    Unverifiable(provider, wire, "{Interface} is registered with a factory, so attributes such as [Authorize] on its implementation class are not read. Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization())."
+                                        + (inProcessUnchecked ? " It is also registered after AddRemoteServices(), so [Authorize] isn't checked for its in-process calls (prerendering, Interactive Server)." : ""), contract);
+                                    return declared;
+                                }
+                                if (inProcessUnchecked)
                                     Unverifiable(provider, wire, "{Interface} is registered as a singleton or after AddRemoteServices(), so [Authorize] isn't checked for its in-process calls (prerendering, Interactive Server). Register it as scoped or transient, before AddRemoteServices().", contract);
-                                if (type is not null) return type;
-                                Unverifiable(provider, wire, "{Interface} is registered with a factory, so attributes such as [Authorize] on its implementation class are not read. Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()).", contract);
-                                return declared;
+                                return type;
                             }
                             return declared;
                         }
@@ -252,6 +258,7 @@ namespace Blazor.AutoGen.Generator
                                 Encoder = wire.Options.Encoder,
                                 Indented = wire.Options.WriteIndented,
                                 MaxDepth = wire.Options.MaxDepth,
+                                SkipValidation = true, // as the serializer's own writer: its output is valid by construction
                             #if NET9_0_OR_GREATER
                                 IndentCharacter = wire.Options.IndentCharacter,
                                 IndentSize = wire.Options.IndentSize,
@@ -549,7 +556,7 @@ namespace Blazor.AutoGen.Generator
                         // CORS fetch without it would run a GET with the user's cookies (the browser only hides the answer), so it is
                         // refused too (CSRF; JSON bodies already protect the other methods). Requests without the headers (non-browser
                         // clients, old browsers) and ones the user made directly (Sec-Fetch-Site: none, such as typing the URL) pass.
-                        private static bool CrossSiteNonCors(global::Microsoft.AspNetCore.Http.HttpContext context)
+                        private static bool CrossSiteWithoutHeader(global::Microsoft.AspNetCore.Http.HttpContext context)
                         {
                             var headers = context.Request.Headers;
                             var site = headers["Sec-Fetch-Site"];
@@ -984,7 +991,7 @@ namespace Blazor.AutoGen.Generator
         {
             var lines = new List<string>
             {
-                "if (wire.RefuseCrossSite && CrossSiteNonCors(context)) { await Problem(context, 403, \"Cross-site requests must be CORS fetches with the X-Blazor-AutoGen header, as the generated client sends; links, forms and embedded resources from another site are refused.\"); return; }",
+                "if (wire.RefuseCrossSite && CrossSiteWithoutHeader(context)) { await Problem(context, 403, \"Cross-site requests must be CORS fetches with the X-Blazor-AutoGen header, as the generated client sends; links, forms and embedded resources from another site are refused.\"); return; }",
                 "var __query = context.Request.Query;",
             };
             var args = new List<string>();

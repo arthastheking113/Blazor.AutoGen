@@ -9,8 +9,8 @@ All notable changes to this project are documented here. The format follows
 The first stable version. Release candidates and preview builds are on NuGet:
 
 - `Blazor.AutoGen` 1.0.0-rc.3: the changes under "Since 1.0.0-rc.2" below: security hardening
-  (**behaviour change**: cross-site GET and DELETE requests need the `X-Blazor-AutoGen` header the
-  generated client sends, and undefined enum values in a query string or route are a 400), the
+  (**behaviour change**: cross-site and same-site GET and DELETE requests, including from another
+  subdomain, need the `X-Blazor-AutoGen` header the generated client sends, and undefined enum values in a query string or route are a 400), the
   `StrictAuthorization` option, and performance fixes.
 - `Blazor.AutoGen` 1.0.0-rc.2 (2026-12-02): the changes under "Since 1.0.0-rc.1" below: a security
   fix (`[Authorize]` is checked for in-process calls too; **behaviour change** for code that relied
