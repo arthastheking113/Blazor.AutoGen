@@ -53,6 +53,29 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
+**Since 1.0.0-rc.3** (not released yet):
+
+- **Added: request validation (opt-in).** `AddRemoteServices(o => o.ValidateRequests = true)` checks
+  DataAnnotations before the service is called: attributes on the interface method's parameters
+  (`[Range(1, 100)] int page`), and the attributes and `IValidatableObject` of the DTOs they carry,
+  nested objects, collection items and dictionary values included. A request that fails gets 400 with
+  validation problem details (`errors` keyed by JSON path, such as `order.lines[1].quantity`), and
+  the client's exception message lists them. In-process calls aren't validated.
+- **Added: OpenAPI descriptions (opt-in).** `AddRemoteServices(o => o.DescribeEndpoints = true)` puts
+  the endpoints in ApiExplorer, so `AddOpenApi()`, Swashbuckle and NSwag describe them as they travel:
+  route and query parameters, the JSON body object, multipart uploads, the result (204 for methods
+  without one), and a tag per interface. By default they stay out of the document, as before.
+- **Added: `RemoteFile` downloads.** Return `Task<RemoteFile>` (or `Task<RemoteFile?>`) to send a file
+  name and content type with the bytes: they travel as `Content-Disposition` (with the UTF-8
+  `filename*` form) and `Content-Type`, and the client's `RemoteFile` has them, with the length.
+  `Task<Stream>` is unchanged.
+- **Changed: a route value that can't be a path segment, or a null string inside a query-string
+  collection, fails the returned task** (or, for `IAsyncEnumerable<T>`, the enumeration) with
+  `ArgumentException`, instead of throwing from the proxy method. With filters it's checked after they ran, so a filter can fix the value; before, the
+  call failed before any filter saw it. Code that awaits the call sees the same exception.
+- **Added: analyzer release tracking.** The generator's diagnostics are listed in
+  `AnalyzerReleases.Unshipped.md`, and the build fails if one is added or changed without an entry.
+
 **Since 1.0.0-rc.2** (1.0.0-rc.3):
 
 - **Fixed (security): cross-site CORS fetches no longer reach GET and DELETE endpoints without the

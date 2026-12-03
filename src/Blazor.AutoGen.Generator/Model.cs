@@ -20,7 +20,8 @@ namespace Blazor.AutoGen.Generator
         bool HasSkipStatusCodePages,
         bool Supported = true,   // the target has the .NET 8 APIs the generated code for this kind of project uses
         bool FromReference = false,  // a referenced assembly's generated extensions are visible here and cover it all: use those
-        string? VisibleCopy = null); // the referenced assembly whose generated extensions are visible here (InternalsVisibleTo)
+        string? VisibleCopy = null, // the referenced assembly whose generated extensions are visible here (InternalsVisibleTo)
+        bool HasParameterBindingMetadata = false); // ASP.NET Core 9+: ApiExplorer reads parameters from IParameterBindingMetadata
 
     internal sealed record InterfaceModel(
         string Fqn,          // global::Ns.IFoo
@@ -55,7 +56,8 @@ namespace Blazor.AutoGen.Generator
         string HttpMethod = "POST", // POST, GET, PUT, PATCH or DELETE
         bool StreamResult = false, // Task<Stream> / ValueTask<Stream>: the response body itself, not JSON
         string Declaring = "",     // the interface that declares it (the remote interface itself, or one it inherits), as Fqn
-        string DeclaringTypeOf = ""); // the same without nullable annotations, for typeof()
+        string DeclaringTypeOf = "", // the same without nullable annotations, for typeof()
+        bool FileResult = false);  // Task<RemoteFile>: like StreamResult (also set), plus the file name and content type
 
     /// <param name="Scalar">How the value is written as text (a route value), or null when it isn't a simple value.</param>
     /// <param name="File">"stream" for Stream, "browser" for IBrowserFile: sent as a multipart file part. Null otherwise.</param>

@@ -29,7 +29,7 @@ namespace Blazor.AutoGen.Generator
                         {
                             var options = new global::Blazor.AutoGen.RemoteServerOptions();
                             configure?.Invoke(options);
-                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(NewJson(options), options.CompressResponses, options.RefuseCrossSiteRequests, services) { AuthorizeInProcess = options.AuthorizeInProcessCalls, Strict = options.StrictAuthorization });
+                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(NewJson(options), options.CompressResponses, options.RefuseCrossSiteRequests, services) { AuthorizeInProcess = options.AuthorizeInProcessCalls, Strict = options.StrictAuthorization, Validate = options.ValidateRequests, Describe = options.DescribeEndpoints });
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
@@ -73,7 +73,9 @@ namespace Blazor.AutoGen.Generator
                             this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints)
                         {
                             var group = global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.MapGroup(endpoints, "");
-                            global::Microsoft.AspNetCore.Http.OpenApiRouteHandlerBuilderExtensions.ExcludeFromDescription(group);
+                            var registered = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(endpoints.ServiceProvider);
+                            if (registered?.Describe != true) // RemoteServerOptions.DescribeEndpoints
+                                global::Microsoft.AspNetCore.Http.OpenApiRouteHandlerBuilderExtensions.ExcludeFromDescription(group);
                 """);
             if (caps.HasDisableCookieRedirect)
                 sb.AppendLine("            global::Microsoft.AspNetCore.Builder.CookieRedirectEndpointConventionBuilderExtensions.DisableCookieRedirect(group);");
@@ -82,7 +84,6 @@ namespace Blazor.AutoGen.Generator
             if (caps.HasSkipStatusCodePages) // UseStatusCodePagesWithReExecute (in the Blazor template) must not turn API errors into HTML pages
                 sb.AppendLine("            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(group, new global::Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute());");
 
-            sb.AppendLine("            var registered = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(endpoints.ServiceProvider);");
             // Without AddRemoteServices() the registrations can't be read: a class registered by hand (from another project, say)
             // would silently lose its [Authorize], leaving the endpoints open. One warning for the app, not one per interface.
             if (interfaces.Count > 0)
@@ -100,9 +101,10 @@ namespace Blazor.AutoGen.Generator
                         ? $"MapPost(group, \"{m.Route}\", "
                         : $"MapMethods(group, \"{m.Route}\", new[] {{ \"{m.HttpMethod}\" }}, ";
                     sb.AppendLine($$"""
-                                    global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(
+                                    Describe(registered, global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(
                                         global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.{{map}}(global::Microsoft.AspNetCore.Http.RequestDelegate){{Handler(i, m)}}),
-                                        Metadata(type_{{i.SafeName}}, typeof({{m.DeclaringTypeOf}}), "{{m.Name}}", {{ParameterTypes(m)}}, {{implementation}}));
+                                        Metadata(type_{{i.SafeName}}, typeof({{m.DeclaringTypeOf}}), "{{m.Name}}", {{ParameterTypes(m)}}, {{implementation}})),
+                                        "{{Handler(i, m)}}_Shape", "{{i.TypeName}}", {{Produces(m)}}, {{Accepts(i, m)}});
                         """);
                 }
             }
@@ -193,6 +195,261 @@ namespace Blazor.AutoGen.Generator
                             return declared;
                         }
 
+                        // RemoteServerOptions.DescribeEndpoints. ApiExplorer reads an endpoint's parameters from a MethodInfo in its metadata:
+                        // a generated method (shape) with the parameters as they travel (route, query, a JSON body object, multipart form
+                        // parts). The response comes from produces metadata, the tag is the interface's name.
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The server isn't trimmed.")]
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The server isn't trimmed.")]
+                        private static void Describe(WireJson? wire, global::Microsoft.AspNetCore.Builder.IEndpointConventionBuilder endpoint, string shape, string tag, object[] produces, object? accepts)
+                        {
+                            if (wire?.Describe != true) return;
+                            var method = typeof(BlazorAutoGenServerExtensions).GetMethod(shape, global::System.Reflection.BindingFlags.NonPublic | global::System.Reflection.BindingFlags.Static)!;
+                            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(endpoint, method, new global::Microsoft.AspNetCore.Http.TagsAttribute(tag));
+                            global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(endpoint, produces);
+                            if (accepts is not null) global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(endpoint, accepts);
+                """);
+            // ASP.NET Core 9+ reads the parameters from IParameterBindingMetadata (what minimal APIs add), not the MethodInfo.
+            if (caps.HasParameterBindingMetadata)
+                sb.AppendLine("""
+                                var nullability = new global::System.Reflection.NullabilityInfoContext();
+                                foreach (var parameter in method.GetParameters())
+                                    global::Microsoft.AspNetCore.Builder.RoutingEndpointConventionBuilderExtensions.WithMetadata(endpoint, new __Binding(parameter, nullability));
+                            }
+
+                            private sealed class __Binding : global::Microsoft.AspNetCore.Http.Metadata.IParameterBindingMetadata
+                            {
+                                public __Binding(global::System.Reflection.ParameterInfo parameter, global::System.Reflection.NullabilityInfoContext nullability)
+                                {
+                                    ParameterInfo = parameter;
+                                    IsOptional = global::System.Nullable.GetUnderlyingType(parameter.ParameterType) is not null
+                                                 || !parameter.ParameterType.IsValueType && nullability.Create(parameter).WriteState == global::System.Reflection.NullabilityState.Nullable;
+                                }
+                                public string Name => ParameterInfo.Name!;
+                                // Route and query values are parsed from text; the body and files aren't.
+                                public bool HasTryParse => ParameterInfo.GetCustomAttributes(typeof(__RouteValue), false).Length > 0 || ParameterInfo.GetCustomAttributes(typeof(__QueryValue), false).Length > 0;
+                                public bool HasBindAsync => false;
+                                public global::System.Reflection.ParameterInfo ParameterInfo { get; }
+                                public bool IsOptional { get; }
+                            }
+                    """);
+            else
+                sb.AppendLine("        }");
+            sb.AppendLine("""
+
+                        [global::System.AttributeUsage(global::System.AttributeTargets.Parameter)]
+                        private sealed class __RouteValue : global::System.Attribute, global::Microsoft.AspNetCore.Http.Metadata.IFromRouteMetadata { public string? Name => null; }
+                        [global::System.AttributeUsage(global::System.AttributeTargets.Parameter)]
+                        private sealed class __QueryValue : global::System.Attribute, global::Microsoft.AspNetCore.Http.Metadata.IFromQueryMetadata { public string? Name => null; }
+                        [global::System.AttributeUsage(global::System.AttributeTargets.Parameter)]
+                        private sealed class __BodyValue : global::System.Attribute, global::Microsoft.AspNetCore.Http.Metadata.IFromBodyMetadata { public bool AllowEmpty => false; }
+                        [global::System.AttributeUsage(global::System.AttributeTargets.Parameter)]
+                        private sealed class __FormValue : global::System.Attribute, global::Microsoft.AspNetCore.Http.Metadata.IFromFormMetadata
+                        {
+                            public __FormValue(string? name = null) { Name = name; }
+                            public string? Name { get; }
+                        }
+
+                        // RemoteServerOptions.ValidateRequests: the DataAnnotations of one remote method's parameters, read on first use.
+                        private sealed class Checks
+                        {
+                            private readonly global::System.Type _declaring;
+                            private readonly string _method;
+                            private readonly global::System.Type[] _types;
+                            private (string Name, global::System.ComponentModel.DataAnnotations.ValidationAttribute[] Rules)[]? _parameters;
+
+                            public Checks(global::System.Type declaring, string method, global::System.Type[] types)
+                            {
+                                _declaring = declaring;
+                                _method = method;
+                                _types = types;
+                            }
+
+                            [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The server isn't trimmed.")]
+                            public (string Name, global::System.ComponentModel.DataAnnotations.ValidationAttribute[] Rules)[] Parameters => _parameters ??= global::System.Array.ConvertAll(
+                                _declaring.GetMethod(_method, _types)!.GetParameters(),
+                                static p => (p.Name!, NotValidated(p.ParameterType)
+                                    ? global::System.Array.Empty<global::System.ComponentModel.DataAnnotations.ValidationAttribute>()
+                                    : (global::System.ComponentModel.DataAnnotations.ValidationAttribute[])global::System.Attribute.GetCustomAttributes(p, typeof(global::System.ComponentModel.DataAnnotations.ValidationAttribute), true)));
+
+                            // Files and cancellation tokens aren't validated (the handler passes null for them; a missing file is a 400 already).
+                            private static bool NotValidated(global::System.Type t) =>
+                                t == typeof(global::System.Threading.CancellationToken) || typeof(global::System.IO.Stream).IsAssignableFrom(t)
+                                || t.FullName == "Microsoft.AspNetCore.Components.Forms.IBrowserFile";
+                        }
+
+                        // How a type is validated: not at all (numbers, strings, framework types), item by item (collections), or as an
+                        // object (its attributes, IValidatableObject, then its properties). Read once per type.
+                        private sealed class Shape
+                        {
+                            public static readonly Shape Skip = new(0, global::System.Array.Empty<(global::System.Reflection.PropertyInfo, string)>());
+                            public static readonly Shape Items = new(1, global::System.Array.Empty<(global::System.Reflection.PropertyInfo, string)>());
+                            public Shape(int kind, (global::System.Reflection.PropertyInfo Property, string Name)[] properties) { Kind = kind; Properties = properties; }
+                            public int Kind { get; }  // 0 skip, 1 items, 2 object
+                            public (global::System.Reflection.PropertyInfo Property, string Name)[] Properties { get; }
+                        }
+
+                        private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<global::System.Type, Shape> Shapes = new();
+
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The server isn't trimmed.")]
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The server isn't trimmed.")]
+                        private static Shape ShapeOf(global::System.Type type, global::System.Text.Json.JsonSerializerOptions json) => Shapes.GetOrAdd(type, static (t, json) =>
+                        {
+                            t = global::System.Nullable.GetUnderlyingType(t) ?? t;
+                            if (Plain(t)) return Shape.Skip;
+                            if (typeof(global::System.Collections.IEnumerable).IsAssignableFrom(t))
+                            {
+                                // Only collections of something validatable: a byte[] or List<int> isn't walked item by item.
+                                var item = t.IsArray ? t.GetElementType() : null;
+                                foreach (var i in t.GetInterfaces())
+                                    if (i.IsGenericType && i.GetGenericTypeDefinition() == typeof(global::System.Collections.Generic.IEnumerable<>)) { item = i.GetGenericArguments()[0]; break; }
+                                if (item is { IsGenericType: true } pair && pair.GetGenericTypeDefinition() == typeof(global::System.Collections.Generic.KeyValuePair<,>)) item = pair.GetGenericArguments()[1];
+                                if (item is not null) item = global::System.Nullable.GetUnderlyingType(item) ?? item;
+                                return item is not null && Plain(item) && !typeof(global::System.Collections.IEnumerable).IsAssignableFrom(item) ? Shape.Skip : Shape.Items;
+                            }
+                            if (Framework(t)) return Shape.Skip;
+                            var properties = new global::System.Collections.Generic.List<(global::System.Reflection.PropertyInfo, string)>();
+                            foreach (var p in t.GetProperties(global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.Instance))
+                            {
+                                // What JSON fills: a settable property or [JsonInclude], not [JsonIgnore]. Computed getters are
+                                // never run (they may throw, or return a new object each time and never end).
+                                if (!p.CanRead || p.GetIndexParameters().Length > 0) continue;
+                                if (p.GetSetMethod() is null && global::System.Attribute.GetCustomAttribute(p, typeof(global::System.Text.Json.Serialization.JsonIncludeAttribute)) is null) continue;
+                                if (global::System.Attribute.GetCustomAttribute(p, typeof(global::System.Text.Json.Serialization.JsonIgnoreAttribute)) is global::System.Text.Json.Serialization.JsonIgnoreAttribute { Condition: global::System.Text.Json.Serialization.JsonIgnoreCondition.Always }) continue;
+                                var name = (global::System.Attribute.GetCustomAttribute(p, typeof(global::System.Text.Json.Serialization.JsonPropertyNameAttribute)) as global::System.Text.Json.Serialization.JsonPropertyNameAttribute)?.Name
+                                           ?? json.PropertyNamingPolicy?.ConvertName(p.Name) ?? p.Name;
+                                properties.Add((p, name));
+                            }
+                            return new Shape(2, properties.ToArray());
+                        }, json);
+
+                        // Values with nothing to validate inside: numbers, strings, enums and framework types (Guid, DateTime, JsonElement...);
+                        // object and framework collections are looked into.
+                        private static bool Plain(global::System.Type t) =>
+                            t.IsPrimitive || t.IsEnum || t.IsPointer || t == typeof(string) || t == typeof(decimal)
+                            || Framework(t) && t != typeof(object) && !typeof(global::System.Collections.IEnumerable).IsAssignableFrom(t);
+
+                        private static bool Framework(global::System.Type t) =>
+                            t.Namespace is { } ns && (ns == "System" || ns.StartsWith("System.") || ns == "Microsoft" || ns.StartsWith("Microsoft."));
+
+                        // Validates the arguments of one call; false after answering 400 with validation problem details.
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The server isn't trimmed.")]
+                        private static async global::System.Threading.Tasks.Task<bool> ValidAsync(global::Microsoft.AspNetCore.Http.HttpContext context, WireJson wire, Checks checks, object?[] arguments)
+                        {
+                            global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors = null;
+                            var parameters = checks.Parameters;
+                            for (var i = 0; i < arguments.Length; i++)
+                            {
+                                var (name, rules) = parameters[i];
+                                var value = arguments[i];
+                                if (rules.Length > 0)
+                                {
+                                    var results = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
+                                    var validation = new global::System.ComponentModel.DataAnnotations.ValidationContext(arguments, context.RequestServices, null) { MemberName = name, DisplayName = name };
+                                    if (!global::System.ComponentModel.DataAnnotations.Validator.TryValidateValue(value!, validation, results, rules))
+                                        foreach (var r in results) AddError(ref errors, name, r.ErrorMessage);
+                                }
+                                if (value is not null)
+                                    ValidateValue(value, name, context.RequestServices, wire.Options, ref errors, new global::System.Collections.Generic.HashSet<object>(global::System.Collections.Generic.ReferenceEqualityComparer.Instance), 0);
+                            }
+                            if (errors is null) return true;
+                            await ValidationProblem(context, errors);
+                            return false;
+                        }
+
+                        // Recursive, like MVC's validation: the object's own rules, then its properties, collection items and dictionary values.
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The server isn't trimmed.")]
+                        private static void ValidateValue(object value, string path, global::System.IServiceProvider services, global::System.Text.Json.JsonSerializerOptions json,
+                            ref global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors, global::System.Collections.Generic.HashSet<object> seen, int depth)
+                        {
+                            var shape = ShapeOf(value.GetType(), json);
+                            // The depth cap and the node budget (seen holds every object visited) bound the walk whatever the request holds.
+                            if (shape.Kind == 0 || depth > 32 || seen.Count > 10000 || !seen.Add(value)) return;
+                            if (shape.Kind == 1)
+                            {
+                                if (value is global::System.Collections.IDictionary dictionary)
+                                {
+                                    foreach (global::System.Collections.DictionaryEntry entry in dictionary)
+                                        if (entry.Value is { } item) ValidateValue(item, $"{path}[{entry.Key}]", services, json, ref errors, seen, depth + 1);
+                                    return;
+                                }
+                                var index = 0;
+                                foreach (var each in (global::System.Collections.IEnumerable)value)
+                                {
+                                    var at = $"{path}[{index++}]";
+                                    var item = each;
+                                    if (item is null) continue;
+                                    // A pair of a generic dictionary that isn't an IDictionary (IReadOnlyDictionary): its value, at its key.
+                                    var type = item.GetType();
+                                    if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(global::System.Collections.Generic.KeyValuePair<,>))
+                                    {
+                                        at = $"{path}[{type.GetProperty("Key")!.GetValue(item)}]";
+                                        item = type.GetProperty("Value")!.GetValue(item);
+                                        if (item is null) continue;
+                                    }
+                                    ValidateValue(item, at, services, json, ref errors, seen, depth + 1);
+                                }
+                                return;
+                            }
+                            var results = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
+                            if (!global::System.ComponentModel.DataAnnotations.Validator.TryValidateObject(value, new global::System.ComponentModel.DataAnnotations.ValidationContext(value, services, null), results, validateAllProperties: true))
+                                foreach (var r in results)
+                                {
+                                    var any = false;
+                                    foreach (var member in r.MemberNames)
+                                    {
+                                        any = true;
+                                        var wireName = global::System.Array.Find(shape.Properties, p => p.Property.Name == member).Name ?? json.PropertyNamingPolicy?.ConvertName(member) ?? member;
+                                        AddError(ref errors, path + "." + wireName, r.ErrorMessage);
+                                    }
+                                    if (!any) AddError(ref errors, path, r.ErrorMessage);
+                                }
+                            foreach (var (property, name) in shape.Properties)
+                            {
+                                if (!property.PropertyType.IsValueType || global::System.Nullable.GetUnderlyingType(property.PropertyType) is null && ShapeOf(property.PropertyType, json).Kind != 0)
+                                    if (property.GetValue(value) is { } child)
+                                        ValidateValue(child, path + "." + name, services, json, ref errors, seen, depth + 1);
+                            }
+                        }
+
+                        private static void AddError(ref global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors, string key, string? message)
+                        {
+                            errors ??= new global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>(global::System.StringComparer.Ordinal);
+                            if (!errors.TryGetValue(key, out var list)) errors[key] = list = new global::System.Collections.Generic.List<string>();
+                            list.Add(message ?? "The value is invalid.");
+                        }
+
+                        // 400 as ASP.NET Core's ValidationProblemDetails: "errors" by JSON path, and a "detail" that lists them, which the
+                        // generated client puts into its exception message.
+                        private static async global::System.Threading.Tasks.Task ValidationProblem(global::Microsoft.AspNetCore.Http.HttpContext context,
+                            global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>> errors)
+                        {
+                            var detail = new global::System.Text.StringBuilder();
+                            foreach (var (key, messages) in errors)
+                                foreach (var message in messages)
+                                    detail.Append(detail.Length == 0 ? "" : " ").Append(key).Append(": ").Append(message);
+                            var body = new global::System.Buffers.ArrayBufferWriter<byte>();
+                            using (var writer = new global::System.Text.Json.Utf8JsonWriter(body, new global::System.Text.Json.JsonWriterOptions { Encoder = global::System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+                            {
+                                writer.WriteStartObject();
+                                writer.WriteString("type", "https://tools.ietf.org/html/rfc9110#section-15.5.1");
+                                writer.WriteString("title", "One or more validation errors occurred.");
+                                writer.WriteNumber("status", 400);
+                                writer.WriteString("detail", detail.ToString());
+                                writer.WriteStartObject("errors");
+                                foreach (var (key, messages) in errors)
+                                {
+                                    writer.WriteStartArray(key);
+                                    foreach (var message in messages) writer.WriteStringValue(message);
+                                    writer.WriteEndArray();
+                                }
+                                writer.WriteEndObject();
+                                writer.WriteEndObject();
+                            }
+                            context.Response.StatusCode = 400;
+                            context.Response.ContentType = "application/problem+json";
+                            await context.Response.Body.WriteAsync(body.WrittenMemory, context.RequestAborted);
+                        }
+
                         // A registration whose authorization can't be fully checked: an error with StrictAuthorization, else a warning.
                         private static void Unverifiable(global::System.IServiceProvider provider, WireJson wire, string message, global::System.Type contract)
                         {
@@ -227,6 +484,8 @@ namespace Blazor.AutoGen.Generator
                             public global::System.Collections.Generic.Dictionary<global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor, global::System.Type?> Guarded { get; } = new();
                             public bool AuthorizeInProcess { get; init; }
                             public bool Strict { get; init; }
+                            public bool Validate { get; init; }
+                            public bool Describe { get; init; }
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
@@ -389,6 +648,30 @@ namespace Blazor.AutoGen.Generator
                             {
                                 context.Response.ContentType = "application/octet-stream";
                                 if (stream.CanSeek) context.Response.ContentLength = stream.Length - stream.Position;
+                                await stream.CopyToAsync(context.Response.Body, context.RequestAborted);
+                            }
+                        }
+
+                        // Task<RemoteFile>: the file's stream is the body, its name and media type the headers, then it is disposed.
+                        // A null file is 204 No Content. The name goes in both forms (filename and the UTF-8 filename*).
+                        private static async global::System.Threading.Tasks.Task WriteFileAsync(global::Microsoft.AspNetCore.Http.HttpContext context, global::Blazor.AutoGen.RemoteFile? file)
+                        {
+                            if (file is null)
+                            {
+                                context.Response.StatusCode = 204;
+                                return;
+                            }
+                            await using (file)
+                            {
+                                var stream = file.Content;
+                                context.Response.ContentType = string.IsNullOrEmpty(file.ContentType) ? "application/octet-stream" : file.ContentType;
+                                if (!string.IsNullOrEmpty(file.FileName))
+                                {
+                                    var disposition = new global::Microsoft.Net.Http.Headers.ContentDispositionHeaderValue("attachment");
+                                    disposition.SetHttpFileName(file.FileName);
+                                    context.Response.Headers.ContentDisposition = disposition.ToString();
+                                }
+                                context.Response.ContentLength = file.Length ?? (stream.CanSeek ? stream.Length - stream.Position : null);
                                 await stream.CopyToAsync(context.Response.Body, context.RequestAborted);
                             }
                         }
@@ -893,6 +1176,7 @@ namespace Blazor.AutoGen.Generator
         /// <summary>Emits the endpoint's handler; returns its JSON request type, if it has one.</summary>
         private static string? EmitHandler(StringBuilder sb, InterfaceModel i, MethodModel m, bool guards)
         {
+            EmitChecks(sb, i, m);
             if (Routes.InQuery(m.HttpMethod))
             {
                 EmitQueryHandler(sb, i, m, guards);
@@ -926,8 +1210,19 @@ namespace Blazor.AutoGen.Generator
             foreach (var line in lines)
                 sb.AppendLine("            " + line);
             var json = Shared.Json(m).ToList();
+            EmitValidation(sb, i, m, args);
+            // ApiExplorer's view: route values, then the JSON body object, or the multipart form (its "json" part and the files).
+            var shape = new List<string>();
+            foreach (var p in m.Parameters)
+                if (p.InRoute) shape.Add($"[__RouteValue] {p.Type} {p.Name}");
+            if (files)
+            {
+                shape.Add("[__FormValue(\"json\")] string __json");
+                foreach (var p in m.Parameters.Where(p => p.File is not null))
+                    shape.Add($"[__FormValue(\"{p.Name.TrimStart('@')}\")] global::Microsoft.AspNetCore.Http.IFormFile{(p.Type.EndsWith("?") ? "?" : "")} {p.Name}");
+            }
+            else shape.Add($"[__BodyValue] {request} __body");
             sb.AppendLine($$"""
-                            SetUser(context);
                             var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
                             {{Unguard(i, guards)}}{{Respond(m, string.Join(", ", args))}}
                         }
@@ -945,8 +1240,58 @@ namespace Blazor.AutoGen.Generator
                             info.UnmappedMemberHandling = global::System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow;
                             return info;
                         }
+
+                        private static void {{Handler(i, m)}}_Shape({{string.Join(", ", shape)}}) { }
                 """);
             return request;
+        }
+
+        /// <summary>
+        /// RemoteServerOptions.ValidateRequests: validates the values the handler is about to pass (all but
+        /// CancellationTokens and files), after reading them and before the service runs.
+        /// </summary>
+        private static void EmitValidation(StringBuilder sb, InterfaceModel i, MethodModel m, List<string> args)
+        {
+            // The user first, so a validator that reads it (through the ValidationContext's services) sees the request's.
+            sb.AppendLine("            SetUser(context);");
+            var values = m.Parameters.Select((p, n) => p.IsCancellationToken || p.File is not null ? "null" : args[n]).ToList();
+            if (values.All(v => v == "null")) return;
+            sb.AppendLine($"            if (wire.Validate && !await ValidAsync(context, wire, {Handler(i, m)}_Checks, new object?[] {{ {string.Join(", ", values)} }})) return;");
+        }
+
+        private static void EmitChecks(StringBuilder sb, InterfaceModel i, MethodModel m)
+        {
+            if (m.Parameters.All(p => p.IsCancellationToken || p.File is not null)) return;
+            sb.AppendLine($"        private static readonly Checks {Handler(i, m)}_Checks = new(typeof({m.DeclaringTypeOf}), \"{m.Name}\", {ParameterTypes(m)});");
+        }
+
+        // A query value the server lets be missing (a string arrives as null, a collection as empty) that isn't declared
+        // nullable: optional in the description.
+        private static bool LenientQuery(ParameterModel p) =>
+            !p.InRoute && p.Query is { } q && (q.Kind == "string" || q.Collection.Length > 0) && !p.Type.EndsWith("?");
+
+        private static string Accepts(InterfaceModel i, MethodModel m)
+        {
+            const string Metadata = "new global::Microsoft.AspNetCore.Http.Metadata.AcceptsMetadata";
+            if (Routes.InQuery(m.HttpMethod)) return "null";
+            return m.Parameters.Any(p => p.File is not null)
+                ? $"{Metadata}(new[] {{ \"multipart/form-data\" }}, null, false)"
+                : $"{Metadata}(new[] {{ \"application/json\" }}, typeof({Handler(i, m)}_Request), false)";
+        }
+
+        private static string Produces(MethodModel m)
+        {
+            const string Metadata = "new global::Microsoft.AspNetCore.Http.ProducesResponseTypeMetadata";
+            var noContent = $"{Metadata}(204, typeof(void), global::System.Array.Empty<string>())";
+            var produces = m switch
+            {
+                { StreamResult: true } => $"{Metadata}(200, typeof(global::System.IO.Stream), new[] {{ \"application/octet-stream\" }})"
+                                          + (m.ResultType!.EndsWith("?") ? ", " + noContent : ""), // a null stream or file is 204
+                { ResultTypeOf: null } => noContent,
+                { Kind: ReturnKind.AsyncEnumerable } => $"{Metadata}(200, typeof({m.ResultTypeOf}[]), new[] {{ \"application/json\" }})",
+                _ => $"{Metadata}(200, typeof({m.ResultTypeOf}), new[] {{ \"application/json\" }})",
+            };
+            return $"new object[] {{ {produces} }}";
         }
 
         /// <summary>Reads a {parameter} of the route, parsed like a query value; a value that doesn't parse answers 400.</summary>
@@ -982,6 +1327,8 @@ namespace Blazor.AutoGen.Generator
             var invoke = $"service.{m.Name}({args})";
             if (m.Kind == ReturnKind.AsyncEnumerable)
                 return $"await WriteItemsAsync<{m.ResultType}>(context, {invoke}, wire);";
+            if (m.FileResult)
+                return $"await WriteFileAsync(context, await {invoke});";
             if (m.StreamResult)
                 return $"await WriteStreamAsync(context, await {invoke});";
             return m.ResultType is null
@@ -1060,11 +1407,16 @@ namespace Blazor.AutoGen.Generator
             // GET answers may hold one user's data; without this a shared cache could keep them (browsers mostly don't).
             if (m.HttpMethod == "GET")
                 sb.AppendLine("            context.Response.Headers.CacheControl = \"no-store\";");
+            EmitValidation(sb, i, m, args);
+            // ApiExplorer's view: route values, then the query string's.
+            var shape = m.Parameters.Where(p => !p.IsCancellationToken)
+                .Select(p => $"[{(p.InRoute ? "__RouteValue" : "__QueryValue")}] {p.Type}{(LenientQuery(p) ? "?" : "")} {p.Name}");
             sb.AppendLine($$"""
-                            SetUser(context);
                             var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
                             {{Unguard(i, guards)}}{{Respond(m, string.Join(", ", args))}}
                         }
+
+                        private static void {{Handler(i, m)}}_Shape({{string.Join(", ", shape)}}) { }
                 """);
         }
 

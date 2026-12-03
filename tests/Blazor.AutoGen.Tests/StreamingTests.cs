@@ -44,6 +44,12 @@ public class StreamingService : IStreamingService
         }
     }
 
+    public async IAsyncEnumerable<string> TagAsync(string tag)
+    {
+        await Task.Yield();
+        yield return tag;
+    }
+
     public async IAsyncEnumerable<int> UntilReleasedAsync()
     {
         yield return 1;
@@ -93,6 +99,10 @@ public class StreamingService : IStreamingService
 
     public Task<Stream> DownloadAsync(string text) => Task.FromResult<Stream>(new MemoryStream(Encoding.UTF8.GetBytes(text)));
     public ValueTask<Stream?> NothingAsync() => new((Stream?)null);
+    public Task<RemoteFile> ExportAsync(string text, string name, string? type) =>
+        Task.FromResult(new RemoteFile(new MemoryStream(Encoding.UTF8.GetBytes(text)), name, type));
+    public ValueTask<RemoteFile?> FileAsync(string name) =>
+        new(name == "none" ? null : new RemoteFile(new ForwardOnlyStream(Encoding.UTF8.GetBytes(name)), name + ".txt", "text/plain; charset=utf-8", name.Length));
 
     public async Task<string> UploadAsync(Stream content, string label) => $"{label}:{await new StreamReader(content).ReadToEndAsync()}";
 
@@ -116,6 +126,11 @@ public sealed class TestBrowserFile(string name, string contentType, string text
     public string ContentType => contentType;
     public Stream OpenReadStream(long maxAllowedSize = 512000, CancellationToken cancellationToken = default) =>
         Size > maxAllowedSize ? throw new IOException("too big") : new MemoryStream(_bytes);
+}
+
+public sealed class ForwardOnlyStream(byte[] data) : MemoryStream(data)
+{
+    public override bool CanSeek => false;
 }
 
 public sealed class StreamingTests : IAsyncLifetime
@@ -163,6 +178,49 @@ public sealed class StreamingTests : IAsyncLifetime
         await Assert.ThrowsAsync<ArgumentException>(() => orders.GetAsync("..", 1, false));
         await Assert.ThrowsAsync<ArgumentException>(() => orders.GetAsync("a/b", 1, false)); // ASP.NET Core can't decode %2F in a route value
         await Assert.ThrowsAsync<ArgumentException>(() => orders.KeyAsync("acme", null));
+    }
+
+    [Fact]
+    public async Task A_route_value_that_cant_be_sent_faults_the_returned_task_after_the_filters_ran()
+    {
+        foreach (var service in Clients<ITenantOrders>())
+        {
+            var task = service.GetAsync("a/b", 1, false); // doesn't throw here
+            await Assert.ThrowsAsync<ArgumentException>(() => task);
+        }
+        foreach (var service in Clients<IStreamingService>())
+        {
+            var items = service.TagAsync(".."); // nor here: when enumeration starts
+            await Assert.ThrowsAsync<ArgumentException>(async () => { await foreach (var _ in items) { } });
+        }
+
+        // A filter sees the call, and may fix the value.
+        var fixing = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(new Change("tenant", "acme"))).GetRequiredService<ITenantOrders>();
+        Assert.Equal("acme:1:False", await fixing.GetAsync("a/b", 1, false));
+        var tags = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(new Change("tag", "ok"))).GetRequiredService<IStreamingService>();
+        var seen = new List<string>();
+        await foreach (var tag in tags.TagAsync("..")) seen.Add(tag);
+        Assert.Equal(["ok"], seen);
+
+        // A filter that extends the URI it got (the route template, while the value is bad) still gets the real path.
+        var extending = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(new Extend())).GetRequiredService<ITenantOrders>();
+        await Assert.ThrowsAsync<ArgumentException>(() => extending.GetAsync("a/b", 1, false));
+        var fixedAndExtended = _app.ClientServices(s =>
+        {
+            s.AddSingleton<IRemoteCallFilter>(new Change("tenant", "acme"));
+            s.AddSingleton<IRemoteCallFilter>(new Extend());
+        }).GetRequiredService<ITenantOrders>();
+        Assert.Equal("acme:1:False", await fixedAndExtended.GetAsync("a/b", 1, false));
+    }
+
+    // Appends a query value of its own to whatever URI it gets; the generated query comes after it.
+    private sealed class Extend : IRemoteCallFilter
+    {
+        public Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next)
+        {
+            context.Request.RequestUri = new Uri(context.Request.RequestUri!.OriginalString + "?trace=1", UriKind.Relative);
+            return next(context);
+        }
     }
 
     [Theory]
@@ -417,6 +475,66 @@ public sealed class StreamingTests : IAsyncLifetime
         var raw = await _app.GetTestClient().PostAsync("/api/stream/DownloadAsync", new StringContent("""{"text":"x"}""", Encoding.UTF8, "application/json"));
         Assert.Equal("application/octet-stream", raw.Content.Headers.ContentType?.MediaType);
         Assert.Equal(1, raw.Content.Headers.ContentLength);
+    }
+
+    // ---- File results ----
+
+    [Fact]
+    public async Task File_results_carry_their_name_media_type_and_length()
+    {
+        foreach (var service in Clients<IStreamingService>())
+        {
+            await using (var file = await service.ExportAsync("a,b", "résumé 2026.csv", "text/csv"))
+            {
+                Assert.Equal("résumé 2026.csv", file.FileName);
+                Assert.Equal("text/csv", file.ContentType);
+                Assert.Equal(3, file.Length);
+                Assert.Equal("a,b", await new StreamReader(file.Content).ReadToEndAsync());
+            }
+            await using (var file = await service.ExportAsync("x", "", null))
+            {
+                Assert.Null(file.FileName);
+                Assert.Equal("application/octet-stream", file.ContentType);
+            }
+            await using (var file = await service.ExportAsync("x", "../../etc/evil.txt", null))
+                Assert.Equal("evil.txt", file.FileName); // a name, never a path
+            // GET with a route value; a stream that can't seek, with its length given.
+            await using (var file = (await service.FileAsync("notes"))!)
+            {
+                Assert.Equal("notes.txt", file.FileName);
+                Assert.Equal("text/plain; charset=utf-8", file.ContentType);
+                Assert.Equal(5, file.Length);
+                Assert.Equal("notes", await new StreamReader(file.Content).ReadToEndAsync());
+            }
+            Assert.Null(await service.FileAsync("none"));
+        }
+
+        var raw = await _app.GetTestClient().GetAsync("/api/stream/files/r%C3%A9sum%C3%A9");
+        var disposition = raw.Content.Headers.ContentDisposition!;
+        Assert.Equal("attachment", disposition.DispositionType);
+        Assert.Equal("résumé.txt", disposition.FileNameStar);
+        Assert.NotNull(disposition.FileName); // an ASCII fallback for clients that don't read filename*
+        Assert.Equal(HttpStatusCode.NoContent, (await _app.GetTestClient().GetAsync("/api/stream/files/none")).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_file_a_filter_wraps_after_a_retry_keeps_its_responses()
+    {
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter, RetryAndWrapFile>()).GetRequiredService<IStreamingService>();
+        await using var file = await service.ExportAsync("hello", "h.txt", "text/plain");
+        Assert.Equal("OwningStream", file.Content.GetType().Name);
+        Assert.Equal("h.txt", file.FileName);
+        Assert.Equal("hello", await new StreamReader(file.Content).ReadToEndAsync());
+    }
+
+    private sealed class RetryAndWrapFile : IRemoteCallFilter
+    {
+        public async Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next)
+        {
+            await next(context); // dropped
+            var file = (RemoteFile)(await next(context))!;
+            return new RemoteFile(new BufferedStream(file.Content), file.FileName, file.ContentType, file.Length);
+        }
     }
 
     // ---- Uploads ----

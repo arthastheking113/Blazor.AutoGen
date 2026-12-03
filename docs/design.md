@@ -193,11 +193,21 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     return the implementation's task directly: no `async` state machine.
   - The endpoint handlers unwrap the guard, since the endpoint has already authorized the request.
   - `MapRemoteServices()` reads the class a guard wraps as the implementation, for endpoint metadata.
-- **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` and, on .NET 10+,
-  `DisableCookieRedirect()`. It then maps each remote method with `MapPost(route, (RequestDelegate)handler)`,
-  or `MapMethods(route, ["GET"], ...)` for other HTTP methods, with `.WithMetadata(...)`. Each route
-  also gets a lowest-priority endpoint that answers other methods with 405 and `Allow`. It returns
-  the group.
+- **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` (unless
+  `DescribeEndpoints` is on) and, on .NET 10+, `DisableCookieRedirect()`. It then maps each remote
+  method with `MapPost(route, (RequestDelegate)handler)`, or `MapMethods(route, ["GET"], ...)` for other
+  HTTP methods, with `.WithMetadata(...)`. Each route also gets a lowest-priority endpoint that answers
+  other methods with 405 and `Allow`. It returns the group.
+- **`DescribeEndpoints`:** a `RequestDelegate` endpoint has no parameters ApiExplorer can see, so each
+  handler gets a generated, never-called `{Handler}_Shape` method whose parameters are the wire's:
+  route and query values, one body parameter of the generated request class, or the multipart parts,
+  marked with attributes implementing `IFromRouteMetadata`, `IFromQueryMetadata`, `IFromBodyMetadata`
+  and `IFromFormMetadata`. Its `MethodInfo` goes in the endpoint's metadata (what .NET 8 reads), with
+  an `IParameterBindingMetadata` per parameter on .NET 9+ (what those read), plus `AcceptsMetadata`,
+  `ProducesResponseTypeMetadata` and a `TagsAttribute`. Shaping the description from the wire, not
+  from the interface method, is what makes it right: the interface's `PlaceAsync(Order order, int
+  priority)` sends one JSON object `{ "order": ..., "priority": ... }`, which minimal API inference
+  would describe as a body and a query value.
 - **Each handler:**
   1. Reads the parameters: for POST, PUT and PATCH from the JSON body (415 unless it's JSON, 400
      for malformed or `null` JSON); for GET and DELETE from the query string, parsed with the
@@ -207,11 +217,19 @@ project. Two projects that both generate `AddRemoteClients` would then give call
      protection the JSON body gives the other methods, since neither a JSON content type nor a
      custom header can be sent cross-site without a CORS preflight. A simple CORS fetch without the
      header is refused too: the browser hides its answer, but the GET would still run. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
-  2. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
+  2. With `ValidateRequests`, validates the values it read: each parameter's DataAnnotations
+     (read once per method from the interface method), then the objects they carry, recursively
+     (`Validator.TryValidateObject` per object, then its properties, collection items and dictionary
+     values, with a visited set and a depth cap). Which types are looked into is decided once per
+     type: numbers, strings and framework types aren't, nor are collections of them. A failure
+     answers 400 with `errors` by JSON path.
+  3. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
      `AuthenticationStateProvider` is one.
-  3. Resolves the **interface** from DI, so your own registrations and decorators win.
-  4. Calls the method and writes the result as JSON (Brotli- or gzip-compressed when
+  4. Resolves the **interface** from DI, so your own registrations and decorators win.
+  5. Calls the method and writes the result as JSON (Brotli- or gzip-compressed when
      `CompressResponses` is on and the client accepts it), or answers 204 for methods without one.
+     A `Stream` result is the body; a `RemoteFile` is too, with its `Content-Type` and a
+     `Content-Disposition` carrying the name.
 - **Metadata** comes from reflection at startup, so attribute subclasses and properties
   (`Roles`, `Policy`, `AuthenticationSchemes`) are preserved exactly. The sources:
   - the interface,
@@ -544,18 +562,24 @@ What changed for 0.1.0-preview.4:
 
 ## 9. Not done yet
 
-- Route parameters must be single required values (no optional, default or catch-all ones).
-- `Task<Stream>` downloads carry the bytes only, no file name or content type.
-- A route or query argument that can't be sent (a null route value) throws when the proxy method is
-  called, before the call filters run, rather than in the returned task.
+- Route parameters must be single required values (no optional, default or catch-all ones). A
+  nullable query parameter does the same job.
+- Generic interfaces and methods (BAG005, BAG002) can't be remote: an endpoint has one route and one
+  set of types, and the client can't send a type argument. Inheriting a closed generic interface
+  covers the need.
+- `Task<Stream>` and `RemoteFile` downloads don't support range requests (resuming a download).
 - In-process authorization covers `[Authorize]` on the interface and implementation only: route
   group conventions and the fallback policy still apply only to the endpoints.
-- Streaming is server to client only; class-first authoring isn't supported.
+- Streaming is server to client only: a browser can't rely on streamed request bodies (they need
+  HTTP/2 and `duplex: 'half'`), so an `IAsyncEnumerable<T>` parameter is sent as one array.
+  Class-first authoring isn't supported.
+- Validation (`ValidateRequests`) covers the HTTP endpoints only, and uses DataAnnotations through
+  reflection, not .NET 10's source-generated minimal API validation.
 - Blazor Hybrid: iOS and Mac Catalyst builds weren't run (they need a Mac). NativeAOT is covered by
   a console client in CI (`tests/AotSmoke`), not by a MAUI app.
 - Server-side filters for remote endpoints: use ASP.NET Core middleware, or decorate services in
   DI.
 - Controller conflicts aren't checked for conventionally routed controllers, minimal APIs you map
   yourself, or other assemblies.
-- Analyzer release tracking (`AnalyzerReleases.Shipped.md`) isn't set up; the diagnostics are listed
-  in the README and the changelog instead.
+- The diagnostics are in `AnalyzerReleases.Unshipped.md` until 1.0.0 ships; then they move to
+  `AnalyzerReleases.Shipped.md` under "Release 1.0.0".

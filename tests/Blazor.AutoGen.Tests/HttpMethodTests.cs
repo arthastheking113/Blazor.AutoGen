@@ -191,7 +191,8 @@ public sealed class HttpMethodTests : IAsyncLifetime
     [Fact]
     public async Task A_null_string_inside_a_collection_is_refused_before_sending()
     {
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => _items.CollectionsAsync([], ["a", null!], [], []));
+        var call = _items.CollectionsAsync([], ["a", null!], [], []); // the returned task fails; the call itself doesn't throw
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => call);
         Assert.Equal("names", error.ParamName);
         Assert.Empty(_seen.Seen);
     }

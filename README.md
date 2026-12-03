@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 529 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 540 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -29,6 +29,7 @@ and the DI registrations.
   [Calling from other clients](#calling-the-endpoints-from-other-clients) ·
   [Intercepting calls](#intercepting-calls-iremotecallfilter) ·
   [Returning errors](#returning-errors-to-the-client) ·
+  [Validating requests](#validating-requests-opt-in) · [OpenAPI](#openapi-descriptions-opt-in) ·
   [Cookies and token refresh](#cookies-and-token-refresh) · [Thread safety](#thread-safety)
 * **JSON and DI:** [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it) ·
   [Smaller responses](#smaller-responses-compression-opt-in) ·
@@ -81,7 +82,8 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   [Route parameters](#route-parameters)
 * **Streaming, uploads and downloads** (new). Return `IAsyncEnumerable<T>` and items reach the
   client as the server produces them; take a `Stream` or Blazor's `IBrowserFile` to upload a file;
-  return `Task<Stream>` to download one. [Streaming and files](#streaming-uploads-and-downloads)
+  return `Task<Stream>` to download one, or `Task<RemoteFile>` (new) to send its file name and content
+  type too. [Streaming and files](#streaming-uploads-and-downloads)
 * **Correct HTTP errors.** 400 for bad input, 415 for a body that isn't JSON, and 405 with an
   `Allow` header for the wrong HTTP method (new), even in apps that turn errors into HTML pages.
   400 and 415 come as problem details saying what was wrong, and the client puts the `detail` of any
@@ -89,6 +91,11 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **NativeAOT and trimming** (new). The generated code needs no reflection-based JSON: add your
   source-generated `JsonSerializerContext` and the client runs with reflection off, as NativeAOT
   requires. [NativeAOT](#nativeaot-trimming-and-source-generated-json)
+* **Validation** (new, opt-in). `AddRemoteServices(o => o.ValidateRequests = true)` checks
+  `[Required]`, `[Range]` and the rest of DataAnnotations, on parameters and nested DTOs, and answers
+  400 with the errors by JSON path. [Validating requests](#validating-requests-opt-in)
+* **OpenAPI** (new, opt-in). `AddRemoteServices(o => o.DescribeEndpoints = true)` lists the endpoints
+  in your OpenAPI document as they travel. [OpenAPI](#openapi-descriptions-opt-in)
 * **Smaller responses** (new, opt-in). `AddRemoteServices(o => o.CompressResponses = true)` sends large
   responses Brotli- or gzip-compressed, about 80% smaller for typical lists.
   [Smaller responses](#smaller-responses-compression-opt-in)
@@ -394,9 +401,11 @@ public interface IOrderService                                    // every metho
   (BAG013). A `{name}` binds the parameter of that exact name, else the one
   that matches ignoring case; one that matches none, or several only ignoring case, or isn't a simple
   parameter is **BAG021**.
-* A `null` or empty value, `.`, `..`, or a value containing `/` throws `ArgumentException` on the
-  client before anything is sent: a path segment can't carry them (ASP.NET Core leaves `%2F`
-  undecoded in route values). Send such values in the query string or the body.
+* A `null` or empty value, `.`, `..`, or a value containing `/` fails the call with
+  `ArgumentException` on the client, before anything is sent: a path segment can't carry them
+  (ASP.NET Core leaves `%2F` undecoded in route values). Send such values in the query string or the
+  body. The exception comes in the returned task (for `IAsyncEnumerable<T>`, when enumeration
+  starts), and with filters only after they ran, so a filter can still fix the value.
 * A filter that changes a route parameter in `context.Arguments` changes the path, unless it also
   replaced `context.Request.RequestUri`.
 
@@ -467,8 +476,8 @@ too:
 * Names are the parameter names, compared case-insensitively. Values are URL-encoded.
 * A `null` value is left out and arrives as `null`. An empty string stays an empty string.
 * A collection repeats its name once per item: `ids=1&ids=2`. A `null` or empty collection
-  arrives as an empty one, and a `null` string inside a collection throws `ArgumentException` on
-  the client before anything is sent.
+  arrives as an empty one, and a `null` string inside a collection fails the call (the returned
+  task) with `ArgumentException` on the client before anything is sent.
 * A missing required value, a value that doesn't parse, or a single-value parameter given twice
   gets **400**. Calling an endpoint with another HTTP method gets **405** with an `Allow` header
   listing the methods the route takes, also in apps that turn errors into pages with
@@ -564,6 +573,7 @@ public interface IReportService
 {
     IAsyncEnumerable<Row> RowsAsync(int year, CancellationToken cancellationToken = default); // streamed
     Task<Stream> ExportAsync(int year);                                                       // download
+    Task<RemoteFile> ExportCsvAsync(int year);                                                // download with a name and type
     Task<int> ImportAsync(Stream csv, string name);                                           // upload
     Task<string> AttachAsync(IBrowserFile file, int orderId);                                 // InputFile's file
 }
@@ -588,11 +598,24 @@ compression would hold them back.
 **`Task<Stream>` (or `ValueTask<Stream>`) results** are the response body itself,
 `application/octet-stream`, with a `Content-Length` when the stream can seek. The server disposes
 the stream after sending it; the client reads the body as it arrives and disposes it when you
-dispose the stream, so dispose it. A `null` stream is a 204 and arrives as `null`. To send a file
-name or content type, return them from another method, or use a controller. Through filters,
+dispose the stream, so dispose it. A `null` stream is a 204 and arrives as `null`. Through filters,
 responses a retry dropped are disposed; if a filter wraps the stream (progress, decompression), you
 get its wrapper, and after a retry, when it can't be told which response the wrapper reads, the
 wrapper comes inside an `OwningStream` that disposes them all with it.
+
+**`Task<RemoteFile>` (or `ValueTask<RemoteFile>`) results** are the same, with a file name and a
+content type. On the server, return `new RemoteFile(stream, "report-2026.csv", "text/csv")`. The name
+travels in `Content-Disposition` (as `filename` and the UTF-8 `filename*`, so any name works) and the
+type in `Content-Type` (`application/octet-stream` when you give none). The client gets a `RemoteFile`
+with `Content` (the body, read as it arrives), `FileName`, `ContentType` and `Length`; dispose it. A
+`null` file is a 204 and arrives as `null`. `FileName` is only ever a name: path parts the response
+carries (`../`, `C:\`) are dropped.
+
+```csharp
+await using var file = await Reports.ExportCsvAsync(2026);
+await using var target = File.Create(file.FileName ?? "export.csv");
+await file.Content.CopyToAsync(target);
+```
 
 **Uploads:** a `Stream` or `IBrowserFile` (from `Microsoft.AspNetCore.Components.Forms`)
 parameter makes the call `multipart/form-data`: one part per file, named after the parameter, and
@@ -915,6 +938,75 @@ sealed class BusinessErrorHandler(IProblemDetailsService problems) : IExceptionH
 
 Only map exceptions whose message is meant for users. An unhandled exception stays a 500, and in
 production `AddProblemDetails()` doesn't put its message in the response.
+
+## Validating requests (opt-in)
+
+Blazor's `EditForm` validates in the browser, but anyone can call the endpoints with anything. Turn
+on server-side validation in the server's `Program.cs`:
+
+```csharp
+builder.Services.AddRemoteServices(o => o.ValidateRequests = true);
+```
+
+```csharp
+[Remote]
+public interface IOrderService
+{
+    Task<int> PlaceAsync(NewOrder order, [Range(1, 10)] int priority);
+    Task<Order[]> FindAsync([StringLength(40)] string? text, [Range(1, 100)] int page);
+}
+
+public sealed class NewOrder
+{
+    [Required] public string? Customer { get; set; }
+    public List<Line> Lines { get; set; } = [];   // each line's attributes are checked too
+}
+```
+
+* **What's checked:** DataAnnotations attributes on the interface method's parameters (body, query
+  and route values alike), and the attributes, class-level attributes and `IValidatableObject` of the
+  objects they carry, nested objects, collection items and dictionary values included, as MVC does.
+  Only properties JSON fills are looked into (settable, or `[JsonInclude]`; not `[JsonIgnore]`), so
+  computed properties never run. Framework types (`string`, `Guid`, `List<int>`...) aren't looked
+  into, nor are file and `CancellationToken` parameters.
+* On a positional record, put the attribute on the property: `record Line([property: Range(1, 99)]
+  int Quantity)`. A parameter attribute that compares with other values (`[Compare]`) doesn't work
+  on interface method parameters; use `IValidatableObject` on a DTO for that.
+* **What fails:** a request that breaks a rule gets **400** with validation problem details, the same
+  shape as ASP.NET Core's `ValidationProblemDetails`: `errors` keyed by the JSON path
+  (`order.customer`, `order.lines[1].quantity`, `priority`), with the wire's property names. The
+  `detail` lists them, so the generated client's `HttpRequestException` message does too:
+
+  ```text
+  Remote call App.IOrderService.PlaceAsync failed: 400 BadRequest. order.customer: The Customer field is required. priority: The field priority must be between 1 and 10.
+  ```
+
+* `IValidatableObject.Validate` runs once an object's attributes pass, as with
+  `Validator.TryValidateObject`. Its `ValidationContext` can resolve services from the request.
+* Only HTTP calls are validated. In-process calls (prerendering, Interactive Server) come from your
+  own code, which `EditForm` or the service itself validates.
+* It's off by default because turning it on can refuse requests that worked before: a DTO with
+  `[Required]` properties that some method sends half-filled, say.
+
+## OpenAPI descriptions (opt-in)
+
+By default the remote endpoints stay out of your OpenAPI document. To list them for other clients (a
+mobile app, a partner, a code generator):
+
+```csharp
+builder.Services.AddOpenApi();                                     // or Swashbuckle, NSwag
+builder.Services.AddRemoteServices(o => o.DescribeEndpoints = true);
+```
+
+Each endpoint is described as it travels: route and query parameters by name, the JSON body as one
+object with a property per parameter, uploads as `multipart/form-data` (the `json` part and a part
+per file), the result (`application/octet-stream` for `Stream` and `RemoteFile`, 204 for methods with
+no result), and a tag named after the interface. The body's schema is named after the generated
+request class (`App_IOrderService_PlaceAsync_Request`, say).
+
+The schema uses your app's HTTP JSON options, as for any minimal API. If you changed the wire format
+(see [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it)), make the same change
+in `ConfigureHttpJsonOptions` so the document matches.
 
 ## Logging errors
 
@@ -1249,7 +1341,7 @@ severity settings both work.
   project. Conventionally routed controllers, minimal APIs you map yourself, and endpoints from
   other assemblies aren't checked; ASP.NET Core reports those collisions at request time.
 * Streaming is one way, server to client: an `IAsyncEnumerable<T>` parameter isn't streamed (it is
-  sent as one JSON array). Downloads carry the bytes only, not a file name or content type.
+  sent as one JSON array).
 * Not supported yet: deriving the interface from a class.
 * A remote interface or method can't be generic itself (BAG005, BAG002): an endpoint has one
   route and one set of types, and the client can't send a type argument. Inherit a closed generic

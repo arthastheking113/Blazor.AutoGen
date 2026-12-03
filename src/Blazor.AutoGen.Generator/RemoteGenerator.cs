@@ -38,7 +38,8 @@ namespace Blazor.AutoGen.Generator
                 HasCookieAuthentication: c.GetTypeByMetadataName("Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions") is not null,
                 HasSkipStatusCodePages: c.GetTypeByMetadataName("Microsoft.AspNetCore.Mvc.SkipStatusCodePagesAttribute") is { } skip
                                         && skip.AllInterfaces.Any(i => i.Name == "ISkipStatusCodePagesMetadata"),
-                VisibleCopy: VisibleGeneratedCopy(c, IsServer(c))));
+                VisibleCopy: VisibleGeneratedCopy(c, IsServer(c)),
+                HasParameterBindingMetadata: c.GetTypeByMetadataName("Microsoft.AspNetCore.Http.Metadata.IParameterBindingMetadata") is not null));
             var byInterface = context.SyntaxProvider
                 .ForAttributeWithMetadataName(AttributeName,
                     static (node, _) => node is InterfaceDeclarationSyntax,
@@ -507,7 +508,8 @@ namespace Blazor.AutoGen.Generator
                 var isRemote = typeIsRemote || methodHasRemote;
                 anyRemote |= isRemote;
                 var (kind, result) = Classify(method.ReturnType);
-                var streamResult = result is not null && kind != ReturnKind.AsyncEnumerable && IsStream(result);
+                var fileResult = result is not null && kind != ReturnKind.AsyncEnumerable && Is(result, "RemoteFile", "Blazor", "AutoGen");
+                var streamResult = fileResult || result is not null && kind != ReturnKind.AsyncEnumerable && IsStream(result);
                 var httpMethod = isRemote ? (methodHasRemote ? Routes.DeclaredMethod(method) : null) ?? interfaceMethod ?? InferMethod(method) : "POST";
                 var inQuery = isRemote && Routes.InQuery(httpMethod);
 
@@ -606,6 +608,7 @@ namespace Blazor.AutoGen.Generator
                     Parameters: new EquatableArray<ParameterModel>(parameterModels),
                     HttpMethod: httpMethod,
                     StreamResult: isRemote && streamResult,
+                    FileResult: isRemote && fileResult,
                     Declaring: Display(method.ContainingType),
                     DeclaringTypeOf: TypeOf(method.ContainingType));
             }

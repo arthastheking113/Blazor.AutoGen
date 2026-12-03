@@ -21,6 +21,7 @@ public interface IStreamingService
 {
     IAsyncEnumerable<Item> ItemsAsync(int count, CancellationToken cancellationToken = default);
     [Remote(RemoteHttpMethod.Get, "numbers/{count}")] IAsyncEnumerable<int> NumbersAsync(int count);
+    [Remote(RemoteHttpMethod.Get, "tags/{tag}")] IAsyncEnumerable<string> TagAsync(string tag);
     IAsyncEnumerable<int> UntilReleasedAsync();   // yields 1, then waits until the test releases it
     IAsyncEnumerable<int>? NullItemsAsync();
     IAsyncEnumerable<int> RangeAsync(int count);  // produced without ever waiting
@@ -30,6 +31,8 @@ public interface IStreamingService
 
     Task<Stream> DownloadAsync(string text);
     ValueTask<Stream?> NothingAsync();
+    Task<RemoteFile> ExportAsync(string text, string name, string? type);
+    [Remote(RemoteHttpMethod.Get, "files/{name}")] ValueTask<RemoteFile?> FileAsync(string name);
 
     Task<string> UploadAsync(Stream content, string label);
     Task<string> UploadOptionalAsync(string label, Stream? content);
