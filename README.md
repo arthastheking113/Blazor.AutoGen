@@ -505,6 +505,14 @@ endpoints with the same route *and* method, and **BAG012** checks controllers pe
 > method changes data, turn the check off with
 > `builder.Services.AddRemoteServices(o => o.RefuseCrossSiteRequests = false)`.
 
+> **Keep secrets out of read-named methods:** a GET or DELETE sends its parameters in the URL, and
+> URLs end up in logs: ASP.NET Core's own request log (`Request starting ... GET .../FindUserAsync?email=...`,
+> at Information level), reverse proxies, load balancers and monitoring tools. A method such as
+> `FindUserAsync(string email)` or `GetByResetTokenAsync(string token)` writes that value into all of
+> them. Give methods that take passwords, tokens or personal data
+> `[Remote(Method = RemoteHttpMethod.Post)]`, or a name that doesn't pick GET or DELETE, so the
+> values travel in the request body.
+
 With nothing to set up, the first word of each method's name picks its HTTP method:
 
 | Name starts with | HTTP method |
@@ -818,6 +826,11 @@ builder.Services.AddCors(o => o.AddPolicy("app", p => p
     .AllowCredentials()));
 // ...
 app.UseCors();
+// After UseCors, in this order. The Blazor template doesn't call them, so ASP.NET Core adds them
+// itself, ahead of UseCors: the preflight (which carries no cookies) then gets 401 from any
+// [Authorize] endpoint, and the browser never sends the call.
+app.UseAuthentication();
+app.UseAuthorization();
 app.MapRemoteServices().RequireCors("app");
 ```
 
