@@ -29,7 +29,7 @@ namespace Blazor.AutoGen.Generator
                         {
                             var options = new global::Blazor.AutoGen.RemoteServerOptions();
                             configure?.Invoke(options);
-                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(NewJson(options), options.CompressResponses, options.RefuseCrossSiteRequests, services) { AuthorizeInProcess = options.AuthorizeInProcessCalls });
+                            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(services, new WireJson(NewJson(options), options.CompressResponses, options.RefuseCrossSiteRequests, services) { AuthorizeInProcess = options.AuthorizeInProcessCalls, Strict = options.StrictAuthorization });
                 """);
             foreach (var r in registrations)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{r.InterfaceFqn}, {r.ClassFqn}>(services);");
@@ -93,7 +93,7 @@ namespace Blazor.AutoGen.Generator
                 sb.AppendLine($"            var type_{i.SafeName} = typeof({i.Fqn});");
                 var declared = implementations.TryGetValue(i.Fqn, out var cls) ? $"typeof({cls})" : "null";
                 var implementation = $"impl_{i.SafeName}";
-                sb.AppendLine($"            var {implementation} = Implementation(endpoints.ServiceProvider, registered, type_{i.SafeName}, {declared});");
+                sb.AppendLine($"            var {implementation} = Implementation(endpoints.ServiceProvider, registered, type_{i.SafeName}, {declared}, {(guards ? "true" : "false")});");
                 foreach (var m in i.Methods.Where(m => m.IsRemote))
                 {
                     var map = m.HttpMethod == "POST"
@@ -157,8 +157,9 @@ namespace Blazor.AutoGen.Generator
                         // The class the app actually registered for the contract, so its attributes ([Authorize]...) become
                         // endpoint metadata even when it lives in another project or was registered by hand. Falls back to the
                         // class this project declares when the registrations can't be read (no AddRemoteServices(), a factory).
+                        // guards: AddRemoteServices() puts in-process guards in place (AuthorizeInProcessCalls).
                         private static global::System.Type? Implementation(global::System.IServiceProvider provider,
-                            WireJson? wire, global::System.Type contract, global::System.Type? declared)
+                            WireJson? wire, global::System.Type contract, global::System.Type? declared, bool guards)
                         {
                             var services = wire?.Services;
                             if (global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>(provider) is { } check
@@ -174,11 +175,22 @@ namespace Blazor.AutoGen.Generator
                                 if (descriptor.ServiceType != contract || descriptor.IsKeyedService) continue;
                                 // A guard (AuthorizeInProcessCalls) stands for the class it wraps; null when that was a factory.
                                 var guarded = wire!.Guarded.TryGetValue(descriptor, out var wrapped);
+                                if (guards && wire.AuthorizeInProcess && !guarded)
+                                    Unverifiable(provider, wire, "{Interface} is registered as a singleton or after AddRemoteServices(), so [Authorize] isn't checked for its in-process calls (prerendering, Interactive Server). Register it as scoped or transient, before AddRemoteServices().", contract);
                                 if ((guarded ? wrapped : descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType()) is { } type) return type;
-                                Warn(provider, "{Interface} is registered with a factory, so attributes such as [Authorize] on its implementation class are not read. Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()).", contract);
+                                Unverifiable(provider, wire, "{Interface} is registered with a factory, so attributes such as [Authorize] on its implementation class are not read. Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()).", contract);
                                 return declared;
                             }
                             return declared;
+                        }
+
+                        // A registration whose authorization can't be fully checked: an error with StrictAuthorization, else a warning.
+                        private static void Unverifiable(global::System.IServiceProvider provider, WireJson wire, string message, global::System.Type contract)
+                        {
+                            if (wire.Strict)
+                                throw new global::System.InvalidOperationException("Blazor.AutoGen: " + message.Replace("{Interface}", contract.FullName)
+                                    + " RemoteServerOptions.StrictAuthorization makes this an error; turn it off to only log a warning.");
+                            Warn(provider, message, contract);
                         }
 
                         private static void Warn(global::System.IServiceProvider provider, string message, global::System.Type? contract = null)
@@ -205,6 +217,7 @@ namespace Blazor.AutoGen.Generator
                             // The guards AddRemoteServices() put in place of registrations, and the class each wraps (null: a factory).
                             public global::System.Collections.Generic.Dictionary<global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor, global::System.Type?> Guarded { get; } = new();
                             public bool AuthorizeInProcess { get; init; }
+                            public bool Strict { get; init; }
                         }
 
                         // Used when the app registers services itself instead of calling AddRemoteServices().
@@ -221,10 +234,49 @@ namespace Blazor.AutoGen.Generator
                         private static WireJson Wire(global::Microsoft.AspNetCore.Http.HttpContext context) =>
                             global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<WireJson>(context.RequestServices) ?? DefaultWire;
 
-                        private static global::System.Threading.Tasks.Task WriteAsync<T>(global::Microsoft.AspNetCore.Http.HttpContext context, T value, WireJson wire) =>
-                            wire.Compress
-                                ? WriteCompressedAsync(context, global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes<T>(value, Info<T>(wire.Options)))
-                                : global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync<T>(context.Response, value, Info<T>(wire.Options), null, context.RequestAborted);
+                        private static async global::System.Threading.Tasks.Task WriteAsync<T>(global::Microsoft.AspNetCore.Http.HttpContext context, T value, WireJson wire)
+                        {
+                            if (!wire.Compress)
+                            {
+                                await global::Microsoft.AspNetCore.Http.HttpResponseJsonExtensions.WriteAsJsonAsync<T>(context.Response, value, Info<T>(wire.Options), null, context.RequestAborted);
+                                return;
+                            }
+                            // Into a pooled buffer: a large response would otherwise allocate a new array (on the large object heap) per request.
+                            using var json = new PooledBuffer();
+                            using (var writer = new global::System.Text.Json.Utf8JsonWriter(json, new global::System.Text.Json.JsonWriterOptions { Encoder = wire.Options.Encoder, Indented = wire.Options.WriteIndented, MaxDepth = wire.Options.MaxDepth }))
+                                global::System.Text.Json.JsonSerializer.Serialize(writer, value, Info<T>(wire.Options));
+                            await WriteCompressedAsync(context, json.Written);
+                        }
+
+                        private sealed class PooledBuffer : global::System.Buffers.IBufferWriter<byte>, global::System.IDisposable
+                        {
+                            private byte[] _buffer = global::System.Buffers.ArrayPool<byte>.Shared.Rent(4096);
+                            private int _length;
+
+                            public global::System.ReadOnlyMemory<byte> Written => new(_buffer, 0, _length);
+                            public void Advance(int count) => _length += count;
+                            public global::System.Memory<byte> GetMemory(int sizeHint = 0)
+                            {
+                                Ensure(sizeHint); // first: it may swap the array
+                                return new(_buffer, _length, _buffer.Length - _length);
+                            }
+
+                            public global::System.Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
+
+                            private void Ensure(int sizeHint)
+                            {
+                                if (sizeHint < 1) sizeHint = 1;
+                                if (_buffer.Length - _length < sizeHint)
+                                {
+                                    var bigger = global::System.Buffers.ArrayPool<byte>.Shared.Rent(global::System.Math.Max(_buffer.Length * 2, _length + sizeHint));
+                                    global::System.Buffer.BlockCopy(_buffer, 0, bigger, 0, _length);
+                                    global::System.Buffers.ArrayPool<byte>.Shared.Return(_buffer);
+                                    _buffer = bigger;
+                                }
+                            }
+
+                            public void Dispose() => global::System.Buffers.ArrayPool<byte>.Shared.Return(_buffer);
+                        }
 
                         // IAsyncEnumerable<T>: a JSON array whose items reach the client as they are produced: whatever is written
                         // is flushed before waiting for the next one (never compressed, which would hold items back). A null
@@ -323,7 +375,7 @@ namespace Blazor.AutoGen.Generator
                         // and can even make a few bytes larger.
                         private const int MinimumCompressedSize = 1024;
 
-                        private static async global::System.Threading.Tasks.Task WriteCompressedAsync(global::Microsoft.AspNetCore.Http.HttpContext context, byte[] json)
+                        private static async global::System.Threading.Tasks.Task WriteCompressedAsync(global::Microsoft.AspNetCore.Http.HttpContext context, global::System.ReadOnlyMemory<byte> json)
                         {
                             var response = context.Response;
                             response.ContentType = "application/json; charset=utf-8";
@@ -349,7 +401,7 @@ namespace Blazor.AutoGen.Generator
                                     using (global::System.IO.Stream compressor = encoding == "br"
                                                ? new global::System.IO.Compression.BrotliStream(buffer, global::System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true)
                                                : new global::System.IO.Compression.GZipStream(buffer, global::System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
-                                        compressor.Write(json, 0, json.Length);
+                                        compressor.Write(json.Span);
                                     length = (int)buffer.Position;
                                 }
                                 response.Headers.ContentEncoding = encoding;
@@ -476,16 +528,17 @@ namespace Blazor.AutoGen.Generator
                             await context.Response.Body.WriteAsync(body.WrittenMemory, context.RequestAborted);
                         }
 
-                        // Fetch Metadata: browsers say where a request comes from. The generated client calls with fetch(), whose mode is
-                        // cors or same-origin; a link, form, <img> or <script> on another site is navigate or no-cors. Refusing those keeps
-                        // another site from making the user's browser call a GET or DELETE endpoint with the user's cookies (CSRF; JSON
-                        // bodies already protect the other methods). Requests without the headers (non-browser clients, old browsers) and
-                        // ones the user made directly (Sec-Fetch-Site: none, such as typing the URL) pass.
+                        // Fetch Metadata: browsers say where a request comes from. A cross-site or same-site request must carry the
+                        // X-Blazor-AutoGen header, which the generated client sends: a link, form, <img> or <script> on another site
+                        // can't add it, and a fetch() from another origin can only after a CORS preflight the app's policy allows. Even a
+                        // CORS fetch without it would run a GET with the user's cookies (the browser only hides the answer), so it is
+                        // refused too (CSRF; JSON bodies already protect the other methods). Requests without the headers (non-browser
+                        // clients, old browsers) and ones the user made directly (Sec-Fetch-Site: none, such as typing the URL) pass.
                         private static bool CrossSiteNonCors(global::Microsoft.AspNetCore.Http.HttpContext context)
                         {
                             var headers = context.Request.Headers;
                             var site = headers["Sec-Fetch-Site"];
-                            return (site == "cross-site" || site == "same-site") && headers["Sec-Fetch-Mode"] != "cors";
+                            return (site == "cross-site" || site == "same-site") && !headers.ContainsKey("X-Blazor-AutoGen");
                         }
 
                         // A charset ASP.NET Core cannot decode passes HasJsonContentType but makes ReadFromJsonAsync throw
@@ -651,7 +704,13 @@ namespace Blazor.AutoGen.Generator
                         {
                             var d = services[i];
                             if (d.ServiceType != typeof(T) || d.IsKeyedService) continue;
-                            if (wire.Guarded.ContainsKey(d) || d.Lifetime == global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton) return;
+                            if (wire.Guarded.ContainsKey(d)) return;
+                            if (d.Lifetime == global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton)
+                            {
+                                if (wire.Strict)
+                                    throw new global::System.InvalidOperationException($"Blazor.AutoGen: {typeof(T).FullName} is registered as a singleton, so [Authorize] can't be checked for its in-process calls (prerendering, Interactive Server). Register it as scoped or transient. RemoteServerOptions.StrictAuthorization makes this an error; turn it off to only log a warning.");
+                                return;
+                            }
                             if (d.ImplementationType is { } type)
                                 services.Add(new global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor(typeof(T), InnerKey, type, d.Lifetime));
                             else if (d.ImplementationFactory is { } factory)
@@ -910,7 +969,7 @@ namespace Blazor.AutoGen.Generator
         {
             var lines = new List<string>
             {
-                "if (wire.RefuseCrossSite && CrossSiteNonCors(context)) { await Problem(context, 403, \"Cross-site requests must use fetch with CORS; links, forms and embedded resources from another site are refused.\"); return; }",
+                "if (wire.RefuseCrossSite && CrossSiteNonCors(context)) { await Problem(context, 403, \"Cross-site requests must be CORS fetches with the X-Blazor-AutoGen header, as the generated client sends; links, forms and embedded resources from another site are refused.\"); return; }",
                 "var __query = context.Request.Query;",
             };
             var args = new List<string>();
@@ -979,6 +1038,9 @@ namespace Blazor.AutoGen.Generator
                 """);
         }
 
+        // The variable an "out var x" or "out x[i]" argument writes.
+        private static string Target(string output) => output.StartsWith("out var ") ? output.Substring(8) : output.Substring(4);
+
         private static string TryParse(QueryInfo q, string input, string output)
         {
             const string Styles = "global::System.Globalization.DateTimeStyles";
@@ -986,7 +1048,9 @@ namespace Blazor.AutoGen.Generator
             {
                 "integer" => $"{q.Element}.TryParse({input}, global::System.Globalization.NumberStyles.Integer, {Shared.Invariant}, {output})",
                 "float" => $"{q.Element}.TryParse({input}, global::System.Globalization.NumberStyles.Float, {Shared.Invariant}, {output})",
-                "enum" => $"global::System.Enum.TryParse<{q.Element}>({input}, true, {output})",
+                // A number or a combination parses too: only a [Flags] enum takes values it doesn't define.
+                "enum" when q.Flags => $"global::System.Enum.TryParse<{q.Element}>({input}, true, {output})",
+                "enum" => $"(global::System.Enum.TryParse<{q.Element}>({input}, true, {output}) && global::System.Enum.IsDefined({Target(output)}))",
                 "datetime" => $"{q.Element}.TryParse({input}, {Shared.Invariant}, {Styles}.RoundtripKind, {output})",
                 "datetimeoffset" or "dateonly" or "timeonly" => $"{q.Element}.TryParse({input}, {Shared.Invariant}, {Styles}.None, {output})",
                 "timespan" => $"{q.Element}.TryParse({input}, {Shared.Invariant}, {output})",

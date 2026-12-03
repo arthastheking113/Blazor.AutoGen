@@ -36,9 +36,9 @@ namespace Blazor.AutoGen
         public bool CompressResponses { get; set; }
 
         /// <summary>
-        /// GET and DELETE endpoints answer 403 to a request the browser marks as cross-site that isn't a CORS fetch (a
-        /// link, form, img or script on another site), so another site can't make a signed-in user's browser call them
-        /// (CSRF). Default: true. Turn it off only if other sites must reach these endpoints with plain links or embeds,
+        /// GET and DELETE endpoints answer 403 to a request the browser marks as cross-site that lacks the
+        /// X-Blazor-AutoGen header the generated client sends (a link, form, img, script or plain fetch on another site),
+        /// so another site can't make a signed-in user's browser call them (CSRF). Default: true. Turn it off only if other sites must reach these endpoints with plain links or embeds,
         /// and no GET or DELETE method changes data.
         /// </summary>
         public bool RefuseCrossSiteRequests { get; set; } = true;
@@ -53,6 +53,15 @@ namespace Blazor.AutoGen
         /// protect only the endpoints.
         /// </summary>
         public bool AuthorizeInProcessCalls { get; set; } = true;
+
+        /// <summary>
+        /// Fails at startup, with <see cref="System.InvalidOperationException"/>, instead of logging a warning, when the
+        /// <c>[Authorize]</c> rules of a remote interface can't all be applied: its implementation is registered with a
+        /// factory (the endpoint can't read the class's attributes), or, with <see cref="AuthorizeInProcessCalls"/>, it is
+        /// registered as a singleton or after <c>AddRemoteServices()</c> (its in-process calls aren't checked). Default:
+        /// false.
+        /// </summary>
+        public bool StrictAuthorization { get; set; }
     }
 }
 #endif

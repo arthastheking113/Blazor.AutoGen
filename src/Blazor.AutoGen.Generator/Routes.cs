@@ -242,13 +242,16 @@ namespace Blazor.AutoGen.Generator
 
         /// <summary>
         /// A path of literal segments and {name} or {name:constraint} parameters: no leftover [tokens], query, spaces,
-        /// quotes or empty segments, and no optional (?), default (=) or catch-all (*) parameters. The names found are
+        /// quotes, empty, "." or ".." segments, and no optional (?), default (=) or catch-all (*) parameters. The names found are
         /// added to <paramref name="names"/>.
         /// </summary>
         public static bool IsValidTemplate(string route, List<string>? names)
         {
             var trimmed = Trim(route);
             if (trimmed.Length == 0 || trimmed.Contains("//") || trimmed.Contains("}{")) return false;
+            // "." and ".." segments: the client's URI resolves them away, the server's route keeps them, so calls get 404.
+            foreach (var segment in trimmed.Split('/'))
+                if (segment is "." or "..") return false;
             for (var i = 0; i < trimmed.Length; i++)
             {
                 var c = trimmed[i];

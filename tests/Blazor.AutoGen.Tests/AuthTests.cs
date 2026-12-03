@@ -418,6 +418,57 @@ public class InProcessAuthorizationTests
         Assert.Equal("anonymous", await InProcess(app, Anonymous, sp => sp.GetRequiredService<ISecureService>().WhoAmIAsync()));
     }
 
+    // StrictAuthorization: a registration whose [Authorize] rules can't all be applied stops the app at startup.
+    [Fact]
+    public async Task StrictAuthorization_refuses_a_factory_registration()
+    {
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(b =>
+        {
+            b.Services.AddScoped<ILockedService>(_ => new DisposableLocked());
+            b.Services.AddRemoteServices(o => o.StrictAuthorization = true);
+            b.Services.AddAuthorization();
+        }));
+        Assert.Contains("registered with a factory", e.Message);
+    }
+
+    [Fact]
+    public async Task StrictAuthorization_refuses_a_singleton()
+    {
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(b =>
+        {
+            b.Services.AddSingleton<ILockedService, DisposableLocked>();
+            b.Services.AddRemoteServices(o => o.StrictAuthorization = true);
+        }));
+        Assert.Contains("singleton", e.Message);
+    }
+
+    [Fact]
+    public async Task StrictAuthorization_refuses_a_registration_made_after_AddRemoteServices()
+    {
+        // Built by hand: StartAsync calls AddRemoteServices() again after configure, which would guard it.
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddRemoteServices(o => o.StrictAuthorization = true);
+        builder.Services.AddScoped<ILockedService, DisposableLocked>();
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+
+        var e = Assert.Throws<InvalidOperationException>(() => app.MapRemoteServices());
+        Assert.Contains("after AddRemoteServices()", e.Message);
+    }
+
+    [Fact]
+    public async Task Without_StrictAuthorization_the_same_registrations_only_warn()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddSingleton<ILockedService, DisposableLocked>();
+            b.Services.AddScoped<ISecureService>(sp => new SecureService(sp.GetRequiredService<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>()));
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal("open", await InProcess(app, Anonymous, sp => sp.GetRequiredService<ILockedService>().OpenAsync()));
+    }
+
     [Fact]
     public async Task Registrations_made_before_AddRemoteServices_are_guarded_and_still_disposed()
     {

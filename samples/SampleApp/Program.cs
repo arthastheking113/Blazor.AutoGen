@@ -53,6 +53,10 @@ builder.Services.AddScoped<SampleApp.Client.Services.CallLog>();
 
 var app = builder.Build();
 
+// The sign-in database (Data/app.db, not in git: accounts you create stay on your machine) is created on first run.
+using (var scope = app.Services.CreateScope())
+    scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.Migrate();
+
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {

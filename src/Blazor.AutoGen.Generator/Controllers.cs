@@ -67,12 +67,12 @@ namespace Blazor.AutoGen.Generator
                         var route = full.Replace("[controller]", controllerName).Replace("[action]", action);
                         if (route.Contains('[') || route.Contains('{')) continue; // [area] or {parameters}: literal routes win anyway
                         foreach (var httpMethod in methods)
-                            found.Add(new RouteInfo(Routes.Trim(route), $"{type.Name}.{method.Name}", LocationInfo.From(method), httpMethod));
+                            found.Add(new RouteInfo(Routes.Trim(route), $"{type.Name}.{method.Name}", LocationInfo.From(method, lineSpan: false), httpMethod));
                     }
                 }
             }
 
-            return new ControllerInfo(type.Name, new EquatableArray<string>(classTemplates), new EquatableArray<RouteInfo>(found), LocationInfo.From(type));
+            return new ControllerInfo(type.Name, new EquatableArray<string>(classTemplates), new EquatableArray<RouteInfo>(found), LocationInfo.From(type, lineSpan: false));
         }
 
         private static readonly IReadOnlyList<string> Any = new[] { "*" };

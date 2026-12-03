@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 516 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 525 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -100,8 +100,8 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   rules are checked for in-process calls (prerendering, Interactive Server).
   [Authorization](#authorization-and-the-current-user)
 * **CSRF protection for GET and DELETE** (new, on by default). A link, form, `<img>` or `<script>`
-  on another site gets 403 instead of calling the endpoint with the user's cookies; the generated
-  client and CORS fetches pass. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
+  on another site gets 403 instead of calling the endpoint with the user's cookies, and so does a
+  cross-site `fetch` without the `X-Blazor-AutoGen` header the generated client sends. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
   [HTTP methods](#http-methods)
 * **Call filters.** `IRemoteCallFilter` wraps every proxy call like middleware: change arguments,
   add headers, retry, short-circuit, log. [Intercepting calls](#intercepting-calls-iremotecallfilter),
@@ -461,7 +461,8 @@ too:
 
 * Values use the invariant culture and come back exactly: numbers as `1234.5`, dates and times in
   ISO 8601 (`2026-11-29`, `13:45:30.1234567`, `DateTime` keeps its `Kind`), `TimeSpan` as
-  `-3.00:00:00`, enums by name (`Blue`, flags as `Read, Write`; a number is accepted too).
+  `-3.00:00:00`, enums by name (`Blue`, flags as `Read, Write`; a number is accepted too). A value
+  the enum doesn't define gets 400, unless the enum is `[Flags]` (since 1.0.0).
 * Names are the parameter names, compared case-insensitively. Values are URL-encoded.
 * A `null` value is left out and arrives as `null`. An empty string stays an empty string.
 * A collection repeats its name once per item: `ids=1&ids=2`. A `null` or empty collection
@@ -491,9 +492,12 @@ endpoints with the same route *and* method, and **BAG012** checks controllers pe
 > methods `[Remote(Method = RemoteHttpMethod.Post)]`, or another name.
 >
 > GET and DELETE endpoints also refuse those requests themselves (since 0.1.0-preview.13): a request
-> a browser marks as cross-site (`Sec-Fetch-Site: cross-site` or `same-site`) that isn't a CORS
-> `fetch` (`Sec-Fetch-Mode` other than `cors`) gets **403**. The generated client, CORS fetches from
-> your other origins, a URL typed into the address bar and non-browser clients still get through.
+> a browser marks as cross-site (`Sec-Fetch-Site: cross-site` or `same-site`) without the
+> `X-Blazor-AutoGen` header gets **403**. The generated client sends it with every call, so it works
+> from your other origins too (the custom header makes the browser ask your CORS policy first). A
+> URL typed into the address bar and non-browser clients still get through. A plain cross-site
+> `fetch()` without the header is refused as well (since 1.0.0): the browser would hide the answer
+> from the other site, but the GET would still run with the user's cookies.
 > Browsers without Fetch Metadata headers (older than 2023) aren't covered, so the advice above still
 > stands. If other sites must reach these endpoints with plain links or embeds, and no GET or DELETE
 > method changes data, turn the check off with
@@ -630,7 +634,8 @@ the generator found in the server project: a registration made with a factory, a
 doesn't call `AddRemoteServices()`. The app logs a warning at startup for both: one for each
 interface registered with a factory, and a single one for the app when `AddRemoteServices()` wasn't
 called (since 0.1.0-preview.13). In those, put the attributes on the interface methods or the route
-group instead.
+group instead. To stop the app at startup instead of logging the warning for a factory registration,
+set `AddRemoteServices(o => o.StrictAuthorization = true)` (since 1.0.0; see below).
 
 **What's tested** (`tests/Blazor.AutoGen.Tests/AuthTests.cs`):
 
@@ -669,6 +674,11 @@ straight through.
 * Route group conventions (`MapRemoteServices().RequireAuthorization()`) and the fallback policy
   still protect only the endpoints: put `[Authorize]` on the pages, or on the methods.
 * To turn it off: `AddRemoteServices(o => o.AuthorizeInProcessCalls = false)`.
+* **Strict mode** (since 1.0.0): `AddRemoteServices(o => o.StrictAuthorization = true)` throws
+  `InvalidOperationException` at startup, instead of logging a warning, for every registration whose
+  `[Authorize]` rules can't all be applied: one made with a factory (the endpoint can't read the
+  class's attributes), a singleton, or one made after `AddRemoteServices()` (in-process calls aren't
+  checked). Register remote services as scoped or transient, with a type, before `AddRemoteServices()`.
 
 ## Your own HttpClient
 
@@ -1025,7 +1035,7 @@ endpoints resolve the interface from DI. `MapRemoteServices()` logs a warning at
 `AddRemoteServices()` it also logs one warning (since 0.1.0-preview.13): it can't tell which class you
 registered, so `[Authorize]` on that class may not be read. Put such attributes on the interface
 methods or the route group instead (see [Authorization and the current user](#authorization-and-the-current-user)).
-GET and DELETE endpoints always refuse cross-site requests that aren't CORS fetches in that case:
+GET and DELETE endpoints always refuse cross-site requests without the `X-Blazor-AutoGen` header in that case:
 turning the check off takes `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)`.
 
 ## How it works
@@ -1103,7 +1113,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
 | BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
 | BAG012 | Error | No remote endpoint has the same route as a controller action that accepts the same HTTP method, in the server project |
-| BAG013 | Error | Routes are paths of literal segments and `{name}` or `{name:constraint}` parameters: no optional, default or catch-all parameters, leftover `[tokens]`, `?`, `#`, `"`, `\`, spaces or empty segments |
+| BAG013 | Error | Routes are paths of literal segments and `{name}` or `{name:constraint}` parameters: no optional, default or catch-all parameters, leftover `[tokens]`, `?`, `#`, `"`, `\`, spaces, or empty, `.` or `..` segments |
 | BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
 | BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 8, 9 and 10 write as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
 | BAG016 | Error | GET and DELETE parameters are simple values (strings, numbers, bool, char, enums, `Guid`, dates and times, nullable or in an array or list), since they travel in the query string |

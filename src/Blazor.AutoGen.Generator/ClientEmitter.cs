@@ -232,7 +232,7 @@ namespace Blazor.AutoGen.Generator
                                     {{client}},
                                     json,
                                     global::System.Linq.Enumerable.ToArray(global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetServices<global::Blazor.AutoGen.IRemoteCallFilter>(sp)),
-                                    sp));
+                                    sp{{(hasDefault ? ", httpClient is null" : "")}}));
                 """);
             foreach (var i in interfaces)
                 sb.AppendLine($"            global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{i.Fqn}, global::Blazor.AutoGen.Generated.{i.SafeName}_RemoteClient>(services);");
@@ -421,27 +421,36 @@ namespace Blazor.AutoGen.Generator
                 }
 
                 [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
-                internal sealed class RemoteHttp
+                internal sealed class RemoteHttp : global::System.IDisposable
                 {
                     private readonly global::System.Net.Http.HttpClient _client;
                     private readonly global::System.Text.Json.JsonSerializerOptions _json;
                     private readonly global::Blazor.AutoGen.IRemoteCallFilter[] _filters;
                     private readonly global::System.IServiceProvider _services;
+                    private readonly bool _ownsClient;
 
                     // What Blazor WebAssembly's SetBrowserResponseStreamingEnabled(true) sets: hand the body over as it arrives.
                     private static readonly global::System.Net.Http.HttpRequestOptionsKey<bool> BrowserStreaming = new("WebAssemblyEnableStreamingResponse");
 
-                    // Uploads are multipart/form-data, which a form on another site could also send; a custom header can't
-                    // be sent cross-site without a CORS preflight, so the endpoint requires it (CSRF).
-                    public const string UploadHeader = "X-Blazor-AutoGen";
+                    // Sent with every call. A custom header can't be sent cross-site without a CORS preflight, so the endpoints
+                    // require it on uploads (multipart/form-data, which a form on another site could also send) and on cross-site
+                    // GET and DELETE requests (CSRF).
+                    public const string Header = "X-Blazor-AutoGen";
 
                     public RemoteHttp(global::System.Net.Http.HttpClient client, global::System.Text.Json.JsonSerializerOptions json,
-                        global::Blazor.AutoGen.IRemoteCallFilter[] filters, global::System.IServiceProvider services)
+                        global::Blazor.AutoGen.IRemoteCallFilter[] filters, global::System.IServiceProvider services, bool ownsClient = false)
                     {
                         _client = client;
                         _json = json;
                         _filters = filters;
                         _services = services;
+                        _ownsClient = ownsClient;
+                    }
+
+                    // The default client (no httpClient factory) belongs to the scope; one the app's factory made is the app's.
+                    public void Dispose()
+                    {
+                        if (_ownsClient) _client.Dispose();
                     }
 
                     public bool HasFilters => _filters.Length != 0;
@@ -467,16 +476,15 @@ namespace Blazor.AutoGen.Generator
                     // The request: the query string on the URI (GET, DELETE), or a JSON body, or multipart when it has files.
                     private global::System.Net.Http.HttpRequestMessage Message<TRequest>(RemoteMethod<TRequest> method, global::System.Uri? uri, TRequest request)
                     {
-                        if (method.InQuery)
-                            return new global::System.Net.Http.HttpRequestMessage(method.Method, uri is null ? null : WithQuery(uri, (string)(object)request!));
-                        var message = new global::System.Net.Http.HttpRequestMessage(method.Method, uri);
-                        if (method.Content is null)
-                            message.Content = global::System.Net.Http.Json.JsonContent.Create(request, Info<TRequest>(_json));
-                        else
-                        {
-                            message.Content = method.Content(request, _json);
-                            message.Headers.TryAddWithoutValidation(UploadHeader, "1");
-                        }
+                        var message = method.InQuery
+                            ? new global::System.Net.Http.HttpRequestMessage(method.Method, uri is null ? null : WithQuery(uri, (string)(object)request!))
+                            : new global::System.Net.Http.HttpRequestMessage(method.Method, uri)
+                            {
+                                Content = method.Content is null
+                                    ? global::System.Net.Http.Json.JsonContent.Create(request, Info<TRequest>(_json))
+                                    : method.Content(request, _json),
+                            };
+                        message.Headers.TryAddWithoutValidation(Header, "1");
                         return message;
                     }
 

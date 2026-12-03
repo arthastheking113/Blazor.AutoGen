@@ -47,6 +47,32 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
 
+**Since 1.0.0-rc.2:**
+
+- **Fixed (security): cross-site CORS fetches no longer reach GET and DELETE endpoints without the
+  generated client's header.** A plain `fetch()` from another site ran a GET with the user's cookies
+  (the browser only hid the answer). Cross-site and same-site GET and DELETE requests now need the
+  `X-Blazor-AutoGen` header, which the generated client sends with every call; from another origin it
+  makes the browser ask the app's CORS policy first. **Behaviour change** for other clients that call
+  GET or DELETE endpoints cross-origin from a browser: send the header, or turn the check off with
+  `RefuseCrossSiteRequests = false`.
+- **Changed: an enum value the enum doesn't define is a 400** in a query string or route, unless the
+  enum is `[Flags]`. **Behaviour change** for callers that sent undefined values on purpose.
+- **Added: `RemoteServerOptions.StrictAuthorization`.** Throws at startup instead of logging a
+  warning when `[Authorize]` can't be fully applied: a factory registration (the endpoint can't read
+  the class's attributes), a singleton, or a registration made after `AddRemoteServices()` (in-process
+  calls aren't checked). Off by default.
+- **Fixed: routes with `.` or `..` segments are BAG013.** The client resolved them away, the server
+  kept them, so every call got 404.
+- **Performance:** compressed responses are serialized into a pooled buffer instead of a new array
+  per response; the generator walks each referenced assembly once instead of on every edit, and reads
+  controllers without computing line positions.
+- **Fixed:** the default `HttpClient` the proxies create (no `httpClient` factory) is disposed with
+  its scope.
+- **Sample and release:** the sample's sign-in database is created on first run instead of being in
+  git, and its catalog limit holds under concurrent creates; the release workflow only publishes a tag
+  that is on `main` and matches the project's `<Version>`.
+
 **Since 1.0.0-rc.1** (1.0.0-rc.2):
 
 - **Fixed (security): `[Authorize]` is now checked for in-process calls.** Prerendering and

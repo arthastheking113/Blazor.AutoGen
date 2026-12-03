@@ -203,9 +203,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
      for malformed or `null` JSON); for GET and DELETE from the query string, parsed with the
      invariant culture (400 for a missing, unparsable or repeated value). GET and DELETE first
      answer 403 to a request the browser marks as cross-site (`Sec-Fetch-Site: cross-site` or
-     `same-site`) that isn't a CORS fetch (`Sec-Fetch-Mode` other than `cors`): the CSRF protection
-     the JSON body gives the other methods, since a JSON content type can't be sent cross-site
-     without CORS. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
+     `same-site`) without the `X-Blazor-AutoGen` header the generated client always sends: the CSRF
+     protection the JSON body gives the other methods, since neither a JSON content type nor a
+     custom header can be sent cross-site without a CORS preflight. A simple CORS fetch without the
+     header is refused too: the browser hides its answer, but the GET would still run. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
   2. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
      `AuthenticationStateProvider` is one.
   3. Resolves the **interface** from DI, so your own registrations and decorators win.
@@ -273,7 +274,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     changes method, so a WebAssembly app cached in a browser gets 405 until it reloads, and with
     cookie authentication another site can make a browser send a GET, so a method named like a read
     that changes data needs `[Remote(Method = RemoteHttpMethod.Post)]`. The README puts that warning
-    first, the GET and DELETE handlers refuse cross-site requests that aren't CORS fetches (Fetch
+    first, the GET and DELETE handlers refuse cross-site requests without the generated client's header (Fetch
     Metadata, since 0.1.0-preview.13; antiforgery tokens would need the client to fetch one first), and `RemoteConvention(HttpMethodInference = RemoteHttpMethodInference.AlwaysPost)` brings back POST everywhere.
     GET and DELETE are chosen only when every parameter fits in a query string, rather than by a
     parameter count, because that is what actually makes a GET possible; otherwise the method stays
