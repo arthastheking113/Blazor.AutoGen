@@ -93,7 +93,7 @@ namespace Blazor.AutoGen.Generator
                 sb.AppendLine($"            var type_{i.SafeName} = typeof({i.Fqn});");
                 var declared = implementations.TryGetValue(i.Fqn, out var cls) ? $"typeof({cls})" : "null";
                 var implementation = $"impl_{i.SafeName}";
-                sb.AppendLine($"            var {implementation} = Implementation(endpoints.ServiceProvider, registered, type_{i.SafeName}, {declared}, {(guards ? "true" : "false")});");
+                sb.AppendLine($"            var {implementation} = Implementation(endpoints.ServiceProvider, registered, type_{i.SafeName}, {declared}, {(guards ? $"{i.SafeName}_Guard.__Protects" : "null")});");
                 foreach (var m in i.Methods.Where(m => m.IsRemote))
                 {
                     var map = m.HttpMethod == "POST"
@@ -157,9 +157,10 @@ namespace Blazor.AutoGen.Generator
                         // The class the app actually registered for the contract, so its attributes ([Authorize]...) become
                         // endpoint metadata even when it lives in another project or was registered by hand. Falls back to the
                         // class this project declares when the registrations can't be read (no AddRemoteServices(), a factory).
-                        // guards: AddRemoteServices() puts in-process guards in place (AuthorizeInProcessCalls).
+                        // protects: whether the class (null: unknown) has [Authorize] data for a remote method; null when
+                        // AddRemoteServices() puts no in-process guards in place.
                         private static global::System.Type? Implementation(global::System.IServiceProvider provider,
-                            WireJson? wire, global::System.Type contract, global::System.Type? declared, bool guards)
+                            WireJson? wire, global::System.Type contract, global::System.Type? declared, global::System.Func<global::System.Type?, bool>? protects)
                         {
                             var services = wire?.Services;
                             if (global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>(provider) is { } check
@@ -175,9 +176,11 @@ namespace Blazor.AutoGen.Generator
                                 if (descriptor.ServiceType != contract || descriptor.IsKeyedService) continue;
                                 // A guard (AuthorizeInProcessCalls) stands for the class it wraps; null when that was a factory.
                                 var guarded = wire!.Guarded.TryGetValue(descriptor, out var wrapped);
-                                if (guards && wire.AuthorizeInProcess && !guarded)
+                                var type = guarded ? wrapped : descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType();
+                                // Only when there is an [Authorize] to skip: a singleton without one loses nothing.
+                                if (protects is not null && wire.AuthorizeInProcess && !guarded && protects(type))
                                     Unverifiable(provider, wire, "{Interface} is registered as a singleton or after AddRemoteServices(), so [Authorize] isn't checked for its in-process calls (prerendering, Interactive Server). Register it as scoped or transient, before AddRemoteServices().", contract);
-                                if ((guarded ? wrapped : descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType()) is { } type) return type;
+                                if (type is not null) return type;
                                 Unverifiable(provider, wire, "{Interface} is registered with a factory, so attributes such as [Authorize] on its implementation class are not read. Put them on the interface methods or the route group (MapRemoteServices().RequireAuthorization()).", contract);
                                 return declared;
                             }
@@ -243,7 +246,19 @@ namespace Blazor.AutoGen.Generator
                             }
                             // Into a pooled buffer: a large response would otherwise allocate a new array (on the large object heap) per request.
                             using var json = new PooledBuffer();
-                            using (var writer = new global::System.Text.Json.Utf8JsonWriter(json, new global::System.Text.Json.JsonWriterOptions { Encoder = wire.Options.Encoder, Indented = wire.Options.WriteIndented, MaxDepth = wire.Options.MaxDepth }))
+                            // The writer options the serializer itself derives from the JsonSerializerOptions, as WriteAsJsonAsync uses.
+                            var writerOptions = new global::System.Text.Json.JsonWriterOptions
+                            {
+                                Encoder = wire.Options.Encoder,
+                                Indented = wire.Options.WriteIndented,
+                                MaxDepth = wire.Options.MaxDepth,
+                            #if NET9_0_OR_GREATER
+                                IndentCharacter = wire.Options.IndentCharacter,
+                                IndentSize = wire.Options.IndentSize,
+                                NewLine = wire.Options.NewLine,
+                            #endif
+                            };
+                            using (var writer = new global::System.Text.Json.Utf8JsonWriter(json, writerOptions))
                                 global::System.Text.Json.JsonSerializer.Serialize(writer, value, Info<T>(wire.Options));
                             await WriteCompressedAsync(context, json.Written);
                         }
@@ -704,13 +719,8 @@ namespace Blazor.AutoGen.Generator
                         {
                             var d = services[i];
                             if (d.ServiceType != typeof(T) || d.IsKeyedService) continue;
-                            if (wire.Guarded.ContainsKey(d)) return;
-                            if (d.Lifetime == global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton)
-                            {
-                                if (wire.Strict)
-                                    throw new global::System.InvalidOperationException($"Blazor.AutoGen: {typeof(T).FullName} is registered as a singleton, so [Authorize] can't be checked for its in-process calls (prerendering, Interactive Server). Register it as scoped or transient. RemoteServerOptions.StrictAuthorization makes this an error; turn it off to only log a warning.");
-                                return;
-                            }
+                            // MapRemoteServices() warns about an unguarded one that has [Authorize] (an error with StrictAuthorization).
+                            if (wire.Guarded.ContainsKey(d) || d.Lifetime == global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton) return;
                             if (d.ImplementationType is { } type)
                                 services.Add(new global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor(typeof(T), InnerKey, type, d.Lifetime));
                             else if (d.ImplementationFactory is { } factory)
@@ -728,7 +738,7 @@ namespace Blazor.AutoGen.Generator
                     // The [Authorize] data that applies to a method, as for its endpoint: from the interface method and the
                     // implementation class and method. Null when there is none, or [AllowAnonymous] is there.
                     private static global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]? Rule(global::System.Type contract, global::System.Type declaring,
-                        string method, global::System.Type[] parameterTypes, global::System.Type implementation)
+                        string method, global::System.Type[] parameterTypes, global::System.Type? implementation)
                     {
                         var data = new global::System.Collections.Generic.List<global::Microsoft.AspNetCore.Authorization.IAuthorizeData>();
                         foreach (var item in Metadata(contract, declaring, method, parameterTypes, implementation))
@@ -791,11 +801,16 @@ namespace Blazor.AutoGen.Generator
                             {
                                 _services = services;
                                 Inner = inner;
-                                _rules = Rules.GetOrAdd(inner.GetType(), static t => new global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[]
-                                {
-                                    {{rules}}
-                                });
+                                _rules = Rules.GetOrAdd(inner.GetType(), static t => __Rules(t));
                             }
+
+                            private static global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[] __Rules(global::System.Type? t) => new global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[]
+                            {
+                                {{rules}}
+                            };
+
+                            // Whether a remote method has [Authorize] data with this class (null: only the interface's is known).
+                            public static bool __Protects(global::System.Type? t) => global::System.Array.Exists(__Rules(t), static r => r is not null);
                 """);
             var k = 0;
             foreach (var m in i.Methods)
@@ -1048,9 +1063,10 @@ namespace Blazor.AutoGen.Generator
             {
                 "integer" => $"{q.Element}.TryParse({input}, global::System.Globalization.NumberStyles.Integer, {Shared.Invariant}, {output})",
                 "float" => $"{q.Element}.TryParse({input}, global::System.Globalization.NumberStyles.Float, {Shared.Invariant}, {output})",
-                // A number or a combination parses too: only a [Flags] enum takes values it doesn't define.
+                // A number or a combination parses too: only a [Flags] enum takes values it doesn't define, or "A, B" (which
+                // could add up to a defined value).
                 "enum" when q.Flags => $"global::System.Enum.TryParse<{q.Element}>({input}, true, {output})",
-                "enum" => $"(global::System.Enum.TryParse<{q.Element}>({input}, true, {output}) && global::System.Enum.IsDefined({Target(output)}))",
+                "enum" => $"(global::System.MemoryExtensions.IndexOf(global::System.MemoryExtensions.AsSpan({input}), ',') < 0 && global::System.Enum.TryParse<{q.Element}>({input}, true, {output}) && global::System.Enum.IsDefined({Target(output)}))",
                 "datetime" => $"{q.Element}.TryParse({input}, {Shared.Invariant}, {Styles}.RoundtripKind, {output})",
                 "datetimeoffset" or "dateonly" or "timeonly" => $"{q.Element}.TryParse({input}, {Shared.Invariant}, {Styles}.None, {output})",
                 "timespan" => $"{q.Element}.TryParse({input}, {Shared.Invariant}, {output})",

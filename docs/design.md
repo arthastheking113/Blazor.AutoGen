@@ -329,8 +329,8 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     unguarded, since a singleton can't read a scope's user. The check is on by default with
     `AuthorizeInProcessCalls = false` to turn it off, because code that relied on the gap (a
     background job calling an `[Authorize]` method) is the rarer case and should be a decision.
-    The gaps that remain (a singleton, a registration made after `AddRemoteServices()`, a factory
-    registration whose class the endpoint can't read) log a warning; `StrictAuthorization = true`
+    The gaps that remain (a singleton or a registration made after `AddRemoteServices()` whose
+    methods have `[Authorize]`, a factory registration whose class the endpoint can't read) log a warning; `StrictAuthorization = true`
     (since 1.0.0-rc.3) turns them into a startup error. It's opt-in because a singleton or factory
     registration without any `[Authorize]` is fine, and failing those apps by default would break
     them for nothing.

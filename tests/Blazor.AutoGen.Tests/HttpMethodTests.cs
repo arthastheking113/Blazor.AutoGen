@@ -376,6 +376,8 @@ public sealed class HttpMethodTests : IAsyncLifetime
     [InlineData("GET", "/api/items/CollectionsAsync?ids=1&ids=x", HttpStatusCode.BadRequest, "Query parameter 'ids' has an item that isn't a valid number.")]
     [InlineData("GET", "/api/items/OptionalsAsync?shade=green", HttpStatusCode.OK, """{"number":null,"text":null,"shade":1,"day":null}""")]
     [InlineData("GET", "/api/items/OptionalsAsync?shade=2", HttpStatusCode.OK, """{"number":null,"text":null,"shade":2,"day":null}""")]
+    [InlineData("GET", "/api/items/OptionalsAsync?shade=7", HttpStatusCode.BadRequest, "Query parameter 'shade'")]           // not defined
+    [InlineData("GET", "/api/items/OptionalsAsync?shade=Red,Green", HttpStatusCode.BadRequest, "Query parameter 'shade'")]   // adds up to Green, but isn't [Flags]
     [InlineData("POST", "/api/items/CountAsync", HttpStatusCode.MethodNotAllowed, "")]     // only the declared method
     [InlineData("HEAD", "/api/items/CountAsync", HttpStatusCode.MethodNotAllowed, "")]
     public async Task Query_endpoints_answer_raw_requests(string method, string uri, HttpStatusCode status, string body)

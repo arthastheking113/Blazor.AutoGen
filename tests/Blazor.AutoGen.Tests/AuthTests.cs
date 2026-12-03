@@ -457,6 +457,18 @@ public class InProcessAuthorizationTests
         Assert.Contains("after AddRemoteServices()", e.Message);
     }
 
+    // Nothing to skip: a singleton with no [Authorize] anywhere is fine, strict or not.
+    [Fact]
+    public async Task StrictAuthorization_accepts_a_singleton_without_Authorize()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddSingleton<ILockedService, OpenLocked>();
+            b.Services.AddRemoteServices(o => o.StrictAuthorization = true);
+        });
+        Assert.Equal("anyone", await InProcess(app, Anonymous, sp => sp.GetRequiredService<ILockedService>().SecretAsync()));
+    }
+
     [Fact]
     public async Task Without_StrictAuthorization_the_same_registrations_only_warn()
     {
@@ -480,6 +492,12 @@ public class InProcessAuthorizationTests
         DisposableLocked.Disposed = 0;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, Anonymous, sp => sp.GetRequiredService<ILockedService>().SecretAsync()));
         Assert.Equal(1, DisposableLocked.Disposed);
+    }
+
+    private sealed class OpenLocked : ILockedService
+    {
+        public Task<string> SecretAsync() => Task.FromResult("anyone");
+        public Task<string> OpenAsync() => Task.FromResult("open");
     }
 
     [Microsoft.AspNetCore.Authorization.Authorize]

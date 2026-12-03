@@ -59,15 +59,18 @@ The first stable version. Release candidates and preview builds are on NuGet:
   `X-Blazor-AutoGen` header, which the generated client sends with every call; from another origin it
   makes the browser ask the app's CORS policy first. **Behaviour change** for other clients that call
   GET or DELETE endpoints cross-origin from a browser: send the header, or turn the check off with
-  `RefuseCrossSiteRequests = false`. Native apps (iOS, Android, .NET MAUI and Blazor Hybrid through
+  `RefuseCrossSiteRequests = false`. A generated client on another origin (a WebAssembly app hosted
+  elsewhere) now also needs a preflight for GET and DELETE: a CORS policy that lists its allowed
+  headers must add `X-Blazor-AutoGen` (`AllowAnyHeader()` already does). Native apps (iOS, Android, .NET MAUI and Blazor Hybrid through
   `HttpClient`), curl and servers don't send `Sec-Fetch-Site`, so they aren't affected. The README's
   new "Calling the endpoints from other clients" section covers every kind of client.
 - **Changed: an enum value the enum doesn't define is a 400** in a query string or route, unless the
-  enum is `[Flags]`. **Behaviour change** for callers that sent undefined values on purpose.
+  enum is `[Flags]`; so is a combination such as `Red,Green` for an enum that isn't `[Flags]`. **Behaviour change** for callers that sent undefined values on purpose.
 - **Added: `RemoteServerOptions.StrictAuthorization`.** Throws at startup instead of logging a
   warning when `[Authorize]` can't be fully applied: a factory registration (the endpoint can't read
-  the class's attributes), a singleton, or a registration made after `AddRemoteServices()` (in-process
-  calls aren't checked). Off by default.
+  the class's attributes), or a singleton or a registration made after `AddRemoteServices()` whose
+  methods have `[Authorize]` (in-process calls aren't checked). Off by default. Those registrations
+  without any `[Authorize]` no longer warn either.
 - **Fixed: routes with `.` or `..` segments are BAG013.** The client resolved them away, the server
   kept them, so every call got 404.
 - **Performance:** compressed responses are serialized into a pooled buffer instead of a new array
