@@ -239,7 +239,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   2. With `ValidateRequests`, validates the values it read: each parameter's DataAnnotations
      (read once per method from the interface method), then the objects they carry, recursively
      (`Validator.TryValidateObject` per object, then its properties, collection items and dictionary
-     values, with a visited set and a depth cap). Which types are looked into is decided once per
+     values, with a visited set; past 100,000 objects or the wire JSON's `MaxDepth` the request gets 400, so nothing goes through unchecked). Which types are looked into is decided once per
      type: numbers, strings and framework types aren't, nor are collections of them. A failure
      answers 400 with `errors` by JSON path.
   3. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's

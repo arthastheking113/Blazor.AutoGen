@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 555 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 558 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -336,7 +336,10 @@ app.MapGet("api/orders/export/{year:int}", (int year, IOrderService orders) => o
 * **A missing method fails the build (BAG025)**, not the call: if an excluded method has no
   implementation in the `[RemoteClient]` class (or there is no such class), the error names the
   method and the exact signature to add. Write it as a public method, or as an explicit interface
-  implementation (`Task<byte[]> IOrderService.ExportAsync(int year)`).
+  implementation (`Task<byte[]> IOrderService.ExportAsync(int year)`), in the class or a base class
+  it inherits from.
+* Don't write the methods the generator writes: one with the same signature as a remote method is
+  BAG026. Mark that method `[Remote(Exclude = true)]` if you want to write it.
 * The generator gives the class two private properties for your methods: `HttpClient` (the one the
   generated methods use, with the app's base address and handlers) and `Services` (the scope's
   service provider). It also adds the constructor, so the class can't have one of its own, nor
@@ -1009,7 +1012,9 @@ public sealed class NewOrder
   objects they carry, nested objects, collection items and dictionary values included, as MVC does.
   Only properties JSON fills are looked into (settable, or `[JsonInclude]`; not `[JsonIgnore]`), so
   computed properties never run. Framework types (`string`, `Guid`, `List<int>`...) aren't looked
-  into, nor are file and `CancellationToken` parameters.
+  into, nor are file and `CancellationToken` parameters. Nullable structs (`Box?`) are.
+* **Limits:** a request with more than 100,000 objects to check, or nested deeper than the wire
+  JSON's `MaxDepth`, gets 400 with an error under `$` instead of going through partly unchecked.
 * On a positional record, put the attribute on the property: `record Line([property: Range(1, 99)]
   int Quantity)`. A parameter attribute that compares with other values (`[Compare]`) doesn't work
   on interface method parameters; use `IValidatableObject` on a DTO for that.
@@ -1358,7 +1363,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG023 | Error | A remote interface isn't private, protected or file-local (nor nested in such a type): the generated code must be able to implement and call it |
 | BAG024 | Error | No two parameters of a remote method sent in the body or query string differ only in case: JSON names and query keys are matched case-insensitively |
 | BAG025 | Error | Every `[Remote(Exclude = true)]` method has a client implementation in the interface's `[RemoteClient]` class, in the project that generates the client; the message gives the signature to add |
-| BAG026 | Error | A `[RemoteClient]` class names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface; `Exclude` is on methods, not on an interface |
+| BAG026 | Error | A `[RemoteClient]` class names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, and doesn't write a method the generator writes; `Exclude` is on methods, not on an interface |
 | BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
