@@ -21,6 +21,8 @@ public class ValidatedService : IValidatedService
     public Task<string> PingAsync(CancellationToken cancellationToken = default) => Task.FromResult("pong");
     public Task<decimal> TotalAsync(Money price) => Task.FromResult(price.Amount);
     public async Task<string> AttachAsync(Stream file, int count) => $"{await new StreamReader(file).ReadToEndAsync()}x{count}";
+    public Task<int> BatchAsync(Batch batch) => Task.FromResult(batch.Lines.Count);
+    public Task<string> StampAsync(Stamped stamped) => Task.FromResult(stamped.Code ?? "");
 }
 
 /// <summary>RemoteServerOptions.ValidateRequests and DescribeEndpoints.</summary>
@@ -98,6 +100,30 @@ public sealed class ValidationAndDescriptionTests
         var error = await Assert.ThrowsAsync<HttpRequestException>(() => service.AttachAsync(new MemoryStream("data"u8.ToArray()), 9));
         Assert.Contains("count:", error.Message);
         Assert.DoesNotContain("file:", error.Message);
+    }
+
+    [Fact]
+    public async Task Members_filled_through_the_constructor_or_JsonInclude_are_validated()
+    {
+        await using var app = await StartValidating();
+        var service = app.Client<IValidatedService>();
+        Assert.Equal(1, await service.BatchAsync(new Batch([new Line(1, "a")], new Line(2, "b")) { Extra = new Line(3, "c") }));
+
+        var errors = await Errors(await app.GetTestClient().PostAsync("/api/validated/BatchAsync", new StringContent(
+            """{"batch":{"lines":[{"quantity":0,"sku":"a"}],"first":{"quantity":1},"extra":{"quantity":100,"sku":"x"}}}""", Encoding.UTF8, "application/json")));
+        Assert.Equal(["batch.extra.quantity", "batch.first.sku", "batch.lines[0].quantity"], errors.Keys.Order());
+    }
+
+    [Fact]
+    public async Task Members_json_doesnt_fill_arent_validated()
+    {
+        await using var app = await StartValidating();
+        var service = app.Client<IValidatedService>();
+        // [JsonIgnore] [Required], a computed [Required] and an ignored invalid object: none can be sent, none fails.
+        Assert.Equal("abc", await service.StampAsync(new Stamped { Code = "abc" }));
+        // The rules of what is sent still apply, with the [Display] name.
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => service.StampAsync(new Stamped { Code = "abcd" }));
+        Assert.Contains("stamped.code: The field Stock code must be a string with a maximum length of 3.", error.Message);
     }
 
     [Fact]

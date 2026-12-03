@@ -14,6 +14,26 @@ public interface IValidatedService
     Task<string> PingAsync(CancellationToken cancellationToken = default);
     Task<decimal> TotalAsync(Money price);
     Task<string> AttachAsync([Required] Stream file, [Range(1, 5)] int count);
+    Task<int> BatchAsync(Batch batch);
+    Task<string> StampAsync(Stamped stamped);
+}
+
+// Members JSON fills without a setter: a constructor parameter, a [JsonInclude] field. Both are validated.
+public sealed class Batch
+{
+    public Batch(List<Line> lines, Line? first = null) { Lines = lines; First = first; }
+    public List<Line> Lines { get; }
+    public Line? First { get; }
+    [JsonInclude] public Line? Extra;
+}
+
+// Members JSON doesn't fill aren't validated: the client can't set them.
+public sealed class Stamped
+{
+    [Display(Name = "Stock code"), StringLength(3)] public string? Code { get; set; }
+    [JsonIgnore, Required] public string? ServerStamp { get; set; }
+    [Required] public string? Computed => null;
+    [JsonIgnore] public Line Hidden { get; set; } = new(0, null);
 }
 
 // A value object with computed properties that return new instances: they must not be walked.

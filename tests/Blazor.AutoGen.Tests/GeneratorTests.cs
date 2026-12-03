@@ -360,6 +360,8 @@ public class GeneratorTests
     // A class without the method; a non-public method doesn't count; nor does one with other parameter types.
     [InlineData("BAG025", "[Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<int> B(int x); } [RemoteClient(typeof(I))] partial class C { Task<int> B(int x) => Task.FromResult(x); }")]
     [InlineData("BAG025", "[Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<int> B(int x); } [RemoteClient(typeof(I))] partial class C { public Task<int> B(long x) => Task.FromResult(1); }")]
+    // An explicit implementation of another interface's method with the same signature doesn't count.
+    [InlineData("BAG025", "public interface IOther { Task<int> B(int x); } [Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<int> B(int x); } [RemoteClient(typeof(I))] partial class C : IOther { Task<int> IOther.B(int x) => Task.FromResult(x); }")]
     [InlineData("BAG026", "[Remote(Exclude = true)] public interface I { Task A(); }")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] class C { }")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] public partial class C { }")]

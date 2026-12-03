@@ -278,24 +278,39 @@ namespace Blazor.AutoGen.Generator
                         }
 
                         // How a type is validated: not at all (numbers, strings, framework types), item by item (collections), or as an
-                        // object (its attributes, IValidatableObject, then its properties). Read once per type.
+                        // object (its members' attributes, its own attributes and IValidatableObject, then its members). Read once per type.
                         private sealed class Shape
                         {
-                            public static readonly Shape Skip = new(0, global::System.Array.Empty<(global::System.Reflection.PropertyInfo, string)>());
-                            public static readonly Shape Items = new(1, global::System.Array.Empty<(global::System.Reflection.PropertyInfo, string)>());
-                            public Shape(int kind, (global::System.Reflection.PropertyInfo Property, string Name)[] properties) { Kind = kind; Properties = properties; }
+                            public static readonly Shape Skip = new(0, global::System.Array.Empty<Member>(), global::System.Array.Empty<global::System.ComponentModel.DataAnnotations.ValidationAttribute>());
+                            public static readonly Shape Items = new(1, global::System.Array.Empty<Member>(), global::System.Array.Empty<global::System.ComponentModel.DataAnnotations.ValidationAttribute>());
+                            public Shape(int kind, Member[] members, global::System.ComponentModel.DataAnnotations.ValidationAttribute[] rules) { Kind = kind; Members = members; Rules = rules; }
                             public int Kind { get; }  // 0 skip, 1 items, 2 object
-                            public (global::System.Reflection.PropertyInfo Property, string Name)[] Properties { get; }
+                            public Member[] Members { get; }
+                            public global::System.ComponentModel.DataAnnotations.ValidationAttribute[] Rules { get; } // the type's own
                         }
 
-                        // By type and naming policy: the wire names depend on it, and one process can host apps with different options.
-                        private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<(global::System.Type, global::System.Text.Json.JsonNamingPolicy?), Shape> Shapes = new();
+                        // A property or field JSON fills, with its wire name and rules.
+                        private sealed class Member
+                        {
+                            public Member(global::System.Reflection.MemberInfo info, global::System.Type type, string name, string display, global::System.ComponentModel.DataAnnotations.ValidationAttribute[] rules)
+                            { Info = info; Type = type; Name = name; Display = display; Rules = rules; }
+                            public global::System.Reflection.MemberInfo Info { get; }
+                            public global::System.Type Type { get; }
+                            public string Name { get; }
+                            public string Display { get; }
+                            public global::System.ComponentModel.DataAnnotations.ValidationAttribute[] Rules { get; }
+                            public object? Get(object o) => Info is global::System.Reflection.PropertyInfo p ? p.GetValue(o) : ((global::System.Reflection.FieldInfo)Info).GetValue(o);
+                        }
+
+                        // By JSON options (wire names, fields, creation handling depend on them; one process can host apps with
+                        // different options), then by type. Weak, so an app's options and shapes go with it.
+                        private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Text.Json.JsonSerializerOptions, global::System.Collections.Concurrent.ConcurrentDictionary<global::System.Type, Shape>> Shapes = new();
 
                         [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The server isn't trimmed.")]
                         [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The server isn't trimmed.")]
-                        private static Shape ShapeOf(global::System.Type type, global::System.Text.Json.JsonSerializerOptions json) => Shapes.GetOrAdd((type, json.PropertyNamingPolicy), static (key, json) =>
+                        private static Shape ShapeOf(global::System.Type type, global::System.Text.Json.JsonSerializerOptions json) => Shapes.GetValue(json, static _ => new()).GetOrAdd(type, static (key, json) =>
                         {
-                            var t = global::System.Nullable.GetUnderlyingType(key.Item1) ?? key.Item1;
+                            var t = global::System.Nullable.GetUnderlyingType(key) ?? key;
                             if (Plain(t)) return Shape.Skip;
                             if (typeof(global::System.Collections.IEnumerable).IsAssignableFrom(t))
                             {
@@ -308,20 +323,57 @@ namespace Blazor.AutoGen.Generator
                                 return item is not null && Plain(item) && !typeof(global::System.Collections.IEnumerable).IsAssignableFrom(item) ? Shape.Skip : Shape.Items;
                             }
                             if (Framework(t)) return Shape.Skip;
-                            var properties = new global::System.Collections.Generic.List<(global::System.Reflection.PropertyInfo, string)>();
+                            var bound = Bound(t);
+                            var populate = json.PreferredObjectCreationHandling == global::System.Text.Json.Serialization.JsonObjectCreationHandling.Populate
+                                           || Has<global::System.Text.Json.Serialization.JsonObjectCreationHandlingAttribute>(t, a => a.Handling == global::System.Text.Json.Serialization.JsonObjectCreationHandling.Populate);
+                            var members = new global::System.Collections.Generic.List<Member>();
                             foreach (var p in t.GetProperties(global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.Instance))
                             {
-                                // What JSON fills: a settable property or [JsonInclude], not [JsonIgnore]. Computed getters are
-                                // never run (they may throw, or return a new object each time and never end).
                                 if (!p.CanRead || p.GetIndexParameters().Length > 0) continue;
-                                if (p.GetSetMethod() is null && global::System.Attribute.GetCustomAttribute(p, typeof(global::System.Text.Json.Serialization.JsonIncludeAttribute)) is null) continue;
-                                if (global::System.Attribute.GetCustomAttribute(p, typeof(global::System.Text.Json.Serialization.JsonIgnoreAttribute)) is global::System.Text.Json.Serialization.JsonIgnoreAttribute { Condition: global::System.Text.Json.Serialization.JsonIgnoreCondition.Always }) continue;
-                                var name = (global::System.Attribute.GetCustomAttribute(p, typeof(global::System.Text.Json.Serialization.JsonPropertyNameAttribute)) as global::System.Text.Json.Serialization.JsonPropertyNameAttribute)?.Name
-                                           ?? json.PropertyNamingPolicy?.ConvertName(p.Name) ?? p.Name;
-                                properties.Add((p, name));
+                                // What JSON fills: a settable property, [JsonInclude], a constructor parameter, or (with Populate)
+                                // a read-only object or collection. Computed getters are never run (they may throw, or return a
+                                // new object each time and never end), nor are their rules checked: the client can't set them.
+                                var fills = p.GetSetMethod() is not null || Has<global::System.Text.Json.Serialization.JsonIncludeAttribute>(p) || bound.Contains(p.Name)
+                                            || !p.PropertyType.IsValueType && (populate || Has<global::System.Text.Json.Serialization.JsonObjectCreationHandlingAttribute>(p, a => a.Handling == global::System.Text.Json.Serialization.JsonObjectCreationHandling.Populate));
+                                if (fills) Add(members, p, p.PropertyType, json);
                             }
-                            return new Shape(2, properties.ToArray());
+                            foreach (var f in t.GetFields(global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.Instance))
+                                if ((json.IncludeFields || Has<global::System.Text.Json.Serialization.JsonIncludeAttribute>(f)) && (!f.IsInitOnly || bound.Contains(f.Name)))
+                                    Add(members, f, f.FieldType, json);
+                            return new Shape(2, members.ToArray(), (global::System.ComponentModel.DataAnnotations.ValidationAttribute[])global::System.Attribute.GetCustomAttributes(t, typeof(global::System.ComponentModel.DataAnnotations.ValidationAttribute), true));
                         }, json);
+
+                        private static void Add(global::System.Collections.Generic.List<Member> members, global::System.Reflection.MemberInfo m, global::System.Type type, global::System.Text.Json.JsonSerializerOptions json)
+                        {
+                            if (Has<global::System.Text.Json.Serialization.JsonIgnoreAttribute>(m, a => a.Condition == global::System.Text.Json.Serialization.JsonIgnoreCondition.Always)) return;
+                            var name = (global::System.Attribute.GetCustomAttribute(m, typeof(global::System.Text.Json.Serialization.JsonPropertyNameAttribute)) as global::System.Text.Json.Serialization.JsonPropertyNameAttribute)?.Name
+                                       ?? json.PropertyNamingPolicy?.ConvertName(m.Name) ?? m.Name;
+                            var display = (global::System.Attribute.GetCustomAttribute(m, typeof(global::System.ComponentModel.DataAnnotations.DisplayAttribute)) as global::System.ComponentModel.DataAnnotations.DisplayAttribute)?.GetName() ?? m.Name;
+                            members.Add(new Member(m, type, name, display, (global::System.ComponentModel.DataAnnotations.ValidationAttribute[])global::System.Attribute.GetCustomAttributes(m, typeof(global::System.ComponentModel.DataAnnotations.ValidationAttribute), true)));
+                        }
+
+                        private static bool Has<T>(global::System.Reflection.MemberInfo m, global::System.Func<T, bool>? test = null) where T : global::System.Attribute =>
+                            global::System.Attribute.GetCustomAttribute(m, typeof(T)) is T a && (test is null || test(a));
+
+                        // The names of the constructor parameters JSON fills members through (matched ignoring case, as JSON does):
+                        // a [JsonConstructor] one, else, for a class without a public parameterless constructor, its only public one.
+                        [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The server isn't trimmed.")]
+                        private static global::System.Collections.Generic.HashSet<string> Bound(global::System.Type t)
+                        {
+                            global::System.Reflection.ConstructorInfo? ctor = null;
+                            foreach (var c in t.GetConstructors(global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic | global::System.Reflection.BindingFlags.Instance))
+                                if (Has<global::System.Text.Json.Serialization.JsonConstructorAttribute>(c)) ctor = c;
+                            if (ctor is null && !t.IsValueType)
+                            {
+                                var open = t.GetConstructors();
+                                if (open.Length == 1 && open[0].GetParameters().Length > 0) ctor = open[0];
+                            }
+                            var names = new global::System.Collections.Generic.HashSet<string>(global::System.StringComparer.OrdinalIgnoreCase);
+                            if (ctor is not null)
+                                foreach (var p in ctor.GetParameters())
+                                    if (p.Name is { } n) names.Add(n);
+                            return names;
+                        }
 
                         // Values with nothing to validate inside: numbers, strings, enums and framework types (Guid, DateTime, JsonElement...);
                         // object and framework collections are looked into.
@@ -401,27 +453,51 @@ namespace Blazor.AutoGen.Generator
                                 }
                                 return;
                             }
+                            // Like Validator.TryValidateObject, but over the members JSON fills (not computed or ignored ones): the
+                            // members' rules, then, if they pass, the type's rules, then, if those pass, IValidatableObject.
                             var results = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
-                            if (!global::System.ComponentModel.DataAnnotations.Validator.TryValidateObject(value, new global::System.ComponentModel.DataAnnotations.ValidationContext(value, services, null), results, validateAllProperties: true))
+                            var failed = false;
+                            var values = new object?[shape.Members.Length];
+                            for (var m = 0; m < shape.Members.Length; m++)
+                            {
+                                var member = shape.Members[m];
+                                // Plain structs without rules aren't read (boxing them is all it would do); a nullable one is looked at as its value type.
+                                var type = global::System.Nullable.GetUnderlyingType(member.Type) ?? member.Type;
+                                if (member.Rules.Length == 0 && type.IsValueType && ShapeOf(type, json).Kind == 0) continue;
+                                var child = values[m] = member.Get(value);
+                                if (member.Rules.Length == 0) continue;
+                                results.Clear();
+                                var context = new global::System.ComponentModel.DataAnnotations.ValidationContext(value, services, null) { MemberName = member.Info.Name, DisplayName = member.Display };
+                                if (!global::System.ComponentModel.DataAnnotations.Validator.TryValidateValue(child!, context, results, member.Rules))
+                                {
+                                    failed = true;
+                                    foreach (var r in results) AddError(ref errors, path + "." + member.Name, r.ErrorMessage);
+                                }
+                            }
+                            if (!failed)
+                            {
+                                results.Clear();
+                                var context = new global::System.ComponentModel.DataAnnotations.ValidationContext(value, services, null);
+                                if (shape.Rules.Length > 0 && !global::System.ComponentModel.DataAnnotations.Validator.TryValidateValue(value, context, results, shape.Rules))
+                                    failed = true;
+                                else if (value is global::System.ComponentModel.DataAnnotations.IValidatableObject validatable)
+                                    foreach (var r in validatable.Validate(context))
+                                        if (r != global::System.ComponentModel.DataAnnotations.ValidationResult.Success) results.Add(r);
                                 foreach (var r in results)
                                 {
                                     var any = false;
-                                    foreach (var member in r.MemberNames)
+                                    foreach (var name in r.MemberNames)
                                     {
                                         any = true;
-                                        var wireName = global::System.Array.Find(shape.Properties, p => p.Property.Name == member).Name ?? json.PropertyNamingPolicy?.ConvertName(member) ?? member;
+                                        var wireName = global::System.Array.Find(shape.Members, x => x.Info.Name == name)?.Name ?? json.PropertyNamingPolicy?.ConvertName(name) ?? name;
                                         AddError(ref errors, path + "." + wireName, r.ErrorMessage);
                                     }
                                     if (!any) AddError(ref errors, path, r.ErrorMessage);
                                 }
-                            foreach (var (property, name) in shape.Properties)
-                            {
-                                // Plain structs aren't read (boxing them is all it would do); a nullable one is looked at as its value type.
-                                var type = global::System.Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
-                                if (!type.IsValueType || ShapeOf(type, json).Kind != 0)
-                                    if (property.GetValue(value) is { } child)
-                                        ValidateValue(child, path + "." + name, services, json, ref errors, seen, limit, depth + 1);
                             }
+                            for (var m = 0; m < shape.Members.Length; m++)
+                                if (values[m] is { } child)
+                                    ValidateValue(child, path + "." + shape.Members[m].Name, services, json, ref errors, seen, limit, depth + 1);
                         }
 
                         private static void AddError(ref global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors, string key, string? message)

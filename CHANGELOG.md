@@ -58,7 +58,9 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - **Added: request validation, on by default (behaviour change).** The endpoints check
   DataAnnotations before the service is called: attributes on the interface method's parameters
   (`[Range(1, 100)] int page`), and the attributes and `IValidatableObject` of the DTOs they carry,
-  nested objects, collection items and dictionary values included. A request that fails gets 400 with
+  nested objects, collection items and dictionary values included. Only members JSON fills are checked
+  (settable properties, constructor parameters, `[JsonInclude]` fields...), so a `[JsonIgnore]` or
+  computed property with `[Required]` never fails a request. A request that fails gets 400 with
   validation problem details (`errors` keyed by JSON path, such as `order.lines[1].quantity`), and
   the client's exception message lists them. In-process calls aren't validated. A request that breaks
   a DataAnnotations rule your DTOs already declare now gets 400 instead of reaching the service; turn it

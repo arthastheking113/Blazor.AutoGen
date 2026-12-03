@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 563 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 566 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -1011,8 +1011,11 @@ public sealed class NewOrder
 * **What's checked:** DataAnnotations attributes on the interface method's parameters (body, query
   and route values alike), and the attributes, class-level attributes and `IValidatableObject` of the
   objects they carry, nested objects, collection items and dictionary values included, as MVC does.
-  Only properties JSON fills are looked into (settable, or `[JsonInclude]`; not `[JsonIgnore]`), so
-  computed properties never run. Framework types (`string`, `Guid`, `List<int>`...) aren't looked
+  Only members JSON fills are checked and looked into: settable properties, constructor parameters,
+  `[JsonInclude]` properties and fields (all public fields with `IncludeFields`), and read-only objects
+  JSON populates; not `[JsonIgnore]`. Computed properties never run, and their rules (or those of an
+  ignored property) aren't checked: the client can't set them. `[Display(Name = ...)]` names a member
+  in the messages. Framework types (`string`, `Guid`, `List<int>`...) aren't looked
   into, nor are file and `CancellationToken` parameters. Nullable structs (`Box?`) are.
 * **Limits:** a request with more than `MaxValidatedObjects` objects to check (default 100,000, for
   the whole request; raise it for bulk endpoints), or nested deeper than the wire JSON's `MaxDepth`, gets 400 with an error under `$` instead of going through partly unchecked.

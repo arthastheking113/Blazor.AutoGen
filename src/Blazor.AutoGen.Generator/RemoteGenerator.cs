@@ -376,8 +376,12 @@ namespace Blazor.AutoGen.Generator
                 foreach (var member in t.GetMembers())
                 {
                     if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation, IsStatic: false } method) continue;
+                    // An explicit implementation counts only for the contract (or an interface it inherits): IOther.Foo(int)
+                    // doesn't implement IFoo.Foo(int).
                     var name = method.MethodKind == MethodKind.ExplicitInterfaceImplementation
-                        ? method.ExplicitInterfaceImplementations.FirstOrDefault()?.Name
+                        ? method.ExplicitInterfaceImplementations.FirstOrDefault(x => contract is not null
+                            && (SymbolEqualityComparer.Default.Equals(x.ContainingType, contract)
+                                || contract.AllInterfaces.Contains(x.ContainingType, SymbolEqualityComparer.Default)))?.Name
                         : method.DeclaredAccessibility == Accessibility.Public ? method.Name : null; // implicit: must be public
                     if (name is not null)
                         members.Add(ClientKey(method, name));
