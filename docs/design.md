@@ -96,10 +96,11 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `ReferencedInterfaces` | `CompilationProvider` | models for `[Remote]` interfaces in referenced assemblies that reference `Blazor.AutoGen` | walks only those assemblies |
 | `Interfaces` | merge + `Routes.Finish` | final models: keys, routes, route diagnostics | skipped when the raw models are unchanged |
 | `Classes` | `CreateSyntaxProvider` over classes with a base list, attributes or a `*Controller` name | `ClassInfo` holding implementations of remote interfaces and MVC controller routes. **Server projects only**: elsewhere nothing uses it, so the transform returns at once. Controllers are read only when MVC is referenced | per changed tree |
+| `ClientClasses` | `ForAttributeWithMetadataName` on classes marked `[RemoteClient]` | `ClientClassModel`: the interface, the class's name and namespace, the signature keys of the methods it implements itself (public or explicit), and what's wrong with it, if anything (BAG026) | per attributed class |
 | `CallsAddRemoteServices` | `CreateSyntaxProvider` over invocations named `AddRemoteServices` | whether the project makes the call (BAG009 is reported only then) | per changed tree, equatable `bool` |
 | `UnusedLibrary` | `build_property.OutputType` (made visible by the package's props) + invocations named `AddRemoteClients` | `true` for a library project that never calls `AddRemoteClients()`: the client code isn't emitted there | per changed tree, equatable `bool` |
-| diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022; maps locations to real syntax trees | re-runs, but only reports |
-| `EmitInput` → emit | interfaces + classes + capabilities, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
+| diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices` + `ClientClasses` + `UnusedLibrary`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022, BAG025 (only where the client is generated), BAG026; maps locations to real syntax trees | re-runs, but only reports |
+| `EmitInput` → emit | interfaces + classes + capabilities + the usable `ClientClasses`, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
 | enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `Blazor.AutoGen.props` (in `build/` and `buildTransitive/`) | `false` turns the emit step off; diagnostics still run | tiny |
 
 The model holds only strings, value types and `EquatableArray<T>` (a hand-written wrapper with
@@ -160,7 +161,25 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   - On the filter path, arguments are boxed into `object?[]`. A static lambda turns that array into the
     method's private request class (property names are the parameter names), so filters can
     rewrite arguments before serialization.
-  - Non-remote methods throw `NotSupportedException`.
+  - A route value or query-string item that can't be sent is checked first, so it faults the
+    returned task (or the enumeration) instead of throwing from the call; on the filter path it's
+    checked after the filters ran.
+  - Non-remote methods throw `NotSupportedException`, unless the `[RemoteClient]` class implements
+    them (below).
+- **`[RemoteClient(typeof(IFoo))]` classes.** When the app marks an `internal partial class` with it,
+  that class is the proxy: the generator emits the same members into a `sealed partial` part of it,
+  in its namespace, adds the interface to its bases, and registers it in `AddRemoteClients()`. It
+  leaves out the methods the class implements itself, which it knows by a signature key (name,
+  arity, parameter types without nullable annotations and ref kinds) matched against the class's
+  public and explicit methods. Two private properties, `HttpClient` and `Services`, give those
+  methods the generated ones' client and scope.
+  - A `[Remote(Exclude = true)]` method is a non-remote method that must be implemented there:
+    BAG025 fails the build when it isn't, and the generated part still gets a throwing stub so the
+    compiler reports only BAG025, not also CS0535. A runtime `NotSupportedException` was the other
+    option, and the reason for the attribute was not finding out at runtime.
+  - The class must be `internal` because the generated constructor takes the internal `RemoteHttp`,
+    and DI needs it public; `partial`, not nested, generic, static or abstract, and alone for its
+    interface (BAG026).
 - **`AddRemoteClients(httpClient, configureJson)`** creates one `JsonSerializerOptions` for the
   app, applies `configureJson`, and registers `RemoteHttp` and the proxies with `TryAddScoped`.
   - **WebAssembly:** `httpClient` is optional and defaults to
