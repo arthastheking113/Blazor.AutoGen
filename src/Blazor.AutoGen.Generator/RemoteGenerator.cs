@@ -292,6 +292,10 @@ namespace Blazor.AutoGen.Generator
             foreach (var m in models.Where(m => !m.HasErrors))
             {
                 var client = usable.FirstOrDefault(g => g.Key == m.Fqn && g.Count() == 1)?.First();
+                if (client is not null)
+                    foreach (var method in m.Methods.Where(x => x.IsRemote && client.Members.Contains(ClientKey(x))))
+                        yield return Diag(Diagnostics.InvalidClientSetup, client.Location,
+                            $"'{client.Name}' declares '{method.Name}', which the generator writes for it: remove it, or mark '{m.TypeName}.{method.Name}' [Remote(Exclude = true)] to write it yourself.");
                 foreach (var method in m.Methods.Where(x => x.Excluded))
                 {
                     if (client is not null && client.Members.Contains(ClientKey(method))) continue;
@@ -353,19 +357,23 @@ namespace Blazor.AutoGen.Generator
                 : type.DeclaredAccessibility == Accessibility.Public ? $"{label} must be internal: its generated constructor takes an internal type."
                 : null;
             var members = new List<string>();
-            foreach (var member in type.GetMembers())
+            // Its own methods and those it inherits: a base class can implement the interface's methods too.
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
             {
-                if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation, IsStatic: false } method) continue;
-                var name = method.MethodKind == MethodKind.ExplicitInterfaceImplementation
-                    ? method.ExplicitInterfaceImplementations.FirstOrDefault()?.Name
-                    : method.DeclaredAccessibility == Accessibility.Public ? method.Name : null; // implicit: must be public
-                if (name is not null)
-                    members.Add(ClientKey(name, method.Arity, method.Parameters.Select(p => Modifier(p.RefKind) + TypeOf(p.Type))));
+                foreach (var member in t.GetMembers())
+                {
+                    if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation, IsStatic: false } method) continue;
+                    var name = method.MethodKind == MethodKind.ExplicitInterfaceImplementation
+                        ? method.ExplicitInterfaceImplementations.FirstOrDefault()?.Name
+                        : method.DeclaredAccessibility == Accessibility.Public ? method.Name : null; // implicit: must be public
+                    if (name is not null)
+                        members.Add(ClientKey(name, method.Arity, method.Parameters.Select(p => Modifier(p.RefKind) + TypeOf(p.Type))));
+                }
             }
             var ns = type.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : "";
             return new ClientClassModel(contract is null ? "" : Display(contract), ns,
                 type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), Display(type),
-                new EquatableArray<string>(members), problem, LocationInfo.From(type, lineSpan: false));
+                new EquatableArray<string>(members.Distinct()), problem, LocationInfo.From(type, lineSpan: false));
         }
 
         /// <summary>True when <paramref name="type"/> is <c>{ns}.{name}</c>, e.g. Is(t, "Task", "System", "Threading", "Tasks").</summary>

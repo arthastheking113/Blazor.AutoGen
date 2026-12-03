@@ -63,6 +63,8 @@ The first stable version. Release candidates and preview builds are on NuGet:
   the client's exception message lists them. In-process calls aren't validated. A request that breaks
   a DataAnnotations rule your DTOs already declare now gets 400 instead of reaching the service; turn it
   off with `AddRemoteServices(o => o.ValidateRequests = false)`.
+  A request with more than 100,000 objects to check gets 400 rather than going through partly
+  unchecked.
 - **Added: OpenAPI descriptions (opt-in).** `AddRemoteServices(o => o.DescribeEndpoints = true)` puts
   the endpoints in ApiExplorer, so `AddOpenApi()`, Swashbuckle and NSwag describe them as they travel:
   route and query parameters, the JSON body object, multipart uploads, the result (204 for methods

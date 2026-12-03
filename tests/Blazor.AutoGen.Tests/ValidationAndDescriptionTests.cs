@@ -52,7 +52,7 @@ public sealed class ValidationAndDescriptionTests
     public async Task Invalid_bodies_get_400_with_errors_by_json_path()
     {
         await using var app = await StartValidating();
-        var order = new NewOrder { Reference = "toolong", Lines = [new Line(2, "pen"), new Line(0, null)] };
+        var order = new NewOrder { Reference = "toolong", Lines = [new Line(2, "pen"), new Line(0, null)], Box = new Box(0) };
 
         var error = await Assert.ThrowsAsync<HttpRequestException>(() => app.Client<IValidatedService>().PlaceAsync(order, 11));
         Assert.Equal(HttpStatusCode.BadRequest, error.StatusCode);
@@ -61,7 +61,7 @@ public sealed class ValidationAndDescriptionTests
 
         var errors = await Errors(await app.GetTestClient().PostAsync("/api/validated/PlaceAsync",
             new StringContent(JsonSerializer.Serialize(new { order, priority = 11 }, new JsonSerializerOptions(JsonSerializerDefaults.Web)), Encoding.UTF8, "application/json")));
-        Assert.Equal(["order.customer", "order.lines[1].quantity", "order.lines[1].sku", "order.ref", "priority"], errors.Keys.Order());
+        Assert.Equal(["order.box.size", "order.customer", "order.lines[1].quantity", "order.lines[1].sku", "order.ref", "priority"], errors.Keys.Order());
     }
 
     [Fact]
@@ -98,6 +98,17 @@ public sealed class ValidationAndDescriptionTests
         var error = await Assert.ThrowsAsync<HttpRequestException>(() => service.AttachAsync(new MemoryStream("data"u8.ToArray()), 9));
         Assert.Contains("count:", error.Message);
         Assert.DoesNotContain("file:", error.Message);
+    }
+
+    [Fact]
+    public async Task Requests_too_large_to_validate_fail_instead_of_passing_unchecked()
+    {
+        await using var app = await StartValidating();
+        // 100,000 valid lines, then an invalid one past the budget: it must not slip through.
+        var lines = string.Concat(Enumerable.Repeat("""{"quantity":1,"sku":"a"},""", 100_000));
+        var response = await app.GetTestClient().PostAsync("/api/validated/PlaceAsync", new StringContent(
+            $$"""{"order":{"customer":"ada","lines":[{{lines}}{"quantity":0,"sku":"a"}]},"priority":1}""", Encoding.UTF8, "application/json"));
+        Assert.Equal(["$"], (await Errors(response)).Keys);
     }
 
     private static async Task<Dictionary<string, string[]>> Errors(HttpResponseMessage response)

@@ -365,6 +365,8 @@ public class GeneratorTests
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] public partial class C { }")]
     [InlineData("BAG026", "public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { }")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { } [RemoteClient(typeof(I))] partial class D { }")]
+    // A remote method the generator writes, written again by hand.
+    [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { public Task A() => Task.CompletedTask; }")]
     public void Reports_client_classes_and_exclusions_that_dont_work(string id, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out var output, out var diagnostics);
@@ -373,6 +375,14 @@ public class GeneratorTests
         Assert.All(found, d => Assert.NotEqual(Location.None, d.Location));
         Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error && d.Location.SourceTree?.FilePath.EndsWith(".g.cs") == true);
     }
+
+    [Fact]
+    public void An_excluded_method_can_come_from_a_base_class() =>
+        RunClean(Compile("""
+            [Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<int> B(int x); }
+            internal class Base { public Task<int> B(int x) => Task.FromResult(x); }
+            [RemoteClient(typeof(I))] internal partial class C : Base { }
+            """, ProjectKind.BlazorWasm));
 
     [Fact]
     public void A_missing_client_method_names_the_signature_to_write()

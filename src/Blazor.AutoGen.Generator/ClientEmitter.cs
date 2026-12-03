@@ -70,8 +70,9 @@ namespace Blazor.AutoGen.Generator
                 var n = 0;
                 foreach (var m in i.Methods)
                 {
-                    // The [RemoteClient] class writes this one itself (an excluded method, or a server-only one it implements).
-                    if (!m.IsRemote && own is not null && own.Members.Contains(RemoteGenerator.ClientKey(m)))
+                    // The [RemoteClient] class writes this one itself: an excluded method, a server-only one it implements, or a
+                    // remote one it shouldn't (BAG026 says so; leaving it out here keeps that the only error).
+                    if (own is not null && own.Members.Contains(RemoteGenerator.ClientKey(m)))
                         continue;
                     if (!m.IsRemote)
                     {

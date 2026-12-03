@@ -288,13 +288,14 @@ namespace Blazor.AutoGen.Generator
                             public (global::System.Reflection.PropertyInfo Property, string Name)[] Properties { get; }
                         }
 
-                        private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<global::System.Type, Shape> Shapes = new();
+                        // By type and naming policy: the wire names depend on it, and one process can host apps with different options.
+                        private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<(global::System.Type, global::System.Text.Json.JsonNamingPolicy?), Shape> Shapes = new();
 
                         [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The server isn't trimmed.")]
                         [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The server isn't trimmed.")]
-                        private static Shape ShapeOf(global::System.Type type, global::System.Text.Json.JsonSerializerOptions json) => Shapes.GetOrAdd(type, static (t, json) =>
+                        private static Shape ShapeOf(global::System.Type type, global::System.Text.Json.JsonSerializerOptions json) => Shapes.GetOrAdd((type, json.PropertyNamingPolicy), static (key, json) =>
                         {
-                            t = global::System.Nullable.GetUnderlyingType(t) ?? t;
+                            var t = global::System.Nullable.GetUnderlyingType(key.Item1) ?? key.Item1;
                             if (Plain(t)) return Shape.Skip;
                             if (typeof(global::System.Collections.IEnumerable).IsAssignableFrom(t))
                             {
@@ -356,14 +357,25 @@ namespace Blazor.AutoGen.Generator
                             return false;
                         }
 
+                        // ponytail: fixed budget; make it an option if real requests carry more validatable objects than this.
+                        private const int MaxValidatedObjects = 100000;
+
                         // Recursive, like MVC's validation: the object's own rules, then its properties, collection items and dictionary values.
                         [global::System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The server isn't trimmed.")]
                         private static void ValidateValue(object value, string path, global::System.IServiceProvider services, global::System.Text.Json.JsonSerializerOptions json,
                             ref global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<string>>? errors, global::System.Collections.Generic.HashSet<object> seen, int depth)
                         {
                             var shape = ShapeOf(value.GetType(), json);
-                            // The depth cap and the node budget (seen holds every object visited) bound the walk whatever the request holds.
-                            if (shape.Kind == 0 || depth > 32 || seen.Count > 10000 || !seen.Add(value)) return;
+                            if (shape.Kind == 0) return;
+                            // The depth cap (JSON's own, so whatever it reads is walked) and the node budget (seen holds every object
+                            // visited) bound the walk. Past either, the request fails: what isn't walked isn't validated.
+                            if (depth >= (json.MaxDepth == 0 ? 64 : json.MaxDepth) || seen.Count >= MaxValidatedObjects)
+                            {
+                                if (errors?.ContainsKey("$") != true)
+                                    AddError(ref errors, "$", $"The request holds too many objects (over {MaxValidatedObjects}) or is nested too deeply to validate. Send less, or turn off RemoteServerOptions.ValidateRequests.");
+                                return;
+                            }
+                            if (!seen.Add(value)) return;
                             if (shape.Kind == 1)
                             {
                                 if (value is global::System.Collections.IDictionary dictionary)
@@ -405,7 +417,9 @@ namespace Blazor.AutoGen.Generator
                                 }
                             foreach (var (property, name) in shape.Properties)
                             {
-                                if (!property.PropertyType.IsValueType || global::System.Nullable.GetUnderlyingType(property.PropertyType) is null && ShapeOf(property.PropertyType, json).Kind != 0)
+                                // Plain structs aren't read (boxing them is all it would do); a nullable one is looked at as its value type.
+                                var type = global::System.Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+                                if (!type.IsValueType || ShapeOf(type, json).Kind != 0)
                                     if (property.GetValue(value) is { } child)
                                         ValidateValue(child, path + "." + name, services, json, ref errors, seen, depth + 1);
                             }

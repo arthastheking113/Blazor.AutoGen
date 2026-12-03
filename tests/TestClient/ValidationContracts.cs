@@ -29,11 +29,14 @@ public sealed class NewOrder : IValidatableObject
     [Required] public string? Customer { get; set; }
     [JsonPropertyName("ref"), StringLength(3)] public string? Reference { get; set; }
     public List<Line> Lines { get; set; } = [];
+    public Box? Box { get; set; } // a nullable struct is looked into
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         if (Lines.Count == 0) yield return new ValidationResult("An order needs a line.", [nameof(Lines)]);
     }
 }
+
+public record struct Box([property: Range(1, 9)] int Size);
 
 public sealed record Line([property: Range(1, 99)] int Quantity, [property: Required] string? Sku);
