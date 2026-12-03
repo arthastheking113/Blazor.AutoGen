@@ -20,6 +20,7 @@ namespace Blazor.AutoGen.Generator
             if (remote.Any(m => m.Kind == ReturnKind.AsyncEnumerable)) sb.Append(ItemHelpers);
             if (remote.Any(m => m.StreamResult)) sb.Append(StreamHelpers);
             if (remote.Any(m => m.FileResult)) sb.Append(FileHelpers);
+            if (clients.Count > 0) sb.Append(ClientClassHelpers);
             if (remote.Any(m => m.Parameters.Any(p => p.File is not null))) sb.Append(UploadHelpers);
             if (remote.Any(m => m.Parameters.Any(p => p.InRoute))) sb.Append(RouteHelpers);
             if (remote.Any(m => m.Kind == ReturnKind.AsyncEnumerable && (m.Parameters.Any(p => p.InRoute) || Routes.InQuery(m.HttpMethod) && CanRefuse(m))))
@@ -513,10 +514,6 @@ namespace Blazor.AutoGen.Generator
 
                     public bool HasFilters => _filters.Length != 0;
 
-                    // For the methods a [RemoteClient] class writes itself.
-                    public global::System.Net.Http.HttpClient Client => _client;
-                    public global::System.IServiceProvider Services => _services;
-
             """ + Shared.JsonHelpers + """
                     // Fast path, used when no IRemoteCallFilter is registered: one message, typed body, typed read.
                     public async global::System.Threading.Tasks.Task<TResult> CallAsync<TRequest, TResult>(
@@ -672,9 +669,16 @@ namespace Blazor.AutoGen.Generator
                         {
                             var path = method.Path(context.Arguments);
                             var text = uri.OriginalString;
-                            var at = text.IndexOf(start.OriginalString, global::System.StringComparison.Ordinal);
+                            var pattern = start.OriginalString;
+                            var at = text.IndexOf(pattern, global::System.StringComparison.Ordinal);
+                            if (at < 0) // escaped on the way ({id} as %7Bid%7D: UriBuilder, AbsoluteUri)
+                            {
+                                pattern = pattern.Replace("{", "%7B").Replace("}", "%7D");
+                                at = text.IndexOf(pattern, global::System.StringComparison.OrdinalIgnoreCase);
+                            }
+                            // Not found at all: the filter replaced the URI with one of its own, which is sent as it is.
                             if (at >= 0)
-                                uri = new global::System.Uri(text.Substring(0, at) + path + text.Substring(at + start.OriginalString.Length), global::System.UriKind.RelativeOrAbsolute);
+                                uri = new global::System.Uri(text.Substring(0, at) + path + text.Substring(at + pattern.Length), global::System.UriKind.RelativeOrAbsolute);
                         }
                         using var message = Message(method, uri, method.Build(context.Arguments));
                         message.Method = template.Method;
@@ -864,6 +868,13 @@ namespace Blazor.AutoGen.Generator
                         try { return await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false); }
                         catch { response.Dispose(); throw; }
                     }
+
+            """;
+
+        private const string ClientClassHelpers = """
+                    // For the methods a [RemoteClient] class writes itself.
+                    public global::System.Net.Http.HttpClient Client => _client;
+                    public global::System.IServiceProvider Services => _services;
 
             """;
 

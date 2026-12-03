@@ -221,6 +221,24 @@ public sealed class StreamingTests : IAsyncLifetime
             s.AddSingleton<IRemoteCallFilter>(new Prefix());
         }).GetRequiredService<ITenantOrders>();
         Assert.Equal("acme:1:False", await fixedAndPrefixed.GetAsync("a/b", 1, false));
+
+        // Nor one that escapes it on the way ({tenant} as %7Btenant%7D in an absolute URI).
+        var absolute = _app.ClientServices(s =>
+        {
+            s.AddSingleton<IRemoteCallFilter>(new Change("tenant", "acme"));
+            s.AddSingleton<IRemoteCallFilter>(new Absolute());
+        }).GetRequiredService<ITenantOrders>();
+        Assert.Equal("acme:1:False", await absolute.GetAsync("a/b", 1, false));
+    }
+
+    // Makes the URI it gets absolute, which escapes '{' and '}'.
+    private sealed class Absolute : IRemoteCallFilter
+    {
+        public Task<object?> InvokeAsync(RemoteCallContext context, RemoteCallDelegate next)
+        {
+            context.Request.RequestUri = new Uri(new Uri(new Uri("http://localhost/"), context.Request.RequestUri!).AbsoluteUri);
+            return next(context);
+        }
     }
 
     // Makes the URI it gets an absolute path.

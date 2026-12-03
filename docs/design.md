@@ -238,7 +238,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
      header is refused too: the browser hides its answer, but the GET would still run. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
   2. With `ValidateRequests`, validates the values it read: each parameter's DataAnnotations
      (read once per method from the interface method), then the objects they carry, recursively
-     (`Validator.TryValidateObject` per object, then its properties, collection items and dictionary
+     (per object, like `Validator.TryValidateObject` but over the members JSON fills: their rules, then the type's, then `IValidatableObject`; then its members, collection items and dictionary
      values, with a visited set; past `MaxValidatedObjects` (default 100,000) objects for the whole request or the wire JSON's `MaxDepth` the request gets 400, so nothing goes through unchecked). Which types are looked into is decided once per
      type: numbers, strings and framework types aren't, nor are collections of them. A failure
      answers 400 with `errors` by JSON path.

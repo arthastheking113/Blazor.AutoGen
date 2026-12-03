@@ -371,6 +371,7 @@ public class GeneratorTests
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { public Task A() => Task.CompletedTask; }")]
     // What the generated part would clash with: a constructor, a base class it can't call, a member it adds.
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { public C() { } }")]
+    [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] internal partial record C;")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } internal class B { public B(int x) { } } [RemoteClient(typeof(I))] partial class C : B { }")]
     [InlineData("BAG026", "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] partial class C { private object Services => null!; }")]
     // The right parameters with another return type; a non-public method where the generator writes a public one.
@@ -391,6 +392,16 @@ public class GeneratorTests
             [Remote] public interface I { Task A(); [Remote(Exclude = true)] Task<int> B(int x); }
             internal class Base { public Task<int> B(int x) => Task.FromResult(x); }
             [RemoteClient(typeof(I))] internal partial class C : Base { }
+            """, ProjectKind.BlazorWasm));
+
+    [Fact]
+    public void A_client_class_in_a_keyword_namespace_compiles() =>
+        RunClean(Compile("""
+            namespace App.@event
+            {
+                [Remote] public interface I { Task A(); [Remote(Exclude = true)] Task B(); }
+                [RemoteClient(typeof(I))] internal partial class @class { public Task B() => Task.CompletedTask; }
+            }
             """, ProjectKind.BlazorWasm));
 
     [Fact]

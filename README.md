@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 571 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 573 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -330,7 +330,8 @@ internal partial class OrderServiceClient
 }
 
 // Server Program.cs: the excluded method's endpoint is yours too.
-app.MapGet("api/orders/export/{year:int}", (int year, IOrderService orders) => orders.ExportAsync(year));
+// Results.File sends the bytes themselves; returning byte[] would send them as a base64 JSON string.
+app.MapGet("api/orders/export/{year:int}", async (int year, IOrderService orders) => Results.File(await orders.ExportAsync(year), "text/csv"));
 ```
 
 * **A missing method fails the build (BAG025)**, not the call: if an excluded method has no
@@ -341,7 +342,7 @@ app.MapGet("api/orders/export/{year:int}", (int year, IOrderService orders) => o
 * Don't write the methods the generator writes: one with the same signature as a remote method is
   BAG026, and so is a non-public method with that signature. Mark that method
   `[Remote(Exclude = true)]` if you want to write it. A method with an interface method's name and
-  parameters but another return type is BAG026 too. While BAG026 stands, the generator uses its own
+  parameters but another return type is BAG026 too. While BAG026 says the class itself can't be used (or gets an interface method's signature wrong), the generator uses its own
   proxy class and leaves yours alone.
 * The generator gives the class two private properties for your methods: `HttpClient` (the one the
   generated methods use, with the app's base address and handlers) and `Services` (the scope's

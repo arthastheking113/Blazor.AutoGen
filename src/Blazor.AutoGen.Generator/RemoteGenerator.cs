@@ -91,7 +91,7 @@ namespace Blazor.AutoGen.Generator
             // Classes marked [RemoteClient(typeof(IFoo))]: the generated client of IFoo goes into them.
             var clientClasses = context.SyntaxProvider
                 .ForAttributeWithMetadataName("Blazor.AutoGen.RemoteClientAttribute",
-                    static (node, _) => node is ClassDeclarationSyntax,
+                    static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax, // a record gets BAG026, not silence
                     static (ctx, _) => ReadClientClass(ctx))
                 .Collect()
                 .Select(static (x, _) => new EquatableArray<ClientClassModel>(x.OrderBy(c => c.Fqn, System.StringComparer.Ordinal)))
@@ -365,7 +365,8 @@ namespace Blazor.AutoGen.Generator
             var label = $"[RemoteClient] class '{type.Name}'";
             string? problem =
                 contract is null || !IsRemoteInterface(contract) ? $"{label} must name a [Remote] interface: [RemoteClient(typeof(IMyService))]."
-                : !((ClassDeclarationSyntax)ctx.TargetNode).Modifiers.Any(SyntaxKind.PartialKeyword) ? $"{label} must be partial: the generator writes the rest of it."
+                : ctx.TargetNode is RecordDeclarationSyntax ? $"{label} must be a class, not a record: the generator writes a partial class."
+                : !((TypeDeclarationSyntax)ctx.TargetNode).Modifiers.Any(SyntaxKind.PartialKeyword) ? $"{label} must be partial: the generator writes the rest of it."
                 : type.ContainingType is not null ? $"{label} must not be nested in another type."
                 : type.IsGenericType || type.IsStatic || type.IsAbstract ? $"{label} must not be generic, static or abstract."
                 : type.DeclaredAccessibility == Accessibility.Public ? $"{label} must be internal: its generated constructor takes an internal type."
@@ -421,7 +422,8 @@ namespace Blazor.AutoGen.Generator
                         notes.Add($"{label} declares a non-public '{m.Name}' with the parameters of '{contractName}.{m.Name}', which the generator writes as a public method: rename it, or make it public{(IsExcluded(m) ? "" : $" and mark '{contractName}.{m.Name}' [Remote(Exclude = true)]")}.");
                 }
             }
-            var ns = type.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : "";
+            // Keywords stay escaped (App.@event), as the emitted namespace declaration needs.
+            var ns = type.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "") : "";
             return new ClientClassModel(contract is null ? "" : Display(contract), ns,
                 type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), Display(type),
                 new EquatableArray<string>(members.Distinct()), problem, LocationInfo.From(type, lineSpan: false),
