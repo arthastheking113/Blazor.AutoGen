@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 558 tests cover, and the
+* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 563 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](docs/publishing.md): for maintainers.
 * [Changelog](CHANGELOG.md).
@@ -346,7 +346,8 @@ app.MapGet("api/orders/export/{year:int}", (int year, IOrderService orders) => o
   members named `HttpClient` or `Services`.
 * `IRemoteCallFilter`s don't run around the methods you write; they're plain C#.
 * The class must be `internal`, `partial`, not nested, generic, static or abstract, and there can
-  be one per interface (BAG026 says what's wrong). It can also implement the methods of a
+  be one per interface (BAG026 says what's wrong). It may derive from a class with a parameterless
+  constructor, and other classes may derive from it. It can also implement the methods of a
   per-method interface that have no `[Remote]`, which then stop throwing `NotSupportedException`.
 * On the server, an excluded method is an ordinary method of your service: prerendering and
   Interactive Server call it in-process, with `[Authorize]` checked as for the others.
