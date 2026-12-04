@@ -120,6 +120,11 @@ public class GeneratorTests
     [InlineData("BAG028", "[Remote] public interface I { Task C(); [Remote] Task A() => Task.CompletedTask; }")]   // a default method is never remote
     [InlineData("BAG028", "public interface IX { Task M(); } public interface IY { Task M() => Task.CompletedTask; } [Remote] public interface I : IX, IY { }")]
     [InlineData("BAG028", "public interface IB { Task<int> A(); } [Remote] public interface I : IB { new Task<int> A() => Task.FromResult(2); Task C(); }")]
+    [InlineData("BAG028", "[Remote] public interface I { Task A(); protected Task B(); }")]         // not public: can't be called or implemented
+    [InlineData("BAG028", "[Remote] public interface I { Task A(); internal Task B(); }")]
+    [InlineData("BAG028", "[Remote] public interface I { ref Task A(); }")]                         // by reference
+    // A hidden method's [Authorize] would be lost: the generated code reads the hiding method's attributes.
+    [InlineData("BAG028", "public interface IB { [Microsoft.AspNetCore.Authorization.Authorize(Roles = \"A\")] Task D(int id); } [Remote] public interface I : IB { new Task D(int id); }")]
     public void Reports_unsupported_shapes(string id, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);
@@ -640,6 +645,8 @@ public class GeneratorTests
     [InlineData("BAG023", "public class Outer { [Remote] private interface I { Task M(); } }")]
     [InlineData("BAG023", "public class Outer { [Remote] protected interface I { Task M(); } }")]
     [InlineData("BAG024", "[Remote] public interface I { Task M(int id, int Id); }")]
+    // An absolute method route drops the interface's {id}: the two names are then both body values.
+    [InlineData("BAG024", "[Remote(\"api/{id}\")] public interface I { [Remote(\"/x\")] Task M(int id, int Id); }")]
     public void Reports_shapes_the_generated_code_cannot_use(string id, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
@@ -821,6 +828,49 @@ public class GeneratorTests
     }
 
     // ---- Interfaces compiled into another assembly (the real .Client -> server layout) ----
+
+    [Fact]
+    public void Errors_in_methods_inherited_from_another_assembly_are_reported_at_the_interface()
+    {
+        var contracts = Compile("namespace Shared { public interface IRepo { Task<int> GetAsync(int id); } }", ProjectKind.Contracts, name: "Shared");
+        using var image = new MemoryStream();
+        Assert.True(contracts.Emit(image).Success);
+        // {tenant} matches no parameter of the inherited method: BAG021, not a silently dropped interface.
+        Driver().RunGeneratorsAndUpdateCompilation(Compile("[Remote(\"api/{tenant}\")] public interface I : Shared.IRepo { }", ProjectKind.Server,
+            extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
+        var error = Assert.Single(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Equal("Source.cs", error.Location.GetLineSpan().Path);
+    }
+
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    public void Shapes_that_used_to_generate_code_that_didnt_compile(ProjectKind kind)
+    {
+        var output = RunClean(Compile("""
+            // A non-remote method hidden by one with the same signature: both declarations are implemented.
+            public interface IB { Task Log(string s); }
+            public interface IHides : IB { new Task Log(string s); [Remote] Task A(); }
+            // The same [Authorize] on both: nothing is lost.
+            public interface IAuthB { [Microsoft.AspNetCore.Authorization.Authorize] Task D(int id); }
+            [Remote] public interface IAuth : IAuthB { [Microsoft.AspNetCore.Authorization.Authorize] new Task D(int id); }
+            // A ':' in the first segment of a route.
+            [Remote] public interface IBooks { [Remote("/books:search")] Task<int> SearchAsync(string q); [Remote("/{id}:cancel")] Task CancelAsync(string id); }
+            // Methods named like a [RemoteClient] class's generated properties.
+            [Remote] public interface IOwn { Task Services(); Task HttpClient(); [Remote(Exclude = true)] Task X(); }
+            """ + (kind == ProjectKind.BlazorWasm ? "[RemoteClient(typeof(IOwn))] internal partial class OwnClient { public Task X() => Task.CompletedTask; }" : ""), kind));
+        if (kind == ProjectKind.BlazorWasm)
+            Assert.Contains("\"./books:search\"", Generated(output, "Client.g.cs")!);
+    }
+
+    [Fact]
+    public void File_local_classes_are_not_registered_or_used_as_clients()
+    {
+        RunClean(Compile("[Remote] public interface I { Task A(); } file sealed class Impl : I { public Task A() => Task.CompletedTask; }", ProjectKind.Server));
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+            "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] file partial class C { }", ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG026");
+    }
 
     [Theory]
     [InlineData(ProjectKind.Server)]

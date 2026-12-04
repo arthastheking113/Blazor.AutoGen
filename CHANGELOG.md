@@ -120,6 +120,32 @@ The first stable version. It, and the release candidates and previews before it,
   interface's default method ran the interface's body even when the class had its own version. A
   `[RemoteClient]` class no longer gets a false BAG026 for a member named like a default method.
 - **Fixed: a remote method named `AuthorizeAsync` or `Rule`** made the generated server code fail to compile.
+- **Fixed (security): a factory class's `[Authorize(AuthenticationSchemes = ...)]` is checked with
+  those schemes over HTTP.** The endpoint's in-process check used the request's default-scheme user, so
+  a user signed in with another scheme passed. It now authenticates the policy's schemes, as the
+  authorization middleware does.
+- **Fixed (security): BAG028 when a `new` method hides one with `[Authorize]`** (or `[AllowAnonymous]`,
+  or a requirement attribute) that it doesn't repeat. The generated code reads the hiding method's
+  attributes, so the hidden method's rule was silently lost.
+- **Fixed: uploads retried by a filter.** A filter that calls `next` again sent an empty body for a
+  `Stream` argument. A seekable stream is now sent again from where the call found it; one that can't
+  seek fails, as with a handler that resends.
+- **Fixed: a filter that changes a route value and the URI** (adding a query, say) sent the path built
+  from the original value. The path is now built from the arguments as the filters left them.
+- **Fixed: a `:` in a route's first segment** (`[Remote("/books:search")]`, `"{id}:cancel"`) made every
+  call of that proxy fail: the path parsed as an absolute URI.
+- **Fixed: an upload with an `IAsyncEnumerable<T>` parameter** got 500 on every call; a body that
+  can't be read into its type (an abstract or polymorphic value without `$type`) is 400, not 500; a
+  `RemoteFile` name with control characters is sent without them instead of failing the response.
+- **Fixed: generated code that didn't compile:** a `new` method hiding one with the same signature
+  (only one declaration was implemented), and a remote method named `HttpClient` or `Services` with a
+  `[RemoteClient]` class.
+- **Fixed: diagnostics.** Errors in methods inherited from another assembly (a route parameter that
+  matches none, say) are reported at the interface; before, the interface was silently left out. BAG028
+  also covers non-public (`protected`, `internal`) and by-reference (`ref Task`) members; BAG026 a
+  `file`-local `[RemoteClient]` class; and a `file`-local implementation is no longer registered
+  (the generated code can't name it). BAG024 reads the route the endpoint gets (an absolute method
+  route, a convention's template).
 - **Fixed: a `RemoteFile` from another origin keeps its name.** File responses send
   `Access-Control-Expose-Headers: Content-Disposition`, which a browser needs to show the header to
   a cross-origin client (without it, the name was null and an HTML file was refused).

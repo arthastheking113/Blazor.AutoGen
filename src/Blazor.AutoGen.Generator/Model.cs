@@ -61,7 +61,8 @@ namespace Blazor.AutoGen.Generator
         bool FileResult = false,   // Task<RemoteFile>: like StreamResult (also set), plus the file name and content type
         bool Excluded = false,     // [Remote(Exclude = true)]: not remote; the [RemoteClient] class must implement it
         string ClientKey = "",     // matched against the [RemoteClient] class's methods (RemoteGenerator.ClientKey)
-        string Identifier = "");   // the name as C# writes it (@lock for a keyword); Name stays as is for strings and routes
+        string Identifier = "",    // the name as C# writes it (@lock for a keyword); Name stays as is for strings and routes
+        EquatableArray<string> Hides = default); // interfaces (as Fqn) whose same-signature method this one hides: implemented too
 
     /// <summary>
     /// A class marked [RemoteClient(typeof(IFoo))]: the generated client of IFoo is emitted as (a part of) it.

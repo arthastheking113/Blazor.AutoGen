@@ -383,6 +383,7 @@ namespace Blazor.AutoGen.Generator
                 contract is null || !IsRemoteInterface(contract) ? $"{label} must name a [Remote] interface: [RemoteClient(typeof(IMyService))]."
                 : ctx.TargetNode is RecordDeclarationSyntax ? $"{label} must be a class, not a record: the generator writes a partial class."
                 : !((TypeDeclarationSyntax)ctx.TargetNode).Modifiers.Any(SyntaxKind.PartialKeyword) ? $"{label} must be partial: the generator writes the rest of it."
+                : type.IsFileLocal ? $"{label} must not be file-local: the generator writes its other part in another file."
                 : type.ContainingType is not null ? $"{label} must not be nested in another type."
                 : type.IsGenericType || type.IsStatic || type.IsAbstract ? $"{label} must not be generic, static or abstract."
                 : type.DeclaredAccessibility == Accessibility.Public ? $"{label} must be internal: its generated constructor takes an internal type."
@@ -530,6 +531,19 @@ namespace Blazor.AutoGen.Generator
             return found is null ? default : new EquatableArray<ImplementationModel>(found);
         }
 
+        // [Authorize], [AllowAnonymous] and authorization requirement attributes, as written (arguments included).
+        private static IEnumerable<string> AuthorizationAttributes(IMethodSymbol method) =>
+            method.GetAttributes()
+                .Where(a => a.AttributeClass is { } c && c.AllInterfaces.Any(i => i.Name is "IAuthorizeData" or "IAllowAnonymous" or "IAuthorizationRequirementData"))
+                .Select(a => a.ToString() ?? "");
+
+        private static bool IsFileLocal(INamedTypeSymbol? type)
+        {
+            for (; type is not null; type = type.ContainingType)
+                if (type.IsFileLocal) return true;
+            return false;
+        }
+
         private static ClassInfo? ReadClass(GeneratorSyntaxContext ctx, CancellationToken ct)
         {
             // Implementations and controllers are only used by the server project (registrations, BAG009, BAG012).
@@ -537,7 +551,8 @@ namespace Blazor.AutoGen.Generator
             if (!IsServer(compilation)) return null;
             if (ctx.SemanticModel.GetDeclaredSymbol(ctx.Node, ct) is not INamedTypeSymbol type) return null;
 
-            var implementations = type.IsAbstract || type.IsStatic || type.IsGenericType
+            // A file-local class can't be named from the generated file.
+            var implementations = type.IsAbstract || type.IsStatic || type.IsGenericType || IsFileLocal(type)
                 ? default
                 : Implementations(type);
             if (implementations.Count > 0
@@ -636,7 +651,8 @@ namespace Blazor.AutoGen.Generator
             void Report(DiagnosticDescriptor descriptor, ISymbol at, params string[] args)
             {
                 if (descriptor.DefaultSeverity == DiagnosticSeverity.Error) hasErrors = true;
-                if (withDiagnostics) diagnostics.Add(Diag(descriptor, LocationInfo.From(at), args));
+                // A member inherited from a referenced assembly has no source location: report it at the interface.
+                if (withDiagnostics) diagnostics.Add(Diag(descriptor, LocationInfo.From(at) ?? LocationInfo.From(type), args));
             }
 
             var name = type.ToDisplayString();
@@ -658,6 +674,7 @@ namespace Blazor.AutoGen.Generator
             // with their type arguments filled in. A method the interface re-declares (new) hides the inherited one.
             var allMembers = type.GetMembers();
             var methods = new List<IMethodSymbol>(allMembers.Length);
+            var hides = new Dictionary<IMethodSymbol, List<INamedTypeSymbol>>(SymbolEqualityComparer.Default);
             var defaults = new List<IMethodSymbol>(); // default interface methods: the in-process guard forwards them
             var hasPropertyOrEvent = false;
             AddMembers(allMembers);
@@ -703,6 +720,13 @@ namespace Blazor.AutoGen.Generator
                             $"Remote interface '{name}' re-abstracts '{reabstracted.Name}', which the generated code doesn't implement. Remove the re-abstraction, or declare the method on '{name}' instead.");
                         continue;
                     }
+                    // protected or internal: the server's call through the interface, and the proxy's implementation, can't reach it.
+                    if (m is IMethodSymbol { MethodKind: MethodKind.Ordinary, DeclaredAccessibility: not Accessibility.Public } hiddenMethod)
+                    {
+                        Report(Diagnostics.UnsupportedMember, site,
+                            $"'{hiddenMethod.ContainingType.ToDisplayString()}.{hiddenMethod.Name}' isn't public, so the generated code can't call or implement it. Make it public, or move it to another interface.");
+                        continue;
+                    }
                     if (m is IMethodSymbol { MethodKind: MethodKind.Ordinary } ordinary)
                     {
                         var at = methods.FindIndex(e => SameSignature(e, ordinary));
@@ -727,6 +751,20 @@ namespace Blazor.AutoGen.Generator
                             var (hider, hidden) = ordinaryHides ? (ordinary, have) : (have, ordinary);
                             Report(Diagnostics.UnsupportedMember, type,
                                 $"'{hider.ContainingType.ToDisplayString()}.{hider.Name}' returns '{hider.ReturnType.ToDisplayString()}' and hides '{hidden.ContainingType.ToDisplayString()}.{hidden.Name}', which returns '{hidden.ReturnType.ToDisplayString()}'; the generated code implements one method for both. Give them the same return type, or different names.");
+                        }
+                        // The endpoint and the in-process guard read the hiding method's attributes only: a hidden one's
+                        // [Authorize] would be lost without a word.
+                        else
+                        {
+                            var (hider, hidden) = ordinaryHides ? (ordinary, have) : (have, ordinary);
+                            // A proxy that implements the hiding method explicitly must implement the hidden one too.
+                            if (!hides.TryGetValue(hider, out var list)) hides[hider] = list = new List<INamedTypeSymbol>();
+                            list.Add(hidden.ContainingType);
+                            if (hides.TryGetValue(hidden, out var further)) list.AddRange(further);
+                            var kept = new HashSet<string>(AuthorizationAttributes(hider));
+                            if (AuthorizationAttributes(hidden).FirstOrDefault(a => !kept.Contains(a)) is { } lost)
+                                Report(Diagnostics.UnsupportedMember, type,
+                                    $"'{hider.ContainingType.ToDisplayString()}.{hider.Name}' hides '{hidden.ContainingType.ToDisplayString()}.{hidden.Name}', whose [{lost}] the generated code would not see: it reads the hiding method's attributes. Put the same attributes on '{hider.ContainingType.ToDisplayString()}.{hider.Name}'.");
                         }
                     }
                     else if (m is IPropertySymbol or IEventSymbol) hasPropertyOrEvent = true;
@@ -799,9 +837,12 @@ namespace Blazor.AutoGen.Generator
                     var display = $"{type.Name}.{method.Name}";
                     if (kind == ReturnKind.Unsupported) Report(Diagnostics.MustBeAsync, method, display);
                     if (method.IsGenericMethod) Report(Diagnostics.NoGenericMethods, method, display);
+                    if (method.ReturnsByRef || method.ReturnsByRefReadonly)
+                        Report(Diagnostics.UnsupportedMember, method, $"Remote method '{display}' returns by reference, which can't be sent. Return the Task itself.");
                     if (result is not null && !streamResult) CheckWire(Wire(result), method, display, isParameter: false);
                     // Two body or query values with one name; a route value is matched apart from them ({Id} in the path, id in the query).
-                    var routeText = (interfaceRoute ?? "") + "/" + (methodHasRemote ? Routes.Declared(method) : null);
+                    // The route as the endpoint gets it (an absolute method route drops the interface's; a convention's template counts).
+                    var routeText = Routes.Method(fullName, type.Name, interfaceRoute, convention, method.Name, methodHasRemote ? Routes.Declared(method) : null, null);
                     bool InRoute(IParameterSymbol p) => routeText.Contains("{" + p.Name + "}") || routeText.Contains("{" + p.Name + ":");
                     for (var a = 0; a < parameters.Length; a++)
                         for (var b = a + 1; b < parameters.Length; b++)
@@ -859,7 +900,8 @@ namespace Blazor.AutoGen.Generator
                     Key: method.Name,
                     Route: "",
                     DeclaredRoute: methodHasRemote ? Routes.Declared(method) : null,
-                    Location: (isRemote || excluded) && withDiagnostics ? LocationInfo.From(method, lineSpan: false) : null,
+                    Hides: hides.TryGetValue(method, out var hidden) ? new EquatableArray<string>(hidden.Select(Display).Distinct()) : default,
+                    Location: (isRemote || excluded) && withDiagnostics ? LocationInfo.From(method, lineSpan: false) ?? LocationInfo.From(type, lineSpan: false) : null,
                     IsRemote: isRemote,
                     Kind: kind,
                     ReturnType: Display(method.ReturnType),

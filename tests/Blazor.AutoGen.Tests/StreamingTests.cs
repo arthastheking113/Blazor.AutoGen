@@ -106,6 +106,13 @@ public class StreamingService : IStreamingService
 
     public async Task<string> UploadAsync(Stream content, string label) => $"{label}:{await new StreamReader(content).ReadToEndAsync()}";
 
+    public async Task<string> ImportAsync(Stream content, IAsyncEnumerable<int> rows)
+    {
+        var sum = 0;
+        await foreach (var row in rows) sum += row;
+        return $"{await new StreamReader(content).ReadToEndAsync()}:{sum}";
+    }
+
     public async Task<string> UploadOptionalAsync(string label, Stream? content) =>
         content is null ? $"{label}:none" : $"{label}:{await new StreamReader(content).ReadToEndAsync()}";
 
@@ -635,6 +642,48 @@ public sealed class StreamingTests : IAsyncLifetime
     {
         // The handler reads the body once before sending it, as a redirect or an auth challenge would.
         var service = _app.ClientServices(httpClient: _ => Blazor.AutoGen.Tests.Clients.Over(_app, new ReadFirst())).GetRequiredService<IStreamingService>();
+        var seekable = new MemoryStream("xxdata"u8.ToArray()) { Position = 2 };
+        Assert.Equal("label:data", await service.UploadAsync(seekable, "label"));
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => service.UploadAsync(new ForwardOnly("data"u8.ToArray()), "label"));
+        Assert.Contains("already sent", error.ToString());
+    }
+
+    [Fact]
+    public async Task An_upload_can_carry_a_stream_of_items()
+    {
+        static async IAsyncEnumerable<int> Rows() { yield return 1; await Task.Yield(); yield return 2; }
+        foreach (var service in Clients<IStreamingService>())
+            Assert.Equal("data:3", await service.ImportAsync(new MemoryStream("data"u8.ToArray()), Rows()));
+    }
+
+    [Fact]
+    public async Task A_file_name_with_control_characters_is_sent_without_them()
+    {
+        await using var file = await _app.Client<IStreamingService>().ExportAsync("x", "a\r\nb\t.txt", null);
+        Assert.Equal("ab.txt", file.FileName);
+    }
+
+    [Fact]
+    public async Task A_filter_that_changes_a_route_value_and_the_uri_sends_both()
+    {
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(new LambdaFilter((c, next) =>
+        {
+            c["id"] = 7;
+            c.Request.RequestUri = new Uri(c.Request.RequestUri!.OriginalString + "?extra=1", UriKind.Relative);
+            return next(c);
+        }))).GetRequiredService<ITenantOrders>();
+        Assert.Equal("acme:7:True", await service.GetAsync("acme", 5, true));
+    }
+
+    [Fact]
+    public async Task A_filter_retry_resends_a_seekable_stream_and_refuses_one_that_cant_seek()
+    {
+        // The filter sends twice and keeps the second answer: the server must get the whole body both times.
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(new LambdaFilter(async (c, next) =>
+        {
+            await next(c);
+            return await next(c);
+        }))).GetRequiredService<IStreamingService>();
         var seekable = new MemoryStream("xxdata"u8.ToArray()) { Position = 2 };
         Assert.Equal("label:data", await service.UploadAsync(seekable, "label"));
         var error = await Assert.ThrowsAnyAsync<Exception>(() => service.UploadAsync(new ForwardOnly("data"u8.ToArray()), "label"));

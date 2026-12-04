@@ -855,7 +855,9 @@ namespace Blazor.AutoGen.Generator
                                 // Always an attachment, never sniffed: the content type may come from an upload, and a browser
                                 // opening this URL must not render HTML (or script) as the app's own page.
                                 var disposition = new global::Microsoft.Net.Http.Headers.ContentDispositionHeaderValue("attachment");
-                                if (!string.IsNullOrEmpty(file.FileName)) disposition.SetHttpFileName(file.FileName);
+                                // Control characters can't be in a header (a name taken from an upload may have them): left out.
+                                var fileName = file.FileName is null ? null : new string(global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Where(file.FileName, c => c >= ' ' && c != '')));
+                                if (!string.IsNullOrEmpty(fileName)) disposition.SetHttpFileName(fileName);
                                 context.Response.Headers.ContentDisposition = disposition.ToString();
                                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
                                 // A client on another origin (CORS) only sees the headers a response exposes; the client needs
@@ -958,7 +960,9 @@ namespace Blazor.AutoGen.Generator
                                 await Problem(context, 400, e.Message);
                                 return null;
                             }
-                            catch (global::System.ArgumentException e) // a DTO's constructor or setter refused a value
+                            // A DTO's constructor or setter refused a value; or the JSON can't be read into the type (NotSupportedException:
+                            // an abstract or polymorphic value without its $type, say). Both are the caller's input.
+                            catch (global::System.Exception e) when (e is global::System.ArgumentException or global::System.NotSupportedException)
                             {
                                 await Problem(context, 400, e.Message);
                                 return null;
@@ -995,7 +999,9 @@ namespace Blazor.AutoGen.Generator
                                     await Problem(context, 400, "The multipart body must have one part named \"json\" with the other parameters.");
                                     return (null, null);
                                 }
-                                var request = global::System.Text.Json.JsonSerializer.Deserialize<T>(text[0]!, Info<T>(json));
+                                // Async, as the JSON body is read: an IAsyncEnumerable<T> parameter can't be read synchronously.
+                                using var part = new global::System.IO.MemoryStream(global::System.Text.Encoding.UTF8.GetBytes(text[0]!));
+                                var request = await global::System.Text.Json.JsonSerializer.DeserializeAsync<T>(part, Info<T>(json), context.RequestAborted);
                                 if (request is null) await Problem(context, 400, "The \"json\" part is empty or null.");
                                 return (request, form);
                             }
@@ -1004,7 +1010,9 @@ namespace Blazor.AutoGen.Generator
                                 await Problem(context, 400, e.Message);
                                 return (null, null);
                             }
-                            catch (global::System.ArgumentException e) // a DTO's constructor or setter refused a value
+                            // A DTO's constructor or setter refused a value; or the JSON can't be read into the type (NotSupportedException:
+                            // an abstract or polymorphic value without its $type, say). Both are the caller's input.
+                            catch (global::System.Exception e) when (e is global::System.ArgumentException or global::System.NotSupportedException)
                             {
                                 await Problem(context, 400, e.Message);
                                 return (null, null);
@@ -1212,7 +1220,7 @@ namespace Blazor.AutoGen.Generator
                             if (service is {{i.SafeName}}_Guard __g)
                             {
                                 if (!wire.Endpoints.TryGetValue(typeof({{i.Fqn}}), out var __e) || __e != __g.Inner.GetType())
-                                    try { await __g.__AuthorizeAsync({{k}}, "{{i.TypeName}}.{{m.Name}}", context.User); }
+                                    try { await __g.__AuthorizeAsync({{k}}, "{{i.TypeName}}.{{m.Name}}", context); }
                                     catch (global::System.UnauthorizedAccessException e) when (e.Data.Contains(RefusedMarker))
                                     {
                                         context.Response.StatusCode = context.User.Identity?.IsAuthenticated == true ? 403 : 401;
@@ -1302,7 +1310,7 @@ namespace Blazor.AutoGen.Generator
                     }
 
                     private static async global::System.Threading.Tasks.Task AuthorizeAsync(global::System.IServiceProvider services,
-                        object[] rule, string method, global::System.Security.Claims.ClaimsPrincipal? caller = null)
+                        object[] rule, string method, global::Microsoft.AspNetCore.Http.HttpContext? caller = null)
                     {
                         // As the authorization middleware builds an endpoint's policy: [Authorize] data, then the requirements.
                         var authorize = new global::System.Collections.Generic.List<global::Microsoft.AspNetCore.Authorization.IAuthorizeData>();
@@ -1319,7 +1327,22 @@ namespace Blazor.AutoGen.Generator
                             var required = new global::Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().AddRequirements(requirements.ToArray()).Build();
                             policy = policy is null ? required : global::Microsoft.AspNetCore.Authorization.AuthorizationPolicy.Combine(policy, required);
                         }
-                        var user = caller ?? await CurrentUserAsync(services); // an endpoint call hands over the request's user
+                        // An endpoint call hands over its request: its user, or, for a policy that names authentication schemes,
+                        // the user those schemes authenticate, as the authorization middleware would.
+                        var user = caller is null ? await CurrentUserAsync(services) : caller.User;
+                        if (caller is not null && policy is { AuthenticationSchemes.Count: > 0 })
+                        {
+                            user = new global::System.Security.Claims.ClaimsPrincipal(new global::System.Security.Claims.ClaimsIdentity());
+                            var any = false;
+                            foreach (var scheme in policy.AuthenticationSchemes)
+                            {
+                                var authenticated = await global::Microsoft.AspNetCore.Authentication.AuthenticationHttpContextExtensions.AuthenticateAsync(caller, scheme);
+                                if (authenticated.Principal is null) continue;
+                                if (!any) user = new global::System.Security.Claims.ClaimsPrincipal();
+                                any = true;
+                                user.AddIdentities(authenticated.Principal.Identities);
+                            }
+                        }
                         var result = await global::Microsoft.AspNetCore.Authorization.AuthorizationServiceExtensions.AuthorizeAsync(
                             global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Authorization.IAuthorizationService>(services),
                             user, null, policy!);
@@ -1390,7 +1413,7 @@ namespace Blazor.AutoGen.Generator
 
                             // An endpoint's check of this class's [Authorize] for remote method k, against the request's user, before it
                             // reads the request; the endpoint then calls Inner.
-                            public global::System.Threading.Tasks.Task __AuthorizeAsync(int k, string method, global::System.Security.Claims.ClaimsPrincipal caller) =>
+                            public global::System.Threading.Tasks.Task __AuthorizeAsync(int k, string method, global::Microsoft.AspNetCore.Http.HttpContext caller) =>
                                 _rules[k] is { } rule ? BlazorAutoGenServerExtensions.AuthorizeAsync(_services, rule, method, caller) : global::System.Threading.Tasks.Task.CompletedTask;
                 """);
             var k = 0;
@@ -1398,6 +1421,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var call = $"{m.Identifier}{m.TypeParameters}({string.Join(", ", m.Parameters.Select(p => CallModifier(p.Modifier) + p.Name))})";
                 var signature = $"{m.RefReturn}{m.ReturnType} {m.Declaring}.{m.Identifier}{m.TypeParameters}({Shared.Parameters(m)}){m.Constraints}";
+                ClientEmitter.EmitHidden(sb, m); // the methods it hides go through this one, and its check
                 if (!m.IsRemote)
                 {
                     sb.AppendLine($"            {signature} => {(m.RefReturn.Length > 0 ? "ref " : "")}this.Inner.{call};");

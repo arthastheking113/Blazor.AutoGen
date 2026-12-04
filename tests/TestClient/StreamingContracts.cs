@@ -35,6 +35,7 @@ public interface IStreamingService
     [Remote(RemoteHttpMethod.Get, "files/{name}")] ValueTask<RemoteFile?> FileAsync(string name);
 
     Task<string> UploadAsync(Stream content, string label);
+    Task<string> ImportAsync(Stream content, IAsyncEnumerable<int> rows); // a file next to a stream of items
     Task<string> UploadOptionalAsync(string label, Stream? content);
     [Remote("files/{folder}")] Task<string> UploadFileAsync(string folder, IBrowserFile file, Item meta);
 }

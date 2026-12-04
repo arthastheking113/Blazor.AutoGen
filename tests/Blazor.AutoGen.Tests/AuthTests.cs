@@ -480,6 +480,40 @@ public class InProcessAuthorizationTests
         Assert.Equal(System.Net.HttpStatusCode.Unauthorized, raw.StatusCode);
     }
 
+    [Microsoft.AspNetCore.Authorization.Authorize(AuthenticationSchemes = "Nobody")]
+    private sealed class OtherSchemeCalculator : ICalculator
+    {
+        public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public Task<string> EchoAsync(string @class) => Task.FromResult(@class);
+    }
+
+    // A scheme that never authenticates anyone.
+    private sealed class NobodyHandler(Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions> options,
+        Microsoft.Extensions.Logging.ILoggerFactory logger, System.Text.Encodings.Web.UrlEncoder encoder)
+        : Microsoft.AspNetCore.Authentication.AuthenticationHandler<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<Microsoft.AspNetCore.Authentication.AuthenticateResult> HandleAuthenticateAsync() =>
+            Task.FromResult(Microsoft.AspNetCore.Authentication.AuthenticateResult.NoResult());
+    }
+
+    [Fact]
+    public async Task A_factory_class_Authorize_authenticates_with_its_own_schemes()
+    {
+        // The default scheme signs ada in, but the class wants a user from "Nobody": the request's default user doesn't count.
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddScoped<ICalculator>(_ => new OtherSchemeCalculator());
+            b.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, NobodyHandler>("Nobody", null);
+            b.Services.AddAuthorization();
+        });
+        Assert.NotEqual(200, await StatusOf(() => app.Client<ICalculator>(As("ada")).AddAsync(1, 2)));
+    }
+
     // Reads the user in its constructor: the endpoint must hand over the request's user before it creates the service.
     private sealed class UserCalculator(Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider provider) : ICalculator
     {

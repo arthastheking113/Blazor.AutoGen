@@ -76,8 +76,8 @@ namespace Blazor.AutoGen
         /// <summary>
         /// Template for the HTTP request: change its headers, options, version or URI. Each send copies it into a new
         /// message with the JSON body (for GET and DELETE, the query string, added after any query already on the URI)
-        /// built from <see cref="Arguments"/>, so retrying by calling next again is safe (except with a Stream or
-        /// IBrowserFile argument, which can be read only once). Route parameters fill the path from the arguments
+        /// built from <see cref="Arguments"/>, so retrying by calling next again is safe. A Stream argument is sent again
+        /// from where it was when the call was made; one that can't seek, and an IBrowserFile, can be sent only once. Route parameters fill the path from the arguments
         /// unless you replace the URI.
         /// </summary>
         public HttpRequestMessage Request { get; }

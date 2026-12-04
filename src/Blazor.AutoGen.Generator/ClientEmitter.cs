@@ -84,6 +84,7 @@ namespace Blazor.AutoGen.Generator
                                 {{m.RefReturn}}{{m.ReturnType}} {{m.Declaring}}.{{m.Identifier}}{{m.TypeParameters}}({{Shared.Parameters(m)}}){{m.Constraints}} =>
                                     throw new global::System.NotSupportedException("{{i.RouteName}}.{{m.Name}} is not [Remote]; it can only be called on the server.");
                         """);
+                        EmitHidden(sb, m);
                         continue;
                     }
 
@@ -172,7 +173,7 @@ namespace Blazor.AutoGen.Generator
                     // A public method implements the interface method implicitly, so its stored name is just the method
                     // name. Explicit implementation (stored as Namespace.IInterface.Method) only where a public member
                     // with that name could clash.
-                    var signature = ImplementImplicitly(m.Name, proxy)
+                    var signature = ImplementImplicitly(m.Name, proxy, own is not null)
                         ? $"public {m.ReturnType} {m.Identifier}({Shared.Parameters(m)})"
                         : $"{m.ReturnType} {m.Declaring}.{m.Identifier}({Shared.Parameters(m)})";
 
@@ -191,11 +192,12 @@ namespace Blazor.AutoGen.Generator
                             {{signature}}{{body}}
 
                             private static readonly global::Blazor.AutoGen.Generated.RemoteMethod<{{requestType}}> {{method}} = new(
-                                "{{m.Route}}", {{Shared.HttpMethod(m.HttpMethod)}}, __i, "{{m.Name}}", "{{names}}",
+                                "{{Relative(m.Route)}}", {{Shared.HttpMethod(m.HttpMethod)}}, __i, "{{m.Name}}", "{{names}}",
                                 new global::System.Func<object?[], {{requestType}}>({{build}}), {{(inQuery ? "true" : "false")}}, {{resultType}}{{string.Concat(options.Select(o => ", " + o))}});
 
                             private static {{requestType}} {{build}}(object?[] a) => {{fromArguments}};
                     """);
+                    if (!signature.StartsWith("public ")) EmitHidden(sb, m); // implicit covers the hidden ones by itself
                     if (routed)
                         EmitPath(sb, path, m.Route, payload);
                     if (inQuery)
@@ -332,14 +334,34 @@ namespace Blazor.AutoGen.Generator
         }
 
         // Members an implicit implementation could clash with: object's, the proxy's own, and the generated ones (__...).
-        private static bool ImplementImplicitly(string name, string proxy) =>
+        // An explicit implementation covers one interface's declaration: a method the implemented one hides ('new', same
+        // signature) is forwarded to it.
+        internal static void EmitHidden(StringBuilder sb, MethodModel m)
+        {
+            var args = string.Join(", ", m.Parameters.Select(p => (p.Modifier == "ref readonly " ? "in " : p.Modifier) + p.Name));
+            var call = m.RefReturn.Length > 0 ? "ref " : "";
+            foreach (var hidden in m.Hides)
+                sb.AppendLine($"        {m.RefReturn}{m.ReturnType} {hidden}.{m.Identifier}{m.TypeParameters}({Shared.Parameters(m)}){m.Constraints} => {call}(({m.Declaring})this).{m.Identifier}{m.TypeParameters}({args});");
+        }
+
+        private static bool ImplementImplicitly(string name, string proxy, bool ownClass) =>
             name is not ("ToString" or "Equals" or "GetHashCode" or "GetType" or "Finalize" or "MemberwiseClone" or "ReferenceEquals")
-            && name != proxy && !name.StartsWith("__");
+            && name != proxy && !name.StartsWith("__")
+            && !(ownClass && name is "HttpClient" or "Services"); // the [RemoteClient] class's generated properties
 
         /// <summary>
         /// The path of a route with {parameters}: the literal parts as written, each value formatted like a query value
         /// and escaped as one path segment. A null or empty value, "." or ".." can't be a segment and throws.
         /// </summary>
+        // A ':' in the first segment ("books:search", "{id}:cancel") would make the path parse as an absolute URI with
+        // that scheme; "./" keeps it relative, and HttpClient drops it when it joins the base address.
+        private static string Relative(string route)
+        {
+            var slash = route.IndexOf('/');
+            var first = System.Text.RegularExpressions.Regex.Replace(slash < 0 ? route : route.Substring(0, slash), @"\{[^}]*\}", "");
+            return first.Contains(":") ? "./" + route : route;
+        }
+
         private static void EmitPath(StringBuilder sb, string name, string route, IReadOnlyList<ParameterModel> payload)
         {
             var routed = payload.Where(p => p.InRoute).ToList();
@@ -362,6 +384,7 @@ namespace Blazor.AutoGen.Generator
                 i = end;
             }
             if (literal.Length > 0) parts.Add($"\"{literal}\"");
+            if (Relative(route) != route) parts.Insert(0, "\"./\"");
             sb.AppendLine($$"""
 
                         private static string {{name}}({{string.Join(", ", routed.Select(p => $"{p.Type} {p.Name}"))}}) =>
@@ -674,7 +697,9 @@ namespace Blazor.AutoGen.Generator
                         var context = new global::Blazor.AutoGen.RemoteCallContext(
                             method.InterfaceName, method.Name, method.ParameterNames, arguments, method.ResultType, template, _services, cancellationToken);
 
-                        global::Blazor.AutoGen.RemoteCallDelegate pipeline = c => SendAsync(c, method, start, owned);
+                        // Stream arguments where they are now: each send of this call (a filter's retry) starts them there again.
+                        var streams = method.Content is null ? null : Streams(arguments);
+                        global::Blazor.AutoGen.RemoteCallDelegate pipeline = c => SendAsync(c, method, start, owned, streams);
                         for (var i = _filters.Length - 1; i >= 0; i--)
                         {
                             var filter = _filters[i];
@@ -687,10 +712,34 @@ namespace Blazor.AutoGen.Generator
                         catch (global::System.Exception e) { return global::System.Threading.Tasks.Task.FromException<object?>(e); }
                     }
 
+                    // The Stream arguments of an upload, with where each starts (-1: it can't seek).
+                    private static (global::System.IO.Stream Stream, long Start)[]? Streams(object?[] arguments)
+                    {
+                        global::System.Collections.Generic.List<(global::System.IO.Stream, long)>? found = null;
+                        foreach (var a in arguments)
+                            if (a is global::System.IO.Stream s) (found ??= new()).Add((s, s.CanSeek ? s.Position : -1));
+                        return found?.ToArray();
+                    }
+
+                    // Before each send: a seekable stream goes back to where the call found it; one that can't seek is sent
+                    // once, and sending it again throws, as StreamContent does (-2: sent).
+                    private static void Rewind((global::System.IO.Stream Stream, long Start)[] streams, object?[] arguments)
+                    {
+                        for (var i = 0; i < streams.Length; i++)
+                        {
+                            if (global::System.Array.IndexOf(arguments, streams[i].Stream) < 0) continue; // a filter replaced it
+                            if (streams[i].Start >= 0) streams[i].Stream.Position = streams[i].Start;
+                            else if (streams[i].Start == -2) throw new global::System.InvalidOperationException("The stream was already sent and can't be read again.");
+                            else streams[i].Start = -2;
+                        }
+                    }
+
                     private async global::System.Threading.Tasks.Task<object?> SendAsync<TRequest>(
                         global::Blazor.AutoGen.RemoteCallContext context, RemoteMethod<TRequest> method, global::System.Uri start,
-                        global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>? owned)
+                        global::System.Collections.Generic.List<(global::System.Net.Http.HttpResponseMessage Response, object? Result)>? owned,
+                        (global::System.IO.Stream Stream, long Start)[]? streams)
                     {
+                        if (streams is not null) Rewind(streams, context.Arguments);
                         // A fresh message per send (copied from the template) so filters can retry. The arguments are
                         // read here, after the filters ran, so a filter's changes to them are what gets sent; route values
                         // too, unless a filter replaced the URI.
@@ -899,10 +948,11 @@ namespace Blazor.AutoGen.Generator
         private const string RouteRebuild = """
                                 if (method.Path is not null && ReferenceEquals(uri, start))
                                     uri = new global::System.Uri(method.Path(context.Arguments), global::System.UriKind.Relative);
-                                // The path couldn't be built before the filters (start is the route template) and a filter changed the
-                                // URI (added a query or a prefix, made it absolute...): build the path now, throwing if a value still
-                                // can't be sent, so the template never goes out, and put it where the template is.
-                                else if (method.Path is not null && ReferenceEquals(start, method.Route) && uri is not null)
+                                // A filter changed the URI (added a query or a prefix, made it absolute...): build the path again from
+                                // the arguments as the filters left them, and put it where the first one (or the route template, when
+                                // a value couldn't be sent before the filters) is. A value that still can't be sent throws here, so the
+                                // template never goes out.
+                                else if (method.Path is not null && uri is not null)
                                 {
                                     var path = method.Path(context.Arguments);
                                     var text = uri.OriginalString;

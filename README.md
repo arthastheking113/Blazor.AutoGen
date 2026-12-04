@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 621 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 635 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -684,7 +684,7 @@ the other parameters as JSON in a part named `json`. Route parameters still go i
   reads the whole file (`file.Size`), so put your own limit on the size before calling.
 * A `Stream` is read from its current position and left open: it's yours to dispose, as when the
   service runs in-process. If a handler sends the body again (a redirect, an auth challenge, a
-  retry), a seekable stream is sent again from that position; one that can't seek throws
+  retry), or a filter calls `next` again, a seekable stream is sent again from that position; one that can't seek throws
   `InvalidOperationException` instead of sending an empty body.
 * An `IBrowserFile` with an empty name is sent under the parameter's name.
 * A nullable file parameter (`Stream?`, `IBrowserFile?`) may be `null` and is left out; a missing
@@ -727,7 +727,8 @@ interface registered with a factory, and a single one for the app when `AddRemot
 called (since 0.1.0-preview.13). In those, put the attributes on the interface methods or the route
 group instead. A factory registration made before `AddRemoteServices()` (and not a singleton) is still
 protected: each call to its endpoints goes through the in-process check of its class's `[Authorize]`
-(see below), which answers 401 or 403 before the request is read or validated. Endpoint-level authorization (authentication schemes, route group
+(see below), which answers 401 or 403 before the request is read or validated, and authenticates the
+policy's `AuthenticationSchemes`, as the authorization middleware does. Endpoint-level authorization (route group
 conventions, OpenAPI) still doesn't see those attributes, so the warning stays. To stop the app at startup
 instead of logging the warning for a factory registration,
 set `AddRemoteServices(o => o.StrictAuthorization = true)` (since 1.0.0-rc.3; see below).
@@ -1394,9 +1395,9 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG023 | Error | A remote interface isn't private, protected or file-local (nor nested in such a type): the generated code must be able to implement and call it |
 | BAG024 | Error | No two parameters of a remote method sent in the body or query string differ only in case: JSON names and query keys are matched case-insensitively |
 | BAG025 | Error | Every `[Remote(Exclude = true)]` method has a client implementation in the interface's `[RemoteClient]` class, in the project that generates the client; the message gives the signature to add |
-| BAG026 | Error | A `[RemoteClient]` class is in the project that generates the client, names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes (publicly or not), matches the interface's return types, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
+| BAG026 | Error | A `[RemoteClient]` class is in the project that generates the client, names a `[Remote]` interface and is `internal`, `partial`, not `file`-local, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes (publicly or not), matches the interface's return types, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
 | BAG027 | Error | A remote interface doesn't inherit one method (same name and parameters) from two unrelated interfaces: a call to it would be ambiguous. Re-declare it on the remote interface with `new` |
-| BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), or a `new` method that hides one with another return type. |
+| BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see
