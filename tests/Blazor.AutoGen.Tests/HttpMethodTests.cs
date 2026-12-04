@@ -28,6 +28,9 @@ public class ItemsService : IItemsService
     public Task<Collections> CollectionsAsync(int[] ids, List<string> names, IEnumerable<Shade> shades, IReadOnlyList<Guid> keys) =>
         Task.FromResult(new Collections(ids, names, shades.ToArray(), keys.ToArray()));
 
+    public Task<string> NullableCollectionsAsync(int[]? ids, List<Shade>? shades, string[]? names) =>
+        Task.FromResult($"{ids?.Length.ToString() ?? "null"},{shades?.Count.ToString() ?? "null"},{names?.Length.ToString() ?? "null"}");
+
     public Task<int> CountAsync() => Task.FromResult(3);
 
     public Task<string> WaitAsync(string text, CancellationToken cancellationToken) =>
@@ -175,7 +178,7 @@ public sealed class HttpMethodTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Empty_and_null_collections_both_arrive_empty()
+    public async Task Empty_and_null_non_nullable_collections_both_arrive_empty()
     {
         var empty = await _items.CollectionsAsync([], [], [], []);
         var nulls = await _items.CollectionsAsync(null!, null!, null!, null!);
@@ -186,6 +189,14 @@ public sealed class HttpMethodTests : IAsyncLifetime
             Assert.Empty(result.Shades);
             Assert.Empty(result.Keys);
         }
+    }
+
+    [Fact]
+    public async Task Nullable_collections_keep_null_and_empty_apart()
+    {
+        Assert.Equal("null,null,null", await _items.NullableCollectionsAsync(null, null, null));
+        Assert.Equal("0,0,null", await _items.NullableCollectionsAsync([], [], [])); // an empty string collection can't be told from null
+        Assert.Equal("2,1,1", await _items.NullableCollectionsAsync([1, 2], [Shade.Red], [""]));
     }
 
     [Fact]

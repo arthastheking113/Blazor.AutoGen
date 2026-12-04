@@ -141,15 +141,25 @@ namespace Blazor.AutoGen.Generator
                 !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenEnabled", out var v)
                   && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
 
+            // [Remote] on a class's (or struct's) method: never read, so say so instead of leaving it without an endpoint.
+            var misplaced = context.SyntaxProvider
+                .ForAttributeWithMetadataName(AttributeName,
+                    static (node, _) => node is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax and not InterfaceDeclarationSyntax },
+                    static (ctx, _) => Diag(Diagnostics.MisplacedRemote, LocationInfo.From(ctx.TargetSymbol, lineSpan: false),
+                        $"{ctx.TargetSymbol.ContainingType.Name}.{ctx.TargetSymbol.Name}"))
+                .Collect()
+                .WithTrackingName("MisplacedRemote");
+
             // Diagnostics: their own output, joined with the compilation so they get real source locations
             // (squiggles, #pragma suppression). Re-runs on every edit but only reports; emitting code stays cached.
             var diagnostics = interfaces.Combine(classes).Combine(capabilities).Combine(enabled).Combine(callsAddRemoteServices)
-                .Combine(clientClasses).Combine(unusedLibrary)
+                .Combine(clientClasses).Combine(unusedLibrary).Combine(misplaced)
                 .Select(static (x, _) =>
                 {
-                    var ((((((models, classInfos), caps), on), calls), clients), unused) = x;
+                    var (((((((models, classInfos), caps), on), calls), clients), unused), wrongPlace) = x;
                     var found = ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on, calls, unused);
                     found.AddRange(ClientDiagnostics(models, clients, generatesClient: on && caps.Supported && !caps.FromReference && caps.IsClient && !caps.IsServer && !unused));
+                    found.AddRange(wrongPlace);
                     return new EquatableArray<DiagnosticInfo>(found);
                 })
                 .Combine(context.CompilationProvider);

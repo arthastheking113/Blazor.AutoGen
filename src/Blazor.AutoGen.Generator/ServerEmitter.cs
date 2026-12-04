@@ -1686,13 +1686,30 @@ namespace Blazor.AutoGen.Generator
                 lines.Add($"var {raw} = __query[\"{key}\"];");
                 if (q.Collection.Length > 0)
                 {
-                    lines.Add($"var __a{n} = new {q.Element}[{raw}.Count];");
-                    lines.Add(q.Kind == "string"
-                        ? $"for (var __j = 0; __j < __a{n}.Length; __j++) __a{n}[__j] = {raw}[__j]!;"
-                        : $"for (var __j = 0; __j < __a{n}.Length; __j++) if (!{TryParse(q, $"{raw}[__j]", $"out __a{n}[__j]")}) {BadRequest}");
-                    lines.Add(q.Collection == "list"
-                        ? $"var {value} = new global::System.Collections.Generic.List<{q.Element}>(__a{n});"
-                        : $"var {value} = __a{n};");
+                    var build = new List<string>
+                    {
+                        $"var __a{n} = new {q.Element}[{raw}.Count];",
+                        q.Kind == "string"
+                            ? $"for (var __j = 0; __j < __a{n}.Length; __j++) __a{n}[__j] = {raw}[__j]!;"
+                            : $"for (var __j = 0; __j < __a{n}.Length; __j++) if (!{TryParse(q, $"{raw}[__j]", $"out __a{n}[__j]")}) {BadRequest}",
+                        q.Collection == "list" ? $"{value} = new global::System.Collections.Generic.List<{q.Element}>(__a{n});" : $"{value} = __a{n};",
+                    };
+                    var type = q.Collection == "list" ? $"global::System.Collections.Generic.List<{q.Element}>" : $"{q.Element}[]";
+                    if (p.Type.EndsWith("?"))
+                    {
+                        // Nullable: missing is null (the client leaves a null collection out); one empty value is an empty
+                        // collection of non-strings (how the client sends one).
+                        lines.Add($"{type}? {value} = null;");
+                        if (q.Kind != "string")
+                            lines.Add($"if ({raw}.Count == 1 && string.IsNullOrEmpty({raw}[0])) {value} = {(q.Collection == "list" ? $"new {type}()" : $"global::System.Array.Empty<{q.Element}>()")};");
+                        lines.Add($"{(q.Kind != "string" ? "else " : "")}if ({raw}.Count > 0) {{ {string.Join(" ", build)} }}");
+                    }
+                    else
+                    {
+                        // Not nullable: missing is an empty collection, as minimal APIs bind it.
+                        lines.Add($"{type} {value};");
+                        lines.AddRange(build);
+                    }
                 }
                 else if (q.Kind == "string")
                 {

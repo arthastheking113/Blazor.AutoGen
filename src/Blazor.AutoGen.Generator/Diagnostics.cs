@@ -119,8 +119,13 @@ namespace Blazor.AutoGen.Generator
         public static readonly DiagnosticDescriptor UnsupportedMember = Error("BAG028",
             "Remote interface member can't be generated",
             "{0}");
+        public static readonly DiagnosticDescriptor MisplacedRemote = Warning("BAG029",
+            "[Remote] outside an interface has no effect",
+            "[Remote] on '{0}' has no effect: it only works on an interface or an interface method. Put it on the interface the class implements, or remove it.");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [MisplacedRemote.Id] = MisplacedRemote,
             [AmbiguousInheritedMethod.Id] = AmbiguousInheritedMethod,
             [UnsupportedMember.Id] = UnsupportedMember,
             [MissingClientMethod.Id] = MissingClientMethod,

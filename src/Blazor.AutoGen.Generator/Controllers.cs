@@ -23,6 +23,18 @@ namespace Blazor.AutoGen.Generator
             return false;
         }
 
+        // Its public methods and those it inherits, as MVC finds actions: a base controller's actions are this one's too.
+        // An override or a 'new' method stands for the base one; MVC's own Controller and ControllerBase have none.
+        private static IEnumerable<IMethodSymbol> Actions(INamedTypeSymbol type)
+        {
+            var seen = new HashSet<string>();
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object
+                                && t.ContainingNamespace?.ToDisplayString() != "Microsoft.AspNetCore.Mvc"; t = t.BaseType)
+                foreach (var method in t.GetMembers().OfType<IMethodSymbol>())
+                    if (seen.Add(method.Name + "(" + string.Join(",", method.Parameters.Select(p => p.Type.ToDisplayString())) + ")"))
+                        yield return method;
+        }
+
         public static ControllerInfo? Read(INamedTypeSymbol type)
         {
             if (type.IsAbstract || type.IsGenericType || type.DeclaredAccessibility != Accessibility.Public || type.TypeKind != TypeKind.Class) return null;
@@ -43,7 +55,7 @@ namespace Blazor.AutoGen.Generator
                 classTemplates.AddRange(t.GetAttributes().Where(a => IsMvc(a.AttributeClass, "RouteAttribute")).Select(Template).Where(x => x is not null)!);
 
             var found = new List<RouteInfo>();
-            foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
+            foreach (var method in Actions(type))
             {
                 if (method.MethodKind != MethodKind.Ordinary || method.IsStatic || method.IsAbstract
                     || method.DeclaredAccessibility != Accessibility.Public || HasAttribute(method, "NonActionAttribute"))
@@ -72,7 +84,7 @@ namespace Blazor.AutoGen.Generator
                         if (route.Contains('[')) continue; // [area] and other tokens can't be resolved here
                         // {parameters} are compared too (Routes.Comparable): a remote route can have them as well.
                         foreach (var httpMethod in methods)
-                            found.Add(new RouteInfo(Routes.Trim(route), $"{type.Name}.{method.Name}", LocationInfo.From(method, lineSpan: false), httpMethod));
+                            found.Add(new RouteInfo(Routes.Trim(route), $"{type.Name}.{method.Name}", LocationInfo.From(method, lineSpan: false) ?? LocationInfo.From(type, lineSpan: false), httpMethod));
                     }
                 }
             }

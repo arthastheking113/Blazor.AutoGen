@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 635 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 639 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -133,7 +133,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 26 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 27 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -531,9 +531,12 @@ too:
   the enum doesn't define gets 400, unless the enum is `[Flags]` (since 1.0.0-rc.3).
 * Names are the parameter names, compared case-insensitively. Values are URL-encoded.
 * A `null` value is left out and arrives as `null`. An empty string stays an empty string.
-* A collection repeats its name once per item: `ids=1&ids=2`. A `null` or empty collection
-  arrives as an empty one, and a `null` string inside a collection fails the call (the returned
-  task) with `ArgumentException` on the client before anything is sent.
+* A collection repeats its name once per item: `ids=1&ids=2`. For a nullable collection
+  (`int[]? ids`), `null` arrives as `null` and an empty one as empty (sent as one empty value,
+  `ids=`); an empty nullable collection of strings arrives as `null`, since `names=` is a
+  one-item collection holding `""`. A non-nullable collection that is `null` or empty arrives
+  empty. A `null` string inside a collection fails the call (the returned task) with
+  `ArgumentException` on the client before anything is sent.
 * A missing required value, a value that doesn't parse, or a single-value parameter given twice
   gets **400**. Calling an endpoint with another HTTP method gets **405** with an `Allow` header
   listing the methods the route takes, also in apps that turn errors into pages with
@@ -1381,7 +1384,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG009 | Warning | One implementation per interface in a project that calls `AddRemoteServices()`, otherwise register it yourself |
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
 | BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
-| BAG012 | Error | No remote endpoint has the same route as a controller action that accepts the same HTTP method, in the server project |
+| BAG012 | Error | No remote endpoint has the same route as a controller action (its own or one it inherits from a base controller) that accepts the same HTTP method, in the server project |
 | BAG013 | Error | Routes are paths of literal segments and `{name}` or `{name:constraint}` parameters: no optional, default or catch-all parameters, leftover `[tokens]`, `?`, `#`, `"`, `\`, spaces, or empty, `.` or `..` segments |
 | BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
 | BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 8, 9 and 10 write as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
@@ -1398,6 +1401,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG026 | Error | A `[RemoteClient]` class is in the project that generates the client, names a `[Remote]` interface and is `internal`, `partial`, not `file`-local, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes (publicly or not), matches the interface's return types, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
 | BAG027 | Error | A remote interface doesn't inherit one method (same name and parameters) from two unrelated interfaces: a call to it would be ambiguous. Re-declare it on the remote interface with `new` |
 | BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
+| BAG029 | Warning | `[Remote]` on a method of a class or struct, where it has no effect: it belongs on an interface or an interface method |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see

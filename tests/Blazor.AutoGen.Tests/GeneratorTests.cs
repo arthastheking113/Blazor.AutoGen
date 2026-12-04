@@ -863,6 +863,19 @@ public class GeneratorTests
             Assert.Contains("\"./books:search\"", Generated(output, "Client.g.cs")!);
     }
 
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    public void Remote_on_a_class_method_is_a_warning(ProjectKind kind)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+            "[Remote] public interface I { Task A(); } public class C : I { [Remote] public Task A() => Task.CompletedTask; }", kind), out _, out var diagnostics);
+        var warning = Assert.Single(diagnostics, d => d.Id == "BAG029");
+        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
+        Assert.Equal("Source.cs", warning.Location.GetLineSpan().Path);
+        Assert.Contains("C.A", warning.GetMessage());
+    }
+
     [Fact]
     public void File_local_classes_are_not_registered_or_used_as_clients()
     {

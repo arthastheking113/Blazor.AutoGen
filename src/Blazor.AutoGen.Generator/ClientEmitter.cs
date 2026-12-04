@@ -449,7 +449,11 @@ namespace Blazor.AutoGen.Generator
                     var item = q.Kind == "string"
                         ? $"__blazorAutoGenItem{n} ?? throw new global::System.ArgumentException(\"A null item can't be sent in a query string.\", \"{p.Name.TrimStart('@')}\")"
                         : Format(q.Kind, $"__blazorAutoGenItem{n}");
-                    statement = $"if ({p.Name} is not null) foreach (var __blazorAutoGenItem{n} in {p.Name}) {Append(item)}";
+                    // A nullable collection: null is left out (it arrives as null), and an empty one of values that aren't
+                    // strings is sent as one empty value (it arrives empty). Strings can't mark it: "" is an item.
+                    statement = p.Type.EndsWith("?") && q.Kind != "string"
+                        ? $"if ({p.Name} is not null) {{ var __blazorAutoGenAny{n} = false; foreach (var __blazorAutoGenItem{n} in {p.Name}) {{ __blazorAutoGenAny{n} = true; {Append(item)} }} if (!__blazorAutoGenAny{n}) {Append("\"\"")} }}"
+                        : $"if ({p.Name} is not null) foreach (var __blazorAutoGenItem{n} in {p.Name}) {Append(item)}";
                 }
                 else if (q.Kind == "string")
                     statement = $"if ({p.Name} is not null) {Append(p.Name)}";

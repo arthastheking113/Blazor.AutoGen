@@ -140,6 +140,13 @@ The first stable version. It, and the release candidates and previews before it,
 - **Fixed: generated code that didn't compile:** a `new` method hiding one with the same signature
   (only one declaration was implemented), and a remote method named `HttpClient` or `Services` with a
   `[RemoteClient]` class.
+- **Added: BAG029 (warning)** for `[Remote]` on a class's method, which was silently ignored: it only
+  works on an interface or an interface method.
+- **Changed: a nullable query-string collection keeps `null` and empty apart (behaviour change).**
+  `int[]? ids` sent as `null` arrives as `null` (it arrived empty), and an empty one arrives empty
+  (sent as `ids=`). An empty nullable collection of strings arrives as `null`. Non-nullable collections
+  are unchanged: missing is empty.
+- **Fixed: BAG012 sees actions a controller inherits from a base controller.**
 - **Fixed: diagnostics.** Errors in methods inherited from another assembly (a route parameter that
   matches none, say) are reported at the interface; before, the interface was silently left out. BAG028
   also covers non-public (`protected`, `internal`) and by-reference (`ref Task`) members; BAG026 a
