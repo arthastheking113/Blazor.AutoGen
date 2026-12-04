@@ -146,7 +146,8 @@ The first stable version. It, and the release candidates and previews before it,
   `int[]? ids` sent as `null` arrives as `null` (it arrived empty), and an empty one arrives empty
   (sent as `ids=`). An empty nullable collection of strings arrives as `null`. Non-nullable collections
   are unchanged: missing is empty.
-- **Fixed: BAG012 sees actions a controller inherits from a base controller.**
+- **Fixed: BAG012 sees actions a controller inherits from a base controller,** and an override's
+  routing attributes inherited from the method it overrides, as MVC reads them.
 - **Fixed: diagnostics.** Errors in methods inherited from another assembly (a route parameter that
   matches none, say) are reported at the interface; before, the interface was silently left out. BAG028
   also covers non-public (`protected`, `internal`) and by-reference (`ref Task`) members; BAG026 a

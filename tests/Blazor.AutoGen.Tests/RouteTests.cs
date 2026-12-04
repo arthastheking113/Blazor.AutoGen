@@ -283,6 +283,8 @@ public class RouteTests
     [InlineData("[Controller] public abstract class ApiBase { } public class Orders : ApiBase { [HttpPost(\"/api/orders/list\")] public void List() { } }")]
     // An action inherited from a base controller is this controller's too.
     [InlineData("[Route(\"api/[controller]\")] public abstract class ApiBase : ControllerBase { [HttpPost(\"list\")] public IActionResult List() => Ok(); } public class OrdersController : ApiBase { }")]
+    // An override without attributes keeps the base method's [HttpPost].
+    [InlineData("public abstract class ApiBase : ControllerBase { [HttpPost(\"/api/orders/list\")] public virtual IActionResult List() => Ok(); } public class OrdersController : ApiBase { public override IActionResult List() => Ok(); }")]
     // The attributes live on the other half of a partial class.
     [InlineData("[ApiController, Route(\"api/orders\")] public partial class Orders : ControllerBase { } public partial class Orders { [HttpPost(\"list\")] public IActionResult List() => Ok(); }")]
     public void Remote_routes_that_a_controller_POST_also_matches_are_errors(string controller)

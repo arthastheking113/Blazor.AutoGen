@@ -35,6 +35,15 @@ namespace Blazor.AutoGen.Generator
                         yield return method;
         }
 
+        // An action's attributes as MVC reads them (inherit: true): its own and those of the methods it overrides, so an
+        // override without attributes keeps the base method's [HttpPost] or [Route]. They allow several, so all count.
+        private static IEnumerable<AttributeData> Attributes(IMethodSymbol method)
+        {
+            for (var m = method; m is not null; m = m.OverriddenMethod)
+                foreach (var a in m.GetAttributes())
+                    yield return a;
+        }
+
         public static ControllerInfo? Read(INamedTypeSymbol type)
         {
             if (type.IsAbstract || type.IsGenericType || type.DeclaredAccessibility != Accessibility.Public || type.TypeKind != TypeKind.Class) return null;
@@ -58,11 +67,11 @@ namespace Blazor.AutoGen.Generator
             foreach (var method in Actions(type))
             {
                 if (method.MethodKind != MethodKind.Ordinary || method.IsStatic || method.IsAbstract
-                    || method.DeclaredAccessibility != Accessibility.Public || HasAttribute(method, "NonActionAttribute"))
+                    || method.DeclaredAccessibility != Accessibility.Public || Attributes(method).Any(a => IsMvc(a.AttributeClass, "NonActionAttribute")))
                     continue;
 
-                var verbs = method.GetAttributes().Where(a => DerivesFrom(a.AttributeClass, "HttpMethodAttribute", "Microsoft.AspNetCore.Mvc.Routing") || IsMvc(a.AttributeClass, "AcceptVerbsAttribute")).ToList();
-                var routes = method.GetAttributes().Where(a => IsMvc(a.AttributeClass, "RouteAttribute")).ToList();
+                var verbs = Attributes(method).Where(a => DerivesFrom(a.AttributeClass, "HttpMethodAttribute", "Microsoft.AspNetCore.Mvc.Routing") || IsMvc(a.AttributeClass, "AcceptVerbsAttribute")).ToList();
+                var routes = Attributes(method).Where(a => IsMvc(a.AttributeClass, "RouteAttribute")).ToList();
                 // A [Route] on the action takes the methods of its verb attributes without a template (one with a template is
                 // its own route), or any method when it has none.
                 var silent = verbs.Where(v => Template(v) is null).ToList();
