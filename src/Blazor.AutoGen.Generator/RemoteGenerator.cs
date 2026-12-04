@@ -430,7 +430,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var contractName = contract.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
                 foreach (var m in new[] { contract }.Concat(contract.AllInterfaces).SelectMany(i => i.GetMembers().OfType<IMethodSymbol>())
-                             .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic))
+                             .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic && m.IsAbstract)) // default methods: the generator writes none
                 {
                     var key = ClientKey(m, m.Name);
                     var generated = !IsExcluded(m) && (HasRemote(contract) || HasRemote(m)); // the generator writes it, as a public method
@@ -679,12 +679,30 @@ namespace Blazor.AutoGen.Generator
             {
                 foreach (var m in members)
                 {
+                    var site = SymbolEqualityComparer.Default.Equals(m.ContainingType, type) ? m : (ISymbol)type;
                     if (m is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsAbstract: false, IsStatic: false, IsSealed: false, DeclaredAccessibility: Accessibility.Public } dim)
                     {
+                        if (HasRemote(dim) || IsExcluded(dim))
+                            Report(Diagnostics.UnsupportedMember, site,
+                                $"'{dim.ContainingType.ToDisplayString()}.{dim.Name}' has a body (a default interface method), so it is never remote: it gets no endpoint, and in WebAssembly the interface's body runs. Remove its body, or its [Remote].");
                         defaults.Add(dim);
                         continue;
                     }
-                    if (!m.IsAbstract || m.IsStatic) continue;
+                    if (!m.IsAbstract) continue;
+                    // A static abstract member makes the interface unusable as a DI service type, and nothing can implement it.
+                    if (m.IsStatic)
+                    {
+                        Report(Diagnostics.UnsupportedMember, site,
+                            $"Remote interface '{name}' has the static abstract member '{m.ContainingType.ToDisplayString()}.{m.Name}', so it can't be a service type or be implemented by the generated code. Move it to another interface.");
+                        continue;
+                    }
+                    // abstract string IBase.M(); re-abstracts a base default method: the generated code doesn't implement it.
+                    if (m is IMethodSymbol { MethodKind: MethodKind.ExplicitInterfaceImplementation } reabstracted)
+                    {
+                        Report(Diagnostics.UnsupportedMember, site,
+                            $"Remote interface '{name}' re-abstracts '{reabstracted.Name}', which the generated code doesn't implement. Remove the re-abstraction, or declare the method on '{name}' instead.");
+                        continue;
+                    }
                     if (m is IMethodSymbol { MethodKind: MethodKind.Ordinary } ordinary)
                     {
                         var at = methods.FindIndex(e => SameSignature(e, ordinary));
@@ -713,6 +731,16 @@ namespace Blazor.AutoGen.Generator
                     }
                     else if (m is IPropertySymbol or IEventSymbol) hasPropertyOrEvent = true;
                 }
+            }
+            // A default method with an abstract one's signature, which doesn't hide it: the generated call to the abstract
+            // one is ambiguous (CS0121) or binds to the default method.
+            foreach (var d in defaults)
+            {
+                var clash = methods.Find(e => SameSignature(e, d));
+                if (clash is not null && !SymbolEqualityComparer.Default.Equals(clash.ContainingType, type)
+                                      && !clash.ContainingType.AllInterfaces.Contains(d.ContainingType, SymbolEqualityComparer.Default))
+                    Report(Diagnostics.UnsupportedMember, SymbolEqualityComparer.Default.Equals(d.ContainingType, type) ? d : type,
+                        $"'{d.ContainingType.ToDisplayString()}.{d.Name}' has a body and the parameters of the remote method '{clash.ContainingType.ToDisplayString()}.{clash.Name}', so a call to it doesn't reach the remote one. Rename one of them, or declare the method on '{name}' with 'new' and no body.");
             }
             var abstractCount = methods.Count;
             methods.AddRange(defaults);

@@ -199,7 +199,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 
 ### Server (`Blazor.AutoGen.Server.g.cs`)
 
-- **`AddRemoteServices(configure)`** (a `RemoteServerOptions`: `Json`, `CompressResponses`, `RefuseCrossSiteRequests`, `AuthorizeInProcessCalls`) registers the
+- **`AddRemoteServices(configure)`** (a `RemoteServerOptions`: `Json`, `CompressResponses`, `RefuseCrossSiteRequests`, `AuthorizeInProcessCalls`, `StrictAuthorization`, `ValidateRequests`, `MaxValidatedObjects`, `DescribeEndpoints`) registers the
   wire settings as a singleton (JSON options, compression off by default, the cross-site check on
   by default), and `TryAddScoped<IFoo, Foo>` for each implementation found in the project. An
   interface with several implementations is skipped and gets BAG009 (in a project that calls it). An app that doesn't call it
@@ -211,16 +211,18 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   interface:
   - The app's registration moves to a keyed one (a private key object), which the guard resolves,
     so the container still picks the constructor, injects, and disposes the implementation.
-  - On its first use per implementation class, the guard reads each remote method's `[Authorize]`
-    and `[AllowAnonymous]` with the same `Metadata()` the endpoints use, and caches the result.
+  - On its first use per implementation class, the guard reads each remote method's `[Authorize]`,
+    `[AllowAnonymous]` and requirement (`IAuthorizationRequirementData`) attributes with the same `Metadata()` the endpoints use, and caches the result.
   - A method with `[Authorize]` data combines it into a policy (`AuthorizationPolicy.CombineAsync`),
     gets the user from `AuthenticationStateProvider` (or `IHttpContextAccessor`, or nobody), calls
     `IAuthorizationService`, and throws `UnauthorizedAccessException` when refused. Other methods
-    return the implementation's task directly: no `async` state machine.
+    return the implementation's task directly: no `async` state machine. Default interface methods
+    call the class's own version (`((IFoo)Inner).M(...)`).
   - The endpoint handlers unwrap the guard when the service is the class whose attributes the endpoint read
     (the endpoint has already authorized the request). Another class (a factory registration, one the endpoint
-    couldn't see) keeps the guard, which checks that class's `[Authorize]` against the request's user; a refusal,
-    there or in a guarded service it calls, answers 401 or 403.
+    couldn't see) has its attributes checked against the request's user before the request is read or
+    validated (401 or 403); the endpoint then calls the class itself. A refusal by a guarded service it
+    calls also answers 401 or 403.
   - `MapRemoteServices()` reads the class a guard wraps as the implementation, for endpoint metadata.
 - **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` (unless
   `DescribeEndpoints` is on) and, on .NET 10+, `DisableCookieRedirect()`. It then maps each remote
@@ -553,7 +555,7 @@ What changed for 0.1.0-preview.4:
   section 7) and checked again in the sample: POST to a GET endpoint, GET to a POST endpoint and
   DELETE to the PATCH route all answer 405 with the right `Allow` header and no body.
 
-- **Tests:** 610 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 621 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

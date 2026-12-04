@@ -1206,7 +1206,8 @@ namespace Blazor.AutoGen.Generator
         {
             if (!guards) return "";
             var k = i.Methods.Where(x => x.IsRemote).ToList().IndexOf(m);
-            return string.Format(ResolveService, i.Fqn) + $$"""
+            // The user first: the service's constructor (or a factory) may read AuthenticationStateProvider.
+            return "SetUser(context);\n            " + string.Format(ResolveService, i.Fqn) + $$"""
 
                             if (service is {{i.SafeName}}_Guard __g)
                             {
@@ -1691,9 +1692,10 @@ namespace Blazor.AutoGen.Generator
                         private static async global::System.Threading.Tasks.Task {{Handler(i, m)}}(global::Microsoft.AspNetCore.Http.HttpContext context)
                         {
                             var wire = Wire(context);
+                            {{lines[0]}}
                             {{Resolve(i, m, guards)}}
                 """);
-            foreach (var line in lines)
+            foreach (var line in lines.Skip(1))
                 sb.AppendLine("            " + line);
             // GET answers may hold one user's data; without this a shared cache could keep them (browsers mostly don't).
             if (m.HttpMethod == "GET")

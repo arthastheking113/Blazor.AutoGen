@@ -51,8 +51,10 @@ namespace Blazor.AutoGen.Generator
 
                 var verbs = method.GetAttributes().Where(a => DerivesFrom(a.AttributeClass, "HttpMethodAttribute", "Microsoft.AspNetCore.Mvc.Routing") || IsMvc(a.AttributeClass, "AcceptVerbsAttribute")).ToList();
                 var routes = method.GetAttributes().Where(a => IsMvc(a.AttributeClass, "RouteAttribute")).ToList();
-                // A [Route] on the action takes the methods of its verb attributes, or any method when it has none.
-                var routeMethods = verbs.Count == 0 ? Any : verbs.SelectMany(Methods).Distinct().ToList();
+                // A [Route] on the action takes the methods of its verb attributes without a template (one with a template is
+                // its own route), or any method when it has none.
+                var silent = verbs.Where(v => Template(v) is null).ToList();
+                var routeMethods = silent.Count == 0 ? Any : silent.SelectMany(Methods).Distinct().ToList();
 
                 // A verb attribute without a template next to a [Route] only limits that route's methods: it adds no route.
                 var entries = verbs.Select(v => (Template: Template(v), Methods: Methods(v)))

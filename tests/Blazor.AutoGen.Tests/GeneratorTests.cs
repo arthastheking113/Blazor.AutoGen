@@ -115,6 +115,11 @@ public class GeneratorTests
     [InlineData("BAG028", "[Remote] public interface I : System.IDisposable { Task M(); }")]          // not also BAG001 for Dispose
     [InlineData("BAG028", "[Remote] public interface I { Task M(System.ReadOnlySpan<char> text); }")]
     [InlineData("BAG028", "public interface IRepo { Task<int> Count(); } [Remote] public interface I : IRepo { new Task<long> Count(); }")]
+    [InlineData("BAG028", "[Remote] public interface I { Task A(); static abstract int Make(); }")]
+    [InlineData("BAG028", "public interface IB { string D() => \"x\"; } [Remote] public interface I : IB { abstract string IB.D(); Task C(); }")]
+    [InlineData("BAG028", "[Remote] public interface I { Task C(); [Remote] Task A() => Task.CompletedTask; }")]   // a default method is never remote
+    [InlineData("BAG028", "public interface IX { Task M(); } public interface IY { Task M() => Task.CompletedTask; } [Remote] public interface I : IX, IY { }")]
+    [InlineData("BAG028", "public interface IB { Task<int> A(); } [Remote] public interface I : IB { new Task<int> A() => Task.FromResult(2); Task C(); }")]
     public void Reports_unsupported_shapes(string id, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);
@@ -406,6 +411,17 @@ public class GeneratorTests
         Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error && d.Location.SourceTree?.FilePath.EndsWith(".g.cs") == true);
     }
 
+    // The generator writes no client member for a default interface method: a class member of that name is no clash.
+    [Theory]
+    [InlineData("private string Describe() => \"y\";")]
+    [InlineData("public int Describe() => 1;")]
+    [InlineData("private int Describe => 1;")]
+    public void Default_methods_dont_trip_the_client_class_checks(string member) =>
+        RunClean(Compile($$"""
+            [Remote] public interface I { Task A(); string Describe() => "x"; }
+            [RemoteClient(typeof(I))] internal partial class C { {{member}} }
+            """, ProjectKind.BlazorWasm));
+
     [Fact]
     public void An_excluded_method_can_come_from_a_base_class() =>
         RunClean(Compile("""
@@ -490,6 +506,20 @@ public class GeneratorTests
             public interface I { [Remote(RemoteHttpMethod.Get, "{{remoteRoute}}")] Task<int> FindAsync(string name); }
             """, ProjectKind.Server), out _, out var diagnostics);
         Assert.DoesNotContain(diagnostics, d => d.Id == "BAG012");
+    }
+
+    // A verb attribute with a template is a route of its own: it doesn't limit the action's [Route] (as MVC does it).
+    [Theory]
+    [InlineData("[Microsoft.AspNetCore.Mvc.Route(\"one\"), Microsoft.AspNetCore.Mvc.HttpPost(\"y1\")] public int One() => 1;", "Get", "one", true)]
+    [InlineData("[Microsoft.AspNetCore.Mvc.Route(\"two\"), Microsoft.AspNetCore.Mvc.HttpGet, Microsoft.AspNetCore.Mvc.HttpPost(\"y2\")] public int Two() => 1;", "Post", "two", false)]
+    public void Verb_templates_next_to_an_action_Route_are_their_own_routes(string action, string method, string route, bool clash)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile($$"""
+            [Microsoft.AspNetCore.Mvc.ApiController, Microsoft.AspNetCore.Mvc.Route("api/orders")]
+            public class OrdersController : Microsoft.AspNetCore.Mvc.ControllerBase { {{action}} }
+            public interface I { [Remote(RemoteHttpMethod.{{method}}, "/api/orders/{{route}}")] Task<int> FindAsync(); }
+            """, ProjectKind.Server), out _, out var diagnostics);
+        Assert.Equal(clash, diagnostics.Any(d => d.Id == "BAG012"));
     }
 
     // A record class implements a service as a class does: AddRemoteServices() registers it.

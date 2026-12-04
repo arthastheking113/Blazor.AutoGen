@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 610 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 621 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -57,7 +57,9 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   in-process; in WebAssembly they get the proxy. The component doesn't change.
   [How it works](#how-it-works)
 * **Server-only methods stay server-only.** Put `[Remote]` on single methods instead of the
-  interface; the others get no endpoint and throw if called from WebAssembly.
+  interface; the others get no endpoint and throw if called from WebAssembly. Default interface
+  methods (with a body) are never remote: they get no endpoint, and in WebAssembly the interface's
+  body runs.
   [Opt in per method](#opt-in-per-method)
 * **Hand-write one method**. `[Remote(Exclude = true)]` leaves a method out; write its client
   in a `[RemoteClient]` class next to the generated ones, and the build fails until you do.
@@ -752,7 +754,7 @@ When signed out, the proxy throws `HttpRequestException` with `StatusCode` set t
 
 **In-process calls are checked too** (since 1.0.0-rc.2). Prerendering and Interactive Server call
 the service directly, without the endpoint. `AddRemoteServices()` wraps each registered
-implementation in a guard that applies the same `[Authorize]` and `[AllowAnonymous]` attributes
+implementation in a guard that applies the same `[Authorize]`, `[AllowAnonymous]` and requirement (`IAuthorizationRequirementData`) attributes
 (interface method, implementation class and method) to the AuthenticationStateProvider's user, and
 throws `UnauthorizedAccessException` when the policy refuses it. Catch it where a component calls a
 protected method, as you'd catch the proxy's 401 in WebAssembly. Methods without `[Authorize]` go

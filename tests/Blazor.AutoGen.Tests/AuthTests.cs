@@ -480,6 +480,30 @@ public class InProcessAuthorizationTests
         Assert.Equal(System.Net.HttpStatusCode.Unauthorized, raw.StatusCode);
     }
 
+    // Reads the user in its constructor: the endpoint must hand over the request's user before it creates the service.
+    private sealed class UserCalculator(Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider provider) : ICalculator
+    {
+        private readonly Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> _state = provider.GetAuthenticationStateAsync();
+        public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public async Task<string> EchoAsync(string @class) => (await _state).User.Identity?.Name ?? "nobody";
+    }
+
+    [Fact]
+    public async Task A_service_that_reads_the_user_in_its_constructor_sees_the_request_user()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddScoped<ICalculator, UserCalculator>();
+            b.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null);
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal("ada", await app.Client<ICalculator>(As("ada")).EchoAsync("x"));
+    }
+
     // A provider that knows nothing of the request (as in an API host): the endpoint hands the guard the request's user.
     private sealed class NobodyProvider : Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider
     {
