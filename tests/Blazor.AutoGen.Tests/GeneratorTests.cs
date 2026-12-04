@@ -499,11 +499,14 @@ public class GeneratorTests
             """, ProjectKind.BlazorWasm));
 
     [Theory]
-    [InlineData(ProjectKind.Server)]
-    [InlineData(ProjectKind.Contracts)]
-    public void A_client_class_where_no_client_is_generated_is_BAG026(ProjectKind kind)
+    [InlineData(ProjectKind.Server, false)]
+    [InlineData(ProjectKind.Contracts, false)]
+    [InlineData(ProjectKind.BlazorWasm, true)] // BlazorAutoGenEnabled false
+    public void A_client_class_where_no_client_is_generated_is_BAG026(ProjectKind kind, bool off)
     {
-        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+        (off ? CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+                optionsProvider: new BuildProperties(new() { ["build_property.BlazorAutoGenEnabled"] = "false" }))
+            : Driver()).RunGeneratorsAndUpdateCompilation(Compile(
             "[Remote] public interface I { Task A(); } [RemoteClient(typeof(I))] internal partial class C { public Task B() => HttpClient.GetAsync(Services.ToString()); }", kind), out var output, out var diagnostics);
         Assert.Contains(diagnostics, d => d.Id == "BAG026" && d.GetMessage().Contains("doesn't generate the client"));
         // Its own code still compiles there (stand-in HttpClient and Services): BAG026 is the error to fix.

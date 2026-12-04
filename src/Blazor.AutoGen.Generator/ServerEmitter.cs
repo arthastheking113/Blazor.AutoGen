@@ -1191,22 +1191,42 @@ namespace Blazor.AutoGen.Generator
         private static string Handler(InterfaceModel i, MethodModel m) =>
             $"{i.SafeName}__{m.Name.Replace("_", "_1")}{(m.Key == m.Name ? "" : "__" + m.Key.Substring(m.Key.LastIndexOf('_') + 1))}";
 
+        private const string ResolveService = "var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{0}>(context.RequestServices);";
+
         /// <summary>
-        /// Calls the service and writes the answer. With in-process guards: the endpoint has already authorized the request
-        /// against the metadata of the class it read, so it calls the class the guard wraps when that is the one; another
-        /// class (a factory registration, one the endpoint couldn't see) keeps the guard, which checks that class's
-        /// [Authorize] against the request's user. A refusal, there or in a guarded service it calls, is 401 or 403.
+        /// With in-process guards, first thing in the handler: the service, unwrapped. The endpoint has already authorized
+        /// the request against the metadata of the class it read; another class (a factory registration, one the endpoint
+        /// couldn't see) has its [Authorize] checked here, against the request's user, before the request is read or
+        /// validated, so a caller it refuses gets 401 or 403 and nothing about the request's rules.
+        /// </summary>
+        private static string Resolve(InterfaceModel i, MethodModel m, bool guards)
+        {
+            if (!guards) return "";
+            var k = i.Methods.Where(x => x.IsRemote).ToList().IndexOf(m);
+            return string.Format(ResolveService, i.Fqn) + $$"""
+
+                            if (service is {{i.SafeName}}_Guard __g)
+                            {
+                                if (!wire.Endpoints.TryGetValue(typeof({{i.Fqn}}), out var __e) || __e != __g.Inner.GetType())
+                                    try { await __g.__AuthorizeAsync({{k}}, "{{i.TypeName}}.{{m.Name}}", context.User); }
+                                    catch (global::System.UnauthorizedAccessException e) when (e.Data.Contains(RefusedMarker))
+                                    {
+                                        context.Response.StatusCode = context.User.Identity?.IsAuthenticated == true ? 403 : 401;
+                                        return;
+                                    }
+                                service = __g.Inner;
+                            }
+                """;
+        }
+
+        /// <summary>
+        /// Calls the service and writes the answer. With in-process guards, a refusal by a guarded service it calls is 401 or 403.
         /// </summary>
         private static string Call(InterfaceModel i, MethodModel m, bool guards, string args)
         {
-            if (!guards) return Respond(m, args);
+            if (!guards) return string.Format(ResolveService, i.Fqn) + "\n            " + Respond(m, args);
             return $$"""
-                if (service is {{i.SafeName}}_Guard __g)
-                {
-                    if (wire.Endpoints.TryGetValue(typeof({{i.Fqn}}), out var __e) && __e == __g.Inner.GetType()) service = __g.Inner;
-                    else __g.__Caller = context.User;
-                }
-                            try
+                try
                             {
                                 {{Respond(m, args).Replace("\n", "\n    ")}}
                             }
@@ -1334,8 +1354,6 @@ namespace Blazor.AutoGen.Generator
                             private readonly global::System.IServiceProvider _services;
                             private readonly global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[] _rules;
                             public readonly {{i.Fqn}} Inner;
-                            // Set by an endpoint that calls through the guard: the request's user, whatever AuthenticationStateProvider says.
-                            public global::System.Security.Claims.ClaimsPrincipal? __Caller;
 
                             public {{guard}}(global::System.IServiceProvider services, {{i.Fqn}} inner)
                             {
@@ -1351,6 +1369,11 @@ namespace Blazor.AutoGen.Generator
 
                             // Whether a remote method has [Authorize] data with this class (null: only the interface's is known).
                             public static bool __Protects(global::System.Type? t) => global::System.Array.Exists(__Rules(t), static r => r is not null);
+
+                            // An endpoint's check of this class's [Authorize] for remote method k, against the request's user, before it
+                            // reads the request; the endpoint then calls Inner.
+                            public global::System.Threading.Tasks.Task __AuthorizeAsync(int k, string method, global::System.Security.Claims.ClaimsPrincipal caller) =>
+                                _rules[k] is { } rule ? AuthorizeAsync(_services, rule, method, caller) : global::System.Threading.Tasks.Task.CompletedTask;
                 """);
             var k = 0;
             foreach (var m in i.Methods)
@@ -1379,7 +1402,7 @@ namespace Blazor.AutoGen.Generator
 
                                     private async {{m.ReturnType}} {{check}}({{parameters}}{{(parameters.Length == 0 ? "" : ", ")}}[global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken __ct = default)
                                     {
-                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}", this.__Caller);
+                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
                                         var __items = this.Inner.{{call}};
                                         if (__items is null) yield break;
                                         await foreach (var __item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(__items, __ct))
@@ -1396,7 +1419,7 @@ namespace Blazor.AutoGen.Generator
 
                                     private async {{m.ReturnType}} {{check}}({{parameters}})
                                     {
-                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}", this.__Caller);
+                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
                                         {{body}}
                                     }
                         """);
@@ -1443,6 +1466,7 @@ namespace Blazor.AutoGen.Generator
                         private static async global::System.Threading.Tasks.Task {{Handler(i, m)}}(global::Microsoft.AspNetCore.Http.HttpContext context)
                         {
                             var wire = Wire(context);
+                            {{Resolve(i, m, guards)}}
                             var json = wire.Options;
                 """);
             sb.AppendLine(files
@@ -1465,7 +1489,6 @@ namespace Blazor.AutoGen.Generator
             }
             else shape.Add($"[__BodyValue] {request} __body");
             sb.AppendLine($$"""
-                            var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
                             {{Call(i, m, guards, string.Join(", ", args))}}
                         }
 
@@ -1645,6 +1668,7 @@ namespace Blazor.AutoGen.Generator
                         private static async global::System.Threading.Tasks.Task {{Handler(i, m)}}(global::Microsoft.AspNetCore.Http.HttpContext context)
                         {
                             var wire = Wire(context);
+                            {{Resolve(i, m, guards)}}
                 """);
             foreach (var line in lines)
                 sb.AppendLine("            " + line);
@@ -1656,7 +1680,6 @@ namespace Blazor.AutoGen.Generator
             var shape = m.Parameters.Where(p => !p.IsCancellationToken)
                 .Select(p => $"[{(p.InRoute ? "__RouteValue" : "__QueryValue")}] {p.Type}{(LenientQuery(p) ? "?" : "")} {p.Name}");
             sb.AppendLine($$"""
-                            var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{{i.Fqn}}>(context.RequestServices);
                             {{Call(i, m, guards, string.Join(", ", args))}}
                         }
 

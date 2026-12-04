@@ -442,6 +442,10 @@ public class InProcessAuthorizationTests
         });
         Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 2)));
         Assert.Equal(3, await app.Client<ICalculator>(As("ada")).AddAsync(1, 2));
+        // Checked before the request is read: a caller it refuses gets 401, not the body's 400.
+        var raw = await app.GetTestClient().PostAsync("/_remote/TestClient.ICalculator/AddAsync",
+            new StringContent("{ not json", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, raw.StatusCode);
     }
 
     // A provider that knows nothing of the request (as in an API host): the endpoint hands the guard the request's user.

@@ -104,7 +104,7 @@ The first stable version. It, and the release candidates and previews before it,
   With `AddScoped<IFoo>(sp => ...)` the endpoint can't read the class's attributes and used the class the
   generator found in the server project instead, so it was anonymous when the factory made another class
   (from another project, say) unless the attributes were on the interface (a startup warning said so). The endpoint now keeps the
-  in-process check, which reads the real class, and answers 401 or 403. Registrations made after
+  in-process check, which reads the real class, and answers 401 or 403 before it reads or validates the request. Registrations made after
   `AddRemoteServices()` or as singletons still only get the warning (or fail with `StrictAuthorization`).
 - **Added: BAG027.** A remote interface that inherits one method from two unrelated interfaces is an
   error; it used to generate code that didn't compile. Re-declaring it with `new` makes it one method.

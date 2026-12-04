@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 600 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 601 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -725,7 +725,7 @@ interface registered with a factory, and a single one for the app when `AddRemot
 called (since 0.1.0-preview.13). In those, put the attributes on the interface methods or the route
 group instead. A factory registration made before `AddRemoteServices()` (and not a singleton) is still
 protected: each call to its endpoints goes through the in-process check of its class's `[Authorize]`
-(see below), which answers 401 or 403. Endpoint-level authorization (authentication schemes, route group
+(see below), which answers 401 or 403 before the request is read or validated. Endpoint-level authorization (authentication schemes, route group
 conventions, OpenAPI) still doesn't see those attributes, so the warning stays. To stop the app at startup
 instead of logging the warning for a factory registration,
 set `AddRemoteServices(o => o.StrictAuthorization = true)` (since 1.0.0-rc.3; see below).
