@@ -1226,6 +1226,48 @@ you mark yours trimmable, use a source-generated context rather than `TrimmerRoo
 The server can't be NativeAOT anyway (Blazor Server and Razor components don't support it), but its
 endpoints serialize the same way.
 
+## Caching GET responses (opt-in)
+
+GET endpoints send `Cache-Control: no-store`, so browsers and proxies don't keep one user's data.
+To cache on the server, as you would a hand-written endpoint, use ASP.NET Core output caching: like
+`[Authorize]`, `[OutputCache]` on the interface method or the implementation becomes endpoint
+metadata.
+
+```csharp
+builder.Services.AddOutputCache();
+app.UseOutputCache();
+
+public class CountryService : ICountryService
+{
+    [OutputCache(Duration = 300)] // the service runs once per 5 minutes per URL (query string included)
+    public Task<Country[]> GetAllAsync() => ...;
+}
+```
+
+The default policy caches only GET answers to anonymous requests (no `Authorization` header, no
+signed-in user) and skips responses that set a cookie. The browser still gets `no-store`: the copy
+lives on the server only.
+
+**Output caching only covers HTTP calls (WebAssembly).** Prerendering and Interactive Server (the
+SignalR circuit) call the service in-process, without the HTTP pipeline, so `[OutputCache]` doesn't
+apply and the service runs on every call. To cache for every render mode, or to cache per-user data,
+cache inside the service: endpoint and in-process calls both go through it.
+
+```csharp
+builder.Services.AddHybridCache(); // Microsoft.Extensions.Caching.Hybrid
+
+public class CountryService(HybridCache cache) : ICountryService
+{
+    public async Task<Country[]> GetAllAsync() =>
+        await cache.GetOrCreateAsync("countries", async ct => await LoadAsync(ct),
+            new HybridCacheEntryOptions { Expiration = TimeSpan.FromMinutes(5) });
+}
+```
+
+Put the user's id in the key for per-user data. The generator doesn't apply `[OutputCache]` to
+in-process calls itself: it would have to make cache keys from the arguments and decide which users
+may share an entry, which the service knows and the generator doesn't.
+
 ## Smaller responses: compression (opt-in)
 
 Repeated property names make up much of a JSON list, and compression removes them almost
