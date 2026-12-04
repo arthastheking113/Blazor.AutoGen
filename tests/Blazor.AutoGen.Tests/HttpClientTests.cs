@@ -165,6 +165,26 @@ public class RemoteCallFilterTests
     }
 
     [Fact]
+    public async Task A_filter_that_throws_before_awaiting_fails_the_returned_task_not_the_call()
+    {
+        var (app, client, _) = await StartAsync(new LambdaFilter((_, _) => throw new InvalidOperationException("no")));
+        await using var _app = app;
+        var calculator = client.GetRequiredService<ICalculator>();
+        var reset = calculator.ResetAsync(); // Task without a result: doesn't throw here
+        Assert.Equal("no", (await Assert.ThrowsAsync<InvalidOperationException>(() => reset)).Message);
+    }
+
+    [Fact]
+    public async Task A_filter_result_that_doesnt_fit_the_method_names_it()
+    {
+        var (app, client, _) = await StartAsync(new LambdaFilter((_, _) => Task.FromResult<object?>(null)));
+        await using var _app = app;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetRequiredService<ICalculator>().AddAsync(1, 2));
+        Assert.Contains("TestClient.ICalculator.AddAsync", error.Message);
+        Assert.Null(await client.GetRequiredService<ICalculator>().FindAsync("x")); // null is fine where the result can be null
+    }
+
+    [Fact]
     public async Task Filter_sees_the_call_and_can_change_arguments_before_sending()
     {
         RemoteCallContext? seen = null;

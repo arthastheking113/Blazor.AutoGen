@@ -23,6 +23,53 @@ namespace Blazor.AutoGen.Generator
             return false;
         }
 
+        // Its public methods and those it inherits, as MVC finds actions: a base controller's actions are this one's too.
+        // An override stands for the base method; a 'new' one doesn't (MVC sees both). MVC's own Controller and
+        // ControllerBase have none.
+        private static IEnumerable<IMethodSymbol> Actions(INamedTypeSymbol type)
+        {
+            var overridden = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object
+                                && t.ContainingNamespace?.ToDisplayString() != "Microsoft.AspNetCore.Mvc"; t = t.BaseType)
+                foreach (var method in t.GetMembers().OfType<IMethodSymbol>())
+                {
+                    if (overridden.Contains(method.OriginalDefinition)) continue;
+                    for (var o = method.OverriddenMethod; o is not null; o = o.OverriddenMethod) overridden.Add(o.OriginalDefinition);
+                    yield return method;
+                }
+        }
+
+        // An action's attributes as MVC reads them (inherit: true): its own and those of the methods it overrides.
+        private static IEnumerable<AttributeData> Attributes(IMethodSymbol method)
+        {
+            for (var m = method; m is not null; m = m.OverriddenMethod)
+                foreach (var a in m.GetAttributes())
+                    yield return a;
+        }
+
+        private static IMethodSymbol Root(IMethodSymbol method)
+        {
+            while (method.OverriddenMethod is not null) method = method.OverriddenMethod;
+            return method;
+        }
+
+        private static bool IsRouting(AttributeData a) =>
+            DerivesFrom(a.AttributeClass, "HttpMethodAttribute", "Microsoft.AspNetCore.Mvc.Routing")
+            || IsMvc(a.AttributeClass, "AcceptVerbsAttribute") || IsMvc(a.AttributeClass, "RouteAttribute");
+
+        // Route and verb attributes aren't merged down an override chain: MVC takes the method's own or, with none, those
+        // of the method it first overrides (GetBaseDefinition), never the ones in between.
+        private static List<AttributeData> RoutingAttributes(IMethodSymbol method)
+        {
+            var own = method.GetAttributes().Where(IsRouting).ToList();
+            return own.Count > 0 ? own : Root(method).GetAttributes().Where(IsRouting).ToList();
+        }
+
+        // Not actions to MVC: overrides of object's methods, and the Dispose that implements IDisposable.
+        private static bool IsObjectOrDispose(IMethodSymbol method, INamedTypeSymbol type) =>
+            Root(method).ContainingType.SpecialType == SpecialType.System_Object
+            || method.Name == "Dispose" && method.Parameters.Length == 0 && type.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_IDisposable);
+
         public static ControllerInfo? Read(INamedTypeSymbol type)
         {
             if (type.IsAbstract || type.IsGenericType || type.DeclaredAccessibility != Accessibility.Public || type.TypeKind != TypeKind.Class) return null;
@@ -43,31 +90,40 @@ namespace Blazor.AutoGen.Generator
                 classTemplates.AddRange(t.GetAttributes().Where(a => IsMvc(a.AttributeClass, "RouteAttribute")).Select(Template).Where(x => x is not null)!);
 
             var found = new List<RouteInfo>();
-            foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
+            foreach (var method in Actions(type))
             {
-                if (method.MethodKind != MethodKind.Ordinary || method.IsStatic || method.IsAbstract
-                    || method.DeclaredAccessibility != Accessibility.Public || HasAttribute(method, "NonActionAttribute"))
+                if (method.MethodKind != MethodKind.Ordinary || method.IsStatic || method.IsAbstract || method.IsGenericMethod
+                    || method.DeclaredAccessibility != Accessibility.Public || IsObjectOrDispose(method, type)
+                    || Attributes(method).Any(a => IsMvc(a.AttributeClass, "NonActionAttribute")))
                     continue;
 
-                var verbs = method.GetAttributes().Where(a => DerivesFrom(a.AttributeClass, "HttpMethodAttribute", "Microsoft.AspNetCore.Mvc.Routing") || IsMvc(a.AttributeClass, "AcceptVerbsAttribute")).ToList();
-                var routes = method.GetAttributes().Where(a => IsMvc(a.AttributeClass, "RouteAttribute")).ToList();
-                // A [Route] on the action takes the methods of its verb attributes, or any method when it has none.
-                var routeMethods = verbs.Count == 0 ? Any : verbs.SelectMany(Methods).Distinct().ToList();
+                var routing = RoutingAttributes(method);
+                var verbs = routing.Where(a => !IsMvc(a.AttributeClass, "RouteAttribute")).ToList();
+                var routes = routing.Where(a => IsMvc(a.AttributeClass, "RouteAttribute")).ToList();
+                // A [Route] on the action takes the methods of its verb attributes without a template (one with a template is
+                // its own route), or any method when it has none.
+                var silent = verbs.Where(v => Template(v) is null).ToList();
+                var routeMethods = silent.Count == 0 ? Any : silent.SelectMany(Methods).Distinct().ToList();
 
+                // A verb attribute without a template next to a [Route] only limits that route's methods: it adds no route.
                 var entries = verbs.Select(v => (Template: Template(v), Methods: Methods(v)))
+                    .Where(e => e.Template is not null || routes.Count == 0)
                     .Concat(routes.Select(r => (Template: Template(r), Methods: (IReadOnlyList<string>)routeMethods)))
                     .ToList();
                 if (entries.Count == 0) entries.Add((null, Any)); // action routed only by the class template
 
-                var action = Routes.StripAsync(method.Name); // MVC drops "Async" from action names by default
+                // [ActionName], or the method name without "Async", as MVC names actions by default.
+                var action = Attributes(method).Where(a => IsMvc(a.AttributeClass, "ActionNameAttribute")).Select(Template).FirstOrDefault()
+                             ?? Routes.StripAsync(method.Name);
                 foreach (var (template, methods) in entries)
                 {
                     foreach (var full in Combine(classTemplates, template))
                     {
                         var route = full.Replace("[controller]", controllerName).Replace("[action]", action);
-                        if (route.Contains('[') || route.Contains('{')) continue; // [area] or {parameters}: literal routes win anyway
+                        if (route.Contains('[')) continue; // [area] and other tokens can't be resolved here
+                        // {parameters} are compared too (Routes.Comparable): a remote route can have them as well.
                         foreach (var httpMethod in methods)
-                            found.Add(new RouteInfo(Routes.Trim(route), $"{type.Name}.{method.Name}", LocationInfo.From(method, lineSpan: false), httpMethod));
+                            found.Add(new RouteInfo(Routes.Trim(route), $"{type.Name}.{method.Name}", LocationInfo.From(method, lineSpan: false) ?? LocationInfo.From(type, lineSpan: false), httpMethod));
                     }
                 }
             }

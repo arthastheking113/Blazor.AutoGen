@@ -64,6 +64,38 @@ namespace Blazor.AutoGen
         /// app that never calls it (Interactive Server only) isn't checked for them. Default: false.
         /// </summary>
         public bool StrictAuthorization { get; set; }
+
+        /// <summary>
+        /// Validates every request with DataAnnotations before the service is called: attributes such as
+        /// <c>[Required]</c> or <c>[Range]</c> on the interface method's parameters, and the attributes and
+        /// <c>IValidatableObject</c> of the DTOs they carry, nested objects and collection items included. A request that
+        /// fails gets 400 with validation problem details (an <c>errors</c> object keyed by the JSON path, such as
+        /// <c>order.lines[0].quantity</c>), and the client's exception message lists them. In-process calls (prerendering,
+        /// Interactive Server) aren't validated: the caller is your own code. Default: true.
+        /// </summary>
+        public bool ValidateRequests { get; set; } = true;
+
+        /// <summary>
+        /// With <see cref="ValidateRequests"/>, the most objects (DTOs, collections, boxed structs) one request's
+        /// validation walks. A request with more gets 400: what isn't walked isn't validated. Raise it for bulk
+        /// endpoints. Must be at least 1. Default: 100000.
+        /// </summary>
+        public int MaxValidatedObjects
+        {
+            get => _maxValidatedObjects;
+            set => _maxValidatedObjects = value >= 1 ? value
+                : throw new System.ArgumentOutOfRangeException(nameof(value), value, "MaxValidatedObjects must be at least 1; to skip validation, set ValidateRequests to false.");
+        }
+
+        private int _maxValidatedObjects = 100000;
+
+        /// <summary>
+        /// Lists the remote endpoints in ApiExplorer, so OpenAPI documents (<c>AddOpenApi()</c>, Swashbuckle, NSwag)
+        /// describe them as they travel: route and query parameters, the JSON body (one object with a property per
+        /// parameter), multipart uploads, and the result. Needs <c>AddEndpointsApiExplorer()</c> (or an OpenAPI package
+        /// that adds it). Default: false, which keeps them out of the document.
+        /// </summary>
+        public bool DescribeEndpoints { get; set; }
     }
 }
 #endif

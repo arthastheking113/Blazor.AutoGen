@@ -7,9 +7,13 @@
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <IsPackable>false</IsPackable>
-    <!-- ponytail: analyzer release tracking (AnalyzerReleases.*.md) skipped until the first NuGet release. -->
-    <NoWarn>$(NoWarn);RS2008</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Analyzer release tracking (RS2000-RS2008): every diagnostic is listed with its severity. -->
+    <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
+    <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- 4.8.0 = the Roslyn in .NET 8 SDK / VS 17.8; the generator loads in any newer compiler. -->

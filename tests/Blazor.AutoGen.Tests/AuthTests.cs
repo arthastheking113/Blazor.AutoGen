@@ -418,6 +418,181 @@ public class InProcessAuthorizationTests
         Assert.Equal("anonymous", await InProcess(app, Anonymous, sp => sp.GetRequiredService<ISecureService>().WhoAmIAsync()));
     }
 
+    // An ASP.NET Core 8 requirement attribute (IAuthorizationRequirementData), as endpoints apply it.
+    [AttributeUsage(AttributeTargets.Method)]
+    private sealed class AdaOnlyAttribute : Attribute, Microsoft.AspNetCore.Authorization.IAuthorizationRequirementData
+    {
+        public IEnumerable<Microsoft.AspNetCore.Authorization.IAuthorizationRequirement> GetRequirements() =>
+            [new Microsoft.AspNetCore.Authorization.Infrastructure.NameAuthorizationRequirement("ada")];
+    }
+
+    private sealed class AdaCalculator : ICalculator
+    {
+        [AdaOnly] public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public Task<string> EchoAsync(string @class) => Task.FromResult(@class);
+        public string Describe() => "ada's";
+    }
+
+    [Fact]
+    public async Task Requirement_attributes_apply_in_process_and_default_methods_reach_the_class()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddScoped<ICalculator, AdaCalculator>();
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal(3, await InProcess(app, User("ada"), sp => sp.GetRequiredService<ICalculator>().AddAsync(1, 2)));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, User("bob"), sp => sp.GetRequiredService<ICalculator>().AddAsync(1, 2)));
+        // Through the guard, the class's own Describe, not the interface's default.
+        Assert.Equal("ada's", await InProcess(app, User("bob"), sp => Task.FromResult(sp.GetRequiredService<ICalculator>().Describe())));
+    }
+
+    [Microsoft.AspNetCore.Authorization.Authorize]
+    private sealed class LockedCalculator : ICalculator
+    {
+        public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public Task<string> EchoAsync(string @class) => Task.FromResult(@class);
+    }
+
+    [Fact]
+    public async Task A_factory_registration_keeps_its_class_Authorize_over_HTTP()
+    {
+        // The endpoint can't read a factory's class, so it has the discovered Calculator's metadata (no [Authorize]); the
+        // in-process guard, which knows the real class, still refuses a caller its [Authorize] doesn't allow.
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddScoped<ICalculator>(_ => new LockedCalculator());
+            b.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null);
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 2)));
+        Assert.Equal(3, await app.Client<ICalculator>(As("ada")).AddAsync(1, 2));
+        // Checked before the request is read: a caller it refuses gets 401, not the body's 400.
+        var raw = await app.GetTestClient().PostAsync("/_remote/TestClient.ICalculator/AddAsync",
+            new StringContent("{ not json", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, raw.StatusCode);
+    }
+
+    [Microsoft.AspNetCore.Authorization.Authorize(AuthenticationSchemes = "Nobody")]
+    private sealed class OtherSchemeCalculator : ICalculator
+    {
+        public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public Task<string> EchoAsync(string @class) => Task.FromResult(@class);
+    }
+
+    // A scheme that never authenticates anyone.
+    private sealed class NobodyHandler(Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions> options,
+        Microsoft.Extensions.Logging.ILoggerFactory logger, System.Text.Encodings.Web.UrlEncoder encoder)
+        : Microsoft.AspNetCore.Authentication.AuthenticationHandler<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<Microsoft.AspNetCore.Authentication.AuthenticateResult> HandleAuthenticateAsync() =>
+            Task.FromResult(Microsoft.AspNetCore.Authentication.AuthenticateResult.NoResult());
+    }
+
+    [Fact]
+    public async Task A_factory_class_Authorize_authenticates_with_its_own_schemes()
+    {
+        // The default scheme signs ada in, but the class wants a user from "Nobody": the request's default user doesn't count.
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddScoped<ICalculator>(_ => new OtherSchemeCalculator());
+            b.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, NobodyHandler>("Nobody", null);
+            b.Services.AddAuthorization();
+        });
+        Assert.NotEqual(200, await StatusOf(() => app.Client<ICalculator>(As("ada")).AddAsync(1, 2)));
+    }
+
+    // Wants a Header-scheme user with the admin role; reports the request's user it is called with.
+    [Microsoft.AspNetCore.Authorization.Authorize(AuthenticationSchemes = HeaderAuthHandler.SchemeName, Roles = "admin")]
+    private sealed class HeaderAdminCalculator(Microsoft.AspNetCore.Http.IHttpContextAccessor http) : ICalculator
+    {
+        public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public Task<string> EchoAsync(string @class) => Task.FromResult(http.HttpContext!.User.Identity?.Name ?? "nobody");
+    }
+
+    [Fact]
+    public async Task A_factory_class_scheme_user_decides_403_and_is_the_user_the_service_sees()
+    {
+        // "Nobody" is the default scheme, so the request's own user is anonymous; the class's Header scheme signs ada in.
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddHttpContextAccessor();
+            b.Services.AddScoped<ICalculator>(sp => new HeaderAdminCalculator(sp.GetRequiredService<Microsoft.AspNetCore.Http.IHttpContextAccessor>()));
+            b.Services.AddAuthentication("Nobody")
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, NobodyHandler>("Nobody", null);
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 2)));
+        Assert.Equal(403, await StatusOf(() => app.Client<ICalculator>(As("ada")).AddAsync(1, 2)));
+        Assert.Equal("ada", await app.Client<ICalculator>(As("ada", "admin")).EchoAsync("x"));
+    }
+
+    // Reads the user in its constructor: the endpoint must hand over the request's user before it creates the service.
+    private sealed class UserCalculator(Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider provider) : ICalculator
+    {
+        private readonly Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> _state = provider.GetAuthenticationStateAsync();
+        public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public async Task<string> EchoAsync(string @class) => (await _state).User.Identity?.Name ?? "nobody";
+    }
+
+    [Fact]
+    public async Task A_service_that_reads_the_user_in_its_constructor_sees_the_request_user()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddScoped<ICalculator, UserCalculator>();
+            b.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null);
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal("ada", await app.Client<ICalculator>(As("ada")).EchoAsync("x"));
+    }
+
+    // A provider that knows nothing of the request (as in an API host): the endpoint hands the guard the request's user.
+    private sealed class NobodyProvider : Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider
+    {
+        public override Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> GetAuthenticationStateAsync() =>
+            Task.FromResult(new Microsoft.AspNetCore.Components.Authorization.AuthenticationState(new System.Security.Claims.ClaimsPrincipal()));
+    }
+
+    [Fact]
+    public async Task A_factory_registration_sees_the_request_user_whatever_the_AuthenticationStateProvider()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddScoped<ICalculator>(_ => new LockedCalculator());
+        builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider, NobodyProvider>();
+        builder.Services.AddRemoteServices();
+        builder.Services.AddAuthentication(HeaderAuthHandler.SchemeName)
+            .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null);
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        app.MapRemoteServices();
+        await app.StartAsync();
+
+        Assert.Equal(3, await app.Client<ICalculator>(As("ada")).AddAsync(1, 2));
+        Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 2)));
+    }
+
     // StrictAuthorization: a registration whose [Authorize] rules can't all be applied stops the app at startup.
     [Fact]
     public async Task StrictAuthorization_refuses_a_factory_registration()

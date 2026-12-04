@@ -281,8 +281,16 @@ public class RouteTests
     [InlineData("[Route(\"api/[controller]\")] public abstract class ApiBase : ControllerBase { } public class OrdersController : ApiBase { [HttpPost(\"list\")] public IActionResult List() => Ok(); }")]
     // No suffix and no attributes of its own: a controller only through the base class's [Controller].
     [InlineData("[Controller] public abstract class ApiBase { } public class Orders : ApiBase { [HttpPost(\"/api/orders/list\")] public void List() { } }")]
+    // An action inherited from a base controller is this controller's too.
+    [InlineData("[Route(\"api/[controller]\")] public abstract class ApiBase : ControllerBase { [HttpPost(\"list\")] public IActionResult List() => Ok(); } public class OrdersController : ApiBase { }")]
+    // An override without attributes keeps the base method's [HttpPost].
+    [InlineData("public abstract class ApiBase : ControllerBase { [HttpPost(\"/api/orders/list\")] public virtual IActionResult List() => Ok(); } public class OrdersController : ApiBase { public override IActionResult List() => Ok(); }")]
     // The attributes live on the other half of a partial class.
     [InlineData("[ApiController, Route(\"api/orders\")] public partial class Orders : ControllerBase { } public partial class Orders { [HttpPost(\"list\")] public IActionResult List() => Ok(); }")]
+    // A 'new' method doesn't hide the base action from MVC: both are actions.
+    [InlineData("public abstract class ApiBase : ControllerBase { [HttpPost(\"/api/orders/list\")] public IActionResult List() => Ok(); } public class OrdersController : ApiBase { [HttpPost(\"/api/orders/other\")] public new IActionResult List() => Ok(); }")]
+    // [ActionName] fills [action].
+    [InlineData("[Route(\"api/orders/[action]\")] public class OrdersController : ControllerBase { [HttpPost, ActionName(\"List\")] public IActionResult Whatever() => Ok(); }")]
     public void Remote_routes_that_a_controller_POST_also_matches_are_errors(string controller)
     {
         var conflict = Assert.Single(Diagnostics(Web(controller) + Remote), d => d.Id == "BAG012");
@@ -299,6 +307,12 @@ public class RouteTests
     [InlineData("[ApiController, Route(\"api/[controller]\")] public class OrdersController : ControllerBase { [HttpPost(\"list2\")] public IActionResult List() => Ok(); }")]
     [InlineData("public class OrdersController : Controller { public IActionResult List() => View(); }")] // conventional routing
     [InlineData("[NonController] public partial class OrdersController : ControllerBase { } public partial class OrdersController { [HttpPost(\"/api/orders/list\")] public IActionResult List() => Ok(); }")]
+    // An override with its own route attributes replaces the base method's; one without takes the first declaration's, not those in between.
+    [InlineData("public abstract class ApiBase : ControllerBase { [HttpPost(\"/api/orders/list\")] public virtual IActionResult List() => Ok(); } public class OrdersController : ApiBase { [HttpPost(\"/api/orders/other\")] public override IActionResult List() => Ok(); }")]
+    [InlineData("public abstract class B0 : ControllerBase { [HttpPost(\"/api/orders/other\")] public virtual IActionResult List() => Ok(); } public abstract class B1 : B0 { [HttpPost(\"/api/orders/list\")] public override IActionResult List() => Ok(); } public class OrdersController : B1 { public override IActionResult List() => Ok(); }")]
+    // Not actions to MVC: object's methods, IDisposable.Dispose, generic methods.
+    [InlineData("[Route(\"api/orders/list\")] public class OrdersController : ControllerBase, System.IDisposable { public override string ToString() => \"\"; public void Dispose() { } }")]
+    [InlineData("[Route(\"api/orders\")] public class OrdersController : ControllerBase { [HttpPost(\"list\")] public IActionResult List<T>() => Ok(); }")]
     public void Routes_that_do_not_collide_are_fine(string controller) =>
         Assert.DoesNotContain(Diagnostics(Web(controller) + Remote), d => d.Id == "BAG012");
 

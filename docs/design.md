@@ -51,7 +51,7 @@ src/Blazor.AutoGen.Generator/    incremental source generator (netstandard2.0, R
   Controllers.cs                         reads MVC controller attribute routes
   ClientEmitter.cs / ServerEmitter.cs    generated code
   Model.cs                               equatable pipeline model
-  Diagnostics.cs                         BAG001-BAG017
+  Diagnostics.cs                         BAG001-BAG029
 samples/SampleApp, SampleApp.Client      stock Interactive Auto + Individual auth template using the generator
 tests/TestContracts                      plain contracts library (must generate nothing; has a RemoteConvention)
 tests/TestClient                         plays the .Client project: interfaces + generated proxies
@@ -96,10 +96,11 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `ReferencedInterfaces` | `CompilationProvider` | models for `[Remote]` interfaces in referenced assemblies that reference `Blazor.AutoGen` | walks only those assemblies |
 | `Interfaces` | merge + `Routes.Finish` | final models: keys, routes, route diagnostics | skipped when the raw models are unchanged |
 | `Classes` | `CreateSyntaxProvider` over classes with a base list, attributes or a `*Controller` name | `ClassInfo` holding implementations of remote interfaces and MVC controller routes. **Server projects only**: elsewhere nothing uses it, so the transform returns at once. Controllers are read only when MVC is referenced | per changed tree |
+| `ClientClasses` | `ForAttributeWithMetadataName` on classes marked `[RemoteClient]` | `ClientClassModel`: the interface, the class's name and namespace, the signature keys of the methods it implements itself (public or explicit), and what's wrong with it, if anything (BAG026) | per attributed class |
 | `CallsAddRemoteServices` | `CreateSyntaxProvider` over invocations named `AddRemoteServices` | whether the project makes the call (BAG009 is reported only then) | per changed tree, equatable `bool` |
 | `UnusedLibrary` | `build_property.OutputType` (made visible by the package's props) + invocations named `AddRemoteClients` | `true` for a library project that never calls `AddRemoteClients()`: the client code isn't emitted there | per changed tree, equatable `bool` |
-| diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022; maps locations to real syntax trees | re-runs, but only reports |
-| `EmitInput` → emit | interfaces + classes + capabilities, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
+| diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices` + `ClientClasses` + `UnusedLibrary`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022, BAG025 (only where the client is generated), BAG026; maps locations to real syntax trees | re-runs, but only reports |
+| `EmitInput` → emit | interfaces + classes + capabilities + the usable `ClientClasses`, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
 | enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `Blazor.AutoGen.props` (in `build/` and `buildTransitive/`) | `false` turns the emit step off; diagnostics still run | tiny |
 
 The model holds only strings, value types and `EquatableArray<T>` (a hand-written wrapper with
@@ -160,7 +161,32 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   - On the filter path, arguments are boxed into `object?[]`. A static lambda turns that array into the
     method's private request class (property names are the parameter names), so filters can
     rewrite arguments before serialization.
-  - Non-remote methods throw `NotSupportedException`.
+  - A route value or query-string item that can't be sent is checked first, so it faults the
+    returned task (or the enumeration) instead of throwing from the call; on the filter path it's
+    checked after the filters ran.
+  - Non-remote methods throw `NotSupportedException`, unless the `[RemoteClient]` class implements
+    them (below).
+- **`[RemoteClient(typeof(IFoo))]` classes.** When the app marks an `internal partial class` with it,
+  that class is the proxy: the generator emits the same members into a `partial` part of it,
+  in its namespace, adds the interface to its bases, and registers it in `AddRemoteClients()`. It
+  leaves out the methods the class implements itself, which it knows by a signature key (name,
+  arity, parameter types without nullable annotations and ref kinds, the method's own type parameters by position) matched against the class's
+  public and explicit methods. Two private properties, `HttpClient` and `Services`, give those
+  methods the generated ones' client and scope.
+  - A `[Remote(Exclude = true)]` method is a non-remote method that must be implemented there:
+    BAG025 fails the build when it isn't, and the generated part still gets a throwing stub so the
+    compiler reports only BAG025, not also CS0535. A runtime `NotSupportedException` was the other
+    option, and the reason for the attribute was not finding out at runtime.
+  - While BAG026 stands (an unusable class, or one that gets an interface method wrong), the class isn't the
+    client: the generated proxy is, and the class gets a part with throwing `HttpClient` and `Services`, so the
+    code written against them still compiles and BAG026 is the only error (only the members the class doesn't declare
+    itself; in a project that generates no client, a separate `ClientStubs.g.cs` holds them).
+  - The class must be `internal` because the generated constructor takes the internal `RemoteHttp`,
+    and DI needs it public; `partial`, not nested, generic, static or abstract, and alone for its
+    interface (BAG026).
+- **Only what an app uses is emitted.** Code for route parameters on the filter path, for `RemoteFile` results
+  of filters, and for `[RemoteClient]` classes sits behind `//@` markers in the shared helpers and is spliced
+  in only when a method needs it; the app assembly isn't trimmed, so anything emitted is downloaded.
 - **`AddRemoteClients(httpClient, configureJson)`** creates one `JsonSerializerOptions` for the
   app, applies `configureJson`, and registers `RemoteHttp` and the proxies with `TryAddScoped`.
   - **WebAssembly:** `httpClient` is optional and defaults to
@@ -173,7 +199,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 
 ### Server (`Blazor.AutoGen.Server.g.cs`)
 
-- **`AddRemoteServices(configure)`** (a `RemoteServerOptions`: `Json`, `CompressResponses`, `RefuseCrossSiteRequests`, `AuthorizeInProcessCalls`) registers the
+- **`AddRemoteServices(configure)`** (a `RemoteServerOptions`: `Json`, `CompressResponses`, `RefuseCrossSiteRequests`, `AuthorizeInProcessCalls`, `StrictAuthorization`, `ValidateRequests`, `MaxValidatedObjects`, `DescribeEndpoints`) registers the
   wire settings as a singleton (JSON options, compression off by default, the cross-site check on
   by default), and `TryAddScoped<IFoo, Foo>` for each implementation found in the project. An
   interface with several implementations is skipped and gets BAG009 (in a project that calls it). An app that doesn't call it
@@ -185,19 +211,34 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   interface:
   - The app's registration moves to a keyed one (a private key object), which the guard resolves,
     so the container still picks the constructor, injects, and disposes the implementation.
-  - On its first use per implementation class, the guard reads each remote method's `[Authorize]`
-    and `[AllowAnonymous]` with the same `Metadata()` the endpoints use, and caches the result.
+  - On its first use per implementation class, the guard reads each remote method's `[Authorize]`,
+    `[AllowAnonymous]` and requirement (`IAuthorizationRequirementData`) attributes with the same `Metadata()` the endpoints use, and caches the result.
   - A method with `[Authorize]` data combines it into a policy (`AuthorizationPolicy.CombineAsync`),
     gets the user from `AuthenticationStateProvider` (or `IHttpContextAccessor`, or nobody), calls
     `IAuthorizationService`, and throws `UnauthorizedAccessException` when refused. Other methods
-    return the implementation's task directly: no `async` state machine.
-  - The endpoint handlers unwrap the guard, since the endpoint has already authorized the request.
+    return the implementation's task directly: no `async` state machine. Default interface methods
+    call the class's own version (`((IFoo)Inner).M(...)`).
+  - The endpoint handlers unwrap the guard when the service is the class whose attributes the endpoint read
+    (the endpoint has already authorized the request). Another class (a factory registration, one the endpoint
+    couldn't see) has its attributes checked against the request's user before the request is read or
+    validated (401 or 403); the endpoint then calls the class itself. A refusal by a guarded service it
+    calls also answers 401 or 403.
   - `MapRemoteServices()` reads the class a guard wraps as the implementation, for endpoint metadata.
-- **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` and, on .NET 10+,
-  `DisableCookieRedirect()`. It then maps each remote method with `MapPost(route, (RequestDelegate)handler)`,
-  or `MapMethods(route, ["GET"], ...)` for other HTTP methods, with `.WithMetadata(...)`. Each route
-  also gets a lowest-priority endpoint that answers other methods with 405 and `Allow`. It returns
-  the group.
+- **`MapRemoteServices()`** creates `MapGroup("")`, calls `ExcludeFromDescription()` (unless
+  `DescribeEndpoints` is on) and, on .NET 10+, `DisableCookieRedirect()`. It then maps each remote
+  method with `MapPost(route, (RequestDelegate)handler)`, or `MapMethods(route, ["GET"], ...)` for other
+  HTTP methods, with `.WithMetadata(...)`. Each route also gets a lowest-priority endpoint that answers
+  other methods with 405 and `Allow`. It returns the group.
+- **`DescribeEndpoints`:** a `RequestDelegate` endpoint has no parameters ApiExplorer can see, so each
+  handler gets a generated, never-called `{Handler}_Shape` method whose parameters are the wire's:
+  route and query values, one body parameter of the generated request class, or the multipart parts,
+  marked with attributes implementing `IFromRouteMetadata`, `IFromQueryMetadata`, `IFromBodyMetadata`
+  and `IFromFormMetadata`. Its `MethodInfo` goes in the endpoint's metadata (what .NET 8 reads), with
+  an `IParameterBindingMetadata` per parameter on .NET 9+ (what those read), plus `AcceptsMetadata`,
+  `ProducesResponseTypeMetadata` and a `TagsAttribute`. Shaping the description from the wire, not
+  from the interface method, is what makes it right: the interface's `PlaceAsync(Order order, int
+  priority)` sends one JSON object `{ "order": ..., "priority": ... }`, which minimal API inference
+  would describe as a body and a query value.
 - **Each handler:**
   1. Reads the parameters: for POST, PUT and PATCH from the JSON body (415 unless it's JSON, 400
      for malformed or `null` JSON); for GET and DELETE from the query string, parsed with the
@@ -208,10 +249,20 @@ project. Two projects that both generate `AddRemoteClients` would then give call
      custom header can be sent cross-site without a CORS preflight. A simple CORS fetch without the
      header is refused too: the browser hides its answer, but the GET would still run. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
   2. Sets the request's user on `IHostEnvironmentAuthenticationStateProvider`, if the app's
-     `AuthenticationStateProvider` is one.
-  3. Resolves the **interface** from DI, so your own registrations and decorators win.
-  4. Calls the method and writes the result as JSON (Brotli- or gzip-compressed when
+     `AuthenticationStateProvider` is one. First, so that a validator reading the user (through the `ValidationContext`'s services) sees the request's.
+  3. With `ValidateRequests`, validates the values it read: each parameter's DataAnnotations
+     (read once per method from the interface method), then the objects they carry, recursively
+     (per object, like `Validator.TryValidateObject` but over the members JSON fills: their rules, then the type's, then `IValidatableObject`; then its members, collection items and dictionary
+     values, with a visited set; past `MaxValidatedObjects` (default 100,000) objects for the whole request or the wire JSON's `MaxDepth` the request gets 400, so nothing goes through unchecked). Which types are looked into is decided once per
+     type: numbers, strings and framework types aren't, nor are collections of them. A failure
+     answers 400 with `errors` by JSON path. A method whose parameters can't carry rules (only numbers, strings,
+     `Guid`s, lists of them...) is known once and skips validation without allocating; elsewhere the visited set
+     is made only when an object is walked.
+  4. Resolves the **interface** from DI, so your own registrations and decorators win.
+  5. Calls the method and writes the result as JSON (Brotli- or gzip-compressed when
      `CompressResponses` is on and the client accepts it), or answers 204 for methods without one.
+     A `Stream` result is the body; a `RemoteFile` is too, with its `Content-Type` and a
+     `Content-Disposition` carrying the name.
 - **Metadata** comes from reflection at startup, so attribute subclasses and properties
   (`Roles`, `Policy`, `AuthenticationSchemes`) are preserved exactly. The sources:
   - the interface,
@@ -269,7 +320,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     parameters stay out (BAG013), since each needs the client to know which part of the template a
     missing value drops.
 12. **HTTP methods from names, on by default, decided by parameter types.** It shipped opt-in in
-    0.1.0-preview.6 and became the default in 0.1.0-preview.9, while the package is still a preview
+    0.1.0-preview.6 and became the default in 0.1.0-preview.9, while the package was still a preview
     and a changed default costs least. The cost: on upgrade every `Get...`/`Delete...` endpoint
     changes method, so a WebAssembly app cached in a browser gets 405 until it reloads, and with
     cookie authentication another site can make a browser send a GET, so a method named like a read
@@ -504,7 +555,7 @@ What changed for 0.1.0-preview.4:
   section 7) and checked again in the sample: POST to a GET endpoint, GET to a POST endpoint and
   DELETE to the PATCH route all answer 405 with the right `Allow` header and no body.
 
-- **Tests:** 501 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 652 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.
@@ -544,18 +595,24 @@ What changed for 0.1.0-preview.4:
 
 ## 9. Not done yet
 
-- Route parameters must be single required values (no optional, default or catch-all ones).
-- `Task<Stream>` downloads carry the bytes only, no file name or content type.
-- A route or query argument that can't be sent (a null route value) throws when the proxy method is
-  called, before the call filters run, rather than in the returned task.
+- Route parameters must be single required values (no optional, default or catch-all ones). A
+  nullable query parameter does the same job.
+- Generic interfaces and methods (BAG005, BAG002) can't be remote: an endpoint has one route and one
+  set of types, and the client can't send a type argument. Inheriting a closed generic interface
+  covers the need.
+- `Task<Stream>` and `RemoteFile` downloads don't support range requests (resuming a download).
 - In-process authorization covers `[Authorize]` on the interface and implementation only: route
   group conventions and the fallback policy still apply only to the endpoints.
-- Streaming is server to client only; class-first authoring isn't supported.
+- Streaming is server to client only: a browser can't rely on streamed request bodies (they need
+  HTTP/2 and `duplex: 'half'`), so an `IAsyncEnumerable<T>` parameter is sent as one array.
+  Class-first authoring isn't supported.
+- Validation (`ValidateRequests`) covers the HTTP endpoints only, and uses DataAnnotations through
+  reflection, not .NET 10's source-generated minimal API validation.
 - Blazor Hybrid: iOS and Mac Catalyst builds weren't run (they need a Mac). NativeAOT is covered by
   a console client in CI (`tests/AotSmoke`), not by a MAUI app.
 - Server-side filters for remote endpoints: use ASP.NET Core middleware, or decorate services in
   DI.
 - Controller conflicts aren't checked for conventionally routed controllers, minimal APIs you map
   yourself, or other assemblies.
-- Analyzer release tracking (`AnalyzerReleases.Shipped.md`) isn't set up; the diagnostics are listed
-  in the README and the changelog instead.
+- The diagnostics shipped in 1.0.0 are listed in `AnalyzerReleases.Shipped.md`; new or changed ones go in
+  `AnalyzerReleases.Unshipped.md` until the release that ships them.

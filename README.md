@@ -1,22 +1,22 @@
 # Blazor.AutoGen
 
 [![CI](https://github.com/arthastheking113/Blazor.AutoGen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/arthastheking113/Blazor.AutoGen/actions/workflows/ci.yml)
-[![NuGet](https://img.shields.io/nuget/vpre/Blazor.AutoGen?label=nuget)](https://www.nuget.org/packages/Blazor.AutoGen)
+[![NuGet](https://img.shields.io/nuget/v/Blazor.AutoGen?label=nuget)](https://www.nuget.org/packages/Blazor.AutoGen)
 [![Downloads](https://img.shields.io/nuget/dt/Blazor.AutoGen?label=downloads)](https://www.nuget.org/packages/Blazor.AutoGen)
 [![GitHub stars](https://img.shields.io/github/stars/arthastheking113/Blazor.AutoGen?style=flat)](https://github.com/arthastheking113/Blazor.AutoGen/stargazers)
-[![License: MIT](https://img.shields.io/github/license/arthastheking113/Blazor.AutoGen)](LICENSE)
+[![License: MIT](https://img.shields.io/github/license/arthastheking113/Blazor.AutoGen)](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/LICENSE)
 
 **Write Blazor Interactive Auto service logic once.** You write an interface and a server
 implementation. A source generator writes the WebAssembly `HttpClient` proxy, the API endpoints
 and the DI registrations.
 
 **Docs:**
-* [How it works and why](docs/design.md): architecture, generated code, design decisions,
+* [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](docs/testing-and-benchmarks.md): what the 529 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 652 tests cover, and the
   performance numbers.
-* [Publishing to NuGet](docs/publishing.md): for maintainers.
-* [Changelog](CHANGELOG.md).
+* [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
+* [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
 
 **Contents:**
 * **Overview:** [Features](#features)
@@ -29,6 +29,7 @@ and the DI registrations.
   [Calling from other clients](#calling-the-endpoints-from-other-clients) ·
   [Intercepting calls](#intercepting-calls-iremotecallfilter) ·
   [Returning errors](#returning-errors-to-the-client) ·
+  [Validating requests](#validating-requests) · [OpenAPI](#openapi-descriptions-opt-in) ·
   [Cookies and token refresh](#cookies-and-token-refresh) · [Thread safety](#thread-safety)
 * **JSON and DI:** [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it) ·
   [Smaller responses](#smaller-responses-compression-opt-in) ·
@@ -42,7 +43,7 @@ and the DI registrations.
 ## Features
 
 Everything below is generated at build time from your `[Remote]` interfaces. Features marked
-**new** arrived in 0.1.0-preview.6 or later; **opt-in** ones are off until you turn them on.
+**opt-in** are off until you turn them on.
 
 **Write the service once**
 
@@ -56,8 +57,13 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   in-process; in WebAssembly they get the proxy. The component doesn't change.
   [How it works](#how-it-works)
 * **Server-only methods stay server-only.** Put `[Remote]` on single methods instead of the
-  interface; the others get no endpoint and throw if called from WebAssembly.
+  interface; the others get no endpoint and throw if called from WebAssembly. Default interface
+  methods (with a body) are never remote: they get no endpoint, and in WebAssembly the interface's
+  body runs.
   [Opt in per method](#opt-in-per-method)
+* **Hand-write one method**. `[Remote(Exclude = true)]` leaves a method out; write its client
+  in a `[RemoteClient]` class next to the generated ones, and the build fails until you do.
+  [Leaving one method out](#leaving-one-method-out-and-writing-its-client-yourself)
 * **Contracts anywhere.** Interfaces can live in the `.Client` project or a shared library, and
   the projects that reference them generate the code. [How it works](#how-it-works)
 * **Every Blazor host.** WebAssembly, .NET MAUI, WPF and WinForms Blazor Hybrid, and any .NET app
@@ -68,28 +74,34 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Routes your way.** Default `_remote/...` routes, a route per interface or method, or one
   `RemoteConvention` line that matches your controllers' naming. Overloads get their own routes.
   [Routes](#routes)
-* **Every HTTP method** (new). `[Remote(Method = RemoteHttpMethod.Get)]` and Put, Patch, Delete.
+* **Every HTTP method**. `[Remote(Method = RemoteHttpMethod.Get)]` and Put, Patch, Delete.
   POST, PUT and PATCH send a JSON body; GET and DELETE send the parameters in the query string,
   formatted so they arrive exactly as sent (dates, enums, decimals, arrays and lists).
   [HTTP methods](#http-methods)
-* **HTTP methods from method names** (new, on by default). `GetAsync` is a GET, `DeleteAsync` a
+* **HTTP methods from method names** (on by default). `GetAsync` is a GET, `DeleteAsync` a
   DELETE, `UpdateAsync` a PUT and `PatchAsync` a PATCH with nothing to set up; a method stays POST
   when its parameters can't go in a query string or include a collection, and one line turns it off.
   [Methods from names](#choosing-the-http-method-from-the-method-name-the-default)
-* **Route parameters** (new). `[Remote(RemoteHttpMethod.Get, "{id}")]` puts a parameter in the path,
+* **Route parameters**. `[Remote(RemoteHttpMethod.Get, "{id}")]` puts a parameter in the path,
   `api/orders/42`, with constraints such as `{id:int}`; on the interface's route too.
   [Route parameters](#route-parameters)
-* **Streaming, uploads and downloads** (new). Return `IAsyncEnumerable<T>` and items reach the
+* **Streaming, uploads and downloads**. Return `IAsyncEnumerable<T>` and items reach the
   client as the server produces them; take a `Stream` or Blazor's `IBrowserFile` to upload a file;
-  return `Task<Stream>` to download one. [Streaming and files](#streaming-uploads-and-downloads)
+  return `Task<Stream>` to download one, or `Task<RemoteFile>` to send its file name and content
+  type too. [Streaming and files](#streaming-uploads-and-downloads)
 * **Correct HTTP errors.** 400 for bad input, 415 for a body that isn't JSON, and 405 with an
-  `Allow` header for the wrong HTTP method (new), even in apps that turn errors into HTML pages.
+  `Allow` header for the wrong HTTP method, even in apps that turn errors into HTML pages.
   400 and 415 come as problem details saying what was wrong, and the client puts the `detail` of any
-  problem details response into its exception message (new). [Returning errors](#returning-errors-to-the-client)
-* **NativeAOT and trimming** (new). The generated code needs no reflection-based JSON: add your
+  problem details response into its exception message. [Returning errors](#returning-errors-to-the-client)
+* **NativeAOT and trimming**. The generated code needs no reflection-based JSON: add your
   source-generated `JsonSerializerContext` and the client runs with reflection off, as NativeAOT
   requires. [NativeAOT](#nativeaot-trimming-and-source-generated-json)
-* **Smaller responses** (new, opt-in). `AddRemoteServices(o => o.CompressResponses = true)` sends large
+* **Validation** (on by default). The endpoints check
+  `[Required]`, `[Range]` and the rest of DataAnnotations, on parameters and nested DTOs, and answers
+  400 with the errors by JSON path. [Validating requests](#validating-requests)
+* **OpenAPI** (opt-in). `AddRemoteServices(o => o.DescribeEndpoints = true)` lists the endpoints
+  in your OpenAPI document as they travel. [OpenAPI](#openapi-descriptions-opt-in)
+* **Smaller responses** (opt-in). `AddRemoteServices(o => o.CompressResponses = true)` sends large
   responses Brotli- or gzip-compressed, about 80% smaller for typical lists.
   [Smaller responses](#smaller-responses-compression-opt-in)
 
@@ -100,7 +112,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
   a redirect, and your service sees the user through `AuthenticationStateProvider`. The same
   rules are checked for in-process calls (prerendering, Interactive Server).
   [Authorization](#authorization-and-the-current-user)
-* **CSRF protection for GET and DELETE** (new, on by default). A link, form, `<img>` or `<script>`
+* **CSRF protection for GET and DELETE** (on by default). A link, form, `<img>` or `<script>`
   on another site gets 403 instead of calling the endpoint with the user's cookies, and so does a
   cross-site `fetch` without the `X-Blazor-AutoGen` header the generated client sends. `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)` turns it off.
   [HTTP methods](#http-methods)
@@ -121,7 +133,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 20 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 27 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -156,18 +168,18 @@ the server would pick it up from `.Client`; a reference in each project keeps th
 explicit.
 
 ```powershell
-dotnet add package Blazor.AutoGen --prerelease
+dotnet add package Blazor.AutoGen
 ```
 
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="1.0.0-rc.3" />
+<PackageReference Include="Blazor.AutoGen" Version="1.0.0" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
 replace the package reference and change `using InteractiveAutoCodeGen;` to
-`using Blazor.AutoGen;`. See the [changelog](CHANGELOG.md) for the other renamed names.
+`using Blazor.AutoGen;`. See the [changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md) for the other renamed names.
 
 **2. Mark an interface in the `.Client` project with `[Remote]`.**
 
@@ -296,6 +308,57 @@ public interface IOrderService
 }
 ```
 
+### Leaving one method out, and writing its client yourself
+
+The other way round: keep `[Remote]` on the interface and put `[Remote(Exclude = true)]` on the
+method to leave out. It gets no endpoint and no generated client code. You write its client side
+in an `internal partial class` marked `[RemoteClient]` in the project that generates the client
+(the `.Client` project); the generator makes that class the interface's client and adds the
+remote methods to it, so it holds both:
+
+```csharp
+[Remote("api/orders")]
+public interface IOrderService
+{
+    Task<OrderDto[]> GetMyOrdersAsync();                        // generated
+    [Remote(Exclude = true)] Task<byte[]> ExportAsync(int year); // yours
+}
+
+// .Client project
+[RemoteClient(typeof(IOrderService))]
+internal partial class OrderServiceClient
+{
+    public Task<byte[]> ExportAsync(int year) => HttpClient.GetByteArrayAsync($"api/orders/export/{year}");
+}
+
+// Server Program.cs: the excluded method's endpoint is yours too.
+// Results.File sends the bytes themselves; returning byte[] would send them as a base64 JSON string.
+app.MapGet("api/orders/export/{year:int}", async (int year, IOrderService orders) => Results.File(await orders.ExportAsync(year), "text/csv"));
+```
+
+* **A missing method fails the build (BAG025)**, not the call: if an excluded method has no
+  implementation in the `[RemoteClient]` class (or there is no such class), the error names the
+  method and the exact signature to add. Write it as a public method, or as an explicit interface
+  implementation (`Task<byte[]> IOrderService.ExportAsync(int year)`), in the class or a base class
+  it inherits from.
+* Don't write the methods the generator writes: one with the same signature as a remote method is
+  BAG026, and so is a non-public method with that signature. Mark that method
+  `[Remote(Exclude = true)]` if you want to write it. A method with an interface method's name and
+  parameters but another return type is BAG026 too. While BAG026 says the class itself can't be used (or gets an interface method's signature wrong), the generator uses its own
+  proxy class, and gives yours only stand-ins for `HttpClient` and `Services`, so your own code keeps
+  compiling and BAG026 is the one error to fix.
+* The generator gives the class two private properties for your methods: `HttpClient` (the one the
+  generated methods use, with the app's base address and handlers) and `Services` (the scope's
+  service provider). It also adds the constructor, so the class can't have one of its own, nor
+  members named `HttpClient` or `Services`.
+* `IRemoteCallFilter`s don't run around the methods you write; they're plain C#.
+* The class must be `internal`, `partial`, not nested, generic, static or abstract, and there can
+  be one per interface (BAG026 says what's wrong). It may derive from a class with a parameterless
+  constructor, and other classes may derive from it. It can also implement the methods of a
+  per-method interface that have no `[Remote]`, which then stop throwing `NotSupportedException`.
+* On the server, an excluded method is an ordinary method of your service: prerendering and
+  Interactive Server call it in-process, with `[Authorize]` checked as for the others.
+
 ## Inherited interfaces
 
 A remote interface may inherit other interfaces, closed generic ones too. Their methods become
@@ -394,9 +457,11 @@ public interface IOrderService                                    // every metho
   (BAG013). A `{name}` binds the parameter of that exact name, else the one
   that matches ignoring case; one that matches none, or several only ignoring case, or isn't a simple
   parameter is **BAG021**.
-* A `null` or empty value, `.`, `..`, or a value containing `/` throws `ArgumentException` on the
-  client before anything is sent: a path segment can't carry them (ASP.NET Core leaves `%2F`
-  undecoded in route values). Send such values in the query string or the body.
+* A `null` or empty value, `.`, `..`, or a value containing `/` fails the call with
+  `ArgumentException` on the client, before anything is sent: a path segment can't carry them
+  (ASP.NET Core leaves `%2F` undecoded in route values). Send such values in the query string or the
+  body. The exception comes in the returned task (for `IAsyncEnumerable<T>`, when enumeration
+  starts), and with filters only after they ran, so a filter can still fix the value.
 * A filter that changes a route parameter in `context.Arguments` changes the path, unless it also
   replaced `context.Request.RequestUri`.
 
@@ -466,9 +531,12 @@ too:
   the enum doesn't define gets 400, unless the enum is `[Flags]` (since 1.0.0-rc.3).
 * Names are the parameter names, compared case-insensitively. Values are URL-encoded.
 * A `null` value is left out and arrives as `null`. An empty string stays an empty string.
-* A collection repeats its name once per item: `ids=1&ids=2`. A `null` or empty collection
-  arrives as an empty one, and a `null` string inside a collection throws `ArgumentException` on
-  the client before anything is sent.
+* A collection repeats its name once per item: `ids=1&ids=2`. For a nullable collection
+  (`int[]? ids`), `null` arrives as `null` and an empty one as empty (sent as one empty value,
+  `ids=`); an empty nullable collection of strings arrives as `null`, since `names=` is a
+  one-item collection holding `""`. A non-nullable collection that is `null` or empty arrives
+  empty. A `null` string inside a collection fails the call (the returned task) with
+  `ArgumentException` on the client before anything is sent.
 * A missing required value, a value that doesn't parse, or a single-value parameter given twice
   gets **400**. Calling an endpoint with another HTTP method gets **405** with an `Allow` header
   listing the methods the route takes, also in apps that turn errors into pages with
@@ -564,6 +632,7 @@ public interface IReportService
 {
     IAsyncEnumerable<Row> RowsAsync(int year, CancellationToken cancellationToken = default); // streamed
     Task<Stream> ExportAsync(int year);                                                       // download
+    Task<RemoteFile> ExportCsvAsync(int year);                                                // download with a name and type
     Task<int> ImportAsync(Stream csv, string name);                                           // upload
     Task<string> AttachAsync(IBrowserFile file, int orderId);                                 // InputFile's file
 }
@@ -588,11 +657,25 @@ compression would hold them back.
 **`Task<Stream>` (or `ValueTask<Stream>`) results** are the response body itself,
 `application/octet-stream`, with a `Content-Length` when the stream can seek. The server disposes
 the stream after sending it; the client reads the body as it arrives and disposes it when you
-dispose the stream, so dispose it. A `null` stream is a 204 and arrives as `null`. To send a file
-name or content type, return them from another method, or use a controller. Through filters,
+dispose the stream, so dispose it. A `null` stream is a 204 and arrives as `null`. Through filters,
 responses a retry dropped are disposed; if a filter wraps the stream (progress, decompression), you
 get its wrapper, and after a retry, when it can't be told which response the wrapper reads, the
 wrapper comes inside an `OwningStream` that disposes them all with it.
+
+**`Task<RemoteFile>` (or `ValueTask<RemoteFile>`) results** are the same, with a file name and a
+content type. On the server, return `new RemoteFile(stream, "report-2026.csv", "text/csv")`. The name
+travels in `Content-Disposition` (as `filename` and the UTF-8 `filename*`, so any name works) and the
+type in `Content-Type` (`application/octet-stream` when you give none). The client gets a `RemoteFile`
+with `Content` (the body, read as it arrives), `FileName`, `ContentType` and `Length`; dispose it. A
+`null` file is a 204 and arrives as `null`. Any content type works, `text/html` included. The server always sends `Content-Disposition` with a file,
+so an HTML answer without it (a login or fallback page) is still refused, as for JSON results. `FileName` is only ever a name: path parts the response
+carries (`../`, `C:\`) are dropped.
+
+```csharp
+await using var file = await Reports.ExportCsvAsync(2026);
+await using var target = File.Create(file.FileName ?? "export.csv");
+await file.Content.CopyToAsync(target);
+```
 
 **Uploads:** a `Stream` or `IBrowserFile` (from `Microsoft.AspNetCore.Components.Forms`)
 parameter makes the call `multipart/form-data`: one part per file, named after the parameter, and
@@ -604,7 +687,7 @@ the other parameters as JSON in a part named `json`. Route parameters still go i
   reads the whole file (`file.Size`), so put your own limit on the size before calling.
 * A `Stream` is read from its current position and left open: it's yours to dispose, as when the
   service runs in-process. If a handler sends the body again (a redirect, an auth challenge, a
-  retry), a seekable stream is sent again from that position; one that can't seek throws
+  retry), or a filter calls `next` again, a seekable stream is sent again from that position; one that can't seek throws
   `InvalidOperationException` instead of sending an empty body.
 * An `IBrowserFile` with an empty name is sent under the parameter's name.
 * A nullable file parameter (`Stream?`, `IBrowserFile?`) may be `null` and is left out; a missing
@@ -645,7 +728,12 @@ the generator found in the server project: a registration made with a factory, a
 doesn't call `AddRemoteServices()`. The app logs a warning at startup for both: one for each
 interface registered with a factory, and a single one for the app when `AddRemoteServices()` wasn't
 called (since 0.1.0-preview.13). In those, put the attributes on the interface methods or the route
-group instead. To stop the app at startup instead of logging the warning for a factory registration,
+group instead. A factory registration made before `AddRemoteServices()` (and not a singleton) is still
+protected: each call to its endpoints goes through the in-process check of its class's `[Authorize]`
+(see below), which answers 401 or 403 before the request is read or validated, and authenticates the
+policy's `AuthenticationSchemes`, as the authorization middleware does. Endpoint-level authorization (route group
+conventions, OpenAPI) still doesn't see those attributes, so the warning stays. To stop the app at startup
+instead of logging the warning for a factory registration,
 set `AddRemoteServices(o => o.StrictAuthorization = true)` (since 1.0.0-rc.3; see below).
 
 **What's tested** (`tests/Blazor.AutoGen.Tests/AuthTests.cs`):
@@ -670,7 +758,7 @@ When signed out, the proxy throws `HttpRequestException` with `StatusCode` set t
 
 **In-process calls are checked too** (since 1.0.0-rc.2). Prerendering and Interactive Server call
 the service directly, without the endpoint. `AddRemoteServices()` wraps each registered
-implementation in a guard that applies the same `[Authorize]` and `[AllowAnonymous]` attributes
+implementation in a guard that applies the same `[Authorize]`, `[AllowAnonymous]` and requirement (`IAuthorizationRequirementData`) attributes
 (interface method, implementation class and method) to the AuthenticationStateProvider's user, and
 throws `UnauthorizedAccessException` when the policy refuses it. Catch it where a component calls a
 protected method, as you'd catch the proxy's 401 in WebAssembly. Methods without `[Authorize]` go
@@ -824,6 +912,8 @@ builder.Services.AddCors(o => o.AddPolicy("app", p => p
     .WithHeaders("Content-Type", "X-Blazor-AutoGen")
     .AllowAnyMethod()
     .AllowCredentials()));
+// RemoteFile responses expose Content-Disposition (the file name) themselves. A policy that lists its
+// own exposed headers (WithExposedHeaders) replaces that: add "Content-Disposition" to it.
 // ...
 app.UseCors();
 // After UseCors, in this order. The Blazor template doesn't call them, so ASP.NET Core adds them
@@ -882,6 +972,17 @@ builder.Services.AddRemoteClients();
 Use a `DelegatingHandler` for plain HTTP concerns. Use a filter when you need to know which
 method is being called or want to work with the typed arguments and result.
 
+* **Lifetime:** filters are resolved once per DI scope (in WebAssembly, once for the app), transient
+  ones too, and shared by concurrent calls. Keep per-call state in `context.Items`.
+* **What a filter can change:** the arguments, headers, options, version, and the URI. The body and
+  the HTTP method belong to the proxy: a `Content` or `Method` set on `context.Request` isn't sent.
+* **Timeouts on streamed results:** for `IAsyncEnumerable<T>`, `Task<Stream>` and `Task<RemoteFile>`,
+  `next` returns when the response headers arrive, so a token a filter puts on `context.CancellationToken`
+  covers the call up to there, not the reading of the items or the body. Pass a token to the method
+  itself, or use `HttpClient.Timeout`, to bound the whole download.
+* A filter's result must fit the method: returning `null` for a `Task<int>`, or another type, fails
+  the call with an `InvalidOperationException` that names the method.
+
 ## Returning errors to the client
 
 When a call fails, the proxy throws `HttpRequestException` with `StatusCode` set. If the response is
@@ -915,6 +1016,77 @@ sealed class BusinessErrorHandler(IProblemDetailsService problems) : IExceptionH
 
 Only map exceptions whose message is meant for users. An unhandled exception stays a 500, and in
 production `AddProblemDetails()` doesn't put its message in the response.
+
+## Validating requests
+
+Blazor's `EditForm` validates in the browser, but anyone can call the endpoints with anything, so the
+endpoints check the same DataAnnotations on the server. Nothing to set up:
+
+```csharp
+[Remote]
+public interface IOrderService
+{
+    Task<int> PlaceAsync(NewOrder order, [Range(1, 10)] int priority);
+    Task<Order[]> FindAsync([StringLength(40)] string? text, [Range(1, 100)] int page);
+}
+
+public sealed class NewOrder
+{
+    [Required] public string? Customer { get; set; }
+    public List<Line> Lines { get; set; } = [];   // each line's attributes are checked too
+}
+```
+
+* **What's checked:** DataAnnotations attributes on the interface method's parameters (body, query
+  and route values alike), and the attributes, class-level attributes and `IValidatableObject` of the
+  objects they carry, nested objects, collection items and dictionary values included, as MVC does.
+  Only members JSON fills are checked and looked into: settable properties, constructor parameters,
+  `[JsonInclude]` properties and fields (all public fields with `IncludeFields`), and read-only objects
+  JSON populates; not `[JsonIgnore]`. Computed properties never run, and their rules (or those of an
+  ignored property) aren't checked: the client can't set them. `[Display(Name = ...)]` names a member
+  in the messages. Framework types (`string`, `Guid`, `List<int>`...) aren't looked
+  into, nor are file and `CancellationToken` parameters. Nullable structs (`Box?`) are, and so are the
+  items of an `IAsyncEnumerable<T>` parameter (JSON reads it as one array, so the service still gets them all).
+* **Limits:** a request with more than `MaxValidatedObjects` objects to check (default 100,000, for
+  the whole request; raise it for bulk endpoints), or nested deeper than the wire JSON's `MaxDepth`, gets 400 with an error under `$` instead of going through partly unchecked.
+* On a positional record, the attribute can go on the parameter (`record Line([Range(1, 99)] int
+  Quantity)`) or on the property (`[property: Range(1, 99)]`); both are checked. On a `record struct`, put it on the property. A parameter attribute that compares with other values (`[Compare]`) doesn't work
+  on interface method parameters; use `IValidatableObject` on a DTO for that.
+* **What fails:** a request that breaks a rule gets **400** with validation problem details, the same
+  shape as ASP.NET Core's `ValidationProblemDetails`: `errors` keyed by the JSON path
+  (`order.customer`, `order.lines[1].quantity`, `priority`), with the wire's property names. The
+  `detail` lists them, so the generated client's `HttpRequestException` message does too:
+
+  ```text
+  Remote call App.IOrderService.PlaceAsync failed: 400 BadRequest. order.customer: The Customer field is required. priority: The field priority must be between 1 and 10.
+  ```
+
+* `IValidatableObject.Validate` runs once an object's attributes pass, as with
+  `Validator.TryValidateObject`. Its `ValidationContext` can resolve services from the request.
+* Only HTTP calls are validated. In-process calls (prerendering, Interactive Server) come from your
+  own code, which `EditForm` or the service itself validates.
+* **Turning it off:** `AddRemoteServices(o => o.ValidateRequests = false)`, for example when some
+  method sends a DTO with `[Required]` properties half-filled on purpose.
+
+## OpenAPI descriptions (opt-in)
+
+By default the remote endpoints stay out of your OpenAPI document. To list them for other clients (a
+mobile app, a partner, a code generator):
+
+```csharp
+builder.Services.AddOpenApi();                                     // or Swashbuckle, NSwag
+builder.Services.AddRemoteServices(o => o.DescribeEndpoints = true);
+```
+
+Each endpoint is described as it travels: route and query parameters by name, the JSON body as one
+object with a property per parameter, uploads as `multipart/form-data` (the `json` part and a part
+per file), the result (`application/octet-stream` for `Stream` and `RemoteFile`, 204 for methods with
+no result), and a tag named after the interface. The body's schema is named after the generated
+request class (`App_IOrderService_PlaceAsync_Request`, say).
+
+The schema uses your app's HTTP JSON options, as for any minimal API. If you changed the wire format
+(see [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it)), make the same change
+in `ConfigureHttpJsonOptions` so the document matches.
 
 ## Logging errors
 
@@ -1208,11 +1380,11 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG004 | Error | No `ref`, `out` or `in` parameters |
 | BAG005 | Error | A remote interface is not generic |
 | BAG006 | Error | A remote interface declares only methods |
-| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop. A `Stream` or `IBrowserFile` parameter and a `Task<Stream>` result are fine: they're sent as files |
+| BAG008 | Warning | Parameter and return types can be sent as JSON (not `object`, `dynamic`, tuples, stacks, a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray`), and neither can the public properties of the DTOs they contain, at any depth. Stacks reverse order on every hop. A `Stream` or `IBrowserFile` parameter and a `Task<Stream>` or `Task<RemoteFile>` result are fine: they're sent as files |
 | BAG009 | Warning | One implementation per interface in a project that calls `AddRemoteServices()`, otherwise register it yourself |
 | BAG010 | Warning | DTOs don't rely on Newtonsoft.Json attributes that have no System.Text.Json counterpart |
 | BAG011 | Error | No two remote endpoints share a route and HTTP method (routes compared case-insensitively, as ASP.NET Core does), across projects too |
-| BAG012 | Error | No remote endpoint has the same route as a controller action that accepts the same HTTP method, in the server project |
+| BAG012 | Error | No remote endpoint has the same route as a controller action (its own or one it inherits from a base controller) that accepts the same HTTP method, in the server project |
 | BAG013 | Error | Routes are paths of literal segments and `{name}` or `{name:constraint}` parameters: no optional, default or catch-all parameters, leftover `[tokens]`, `?`, `#`, `"`, `\`, spaces, or empty, `.` or `..` segments |
 | BAG014 | Info | Your controllers follow a route pattern and remote endpoints don't: suggests the exact `RemoteConvention` line |
 | BAG015 | Warning | A DTO uses `[JsonExtensionData] JsonObject`, which System.Text.Json 8, 9 and 10 write as invalid JSON (fixed in .NET 11); use `Dictionary<string, JsonElement>` |
@@ -1222,9 +1394,14 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG019 | Error (build) | The build uses the .NET 8 SDK / Visual Studio 17.8 or later, which can load the generator. Reported by the package's MSBuild targets, before compiling |
 | BAG020 | Warning | No interface or abstract class without `[JsonDerivedType]` (or a `[JsonConverter]`) is sent, at any depth: System.Text.Json can write one but not read it back |
 | BAG021 | Error | Each `{parameter}` of a route names one of the method's parameters, once, and that parameter is a single simple value |
+| BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
 | BAG023 | Error | A remote interface isn't private, protected or file-local (nor nested in such a type): the generated code must be able to implement and call it |
 | BAG024 | Error | No two parameters of a remote method sent in the body or query string differ only in case: JSON names and query keys are matched case-insensitively |
-| BAG022 | Warning | A project doesn't declare `[Remote]` interfaces while it can also see a referenced project's generated code (`InternalsVisibleTo`): it would generate a second copy, and calls to `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` there would be ambiguous (CS0121) |
+| BAG025 | Error | Every `[Remote(Exclude = true)]` method has a client implementation in the interface's `[RemoteClient]` class, in the project that generates the client; the message gives the signature to add |
+| BAG026 | Error | A `[RemoteClient]` class is in the project that generates the client, names a `[Remote]` interface and is `internal`, `partial`, not `file`-local, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes (publicly or not), matches the interface's return types, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
+| BAG027 | Error | A remote interface doesn't inherit one method (same name and parameters) from two unrelated interfaces: a call to it would be ambiguous. Re-declare it on the remote interface with `new` |
+| BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
+| BAG029 | Warning | `[Remote]` on a method of a class or struct, where it has no effect: it belongs on an interface or an interface method |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see
@@ -1249,15 +1426,15 @@ severity settings both work.
   project. Conventionally routed controllers, minimal APIs you map yourself, and endpoints from
   other assemblies aren't checked; ASP.NET Core reports those collisions at request time.
 * Streaming is one way, server to client: an `IAsyncEnumerable<T>` parameter isn't streamed (it is
-  sent as one JSON array). Downloads carry the bytes only, not a file name or content type.
-* Not supported yet: deriving the interface from a class.
+  sent as one JSON array).
+* Class-first authoring (`[Remote]` on a class instead of an interface) isn't supported.
 * A remote interface or method can't be generic itself (BAG005, BAG002): an endpoint has one
   route and one set of types, and the client can't send a type argument. Inherit a closed generic
   interface instead (`IProductRepository : IRepository<Product>`).
 
 ## Performance
 
-Measured with [`benchmarks/`](benchmarks/Blazor.AutoGen.Benchmarks) (BenchmarkDotNet,
+Measured with [`benchmarks/`](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/benchmarks/Blazor.AutoGen.Benchmarks) (BenchmarkDotNet,
 .NET 10, Release, one developer machine). Use the numbers to compare against each other, not as
 absolutes.
 
@@ -1373,9 +1550,10 @@ pwsh benchmarks/Size/measure.ps1 -ExtraMethods 300   # plus 300 more
 
 ## Sample
 
-[`samples/SampleApp`](samples/SampleApp) is the stock `dotnet new blazor -int Auto -au Individual`
+[`samples/SampleApp`](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/samples/SampleApp) is the stock `dotnet new blazor -int Auto -au Individual`
 template, with the Weather page moved to the `.Client` project and backed by `IWeatherService`, and a
-Products page backed by `IProductService` that covers every scenario in this README:
+Products page backed by `IProductService` that shows the common ones (the tests cover the rest:
+streaming, files, OpenAPI, hand-written client methods):
 
 | Scenario | Where |
 | --- | --- |
@@ -1384,6 +1562,7 @@ Products page backed by `IProductService` that covers every scenario in this REA
 | POST with a DTO body (explicit, since a DTO can't go in a query string) | Products: **Up to 10.00** |
 | POST, PUT, PATCH (explicit `Method`, custom route) and DELETE | Products: **Add**, **+1 stock**, **Set**, **Delete** |
 | `[Authorize]` on a DELETE endpoint | Products: **Delete** while signed out answers 401 |
+| Request validation (on by default) | `NewProduct`'s rules; Products: **Add** with an empty name answers 400 with the error |
 | Response compression (`o.CompressResponses = true`) | `SampleApp/Program.cs`; Products: **Load all** comes back Brotli-compressed |
 | An `IRemoteCallFilter` | `SampleApp.Client/Services/CallLog.cs` logs each call's HTTP method on the Products page |
 
@@ -1411,8 +1590,8 @@ the browser's network tab, or the call log at the bottom of the Products page.
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues and pull requests are welcome. See [CONTRIBUTING.md](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/LICENSE)

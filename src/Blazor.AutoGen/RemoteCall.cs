@@ -13,7 +13,8 @@ namespace Blazor.AutoGen
     /// before calling next, inspect or replace the result after, catch exceptions,
     /// or call next again to retry.
     /// </summary>
-    /// <remarks>Singleton and scoped filters are shared by concurrent calls, so keep them free of per-call state.
+    /// <remarks>Filters are resolved once per DI scope (in WebAssembly, once for the app), transient ones included, and
+    /// shared by concurrent calls, so keep them free of per-call state.
     /// Per-call data belongs in <see cref="RemoteCallContext.Items"/>.</remarks>
     public interface IRemoteCallFilter
     {
@@ -29,7 +30,8 @@ namespace Blazor.AutoGen
     {
         private readonly string[] _parameterNames;
 
-        /// <summary>Created by generated code.</summary>
+        /// <summary>Created by generated code; not meant to be called by apps, and may gain parameters.</summary>
+        [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
         public RemoteCallContext(string interfaceName, string methodName, string[] parameterNames, object?[] arguments,
             Type? resultType, HttpRequestMessage request, IServiceProvider services, CancellationToken cancellationToken)
         {
@@ -74,8 +76,8 @@ namespace Blazor.AutoGen
         /// <summary>
         /// Template for the HTTP request: change its headers, options, version or URI. Each send copies it into a new
         /// message with the JSON body (for GET and DELETE, the query string, added after any query already on the URI)
-        /// built from <see cref="Arguments"/>, so retrying by calling next again is safe (except with a Stream or
-        /// IBrowserFile argument, which can be read only once). Route parameters fill the path from the arguments
+        /// built from <see cref="Arguments"/>, so retrying by calling next again is safe. A Stream argument is sent again
+        /// from where it was when the call was made; one that can't seek, and an IBrowserFile, can be sent only once. Route parameters fill the path from the arguments
         /// unless you replace the URI.
         /// </summary>
         public HttpRequestMessage Request { get; }

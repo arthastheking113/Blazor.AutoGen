@@ -14,6 +14,7 @@ public interface ITenantOrders
     [Remote("on/{day}/{shade}")] Task<string> OnAsync(string tenant, DateOnly day, Shade shade, string note);
     [Remote(RemoteHttpMethod.Get, "keys/{key:guid}")] Task<string> KeyAsync(string tenant, Guid? key);
     [Remote(RemoteHttpMethod.Get, "case/{ID}")] Task<string> CaseAsync(string tenant, int id);                 // names match case-insensitively
+    [Remote(RemoteHttpMethod.Get, "/{tenant}:summary")] Task<string> SummaryAsync(string tenant);              // a ':' in the first segment
 }
 
 [Remote("api/stream")]
@@ -21,6 +22,7 @@ public interface IStreamingService
 {
     IAsyncEnumerable<Item> ItemsAsync(int count, CancellationToken cancellationToken = default);
     [Remote(RemoteHttpMethod.Get, "numbers/{count}")] IAsyncEnumerable<int> NumbersAsync(int count);
+    [Remote(RemoteHttpMethod.Get, "tags/{tag}")] IAsyncEnumerable<string> TagAsync(string tag);
     IAsyncEnumerable<int> UntilReleasedAsync();   // yields 1, then waits until the test releases it
     IAsyncEnumerable<int>? NullItemsAsync();
     IAsyncEnumerable<int> RangeAsync(int count);  // produced without ever waiting
@@ -30,8 +32,11 @@ public interface IStreamingService
 
     Task<Stream> DownloadAsync(string text);
     ValueTask<Stream?> NothingAsync();
+    Task<RemoteFile> ExportAsync(string text, string name, string? type);
+    [Remote(RemoteHttpMethod.Get, "files/{name}")] ValueTask<RemoteFile?> FileAsync(string name);
 
     Task<string> UploadAsync(Stream content, string label);
+    Task<string> ImportAsync(Stream content, IAsyncEnumerable<int> rows); // a file next to a stream of items
     Task<string> UploadOptionalAsync(string label, Stream? content);
     [Remote("files/{folder}")] Task<string> UploadFileAsync(string folder, IBrowserFile file, Item meta);
 }

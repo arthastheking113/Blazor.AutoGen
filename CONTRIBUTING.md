@@ -24,12 +24,12 @@ You need the .NET 10 SDK.
 
 | Path | What it is |
 | --- | --- |
-| `src/Blazor.AutoGen` | The `[Remote]` attribute and filter types (net8.0 and netstandard2.0). This project builds the NuGet package and packs the generator into `analyzers/dotnet/cs`. |
+| `src/Blazor.AutoGen` | The `[Remote]`, `[RemoteClient]` and `[RemoteConvention]` attributes, `RemoteFile`, `RemoteServerOptions` and the filter types (net8.0 and netstandard2.0). This project builds the NuGet package and packs the generator into `analyzers/dotnet/cs`. |
 | `src/Blazor.AutoGen.Generator` | The incremental source generator (netstandard2.0, Roslyn 4.8). |
 | `tests/TestContracts` | A plain shared contracts library. The generator must emit nothing here. |
 | `tests/TestNamedContracts` | A contracts library with no `RemoteConvention`, so method names pick the HTTP method (the default) across projects. |
 | `tests/TestClient` | Plays the `.Client` project: interfaces plus generated proxies. |
-| `tests/Blazor.AutoGen.Tests` | Plays the server: implementations plus generated endpoints. It holds these test classes:<br>• `RoundTripTests`: payloads and hosting<br>• `AuthTests`: every auth setup<br>• `HttpClientTests`: custom `HttpClient`s, `IRemoteCallFilter`, cookies and token refresh<br>• `ConcurrencyTests`: thread safety<br>• `JsonTests`: wire JSON isolation, and Newtonsoft alongside System.Text.Json<br>• `GeneratorTests`: diagnostics, each project kind, and caching<br>• `RouteTests`: route naming, overloads, duplicates, controller conflicts and suggestions. Every route is checked to be identical on the client and the server.<br>• `RouteRuntimeTests`: the same routes over HTTP<br>• `HttpMethodTests`: GET, PUT, PATCH and DELETE over HTTP, query strings for every supported type<br>• `NamedMethodTests`: HTTP methods from method names, from another project<br>• `MethodNotAllowedTests`: 405 and `Allow` for the wrong method, behind status-code pages<br>• `CompressionTests`: `CompressResponses`<br>• `Ported/`: scenarios from dotnet/runtime and dotnet/aspnetcore test suites |
+| `tests/Blazor.AutoGen.Tests` | Plays the server: implementations plus generated endpoints. It holds these test classes:<br>• `RoundTripTests`: payloads and hosting<br>• `AuthTests`: every auth setup<br>• `HttpClientTests`: custom `HttpClient`s, `IRemoteCallFilter`, cookies and token refresh<br>• `ConcurrencyTests`: thread safety<br>• `JsonTests`: wire JSON isolation, and Newtonsoft alongside System.Text.Json<br>• `GeneratorTests`: diagnostics, each project kind, and caching<br>• `RouteTests`: route naming, overloads, duplicates, controller conflicts and suggestions. Every route is checked to be identical on the client and the server.<br>• `RouteRuntimeTests`: the same routes over HTTP<br>• `HttpMethodTests`: GET, PUT, PATCH and DELETE over HTTP, query strings for every supported type<br>• `NamedMethodTests`: HTTP methods from method names, from another project<br>• `MethodNotAllowedTests`: 405 and `Allow` for the wrong method, behind status-code pages<br>• `CompressionTests`: `CompressResponses`<br>• `StreamingTests`: route parameters, `IAsyncEnumerable<T>`, `Stream` and `RemoteFile` downloads, uploads<br>• `ValidationAndDescriptionTests`: `ValidateRequests` and `DescribeEndpoints` (ApiExplorer)<br>• `HandWrittenTests`: `[Remote(Exclude = true)]` methods written in a `[RemoteClient]` class<br>• `Ported/`: scenarios from dotnet/runtime and dotnet/aspnetcore test suites |
 | `benchmarks/Blazor.AutoGen.Benchmarks` | Generator cost (full build and per keystroke) and per-call runtime cost against hand-written code. |
 | `benchmarks/Size` | `measure.ps1`: the WebAssembly download with generated clients against two styles of hand-written ones. |
 | `samples/SampleApp*` | The Interactive Auto template using the generator. |
@@ -61,8 +61,9 @@ committed; the README's "Where the generated code lives" section explains this f
   than calling `ToDisplayString()` for checks.
 * The build treats warnings as errors (`Directory.Build.props`), samples included.
 * Generated code must compile as C# 12 and use `global::`-qualified names.
-* A new unsupported shape gets a diagnostic (`BAG0xx`), a row in the README table, and an
-  `InlineData` case in `GeneratorTests`.
+* A new unsupported shape gets a diagnostic (`BAG0xx`) in `Diagnostics.cs` and `Diagnostics.ById`, a
+  line in `src/Blazor.AutoGen.Generator/AnalyzerReleases.Unshipped.md` (the build fails without it,
+  RS2000), a row in the README table, and an `InlineData` case in `GeneratorTests`.
 * Client proxies end up in the browser's download. After changing `ClientEmitter`, run
   `pwsh benchmarks/Size/measure.ps1` and compare with the numbers in
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md#download-size-benchmarkssizemeasureps1).

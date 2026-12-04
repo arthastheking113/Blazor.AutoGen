@@ -20,7 +20,8 @@ namespace Blazor.AutoGen.Generator
         bool HasSkipStatusCodePages,
         bool Supported = true,   // the target has the .NET 8 APIs the generated code for this kind of project uses
         bool FromReference = false,  // a referenced assembly's generated extensions are visible here and cover it all: use those
-        string? VisibleCopy = null); // the referenced assembly whose generated extensions are visible here (InternalsVisibleTo)
+        string? VisibleCopy = null, // the referenced assembly whose generated extensions are visible here (InternalsVisibleTo)
+        bool HasParameterBindingMetadata = false); // ASP.NET Core 9+: ApiExplorer reads parameters from IParameterBindingMetadata
 
     internal sealed record InterfaceModel(
         string Fqn,          // global::Ns.IFoo
@@ -35,7 +36,8 @@ namespace Blazor.AutoGen.Generator
         string TypeName,                    // IFoo
         string? InterfaceRoute,             // [Remote("...")] on the interface
         Convention? Convention,             // [assembly: RemoteConvention] of the declaring assembly
-        LocationInfo? Location);
+        LocationInfo? Location,
+        EquatableArray<MethodModel> Defaults = default); // public default interface methods: the guard forwards them to the class
 
     internal sealed record MethodModel(
         string Name,
@@ -55,7 +57,22 @@ namespace Blazor.AutoGen.Generator
         string HttpMethod = "POST", // POST, GET, PUT, PATCH or DELETE
         bool StreamResult = false, // Task<Stream> / ValueTask<Stream>: the response body itself, not JSON
         string Declaring = "",     // the interface that declares it (the remote interface itself, or one it inherits), as Fqn
-        string DeclaringTypeOf = ""); // the same without nullable annotations, for typeof()
+        string DeclaringTypeOf = "", // the same without nullable annotations, for typeof()
+        bool FileResult = false,   // Task<RemoteFile>: like StreamResult (also set), plus the file name and content type
+        bool Excluded = false,     // [Remote(Exclude = true)]: not remote; the [RemoteClient] class must implement it
+        string ClientKey = "",     // matched against the [RemoteClient] class's methods (RemoteGenerator.ClientKey)
+        string Identifier = "",    // the name as C# writes it (@lock for a keyword); Name stays as is for strings and routes
+        EquatableArray<string> Hides = default); // interfaces (as Fqn) whose same-signature method this one hides: implemented too
+
+    /// <summary>
+    /// A class marked [RemoteClient(typeof(IFoo))]: the generated client of IFoo is emitted as (a part of) it.
+    /// </summary>
+    /// <param name="Members">Signature keys (see ClientKeys) of the methods the class implements itself.</param>
+    /// <param name="Problem">Why the class can't be used (BAG026), or null.</param>
+    internal sealed record ClientClassModel(string InterfaceFqn, string Namespace, string Name, string Fqn,
+        EquatableArray<string> Members, string? Problem, LocationInfo? Location, EquatableArray<string> Notes,
+        bool CanStub = false,  // a partial, non-nested, non-generic, non-static class: while BAG026 stands, it gets stand-ins
+        bool StubHttpClient = false, bool StubServices = false); // which stand-ins: the members the class doesn't declare itself
 
     /// <param name="Scalar">How the value is written as text (a route value), or null when it isn't a simple value.</param>
     /// <param name="File">"stream" for Stream, "browser" for IBrowserFile: sent as a multipart file part. Null otherwise.</param>

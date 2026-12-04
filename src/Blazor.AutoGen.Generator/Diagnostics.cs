@@ -104,8 +104,32 @@ namespace Blazor.AutoGen.Generator
             "Remote method parameter names must differ in more than case",
             "Parameters '{0}' and '{1}' of remote method '{2}' differ only in case; JSON names and query keys are matched case-insensitively, so every call would fail. Rename one.");
 
+        public static readonly DiagnosticDescriptor MissingClientMethod = Error("BAG025",
+            "Excluded method has no client implementation",
+            "'{0}' is [Remote(Exclude = true)], so its client side is yours to write, and the client of '{1}' doesn't have it: add '{2}' to {3}");
+
+        public static readonly DiagnosticDescriptor InvalidClientSetup = Error("BAG026",
+            "Invalid [RemoteClient] class or Exclude",
+            "{0}");
+
+        public static readonly DiagnosticDescriptor AmbiguousInheritedMethod = Error("BAG027",
+            "Remote interface inherits one method from two interfaces",
+            "Remote interface '{0}' inherits two '{1}' methods with the same parameters ({2}), so a call to it is ambiguous and the generated code can't pick one. Declare it on '{0}' with 'new' to make it one method, or rename one of them.");
+
+        public static readonly DiagnosticDescriptor UnsupportedMember = Error("BAG028",
+            "Remote interface member can't be generated",
+            "{0}");
+        public static readonly DiagnosticDescriptor MisplacedRemote = Warning("BAG029",
+            "[Remote] outside an interface has no effect",
+            "[Remote] on '{0}' has no effect: it only works on an interface or an interface method. Put it on the interface the class implements, or remove it.");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [MisplacedRemote.Id] = MisplacedRemote,
+            [AmbiguousInheritedMethod.Id] = AmbiguousInheritedMethod,
+            [UnsupportedMember.Id] = UnsupportedMember,
+            [MissingClientMethod.Id] = MissingClientMethod,
+            [InvalidClientSetup.Id] = InvalidClientSetup,
             [VisibleGeneratedCopy.Id] = VisibleGeneratedCopy,
             [RouteParameter.Id] = RouteParameter,
             [AbstractType.Id] = AbstractType,

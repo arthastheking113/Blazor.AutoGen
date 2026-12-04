@@ -34,6 +34,9 @@ public interface IItemsService
 
     Task<Collections> CollectionsAsync(int[] ids, List<string> names, IEnumerable<Shade> shades, IReadOnlyList<Guid> keys);
 
+    // Nullable collections: null and empty stay apart (except for strings, where an empty one arrives as null).
+    Task<string> NullableCollectionsAsync(int[]? ids, List<Shade>? shades, string[]? names);
+
     Task<int> CountAsync();
 
     Task<string> WaitAsync(string text, CancellationToken cancellationToken);

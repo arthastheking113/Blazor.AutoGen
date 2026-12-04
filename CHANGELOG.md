@@ -4,9 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] - 1.0.0
+## [Unreleased]
 
-The first stable version. Release candidates and preview builds are on NuGet:
+## [1.0.0] - 2026-12-03
+
+The first stable version. It, and the release candidates and previews before it, are on NuGet:
+
+- `Blazor.AutoGen` 1.0.0 (2026-12-03): the changes under "Since 1.0.0-rc.3" below: request validation
+  (**behaviour change**: on by default), OpenAPI descriptions, `RemoteFile` downloads, hand-written
+  client methods (`[Remote(Exclude = true)]` and `[RemoteClient]`), a security fix for factory
+  registrations, and fixes for generated code that didn't compile.
 
 - `Blazor.AutoGen` 1.0.0-rc.3 (2026-12-02): the changes under "Since 1.0.0-rc.2" below: security hardening
   (**behaviour change**: cross-site and same-site GET and DELETE requests, including from another
@@ -21,7 +28,7 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `Blazor.AutoGen` 1.0.0-rc.1 (2026-12-02), the first release candidate: the changes under
   "Since 0.1.0-preview.14" below, which settle the public API before 1.0.0 (**breaking**:
   `AddRemoteServices(o => ...)` takes a `RemoteServerOptions`, and `RemoteHttpMethods` is renamed
-  `RemoteHttpMethodInference`). From here to 1.0.0 only fixes are planned, no breaking changes.
+  `RemoteHttpMethodInference`). No public API was removed or renamed after it; 1.0.0 adds APIs and one behaviour change (validation on by default).
 - `Blazor.AutoGen` 0.1.0-preview.14 (2026-12-01): the changes under
   "Since 0.1.0-preview.13" below: route parameters, streaming, file uploads and downloads,
   NativeAOT, and .NET 8 and 9 tested in CI (**breaking** for clients other than the generated one
@@ -52,6 +59,143 @@ The first stable version. Release candidates and preview builds are on NuGet:
 - `Blazor.AutoGen` 0.1.0-preview.2 (2026-11-29), the first build under the new name.
 - `InteractiveAutoCodeGen` 0.1.0-preview.1 (2026-11-29), the same code under the old name. It is
   superseded by `Blazor.AutoGen`.
+
+**Since 1.0.0-rc.3** (1.0.0):
+
+- **Added: request validation, on by default (behaviour change).** The endpoints check
+  DataAnnotations before the service is called: attributes on the interface method's parameters
+  (`[Range(1, 100)] int page`), and the attributes and `IValidatableObject` of the DTOs they carry,
+  nested objects, collection items, dictionary values and the items of `IAsyncEnumerable<T>` parameters included. Only members JSON fills are checked
+  (settable properties, constructor parameters, `[JsonInclude]` fields...), so a `[JsonIgnore]` or
+  computed property with `[Required]` never fails a request. Rules on a positional record's parameters
+  (`record Line([Range(1, 99)] int Quantity)`) count, as in MVC. A request that fails gets 400 with
+  validation problem details (`errors` keyed by JSON path, such as `order.lines[1].quantity`), and
+  the client's exception message lists them. In-process calls aren't validated. A request that breaks
+  a DataAnnotations rule your DTOs already declare now gets 400 instead of reaching the service; turn it
+  off with `AddRemoteServices(o => o.ValidateRequests = false)`.
+  A request with more than `MaxValidatedObjects` (default 100,000) objects to check gets 400 rather
+  than going through partly unchecked; raise it for bulk endpoints (it must be at least 1).
+- **Added: OpenAPI descriptions (opt-in).** `AddRemoteServices(o => o.DescribeEndpoints = true)` puts
+  the endpoints in ApiExplorer, so `AddOpenApi()`, Swashbuckle and NSwag describe them as they travel:
+  route and query parameters, the JSON body object, multipart uploads, the result (204 for methods
+  without one), and a tag per interface. By default they stay out of the document, as before.
+- **Added: `RemoteFile` downloads.** Return `Task<RemoteFile>` (or `Task<RemoteFile?>`) to send a file
+  name and content type with the bytes: they travel as `Content-Disposition` (with the UTF-8
+  `filename*` form) and `Content-Type`, and the client's `RemoteFile` has them, with the length.
+  The server always sends it as an attachment with `X-Content-Type-Options: nosniff`, so a file's
+  content type (`text/html`, say) never makes a browser render it as one of the app's pages.
+  `Task<Stream>` is unchanged.
+- **Changed: a route value that can't be a path segment, or a null string inside a query-string
+  collection, fails the returned task** (or, for `IAsyncEnumerable<T>`, the enumeration) with
+  `ArgumentException`, instead of throwing from the proxy method. With filters it's checked after they ran, so a filter can fix the value; before, the
+  call failed before any filter saw it. Code that awaits the call sees the same exception.
+- **Added: `[Remote(Exclude = true)]` and `[RemoteClient]`.** Exclude leaves one method of a `[Remote]`
+  interface out of the generated code (no endpoint, no client code). Its client side goes in an
+  internal partial class marked `[RemoteClient(typeof(IMyService))]`, which becomes the interface's
+  client and gets the generated methods, plus private `HttpClient` and `Services` properties for the
+  ones you write. **BAG025** fails the build when an excluded method has no implementation there, with
+  the signature to add; **BAG026** reports a `[RemoteClient]` class or an `Exclude` that can't work,
+  including a method with the right parameters but another return type, or a non-public one where the
+  generator writes a public one.
+- **Added: analyzer release tracking.** The generator's diagnostics are listed in
+  `AnalyzerReleases.Shipped.md` under Release 1.0.0, and the build fails if one is added or changed
+  without an entry.
+- **Fixed (security): a factory registration's class-level `[Authorize]` is enforced over HTTP.**
+  With `AddScoped<IFoo>(sp => ...)` the endpoint can't read the class's attributes and used the class the
+  generator found in the server project instead, so it was anonymous when the factory made another class
+  (from another project, say) unless the attributes were on the interface (a startup warning said so). The endpoint now keeps the
+  in-process check, which reads the real class, and answers 401 or 403 before it reads or validates the request. Registrations made after
+  `AddRemoteServices()` or as singletons still only get the warning (or fail with `StrictAuthorization`).
+- **Added: BAG028.** A remote interface member the generated code can't implement or send is an
+  error instead of generated code that doesn't compile (or worse): a `Span<T>` or pointer parameter,
+  an inherited `IDisposable`/`IAsyncDisposable` (the proxy would call the server when a DI scope ends,
+  and any caller could dispose the service), a `new` method that hides one with another return type, a static abstract member, a re-abstracted
+  base method, `[Remote]` on a default interface method (never remote: its body runs in WebAssembly),
+  and a default method with the signature of a remote one that it doesn't hide (the call was
+  ambiguous, or silently reached the default method).
+- **Fixed: requirement attributes are enforced in-process.** The in-process check (prerendering,
+  Interactive Server, factory registrations over HTTP) now applies ASP.NET Core 8's
+  `IAuthorizationRequirementData` attributes too, as endpoints do, not only `[Authorize]`.
+- **Fixed: default interface methods reach the class.** With the in-process check on, a remote
+  interface's default method ran the interface's body even when the class had its own version. A
+  `[RemoteClient]` class no longer gets a false BAG026 for a member named like a default method.
+- **Fixed: a remote method named `AuthorizeAsync` or `Rule`** made the generated server code fail to compile.
+- **Fixed (security): a factory class's `[Authorize(AuthenticationSchemes = ...)]` is checked with
+  those schemes over HTTP.** The endpoint's in-process check used the request's default-scheme user, so
+  a user signed in with another scheme passed. It now authenticates the policy's schemes, as the
+  authorization middleware does: that user decides 401 or 403 and is the user the service sees, and
+  authorization handlers get the request as their resource.
+- **Fixed (security): BAG028 when a `new` method hides one with `[Authorize]`** (or `[AllowAnonymous]`,
+  or a requirement attribute) that it doesn't repeat. The generated code reads the hiding method's
+  attributes, so the hidden method's rule was silently lost. The same rule written another way
+  (`[Authorize("P")]` and `[Authorize(Policy = "P")]`) counts as repeated.
+- **Fixed (security): a default method hidden by a remote one** (`IB { Task E() => ...; }`,
+  `I : IB { new Task E(); }`) skipped the remote method's `[Authorize]` for an in-process call through
+  `IB`. It now goes through the remote method's check.
+- **Fixed: uploads retried by a filter.** A filter that calls `next` again sent an empty body for a
+  `Stream` argument. A seekable stream is now sent again from where the call found it; one that can't
+  seek fails, as with a handler that resends.
+- **Fixed: a filter that changes a route value and the URI** (adding a query, say) sent the path built
+  from the original value. The path is now built from the arguments as the filters left them.
+- **Fixed: a `:` in a route's first segment** (`[Remote("/books:search")]`, `"{id}:cancel"`) made every
+  call of that proxy fail: the path parsed as an absolute URI. A filter that makes such a URI absolute
+  gets the path rebuilt too.
+- **Fixed: an upload with an `IAsyncEnumerable<T>` parameter** got 500 on every call; a body that
+  can't be read into its type (an abstract or polymorphic value without `$type`) is 400, not 500; a
+  `RemoteFile` name with control characters is sent without them instead of failing the response.
+- **Fixed: generated code that didn't compile:** a `new` method hiding one with the same signature
+  (only one declaration was implemented), and a remote method named `HttpClient` or `Services` with a
+  `[RemoteClient]` class. Hiding a generic method (with other constraints), hiding that differs only in
+  nullability, and a `[RemoteClient]` class that implements a hiding method explicitly compile too.
+- **Added: BAG029 (warning)** for `[Remote]` on a class's method, which was silently ignored: it only
+  works on an interface or an interface method.
+- **Changed: a nullable query-string collection keeps `null` and empty apart (behaviour change).**
+  `int[]? ids` sent as `null` arrives as `null` (it arrived empty), and an empty one arrives empty
+  (sent as `ids=`). An empty nullable collection of strings arrives as `null`. Non-nullable collections
+  are unchanged: missing is empty.
+- **Fixed: BAG012 reads controller actions as MVC does.** Actions inherited from a base controller
+  count; an override's own route attributes replace the base method's (and with none, it takes the
+  first declaration's, not those in between); a `new` method leaves the base action in place;
+  `[ActionName]` fills `[action]`; object's methods, `IDisposable.Dispose` and generic methods aren't
+  actions.
+- **Fixed: diagnostics.** Errors in methods inherited from another assembly (a route parameter that
+  matches none, say) are reported at the interface; before, the interface was silently left out. BAG028
+  also covers non-public (`protected`, `internal`) and by-reference (`ref Task`) members; BAG026 a
+  `file`-local `[RemoteClient]` class; and a `file`-local implementation is no longer registered
+  (the generated code can't name it). BAG024 reads the route the endpoint gets (an absolute method
+  route, a convention's template).
+- **Fixed: a `RemoteFile` from another origin keeps its name.** File responses send
+  `Access-Control-Expose-Headers: Content-Disposition`, which a browser needs to show the header to
+  a cross-origin client (without it, the name was null and an HTML file was refused).
+- **Fixed: false BAG012 and BAG018 errors.** A controller action's template-less `[HttpGet]` next to
+  `[Route("...")]` no longer counts as a route of its own, a controller catch-all (`{**path}`) no longer
+  clashes with a remote `{parameter}`, a verb attribute with its own template (`[HttpPost("x")]`) no
+  longer limits the action's `[Route]` to its method (false BAG012 for one method, none for the
+  others, as MVC routes it), and a client library that never calls `AddRemoteClients()` gets
+  no BAG018 for its older targets (a `netstandard2.0` contracts build).
+- **Fixed: a service that reads the user in its constructor** (through `AuthenticationStateProvider`)
+  failed with a 500 when called over HTTP with the in-process check on: the endpoint created it before
+  handing over the request's user.
+- **Fixed: record implementations are registered.** `AddRemoteServices()` registers a record class
+  that implements a remote interface, as it does a class.
+- **Release:** the release workflow publishes only a commit whose CI (every .NET, the AOT smoke test)
+  passed.
+- **Added: BAG027.** A remote interface that inherits one method from two unrelated interfaces is an
+  error; it used to generate code that didn't compile. Re-declaring it with `new` makes it one method.
+- **Fixed: generated code that didn't compile** for a method named like a keyword (`Task @lock()`),
+  methods whose names matched generated members (`Guard`, `Get` next to `Get_Request`, `Find_2` next to
+  `Find` overloads), and a server-only generic method with a class-type constraint returning `T?`.
+- **Fixed: BAG012 also checks controller routes with parameters** (`orders/{id}`, `{id?}`), now that
+  remote routes can have them too.
+- **Fixed: client errors that answered 500.** A body past `MaxRequestBodySize` or too slow is 413 or
+  408, a value a DTO's constructor or setter refuses is 400, and a refusal by the in-process
+  `[Authorize]` check inside an endpoint call is 401 or 403. A download with a content type that
+  doesn't parse goes out as `application/octet-stream`.
+- **Fixed: the client's filter pipeline.** A filter that throws before awaiting fails the returned task
+  (it threw from the call for methods without a result), and a filter result that doesn't fit the method
+  fails with an `InvalidOperationException` naming it instead of a bare `NullReferenceException`.
+- **Changed:** `RemoteCallContext`'s constructor is hidden from IntelliSense (only generated code calls
+  it), and `RemoteFile` rejects a negative length. The package ships symbols (`.snupkg`).
 
 **Since 1.0.0-rc.2** (1.0.0-rc.3):
 
@@ -446,8 +590,8 @@ WebAssembly `HttpClient` proxy, the minimal API endpoints and the DI registratio
 
 - The wire format is System.Text.Json with web defaults on both sides, kept separate from the
   app's global JSON settings (`ConfigureHttpJsonOptions`, MVC with Newtonsoft).
-- `AddRemoteClients(configureJson: ...)` and `AddRemoteServices(configureJson)` customize it.
-  Pass the same method to both.
+- `AddRemoteClients(configureJson: ...)` and `AddRemoteServices(o => ... o.Json ...)` customize it.
+  Configure both the same way.
 - Configuring only one side gives a clear 400, never silently wrong data.
 
 ### Added: diagnostics
@@ -455,28 +599,9 @@ WebAssembly `HttpClient` proxy, the minimal API endpoints and the DI registratio
 All diagnostics point at real source locations, so `#pragma warning disable` and
 `.editorconfig` severities work.
 
-| Id | Severity | Meaning |
-| --- | --- | --- |
-| BAG001 | Error | Remote method must return `Task`, `Task<T>`, `ValueTask`, `ValueTask<T>` or `IAsyncEnumerable<T>` (catches sync methods) |
-| BAG002 | Error | Remote method can't be generic |
-| BAG004 | Error | No `ref` / `out` / `in` parameters |
-| BAG005 | Error | Remote interface can't be generic |
-| BAG006 | Error | Remote interface can only declare methods |
-| BAG007 | Error | Remote interface can't inherit other interfaces |
-| BAG008 | Warning | Type won't survive JSON: `object`, `dynamic`, tuples, stacks (order reverses on every hop, including inside a DTO), a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray` |
-| BAG009 | Warning | Several implementations in one project; register one yourself |
-| BAG010 | Warning | DTO relies on Newtonsoft.Json attributes with no System.Text.Json counterpart |
-| BAG011 | Error | Two remote endpoints share a route and HTTP method (case-insensitive, across projects) |
-| BAG012 | Error | Remote endpoint has the same route as a controller action that accepts the same HTTP method |
-| BAG013 | Error | Route isn't a valid path (optional, default or catch-all parameters, `?`, `#`...) |
-| BAG014 | Info | Controllers follow a route pattern; suggests the matching `RemoteConvention` line |
-| BAG015 | Warning | `[JsonExtensionData] JsonObject` is written as invalid JSON by System.Text.Json 8 to 10 (fixed in .NET 11) |
-| BAG016 | Error | A GET or DELETE parameter isn't a simple value, so it can't travel in the query string |
-| BAG017 | Info | A method whose name asks for GET or DELETE stays POST because a parameter can't travel in the query string |
-| BAG021 | Error | A route `{parameter}` doesn't name a simple parameter of the method |
-
-BAG003 ("remote method can't be overloaded") existed during development and was retired when
-overloads got their own routes.
+Diagnostics BAG001 to BAG029; the README's [rules table](README.md#rules-the-generator-checks) lists
+each one with its severity. BAG003 (overloads) and BAG007 (inherited interfaces) existed during
+development and were retired.
 
 ### Added: project
 
@@ -484,8 +609,8 @@ overloads got their own routes.
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md).
 - `samples/SampleApp`: the stock `dotnet new blazor -int Auto -au Individual` template, with
   Weather backed by `IWeatherService`. It shows both render paths and the `[Authorize]` method.
-- 409 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
-- GitHub Actions CI: build, test and pack on every push and pull request. Pushing a `v*` tag
+- 652 tests (xUnit), 144 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
+- GitHub Actions CI: build, test and pack on every push to main and every pull request. Pushing a `v*` tag
   publishes to nuget.org ([docs/publishing.md](docs/publishing.md)).
 - `Directory.Build.props` treats warnings as errors in every project, the samples included.
 
@@ -547,4 +672,3 @@ An optimization pass, profiled with `dotnet-trace` and measured with BenchmarkDo
 
 - Route parameters must be single required values (no optional, default or catch-all ones).
 - Streaming is server to client only; class-first authoring isn't supported.
-- Analyzer release tracking isn't done yet (`RS2008` is suppressed).
