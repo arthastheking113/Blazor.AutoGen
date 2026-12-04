@@ -81,7 +81,8 @@ namespace Blazor.AutoGen.Generator
             // One scan of class declarations finds both [Remote] implementations and MVC controllers.
             var classes = context.SyntaxProvider
                 .CreateSyntaxProvider(
-                    static (node, _) => node is ClassDeclarationSyntax c
+                    static (node, _) => node is TypeDeclarationSyntax c
+                                        && (c is ClassDeclarationSyntax || c is RecordDeclarationSyntax r && !r.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword)) // record classes implement services too
                                         && (c.BaseList is not null || c.AttributeLists.Count > 0 || c.Identifier.ValueText.EndsWith("Controller")),
                     static (ctx, ct) => ReadClass(ctx, ct))
                 .Where(static x => x is not null)
@@ -147,7 +148,7 @@ namespace Blazor.AutoGen.Generator
                 .Select(static (x, _) =>
                 {
                     var ((((((models, classInfos), caps), on), calls), clients), unused) = x;
-                    var found = ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on, calls);
+                    var found = ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on, calls, unused);
                     found.AddRange(ClientDiagnostics(models, clients, generatesClient: on && caps.Supported && !caps.FromReference && caps.IsClient && !caps.IsServer && !unused));
                     return new EquatableArray<DiagnosticInfo>(found);
                 })
@@ -224,13 +225,14 @@ namespace Blazor.AutoGen.Generator
         private static DiagnosticInfo Diag(DiagnosticDescriptor descriptor, LocationInfo? location, params string[] args) =>
             new(descriptor.Id, location, new EquatableArray<string>(args));
 
-        private static List<DiagnosticInfo> ProjectDiagnostics(IReadOnlyList<InterfaceModel> models, IReadOnlyList<ClassInfo> classInfos, Capabilities caps, bool enabled, bool callsAddRemoteServices)
+        private static List<DiagnosticInfo> ProjectDiagnostics(IReadOnlyList<InterfaceModel> models, IReadOnlyList<ClassInfo> classInfos, Capabilities caps, bool enabled, bool callsAddRemoteServices, bool unusedLibrary)
         {
             var found = models.SelectMany(m => m.Diagnostics).ToList();
 
             // Code would be generated here, but the target can't compile it: one error instead of dozens in generated files.
             // The arguments are filled in where the diagnostic is reported, from the compilation.
-            if (enabled && !caps.Supported && !caps.FromReference && models.Count > 0 && (caps.IsServer || caps.IsClient))
+            // A client library that never calls AddRemoteClients() generates nothing anyway (a netstandard2.0 contracts build).
+            if (enabled && !caps.Supported && !caps.FromReference && models.Count > 0 && (caps.IsServer || caps.IsClient && !unusedLibrary))
                 found.Add(new DiagnosticInfo(Diagnostics.NeedsNet8.Id, null, default));
             // This project's own interfaces next to a referenced project's visible generated code: two copies of the
             // extension class, so calls to it are ambiguous. Said once per interface, at its declaration.
@@ -656,35 +658,64 @@ namespace Blazor.AutoGen.Generator
             // with their type arguments filled in. A method the interface re-declares (new) hides the inherited one.
             var allMembers = type.GetMembers();
             var methods = new List<IMethodSymbol>(allMembers.Length);
+            var defaults = new List<IMethodSymbol>(); // default interface methods: the in-process guard forwards them
             var hasPropertyOrEvent = false;
             AddMembers(allMembers);
             foreach (var inherited in type.AllInterfaces)
+            {
+                // Disposal isn't a remote call: the proxy would call the server whenever a DI scope ends, and the endpoint
+                // would let any caller dispose the service. The class can implement IDisposable itself.
+                if (inherited.SpecialType == SpecialType.System_IDisposable || Is(inherited, "IAsyncDisposable", "System"))
+                {
+                    Report(Diagnostics.UnsupportedMember, type,
+                        $"Remote interface '{name}' inherits '{inherited.ToDisplayString()}', so disposing a DI scope would call the server and any caller could dispose the service. Implement it on the class instead, not on the interface.");
+                    continue;
+                }
                 AddMembers(inherited.GetMembers());
+            }
             if (hasPropertyOrEvent) Report(Diagnostics.MethodsOnly, type, name);
 
             void AddMembers(System.Collections.Immutable.ImmutableArray<ISymbol> members)
             {
                 foreach (var m in members)
                 {
+                    if (m is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsAbstract: false, IsStatic: false, IsSealed: false, DeclaredAccessibility: Accessibility.Public } dim)
+                    {
+                        defaults.Add(dim);
+                        continue;
+                    }
                     if (!m.IsAbstract || m.IsStatic) continue;
                     if (m is IMethodSymbol { MethodKind: MethodKind.Ordinary } ordinary)
                     {
                         var at = methods.FindIndex(e => SameSignature(e, ordinary));
-                        if (at < 0) methods.Add(ordinary);
+                        if (at < 0)
+                        {
+                            methods.Add(ordinary);
+                            continue;
+                        }
                         // Inherited twice: the more derived declaration hides the other, as in C#. From two unrelated
                         // interfaces, a call to it is ambiguous and the generated code can't pick one (BAG027).
-                        else if (!SymbolEqualityComparer.Default.Equals(methods[at].ContainingType, type))
+                        var have = methods[at];
+                        var haveHides = SymbolEqualityComparer.Default.Equals(have.ContainingType, type)
+                                        || have.ContainingType.AllInterfaces.Contains(ordinary.ContainingType, SymbolEqualityComparer.Default);
+                        var ordinaryHides = !haveHides && ordinary.ContainingType.AllInterfaces.Contains(have.ContainingType, SymbolEqualityComparer.Default);
+                        if (ordinaryHides) methods[at] = ordinary;
+                        if (!haveHides && !ordinaryHides)
+                            Report(Diagnostics.AmbiguousInheritedMethod, type, name, ordinary.Name, SymbolEqualityComparer.Default.Equals(have.ContainingType, ordinary.ContainingType)
+                                ? $"both from '{have.ContainingType.ToDisplayString()}'" : $"from '{have.ContainingType.ToDisplayString()}' and '{ordinary.ContainingType.ToDisplayString()}'");
+                        // 'new' with another return type: both methods stay in the interface, but the generated code writes one.
+                        else if (!SymbolEqualityComparer.Default.Equals(have.ReturnType, ordinary.ReturnType) || have.RefKind != ordinary.RefKind)
                         {
-                            var have = methods[at].ContainingType;
-                            if (ordinary.ContainingType.AllInterfaces.Contains(have, SymbolEqualityComparer.Default)) methods[at] = ordinary;
-                            else if (!have.AllInterfaces.Contains(ordinary.ContainingType, SymbolEqualityComparer.Default))
-                                Report(Diagnostics.AmbiguousInheritedMethod, type, name, ordinary.Name, SymbolEqualityComparer.Default.Equals(have, ordinary.ContainingType)
-                                    ? $"both from '{have.ToDisplayString()}'" : $"from '{have.ToDisplayString()}' and '{ordinary.ContainingType.ToDisplayString()}'");
+                            var (hider, hidden) = ordinaryHides ? (ordinary, have) : (have, ordinary);
+                            Report(Diagnostics.UnsupportedMember, type,
+                                $"'{hider.ContainingType.ToDisplayString()}.{hider.Name}' returns '{hider.ReturnType.ToDisplayString()}' and hides '{hidden.ContainingType.ToDisplayString()}.{hidden.Name}', which returns '{hidden.ReturnType.ToDisplayString()}'; the generated code implements one method for both. Give them the same return type, or different names.");
                         }
                     }
                     else if (m is IPropertySymbol or IEventSymbol) hasPropertyOrEvent = true;
                 }
             }
+            var abstractCount = methods.Count;
+            methods.AddRange(defaults);
 
             // Raw route inputs only; Routes.Finish turns them into routes in a cached pipeline step.
             var interfaceRoute = Routes.Declared(type);
@@ -699,9 +730,10 @@ namespace Blazor.AutoGen.Generator
                 var method = methods[index];
                 var parameters = method.Parameters;
                 // [Remote(Exclude = true)]: left out of the generated code; the [RemoteClient] class writes the client side.
-                var excluded = IsExcluded(method);
-                var methodHasRemote = HasRemote(method) && !excluded;
-                var isRemote = !excluded && (typeIsRemote || methodHasRemote);
+                var isDefault = index >= abstractCount; // a default interface method: never remote, only forwarded by the guard
+                var excluded = !isDefault && IsExcluded(method);
+                var methodHasRemote = !isDefault && HasRemote(method) && !excluded;
+                var isRemote = !isDefault && !excluded && (typeIsRemote || methodHasRemote);
                 anyRemote |= isRemote;
                 var (kind, result) = Classify(method.ReturnType);
                 var fileResult = result is not null && kind != ReturnKind.AsyncEnumerable && Is(result, "RemoteFile", "Blazor", "AutoGen");
@@ -751,6 +783,13 @@ namespace Blazor.AutoGen.Generator
                                 Report(Diagnostics.ParameterNameCase, parameters[b], parameters[a].Name, parameters[b].Name, display);
                     foreach (var p in parameters)
                     {
+                        // A Span or pointer can't be boxed for filters or held in the request object.
+                        if (p.Type.IsRefLikeType || p.Type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
+                        {
+                            Report(Diagnostics.UnsupportedMember, p,
+                                $"Parameter '{p.Name}' of remote method '{display}' is '{p.Type.ToDisplayString()}', a ref struct or pointer, which can't be sent. Use an array or a string.");
+                            continue;
+                        }
                         if (p.RefKind != RefKind.None) Report(Diagnostics.NoRefParameters, p, p.Name);
                         if (inQuery && !IsCancellationToken(p.Type) && Query(p.Type) is null)
                         {
@@ -821,7 +860,7 @@ namespace Blazor.AutoGen.Generator
                 // never starts with a digit, so "_1" can't come from a dot).
                 SafeName: fullName.Replace("_", "_1").Replace('.', '_'),
                 HasErrors: hasErrors,
-                Methods: new EquatableArray<MethodModel>(models),
+                Methods: new EquatableArray<MethodModel>(models.Take(abstractCount)),
                 Diagnostics: diagnostics.Count == 0 ? default : new EquatableArray<DiagnosticInfo>(diagnostics),
                 Routes: default,
                 AssemblyName: type.ContainingAssembly?.Name ?? "",
@@ -829,7 +868,8 @@ namespace Blazor.AutoGen.Generator
                 TypeName: type.Name,
                 InterfaceRoute: interfaceRoute,
                 Convention: convention,
-                Location: withDiagnostics ? LocationInfo.From(type, lineSpan: false) : null);
+                Location: withDiagnostics ? LocationInfo.From(type, lineSpan: false) : null,
+                Defaults: new EquatableArray<MethodModel>(models.Skip(abstractCount)));
         }
         // Same name, type parameter count and parameter types and modifiers: one hides the other.
         private static bool SameSignature(IMethodSymbol a, IMethodSymbol b)

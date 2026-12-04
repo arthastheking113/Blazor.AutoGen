@@ -15,6 +15,8 @@ public interface ICalculator
     Task ResetAsync();
     ValueTask<int> CountAsync();
     Task<string> EchoAsync(string @class);
+    // A default interface method: not remote; an implementation's own version wins, in-process guard or not.
+    string Describe() => "calculator";
 }
 
 // Per-method opt-in.

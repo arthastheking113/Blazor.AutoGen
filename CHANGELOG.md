@@ -106,6 +106,27 @@ The first stable version. It, and the release candidates and previews before it,
   (from another project, say) unless the attributes were on the interface (a startup warning said so). The endpoint now keeps the
   in-process check, which reads the real class, and answers 401 or 403 before it reads or validates the request. Registrations made after
   `AddRemoteServices()` or as singletons still only get the warning (or fail with `StrictAuthorization`).
+- **Added: BAG028.** A remote interface member the generated code can't implement or send is an
+  error instead of generated code that doesn't compile (or worse): a `Span<T>` or pointer parameter,
+  an inherited `IDisposable`/`IAsyncDisposable` (the proxy would call the server when a DI scope ends,
+  and any caller could dispose the service), and a `new` method that hides one with another return type.
+- **Fixed: requirement attributes are enforced in-process.** The in-process check (prerendering,
+  Interactive Server, factory registrations over HTTP) now applies ASP.NET Core 8's
+  `IAuthorizationRequirementData` attributes too, as endpoints do, not only `[Authorize]`.
+- **Fixed: default interface methods reach the class.** With the in-process check on, a remote
+  interface's default method ran the interface's body even when the class had its own version.
+- **Fixed: a remote method named `AuthorizeAsync` or `Rule`** made the generated server code fail to compile.
+- **Fixed: a `RemoteFile` from another origin keeps its name.** File responses send
+  `Access-Control-Expose-Headers: Content-Disposition`, which a browser needs to show the header to
+  a cross-origin client (without it, the name was null and an HTML file was refused).
+- **Fixed: false BAG012 and BAG018 errors.** A controller action's template-less `[HttpGet]` next to
+  `[Route("...")]` no longer counts as a route of its own, a controller catch-all (`{**path}`) no longer
+  clashes with a remote `{parameter}`, and a client library that never calls `AddRemoteClients()` gets
+  no BAG018 for its older targets (a `netstandard2.0` contracts build).
+- **Fixed: record implementations are registered.** `AddRemoteServices()` registers a record class
+  that implements a remote interface, as it does a class.
+- **Release:** the release workflow publishes only a commit whose CI (every .NET, the AOT smoke test)
+  passed.
 - **Added: BAG027.** A remote interface that inherits one method from two unrelated interfaces is an
   error; it used to generate code that didn't compile. Re-declaring it with `new` makes it one method.
 - **Fixed: generated code that didn't compile** for a method named like a keyword (`Task @lock()`),

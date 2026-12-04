@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 601 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 610 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -131,7 +131,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 25 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 26 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -906,6 +906,8 @@ builder.Services.AddCors(o => o.AddPolicy("app", p => p
     .WithHeaders("Content-Type", "X-Blazor-AutoGen")
     .AllowAnyMethod()
     .AllowCredentials()));
+// RemoteFile responses expose Content-Disposition (the file name) themselves. A policy that lists its
+// own exposed headers (WithExposedHeaders) replaces that: add "Content-Disposition" to it.
 // ...
 app.UseCors();
 // After UseCors, in this order. The Blazor template doesn't call them, so ASP.NET Core adds them
@@ -1392,6 +1394,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG025 | Error | Every `[Remote(Exclude = true)]` method has a client implementation in the interface's `[RemoteClient]` class, in the project that generates the client; the message gives the signature to add |
 | BAG026 | Error | A `[RemoteClient]` class is in the project that generates the client, names a `[Remote]` interface and is `internal`, `partial`, not nested, generic, static or abstract, and the only one for that interface, doesn't write a method the generator writes (publicly or not), matches the interface's return types, and doesn't declare a constructor, a `HttpClient` or `Services` member, or derive from a class without a parameterless constructor; `Exclude` is on methods, not on an interface |
 | BAG027 | Error | A remote interface doesn't inherit one method (same name and parameters) from two unrelated interfaces: a call to it would be ambiguous. Re-declare it on the remote interface with `new` |
+| BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), or a `new` method that hides one with another return type. |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see

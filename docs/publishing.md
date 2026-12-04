@@ -69,7 +69,9 @@ the policy or publishing fails at the `NuGet/login` step.
    ```
 
 4. `.github/workflows/release.yml` first checks that the tag's commit is on `main` and that the tag
-   matches `<Version>` (`v1.0.0` needs `<Version>1.0.0</Version>`), and stops otherwise. Then it
+   matches `<Version>` (`v1.0.0` needs `<Version>1.0.0</Version>`), and that CI passed for that commit
+   on `main` (every supported .NET and the AOT smoke test), and stops otherwise: if CI was still
+   running when the tag was pushed, re-run the workflow once it has passed. Then it
    builds, runs the tests, packs with the version taken from the tag (`v1.0.0` → `1.0.0`) and
    pushes the package and its symbols (`.snupkg`) to nuget.org. Watch it under the repository's **Actions** tab.
 5. nuget.org validates and indexes the package, usually within 15 minutes. The first version

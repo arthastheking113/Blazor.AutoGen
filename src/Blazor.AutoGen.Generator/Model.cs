@@ -36,7 +36,8 @@ namespace Blazor.AutoGen.Generator
         string TypeName,                    // IFoo
         string? InterfaceRoute,             // [Remote("...")] on the interface
         Convention? Convention,             // [assembly: RemoteConvention] of the declaring assembly
-        LocationInfo? Location);
+        LocationInfo? Location,
+        EquatableArray<MethodModel> Defaults = default); // public default interface methods: the guard forwards them to the class
 
     internal sealed record MethodModel(
         string Name,

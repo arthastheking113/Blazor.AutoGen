@@ -194,8 +194,10 @@ namespace Blazor.AutoGen.Generator
             {
                 var end = trimmed[i] == '{' ? trimmed.IndexOf('}', i) : -1;
                 if (end < 0) { sb.Append(trimmed[i]); continue; }
-                // A controller's {id?}, {id=1} or {*path} also matches a value there: compared as a plain parameter.
-                var token = trimmed.Substring(i + 1, end - i - 1).TrimStart('*');
+                // A controller's {id?} or {id=1} also matches a value there: compared as a plain parameter. A catch-all
+                // ({*path}) ranks below any parameter, so it's never ambiguous with one: it keeps its own marker.
+                var token = trimmed.Substring(i + 1, end - i - 1);
+                if (token.StartsWith("*")) { sb.Append("{*}"); i = end; continue; }
                 var equals = token.IndexOf('=');
                 if (equals >= 0) token = token.Substring(0, equals);
                 token = token.TrimEnd('?');

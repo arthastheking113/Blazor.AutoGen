@@ -418,6 +418,38 @@ public class InProcessAuthorizationTests
         Assert.Equal("anonymous", await InProcess(app, Anonymous, sp => sp.GetRequiredService<ISecureService>().WhoAmIAsync()));
     }
 
+    // An ASP.NET Core 8 requirement attribute (IAuthorizationRequirementData), as endpoints apply it.
+    [AttributeUsage(AttributeTargets.Method)]
+    private sealed class AdaOnlyAttribute : Attribute, Microsoft.AspNetCore.Authorization.IAuthorizationRequirementData
+    {
+        public IEnumerable<Microsoft.AspNetCore.Authorization.IAuthorizationRequirement> GetRequirements() =>
+            [new Microsoft.AspNetCore.Authorization.Infrastructure.NameAuthorizationRequirement("ada")];
+    }
+
+    private sealed class AdaCalculator : ICalculator
+    {
+        [AdaOnly] public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public Task<string> EchoAsync(string @class) => Task.FromResult(@class);
+        public string Describe() => "ada's";
+    }
+
+    [Fact]
+    public async Task Requirement_attributes_apply_in_process_and_default_methods_reach_the_class()
+    {
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddScoped<ICalculator, AdaCalculator>();
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal(3, await InProcess(app, User("ada"), sp => sp.GetRequiredService<ICalculator>().AddAsync(1, 2)));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => InProcess(app, User("bob"), sp => sp.GetRequiredService<ICalculator>().AddAsync(1, 2)));
+        // Through the guard, the class's own Describe, not the interface's default.
+        Assert.Equal("ada's", await InProcess(app, User("bob"), sp => Task.FromResult(sp.GetRequiredService<ICalculator>().Describe())));
+    }
+
     [Microsoft.AspNetCore.Authorization.Authorize]
     private sealed class LockedCalculator : ICalculator
     {

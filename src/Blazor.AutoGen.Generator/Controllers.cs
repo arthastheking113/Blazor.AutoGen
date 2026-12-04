@@ -54,7 +54,9 @@ namespace Blazor.AutoGen.Generator
                 // A [Route] on the action takes the methods of its verb attributes, or any method when it has none.
                 var routeMethods = verbs.Count == 0 ? Any : verbs.SelectMany(Methods).Distinct().ToList();
 
+                // A verb attribute without a template next to a [Route] only limits that route's methods: it adds no route.
                 var entries = verbs.Select(v => (Template: Template(v), Methods: Methods(v)))
+                    .Where(e => e.Template is not null || routes.Count == 0)
                     .Concat(routes.Select(r => (Template: Template(r), Methods: (IReadOnlyList<string>)routeMethods)))
                     .ToList();
                 if (entries.Count == 0) entries.Add((null, Any)); // action routed only by the class template

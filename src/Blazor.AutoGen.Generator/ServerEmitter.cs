@@ -858,6 +858,9 @@ namespace Blazor.AutoGen.Generator
                                 if (!string.IsNullOrEmpty(file.FileName)) disposition.SetHttpFileName(file.FileName);
                                 context.Response.Headers.ContentDisposition = disposition.ToString();
                                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                                // A client on another origin (CORS) only sees the headers a response exposes; the client needs
+                                // Content-Disposition for the file name. (A CORS policy with its own WithExposedHeaders replaces this.)
+                                global::Microsoft.AspNetCore.Http.HeaderDictionaryExtensions.Append(context.Response.Headers, "Access-Control-Expose-Headers", "Content-Disposition");
                                 // A seekable stream's own length wins: a wrong Length would abort the response mid-body.
                                 context.Response.ContentLength = stream.CanSeek ? stream.Length - stream.Position : file.Length;
                                 await stream.CopyToAsync(context.Response.Body, context.RequestAborted);
@@ -1282,25 +1285,39 @@ namespace Blazor.AutoGen.Generator
                         }
                     }
 
-                    // The [Authorize] data that applies to a method, as for its endpoint: from the interface method and the
-                    // implementation class and method. Null when there is none, or [AllowAnonymous] is there.
-                    private static global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]? Rule(global::System.Type contract, global::System.Type declaring,
+                    // The authorization data that applies to a method, as for its endpoint: [Authorize] (IAuthorizeData) and
+                    // requirement attributes (IAuthorizationRequirementData), from the interface method and the implementation
+                    // class and method. Null when there is none, or [AllowAnonymous] is there.
+                    private static object[]? Rule(global::System.Type contract, global::System.Type declaring,
                         string method, global::System.Type[] parameterTypes, global::System.Type? implementation)
                     {
-                        var data = new global::System.Collections.Generic.List<global::Microsoft.AspNetCore.Authorization.IAuthorizeData>();
+                        var data = new global::System.Collections.Generic.List<object>();
                         foreach (var item in Metadata(contract, declaring, method, parameterTypes, implementation))
                         {
                             if (item is global::Microsoft.AspNetCore.Authorization.IAllowAnonymous) return null;
-                            if (item is global::Microsoft.AspNetCore.Authorization.IAuthorizeData a) data.Add(a);
+                            if (item is global::Microsoft.AspNetCore.Authorization.IAuthorizeData or global::Microsoft.AspNetCore.Authorization.IAuthorizationRequirementData) data.Add(item);
                         }
                         return data.Count == 0 ? null : data.ToArray();
                     }
 
                     private static async global::System.Threading.Tasks.Task AuthorizeAsync(global::System.IServiceProvider services,
-                        global::Microsoft.AspNetCore.Authorization.IAuthorizeData[] rule, string method, global::System.Security.Claims.ClaimsPrincipal? caller = null)
+                        object[] rule, string method, global::System.Security.Claims.ClaimsPrincipal? caller = null)
                     {
-                        var policy = await global::Microsoft.AspNetCore.Authorization.AuthorizationPolicy.CombineAsync(
-                            global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Authorization.IAuthorizationPolicyProvider>(services), rule);
+                        // As the authorization middleware builds an endpoint's policy: [Authorize] data, then the requirements.
+                        var authorize = new global::System.Collections.Generic.List<global::Microsoft.AspNetCore.Authorization.IAuthorizeData>();
+                        var requirements = new global::System.Collections.Generic.List<global::Microsoft.AspNetCore.Authorization.IAuthorizationRequirement>();
+                        foreach (var item in rule)
+                        {
+                            if (item is global::Microsoft.AspNetCore.Authorization.IAuthorizeData a) authorize.Add(a);
+                            if (item is global::Microsoft.AspNetCore.Authorization.IAuthorizationRequirementData r) requirements.AddRange(r.GetRequirements());
+                        }
+                        var policy = authorize.Count == 0 ? null : await global::Microsoft.AspNetCore.Authorization.AuthorizationPolicy.CombineAsync(
+                            global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Authorization.IAuthorizationPolicyProvider>(services), authorize);
+                        if (requirements.Count > 0)
+                        {
+                            var required = new global::Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().AddRequirements(requirements.ToArray()).Build();
+                            policy = policy is null ? required : global::Microsoft.AspNetCore.Authorization.AuthorizationPolicy.Combine(policy, required);
+                        }
                         var user = caller ?? await CurrentUserAsync(services); // an endpoint call hands over the request's user
                         var result = await global::Microsoft.AspNetCore.Authorization.AuthorizationServiceExtensions.AuthorizeAsync(
                             global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Authorization.IAuthorizationService>(services),
@@ -1345,14 +1362,14 @@ namespace Blazor.AutoGen.Generator
             var guard = i.SafeName + "_Guard";
             var remote = i.Methods.Where(m => m.IsRemote).ToList();
             var rules = string.Join(",\n                    ", remote.Select(m =>
-                $"Rule(typeof({i.Fqn}), typeof({m.DeclaringTypeOf}), \"{m.Name}\", {ParameterTypes(m)}, t)"));
+                $"BlazorAutoGenServerExtensions.Rule(typeof({i.Fqn}), typeof({m.DeclaringTypeOf}), \"{m.Name}\", {ParameterTypes(m)}, t)"));
             sb.AppendLine($$"""
 
                         private sealed class {{guard}} : {{i.Fqn}}
                         {
-                            private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<global::System.Type, global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[]> Rules = new();
+                            private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<global::System.Type, object[]?[]> Rules = new();
                             private readonly global::System.IServiceProvider _services;
-                            private readonly global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[] _rules;
+                            private readonly object[]?[] _rules;
                             public readonly {{i.Fqn}} Inner;
 
                             public {{guard}}(global::System.IServiceProvider services, {{i.Fqn}} inner)
@@ -1362,7 +1379,7 @@ namespace Blazor.AutoGen.Generator
                                 _rules = Rules.GetOrAdd(inner.GetType(), static t => __Rules(t));
                             }
 
-                            private static global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[] __Rules(global::System.Type? t) => new global::Microsoft.AspNetCore.Authorization.IAuthorizeData[]?[]
+                            private static object[]?[] __Rules(global::System.Type? t) => new object[]?[]
                             {
                                 {{rules}}
                             };
@@ -1373,7 +1390,7 @@ namespace Blazor.AutoGen.Generator
                             // An endpoint's check of this class's [Authorize] for remote method k, against the request's user, before it
                             // reads the request; the endpoint then calls Inner.
                             public global::System.Threading.Tasks.Task __AuthorizeAsync(int k, string method, global::System.Security.Claims.ClaimsPrincipal caller) =>
-                                _rules[k] is { } rule ? AuthorizeAsync(_services, rule, method, caller) : global::System.Threading.Tasks.Task.CompletedTask;
+                                _rules[k] is { } rule ? BlazorAutoGenServerExtensions.AuthorizeAsync(_services, rule, method, caller) : global::System.Threading.Tasks.Task.CompletedTask;
                 """);
             var k = 0;
             foreach (var m in i.Methods)
@@ -1402,7 +1419,7 @@ namespace Blazor.AutoGen.Generator
 
                                     private async {{m.ReturnType}} {{check}}({{parameters}}{{(parameters.Length == 0 ? "" : ", ")}}[global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken __ct = default)
                                     {
-                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
+                                        await BlazorAutoGenServerExtensions.AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
                                         var __items = this.Inner.{{call}};
                                         if (__items is null) yield break;
                                         await foreach (var __item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(__items, __ct))
@@ -1419,12 +1436,18 @@ namespace Blazor.AutoGen.Generator
 
                                     private async {{m.ReturnType}} {{check}}({{parameters}})
                                     {
-                                        await AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
+                                        await BlazorAutoGenServerExtensions.AuthorizeAsync(this._services, this._rules[{{k}}]!, "{{label}}");
                                         {{body}}
                                     }
                         """);
                 }
                 k++;
+            }
+            // Default interface methods: the class's own version, when it has one, not the interface's body.
+            foreach (var m in i.Defaults)
+            {
+                var call = $"{m.Identifier}{m.TypeParameters}({string.Join(", ", m.Parameters.Select(p => CallModifier(p.Modifier) + p.Name))})";
+                sb.AppendLine($"            {m.RefReturn}{m.ReturnType} {m.Declaring}.{m.Identifier}{m.TypeParameters}({Shared.Parameters(m)}){m.Constraints} => {(m.RefReturn.Length > 0 ? "ref " : "")}(({m.Declaring})this.Inner).{call};");
             }
             sb.AppendLine("        }");
         }

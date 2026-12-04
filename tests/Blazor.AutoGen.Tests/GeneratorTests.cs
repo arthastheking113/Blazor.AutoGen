@@ -111,6 +111,10 @@ public class GeneratorTests
     [InlineData("BAG016", "[Remote(RemoteHttpMethod.Get)] public interface I { Task M(int[][] a); }")]
     [InlineData("BAG016", "[Remote(RemoteHttpMethod.Get)] public interface I { Task M(object o); }")]           // not also BAG008
     [InlineData("BAG016", "[Remote(RemoteHttpMethod.Get)] public interface I { Task M(HashSet<int> s); }")]
+    [InlineData("BAG028", "[Remote] public interface I : System.IAsyncDisposable { Task M(); }")]
+    [InlineData("BAG028", "[Remote] public interface I : System.IDisposable { Task M(); }")]          // not also BAG001 for Dispose
+    [InlineData("BAG028", "[Remote] public interface I { Task M(System.ReadOnlySpan<char> text); }")]
+    [InlineData("BAG028", "public interface IRepo { Task<int> Count(); } [Remote] public interface I : IRepo { new Task<long> Count(); }")]
     public void Reports_unsupported_shapes(string id, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);
@@ -137,6 +141,19 @@ public class GeneratorTests
         Assert.Contains($"generated {side} code", error.GetMessage());
         Assert.Contains(missing, error.GetMessage());
         Assert.DoesNotContain(output.SyntaxTrees, t => t.FilePath.EndsWith(".g.cs"));
+    }
+
+    // A contracts library's netstandard2.0 build: it never calls AddRemoteClients(), so nothing would be generated anyway.
+    [Fact]
+    public void A_library_that_generates_nothing_gets_no_BAG018()
+    {
+        var references = References(ProjectKind.PlainClient).Where(r => Path.GetFileName(r.Display) != "System.Net.Http.dll");
+        var compilation = CSharpCompilation.Create("Old", [CSharpSyntaxTree.ParseText(Usings + "[Remote] public interface I { Task M(); }", ParseOptions, path: "Source.cs")],
+            references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: ParseOptions,
+                optionsProvider: new BuildProperties(new() { ["build_property.OutputType"] = "Library" }))
+            .RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
+        Assert.Empty(diagnostics);
     }
 
     [Fact]
@@ -407,6 +424,8 @@ public class GeneratorTests
         {
             Task @lock(); Task<int> @class(int @event);
             Task Guard(); Task Get(); Task Get_Request(); Task Get_Shape(); Task Find(int a); Task Find(string b); Task Find_2();
+            Task<bool> AuthorizeAsync(decimal amount); Task Rule(); Task Inner2();
+            string Label() => "default"; T Echo<T>(T value) where T : class => value; // default methods: forwarded by the guard
         }
         public interface IWithStub { [Remote] Task A(); Task<T?> Pick<T>() where T : Entity; }
         public class Impl : I
@@ -415,6 +434,8 @@ public class GeneratorTests
             public Task Guard() => Task.CompletedTask; public Task Get() => Task.CompletedTask; public Task Get_Request() => Task.CompletedTask;
             public Task Get_Shape() => Task.CompletedTask; public Task Find(int a) => Task.CompletedTask; public Task Find(string b) => Task.CompletedTask;
             public Task Find_2() => Task.CompletedTask;
+            public Task<bool> AuthorizeAsync(decimal amount) => Task.FromResult(amount > 0); public Task Rule() => Task.CompletedTask;
+            public Task Inner2() => Task.CompletedTask; public string Label() => "custom";
         }
         public class Stubbed : IWithStub { public Task A() => Task.CompletedTask; public Task<T?> Pick<T>() where T : Entity => Task.FromResult<T?>(null); }
         """, kind));
@@ -454,6 +475,32 @@ public class GeneratorTests
             [Remote("api")] public interface I { [Remote(RemoteHttpMethod.Get, "{{remoteRoute}}")] Task<int> FindAsync(int key); }
             """, ProjectKind.Server), out _, out var diagnostics);
         Assert.Contains(diagnostics, d => d.Id == "BAG012");
+    }
+
+    // Not the same requests: a template-less [HttpGet] next to [Route] adds no route of its own, and a catch-all ranks
+    // below a {parameter}.
+    [Theory]
+    [InlineData("[Microsoft.AspNetCore.Mvc.HttpGet, Microsoft.AspNetCore.Mvc.Route(\"list\")] public int List() => 1;", "/api/orders")]
+    [InlineData("[Microsoft.AspNetCore.Mvc.HttpGet(\"{**path}\")] public int Files(string path) => 1;", "/api/orders/{name}")]
+    public void Routes_a_controller_doesnt_share_are_not_BAG012(string action, string remoteRoute)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile($$"""
+            [Microsoft.AspNetCore.Mvc.ApiController, Microsoft.AspNetCore.Mvc.Route("api/orders")]
+            public class OrdersController : Microsoft.AspNetCore.Mvc.ControllerBase { {{action}} }
+            public interface I { [Remote(RemoteHttpMethod.Get, "{{remoteRoute}}")] Task<int> FindAsync(string name); }
+            """, ProjectKind.Server), out _, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Id == "BAG012");
+    }
+
+    // A record class implements a service as a class does: AddRemoteServices() registers it.
+    [Fact]
+    public void A_record_implementation_is_registered()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(
+            "[Remote] public interface I { Task M(); } public sealed record Svc(int X) : I { public Task M() => Task.CompletedTask; }",
+            ProjectKind.Server), out var output, out var diagnostics);
+        Assert.Empty(diagnostics);
+        Assert.Contains("TryAddScoped<global::I, global::Svc>", Generated(output, "Server.g.cs"));
     }
 
     [Theory]
