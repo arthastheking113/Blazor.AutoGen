@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **Documented: caching GET responses.** `[OutputCache]` on an interface method or the implementation
+  already becomes endpoint metadata, like `[Authorize]`, so ASP.NET Core output caching works for
+  the generated endpoints (HTTP calls only; in-process calls from prerendering and Interactive
+  Server always run the service). The README shows it, and `HybridCache` in the service for
+  caching that covers every render mode. A test checks that a cached endpoint runs the service once.
+
 ## [1.0.0] - 2026-12-03
 
 The first stable version. It, and the release candidates and previews before it, are on NuGet:
