@@ -480,6 +480,47 @@ public class GeneratorTests
         public class Z : IZ { public Task Pong() => Task.CompletedTask; }
         """, kind));
 
+    // Generic methods re-declared with other constraints, and hiding that differs only in nullability, compile without
+    // warnings; an [Authorize] written another way is the same one; a default method an abstract one hides goes through it.
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.BlazorWasm)]
+    public void Hiding_with_generics_nullability_and_equivalent_attributes_compiles(ProjectKind kind) => RunClean(Compile("""
+        public interface IB { T M<T>(); int N<T>(); }
+        public interface I : IB { new T M<T>(); new int N<T>() where T : class; [Remote] Task A(); }
+        public class Impl : I { public T M<T>() => default!; T IB.M<T>() => default!; public int N<T>() where T : class => 1; int IB.N<T>() => 0; public Task A() => Task.CompletedTask; }
+        public interface IB2 { Task<string?> Log(string? s); }
+        [Remote] public interface I2 : IB2 { new Task<string> Log(string s); }
+        public class Impl2 : I2 { public Task<string> Log(string s) => Task.FromResult(s); Task<string?> IB2.Log(string? s) => Task.FromResult(s); }
+        public interface IB3 { [Microsoft.AspNetCore.Authorization.Authorize(Policy = "P")] Task D(int id); }
+        [Remote] public interface I3 : IB3 { [Microsoft.AspNetCore.Authorization.Authorize("P")] new Task D(int id); }
+        public class Impl3 : I3 { public Task D(int id) => Task.CompletedTask; }
+        public interface IB4 { Task E() => Task.CompletedTask; }
+        [Remote] public interface I4 : IB4 { new Task E(); }
+        public class Impl4 : I4 { public Task E() => Task.CompletedTask; }
+        """, kind));
+
+    // A [RemoteClient] class that writes the hiding method explicitly: the hidden one is still implemented.
+    [Fact]
+    public void A_client_class_that_implements_a_hiding_method_explicitly_compiles() => RunClean(Compile("""
+        public interface IB { Task Log(string s); }
+        [Remote] public interface I : IB { [Remote(Exclude = true)] new Task Log(string s); Task A(); }
+        [RemoteClient(typeof(I))] internal partial class C { Task I.Log(string s) => Task.CompletedTask; }
+        """, ProjectKind.BlazorWasm));
+
+    // The guard checks the hiding method's [Authorize] for a call through the base interface's default method too.
+    [Fact]
+    public void A_default_method_hidden_by_a_remote_one_goes_through_its_check()
+    {
+        var server = Generated(RunClean(Compile("""
+            public interface IB { Task E() => Task.CompletedTask; }
+            [Remote] public interface I : IB { [Microsoft.AspNetCore.Authorization.Authorize] new Task E(); }
+            public class Impl : I { public Task E() => Task.CompletedTask; }
+            """, ProjectKind.Server)), "Server.g.cs")!;
+        Assert.Contains("global::IB.E() => ((global::I)this).E();", server);
+        Assert.DoesNotContain("((global::IB)this.Inner).E()", server);
+    }
+
     [Theory]
     // ({key:int} next to a plain {id} isn't a clash: ASP.NET Core tries the constrained one first.)
     [InlineData("orders/{id}", "orders/{key}")]

@@ -14,6 +14,7 @@ public interface ITenantOrders
     [Remote("on/{day}/{shade}")] Task<string> OnAsync(string tenant, DateOnly day, Shade shade, string note);
     [Remote(RemoteHttpMethod.Get, "keys/{key:guid}")] Task<string> KeyAsync(string tenant, Guid? key);
     [Remote(RemoteHttpMethod.Get, "case/{ID}")] Task<string> CaseAsync(string tenant, int id);                 // names match case-insensitively
+    [Remote(RemoteHttpMethod.Get, "/{tenant}:summary")] Task<string> SummaryAsync(string tenant);              // a ':' in the first segment
 }
 
 [Remote("api/stream")]

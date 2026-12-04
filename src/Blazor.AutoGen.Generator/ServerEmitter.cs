@@ -856,7 +856,7 @@ namespace Blazor.AutoGen.Generator
                                 // opening this URL must not render HTML (or script) as the app's own page.
                                 var disposition = new global::Microsoft.Net.Http.Headers.ContentDispositionHeaderValue("attachment");
                                 // Control characters can't be in a header (a name taken from an upload may have them): left out.
-                                var fileName = file.FileName is null ? null : new string(global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Where(file.FileName, c => c >= ' ' && c != '')));
+                                var fileName = file.FileName is null ? null : new string(global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Where(file.FileName, c => c >= ' ' && c != '\u007f')));
                                 if (!string.IsNullOrEmpty(fileName)) disposition.SetHttpFileName(fileName);
                                 context.Response.Headers.ContentDisposition = disposition.ToString();
                                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -1226,6 +1226,7 @@ namespace Blazor.AutoGen.Generator
                                         context.Response.StatusCode = context.User.Identity?.IsAuthenticated == true ? 403 : 401;
                                         return;
                                     }
+                                SetUser(context); // the user its schemes authenticated, if they differ from the default one
                                 service = __g.Inner;
                             }
                 """;
@@ -1332,20 +1333,21 @@ namespace Blazor.AutoGen.Generator
                         var user = caller is null ? await CurrentUserAsync(services) : caller.User;
                         if (caller is not null && policy is { AuthenticationSchemes.Count: > 0 })
                         {
-                            user = new global::System.Security.Claims.ClaimsPrincipal(new global::System.Security.Claims.ClaimsIdentity());
-                            var any = false;
+                            // As PolicyEvaluator: a later scheme's identities first, and the result becomes the request's user
+                            // (an empty one when no scheme authenticates), so 401/403 and the service see it too.
+                            var identities = new global::System.Collections.Generic.List<global::System.Security.Claims.ClaimsIdentity>();
                             foreach (var scheme in policy.AuthenticationSchemes)
                             {
                                 var authenticated = await global::Microsoft.AspNetCore.Authentication.AuthenticationHttpContextExtensions.AuthenticateAsync(caller, scheme);
-                                if (authenticated.Principal is null) continue;
-                                if (!any) user = new global::System.Security.Claims.ClaimsPrincipal();
-                                any = true;
-                                user.AddIdentities(authenticated.Principal.Identities);
+                                if (authenticated.Principal is not null) identities.InsertRange(0, authenticated.Principal.Identities);
                             }
+                            user = new global::System.Security.Claims.ClaimsPrincipal(identities.Count > 0 ? identities : new[] { new global::System.Security.Claims.ClaimsIdentity() });
+                            caller.User = user;
                         }
+                        // The request as the resource, as the authorization middleware passes it to handlers.
                         var result = await global::Microsoft.AspNetCore.Authorization.AuthorizationServiceExtensions.AuthorizeAsync(
                             global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.AspNetCore.Authorization.IAuthorizationService>(services),
-                            user, null, policy!);
+                            user, caller, policy!);
                         if (!result.Succeeded)
                             throw Refused(
                                 (user.Identity?.IsAuthenticated == true ? $"The user '{user.Identity.Name}' is not allowed to call " : "Sign in to call ") + method
@@ -1424,7 +1426,8 @@ namespace Blazor.AutoGen.Generator
                 ClientEmitter.EmitHidden(sb, m); // the methods it hides go through this one, and its check
                 if (!m.IsRemote)
                 {
-                    sb.AppendLine($"            {signature} => {(m.RefReturn.Length > 0 ? "ref " : "")}this.Inner.{call};");
+                    // Through its own interface: a generic method another one hides would otherwise bind to the hiding one.
+                    sb.AppendLine($"            {signature} => {(m.RefReturn.Length > 0 ? "ref " : "")}(({m.Declaring})this.Inner).{call};");
                     continue;
                 }
                 // Public, like the client proxy, so one method also covers an inherited method it hides (new); explicit

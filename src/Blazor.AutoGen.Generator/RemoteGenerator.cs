@@ -429,6 +429,8 @@ namespace Blazor.AutoGen.Generator
                     var key = ClientKey(method, name);
                     members.Add(key);
                     if (method.MethodKind == MethodKind.ExplicitInterfaceImplementation) explicitKeys.Add(key);
+                    // Which interface each explicit one is for ("global::IB|key"): the generated forwarders skip those.
+                    foreach (var x in method.ExplicitInterfaceImplementations) members.Add(Display(x.ContainingType) + "|" + ClientKey(method, x.Name));
                     // The most derived one wins, as it does for the compiler.
                     if (method.MethodKind == MethodKind.Ordinary && !returns.ContainsKey(key))
                         returns[key] = (method.RefKind + Positional(method, method.ReturnType), method.ReturnType.ToDisplayString());
@@ -462,7 +464,7 @@ namespace Blazor.AutoGen.Generator
                 new EquatableArray<string>(members.Distinct()), problem, LocationInfo.From(type, lineSpan: false),
                 new EquatableArray<string>(notes.Distinct()),
                 CanStub: ctx.TargetNode is ClassDeclarationSyntax cls && cls.Modifiers.Any(SyntaxKind.PartialKeyword)
-                         && type.ContainingType is null && !type.IsGenericType && !type.IsStatic,
+                         && type.ContainingType is null && !type.IsGenericType && !type.IsStatic && !type.IsFileLocal,
                 StubHttpClient: type.GetMembers("HttpClient").All(x => x.IsImplicitlyDeclared),
                 StubServices: type.GetMembers("Services").All(x => x.IsImplicitlyDeclared));
         }
@@ -541,11 +543,19 @@ namespace Blazor.AutoGen.Generator
             return found is null ? default : new EquatableArray<ImplementationModel>(found);
         }
 
-        // [Authorize], [AllowAnonymous] and authorization requirement attributes, as written (arguments included).
+        // [Authorize], [AllowAnonymous] and authorization requirement attributes, by what they say: the class and its
+        // arguments, [Authorize("P")] written as Policy = "P", named ones in order.
         private static IEnumerable<string> AuthorizationAttributes(IMethodSymbol method) =>
             method.GetAttributes()
                 .Where(a => a.AttributeClass is { } c && c.AllInterfaces.Any(i => i.Name is "IAuthorizeData" or "IAllowAnonymous" or "IAuthorizationRequirementData"))
-                .Select(a => a.ToString() ?? "");
+                .Select(a =>
+                {
+                    var named = a.NamedArguments.Select(n => n.Key + " = " + n.Value.ToCSharpString()).ToList();
+                    var positional = a.ConstructorArguments.Select(c => c.ToCSharpString()).ToList();
+                    if (a.AttributeClass!.Name == "AuthorizeAttribute" && positional.Count == 1) { named.Add("Policy = " + positional[0]); positional.Clear(); }
+                    named.Sort(System.StringComparer.Ordinal);
+                    return a.AttributeClass.Name + "(" + string.Join(", ", positional.Concat(named)) + ")";
+                });
 
         private static bool IsFileLocal(INamedTypeSymbol? type)
         {
@@ -771,8 +781,10 @@ namespace Blazor.AutoGen.Generator
                             if (!hides.TryGetValue(hider, out var list)) hides[hider] = list = new List<INamedTypeSymbol>();
                             list.Add(hidden.ContainingType);
                             if (hides.TryGetValue(hidden, out var further)) list.AddRange(further);
+                            // Only a remote method's are checked (its endpoint, and the guard in process).
                             var kept = new HashSet<string>(AuthorizationAttributes(hider));
-                            if (AuthorizationAttributes(hidden).FirstOrDefault(a => !kept.Contains(a)) is { } lost)
+                            if ((typeIsRemote || HasRemote(hider)) && !IsExcluded(hider)
+                                && AuthorizationAttributes(hidden).FirstOrDefault(a => !kept.Contains(a)) is { } lost)
                                 Report(Diagnostics.UnsupportedMember, type,
                                     $"'{hider.ContainingType.ToDisplayString()}.{hider.Name}' hides '{hidden.ContainingType.ToDisplayString()}.{hidden.Name}', whose [{lost}] the generated code would not see: it reads the hiding method's attributes. Put the same attributes on '{hider.ContainingType.ToDisplayString()}.{hider.Name}'.");
                         }
@@ -782,11 +794,21 @@ namespace Blazor.AutoGen.Generator
             }
             // A default method with an abstract one's signature, which doesn't hide it: the generated call to the abstract
             // one is ambiguous (CS0121) or binds to the default method.
-            foreach (var d in defaults)
+            foreach (var d in defaults.ToList())
             {
                 var clash = methods.Find(e => SameSignature(e, d));
-                if (clash is not null && !SymbolEqualityComparer.Default.Equals(clash.ContainingType, type)
-                                      && !clash.ContainingType.AllInterfaces.Contains(d.ContainingType, SymbolEqualityComparer.Default))
+                if (clash is null) continue;
+                var hidesIt = SymbolEqualityComparer.Default.Equals(clash.ContainingType, type)
+                              || clash.ContainingType.AllInterfaces.Contains(d.ContainingType, SymbolEqualityComparer.Default);
+                // Hidden by the abstract one ('new', same return): a call through the base interface goes through it, and
+                // its check, as for a hidden abstract method; forwarding it to the class would skip [Authorize].
+                if (hidesIt && SymbolEqualityComparer.Default.Equals(clash.ReturnType, d.ReturnType) && clash.RefKind == d.RefKind)
+                {
+                    if (!hides.TryGetValue(clash, out var list)) hides[clash] = list = new List<INamedTypeSymbol>();
+                    list.Add(d.ContainingType);
+                    defaults.Remove(d);
+                }
+                else if (!hidesIt)
                     Report(Diagnostics.UnsupportedMember, SymbolEqualityComparer.Default.Equals(d.ContainingType, type) ? d : type,
                         $"'{d.ContainingType.ToDisplayString()}.{d.Name}' has a body and the parameters of the remote method '{clash.ContainingType.ToDisplayString()}.{clash.Name}', so a call to it doesn't reach the remote one. Rename one of them, or declare the method on '{name}' with 'new' and no body.");
             }
@@ -952,9 +974,11 @@ namespace Blazor.AutoGen.Generator
                 Defaults: new EquatableArray<MethodModel>(models.Skip(abstractCount)));
         }
         // Same name, type parameter count and parameter types and modifiers: one hides the other.
+        // Generic methods never count: their type parameters are each method's own, and each gets an explicit
+        // implementation (they can't be remote).
         private static bool SameSignature(IMethodSymbol a, IMethodSymbol b)
         {
-            if (a.Name != b.Name || a.Arity != b.Arity || a.Parameters.Length != b.Parameters.Length) return false;
+            if (a.Name != b.Name || a.Arity != 0 || b.Arity != 0 || a.Parameters.Length != b.Parameters.Length) return false;
             for (var i = 0; i < a.Parameters.Length; i++)
                 if (a.Parameters[i].RefKind != b.Parameters[i].RefKind
                     || !SymbolEqualityComparer.Default.Equals(a.Parameters[i].Type, b.Parameters[i].Type)) return false;

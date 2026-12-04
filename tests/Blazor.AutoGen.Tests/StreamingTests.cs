@@ -19,6 +19,7 @@ public class TenantOrders : ITenantOrders
     public Task<string> OnAsync(string tenant, DateOnly day, Shade shade, string note) => Task.FromResult($"{tenant}:{day:O}:{shade}:{note}");
     public Task<string> KeyAsync(string tenant, Guid? key) => Task.FromResult($"{tenant}:{key}");
     public Task<string> CaseAsync(string tenant, int id) => Task.FromResult($"{tenant}:{id}");
+    public Task<string> SummaryAsync(string tenant) => Task.FromResult($"{tenant}:summary");
 }
 
 public class StreamingService : IStreamingService
@@ -663,6 +664,20 @@ public sealed class StreamingTests : IAsyncLifetime
         Assert.Equal("ab.txt", file.FileName);
     }
 
+    // "./" keeps "{tenant}:summary" a relative path; a filter that makes the URI absolute drops it, and the changed
+    // route value still goes out.
+    [Fact]
+    public async Task A_colon_route_is_rebuilt_after_a_filter_makes_the_uri_absolute()
+    {
+        Assert.Equal("acme:summary", await _app.ClientServices().GetRequiredService<ITenantOrders>().SummaryAsync("acme"));
+        var service = _app.ClientServices(s => s.AddSingleton<IRemoteCallFilter>(new LambdaFilter((c, next) =>
+        {
+            c["tenant"] = "zeta";
+            c.Request.RequestUri = new Uri(new Uri("http://localhost/"), c.Request.RequestUri!);
+            return next(c);
+        }))).GetRequiredService<ITenantOrders>();
+        Assert.Equal("zeta:summary", await service.SummaryAsync("acme"));
+    }
     [Fact]
     public async Task A_filter_that_changes_a_route_value_and_the_uri_sends_both()
     {

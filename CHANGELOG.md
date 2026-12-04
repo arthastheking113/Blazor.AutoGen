@@ -123,31 +123,41 @@ The first stable version. It, and the release candidates and previews before it,
 - **Fixed (security): a factory class's `[Authorize(AuthenticationSchemes = ...)]` is checked with
   those schemes over HTTP.** The endpoint's in-process check used the request's default-scheme user, so
   a user signed in with another scheme passed. It now authenticates the policy's schemes, as the
-  authorization middleware does.
+  authorization middleware does: that user decides 401 or 403 and is the user the service sees, and
+  authorization handlers get the request as their resource.
 - **Fixed (security): BAG028 when a `new` method hides one with `[Authorize]`** (or `[AllowAnonymous]`,
   or a requirement attribute) that it doesn't repeat. The generated code reads the hiding method's
-  attributes, so the hidden method's rule was silently lost.
+  attributes, so the hidden method's rule was silently lost. The same rule written another way
+  (`[Authorize("P")]` and `[Authorize(Policy = "P")]`) counts as repeated.
+- **Fixed (security): a default method hidden by a remote one** (`IB { Task E() => ...; }`,
+  `I : IB { new Task E(); }`) skipped the remote method's `[Authorize]` for an in-process call through
+  `IB`. It now goes through the remote method's check.
 - **Fixed: uploads retried by a filter.** A filter that calls `next` again sent an empty body for a
   `Stream` argument. A seekable stream is now sent again from where the call found it; one that can't
   seek fails, as with a handler that resends.
 - **Fixed: a filter that changes a route value and the URI** (adding a query, say) sent the path built
   from the original value. The path is now built from the arguments as the filters left them.
 - **Fixed: a `:` in a route's first segment** (`[Remote("/books:search")]`, `"{id}:cancel"`) made every
-  call of that proxy fail: the path parsed as an absolute URI.
+  call of that proxy fail: the path parsed as an absolute URI. A filter that makes such a URI absolute
+  gets the path rebuilt too.
 - **Fixed: an upload with an `IAsyncEnumerable<T>` parameter** got 500 on every call; a body that
   can't be read into its type (an abstract or polymorphic value without `$type`) is 400, not 500; a
   `RemoteFile` name with control characters is sent without them instead of failing the response.
 - **Fixed: generated code that didn't compile:** a `new` method hiding one with the same signature
   (only one declaration was implemented), and a remote method named `HttpClient` or `Services` with a
-  `[RemoteClient]` class.
+  `[RemoteClient]` class. Hiding a generic method (with other constraints), hiding that differs only in
+  nullability, and a `[RemoteClient]` class that implements a hiding method explicitly compile too.
 - **Added: BAG029 (warning)** for `[Remote]` on a class's method, which was silently ignored: it only
   works on an interface or an interface method.
 - **Changed: a nullable query-string collection keeps `null` and empty apart (behaviour change).**
   `int[]? ids` sent as `null` arrives as `null` (it arrived empty), and an empty one arrives empty
   (sent as `ids=`). An empty nullable collection of strings arrives as `null`. Non-nullable collections
   are unchanged: missing is empty.
-- **Fixed: BAG012 sees actions a controller inherits from a base controller,** and an override's
-  routing attributes inherited from the method it overrides, as MVC reads them.
+- **Fixed: BAG012 reads controller actions as MVC does.** Actions inherited from a base controller
+  count; an override's own route attributes replace the base method's (and with none, it takes the
+  first declaration's, not those in between); a `new` method leaves the base action in place;
+  `[ActionName]` fills `[action]`; object's methods, `IDisposable.Dispose` and generic methods aren't
+  actions.
 - **Fixed: diagnostics.** Errors in methods inherited from another assembly (a route parameter that
   matches none, say) are reported at the interface; before, the interface was silently left out. BAG028
   also covers non-public (`protected`, `internal`) and by-reference (`ref Task`) members; BAG026 a
@@ -580,8 +590,8 @@ WebAssembly `HttpClient` proxy, the minimal API endpoints and the DI registratio
 
 - The wire format is System.Text.Json with web defaults on both sides, kept separate from the
   app's global JSON settings (`ConfigureHttpJsonOptions`, MVC with Newtonsoft).
-- `AddRemoteClients(configureJson: ...)` and `AddRemoteServices(configureJson)` customize it.
-  Pass the same method to both.
+- `AddRemoteClients(configureJson: ...)` and `AddRemoteServices(o => ... o.Json ...)` customize it.
+  Configure both the same way.
 - Configuring only one side gives a clear 400, never silently wrong data.
 
 ### Added: diagnostics
@@ -589,28 +599,9 @@ WebAssembly `HttpClient` proxy, the minimal API endpoints and the DI registratio
 All diagnostics point at real source locations, so `#pragma warning disable` and
 `.editorconfig` severities work.
 
-| Id | Severity | Meaning |
-| --- | --- | --- |
-| BAG001 | Error | Remote method must return `Task`, `Task<T>`, `ValueTask`, `ValueTask<T>` or `IAsyncEnumerable<T>` (catches sync methods) |
-| BAG002 | Error | Remote method can't be generic |
-| BAG004 | Error | No `ref` / `out` / `in` parameters |
-| BAG005 | Error | Remote interface can't be generic |
-| BAG006 | Error | Remote interface can only declare methods |
-| BAG007 | Error | Remote interface can't inherit other interfaces |
-| BAG008 | Warning | Type won't survive JSON: `object`, `dynamic`, tuples, stacks (order reverses on every hop, including inside a DTO), a `Stream` inside JSON, `IQueryable`, `JObject`/`JArray` |
-| BAG009 | Warning | Several implementations in one project; register one yourself |
-| BAG010 | Warning | DTO relies on Newtonsoft.Json attributes with no System.Text.Json counterpart |
-| BAG011 | Error | Two remote endpoints share a route and HTTP method (case-insensitive, across projects) |
-| BAG012 | Error | Remote endpoint has the same route as a controller action that accepts the same HTTP method |
-| BAG013 | Error | Route isn't a valid path (optional, default or catch-all parameters, `?`, `#`...) |
-| BAG014 | Info | Controllers follow a route pattern; suggests the matching `RemoteConvention` line |
-| BAG015 | Warning | `[JsonExtensionData] JsonObject` is written as invalid JSON by System.Text.Json 8 to 10 (fixed in .NET 11) |
-| BAG016 | Error | A GET or DELETE parameter isn't a simple value, so it can't travel in the query string |
-| BAG017 | Info | A method whose name asks for GET or DELETE stays POST because a parameter can't travel in the query string |
-| BAG021 | Error | A route `{parameter}` doesn't name a simple parameter of the method |
-
-BAG003 ("remote method can't be overloaded") existed during development and was retired when
-overloads got their own routes.
+Diagnostics BAG001 to BAG029; the README's [rules table](README.md#rules-the-generator-checks) lists
+each one with its severity. BAG003 (overloads) and BAG007 (inherited interfaces) existed during
+development and were retired.
 
 ### Added: project
 
@@ -618,8 +609,8 @@ overloads got their own routes.
   [docs/testing-and-benchmarks.md](docs/testing-and-benchmarks.md).
 - `samples/SampleApp`: the stock `dotnet new blazor -int Auto -au Individual` template, with
   Weather backed by `IWeatherService`. It shows both render paths and the `[Authorize]` method.
-- 409 tests (xUnit), 140 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
-- GitHub Actions CI: build, test and pack on every push and pull request. Pushing a `v*` tag
+- 652 tests (xUnit), 144 of them ported from dotnet/runtime and dotnet/aspnetcore, and a BenchmarkDotNet project.
+- GitHub Actions CI: build, test and pack on every push to main and every pull request. Pushing a `v*` tag
   publishes to nuget.org ([docs/publishing.md](docs/publishing.md)).
 - `Directory.Build.props` treats warnings as errors in every project, the samples included.
 

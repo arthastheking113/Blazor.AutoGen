@@ -514,6 +514,35 @@ public class InProcessAuthorizationTests
         Assert.NotEqual(200, await StatusOf(() => app.Client<ICalculator>(As("ada")).AddAsync(1, 2)));
     }
 
+    // Wants a Header-scheme user with the admin role; reports the request's user it is called with.
+    [Microsoft.AspNetCore.Authorization.Authorize(AuthenticationSchemes = HeaderAuthHandler.SchemeName, Roles = "admin")]
+    private sealed class HeaderAdminCalculator(Microsoft.AspNetCore.Http.IHttpContextAccessor http) : ICalculator
+    {
+        public Task<int> AddAsync(int a, int b, CancellationToken cancellationToken = default) => Task.FromResult(a + b);
+        public ValueTask<Person?> FindAsync(string name) => new((Person?)null);
+        public Task ResetAsync() => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => new(0);
+        public Task<string> EchoAsync(string @class) => Task.FromResult(http.HttpContext!.User.Identity?.Name ?? "nobody");
+    }
+
+    [Fact]
+    public async Task A_factory_class_scheme_user_decides_403_and_is_the_user_the_service_sees()
+    {
+        // "Nobody" is the default scheme, so the request's own user is anonymous; the class's Header scheme signs ada in.
+        await using var app = await StartAsync(b =>
+        {
+            b.Services.AddHttpContextAccessor();
+            b.Services.AddScoped<ICalculator>(sp => new HeaderAdminCalculator(sp.GetRequiredService<Microsoft.AspNetCore.Http.IHttpContextAccessor>()));
+            b.Services.AddAuthentication("Nobody")
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.SchemeName, null)
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, NobodyHandler>("Nobody", null);
+            b.Services.AddAuthorization();
+        });
+        Assert.Equal(401, await StatusOf(() => app.Client<ICalculator>().AddAsync(1, 2)));
+        Assert.Equal(403, await StatusOf(() => app.Client<ICalculator>(As("ada")).AddAsync(1, 2)));
+        Assert.Equal("ada", await app.Client<ICalculator>(As("ada", "admin")).EchoAsync("x"));
+    }
+
     // Reads the user in its constructor: the endpoint must hand over the request's user before it creates the service.
     private sealed class UserCalculator(Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider provider) : ICalculator
     {
