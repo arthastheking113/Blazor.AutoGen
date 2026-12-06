@@ -426,6 +426,7 @@ public class GeneratorTests
     [InlineData("[RemoteException] public class E : Exception { internal E(string m) : base(m) { } }")]
     [InlineData("[RemoteException(StatusCode = 302)] public class E(string m) : Exception(m);")]
     [InlineData("[RemoteException(StatusCode = 600)] public class E(string m) : Exception(m);")]
+    [InlineData("[RemoteException] public class E(string m) : Exception(m) { public required int Code { get; init; } }")] // new E(m) can't set it
     public void Reports_remote_exceptions_that_cant_be_sent(string source)
     {
         foreach (var kind in new[] { ProjectKind.BlazorWasm, ProjectKind.Server })
@@ -435,6 +436,22 @@ public class GeneratorTests
             // Left out of the generated code, which still compiles.
             Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error && d.Location.SourceTree?.FilePath.EndsWith(".g.cs") == true);
         }
+    }
+
+    [Fact]
+    public void A_remote_exception_whose_constructor_sets_its_required_members_compiles()
+    {
+        const string source = """
+            [Remote] public interface I { Task A(); }
+            public class E : Exception
+            {
+                [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public E(string m) : base(m) => Code = 1;
+                public required int Code { get; init; }
+            }
+            [RemoteException] public sealed class F : E { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public F(string m) : base(m) { } }
+            """;
+        RunClean(Compile(source, ProjectKind.BlazorWasm));
+        RunClean(Compile(source, ProjectKind.Server));
     }
 
     [Fact]

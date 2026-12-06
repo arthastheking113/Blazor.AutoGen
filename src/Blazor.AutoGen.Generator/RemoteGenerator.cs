@@ -575,12 +575,20 @@ namespace Blazor.AutoGen.Generator
             for (var t = type; t is not null; t = t.ContainingType)
                 if (t.DeclaredAccessibility != Accessibility.Public || t.IsFileLocal) publicEverywhere = false;
             var name = type.ToDisplayString();
+            var constructor = type.InstanceConstructors.FirstOrDefault(c => c.DeclaredAccessibility == Accessibility.Public && c.Parameters.Length == 1 && c.Parameters[0].Type.SpecialType == SpecialType.System_String);
+            // new T(message) doesn't compile (CS9035) if required members are left unset.
+            var required = false;
+            for (var t = type; t is not null; t = t.BaseType)
+                required |= t.GetMembers().Any(m => m is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true });
+            required &= constructor?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute") == false;
             var problem =
                 !isException ? $"[RemoteException] type '{name}' must derive from System.Exception."
                 : type.IsAbstract || type.IsGenericType ? $"[RemoteException] type '{name}' can't be abstract or generic: the client creates it."
                 : !publicEverywhere ? $"[RemoteException] type '{name}' must be public, and so must any type it is nested in: the server and the client both name it."
-                : !type.InstanceConstructors.Any(c => c.DeclaredAccessibility == Accessibility.Public && c.Parameters.Length == 1 && c.Parameters[0].Type.SpecialType == SpecialType.System_String)
+                : constructor is null
                     ? $"[RemoteException] type '{name}' needs a public constructor that takes only the message (string): the client creates it with the message the server sent."
+                : required
+                    ? $"[RemoteException] type '{name}' has required members its (string message) constructor doesn't set: the client creates it with only the message. Make them optional or mark the constructor [SetsRequiredMembers]."
                 : status is < 400 or > 599 ? $"[RemoteException] on '{name}' has StatusCode {status}; use an error status from 400 to 599."
                 : null;
             return new ExceptionModel(Display(type), name, status, depth, problem, withLocation ? LocationInfo.From(type, lineSpan: false) : null);

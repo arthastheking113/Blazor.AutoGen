@@ -1116,6 +1116,10 @@ namespace Blazor.AutoGen.Generator
                                 writer.WriteString("exception", id);
                                 writer.WriteEndObject();
                             }
+                            // A file or stream answer that failed on its first read set these already: the length would cut
+                            // this body short (or abort it), and the name would make it a download.
+                            context.Response.ContentLength = null;
+                            context.Response.Headers.Remove("Content-Disposition");
                             context.Response.StatusCode = status;
                             context.Response.ContentType = "application/problem+json";
                             await context.Response.Body.WriteAsync(body.WrittenMemory, context.RequestAborted);

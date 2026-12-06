@@ -1045,8 +1045,8 @@ catch (OrderConflictException e) { error = e.Message; }   // every render mode
   reach your `IExceptionHandler` as before; marked ones are answered by the endpoint first.
 
 The type must be public (and so must any type it is nested in), not abstract or generic, derive
-from `Exception` and have a public constructor that takes only the message; the status must be
-400 to 599. The build reports BAG030 otherwise.
+from `Exception` and have a public constructor that takes only the message (and sets any
+`required` members); the status must be 400 to 599. The build reports BAG030 otherwise.
 
 ## Validating requests
 
@@ -1475,7 +1475,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG027 | Error | A remote interface doesn't inherit one method (same name and parameters) from two unrelated interfaces: a call to it would be ambiguous. Re-declare it on the remote interface with `new` |
 | BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
 | BAG029 | Warning | `[Remote]` on a method of a class or struct, where it has no effect: it belongs on an interface or an interface method |
-| BAG030 | Error | A `[RemoteException]` type derives from `Exception`, is public (and so is any type it is nested in), isn't abstract or generic, has a public constructor that takes only the message (`string`), and its `StatusCode` is 400 to 599 |
+| BAG030 | Error | A `[RemoteException]` type the client can't create again: it must derive from `Exception`, be public (and so must any type it is nested in), not be abstract or generic, have a public constructor that takes only the message (`string`) and sets any `required` members, and have a `StatusCode` from 400 to 599 |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see

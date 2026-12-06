@@ -18,6 +18,17 @@ public class FaultService : IFaultService
     public Task NestedAsync() => throw new Faults.NestedException("nested");
     public Task<int> PlainAsync() => throw new InvalidOperationException("secret detail");
     public Task<int> GetConflictAsync(int id) => throw new OrderConflictException($"order {id}");
+    public Task<RemoteFile> FileAsync() => Task.FromResult(new RemoteFile(new Failing(), "a.txt", "text/plain", 100));
+
+    // Seekable with a length, so the endpoint sets Content-Length before the first read throws.
+    private sealed class Failing : MemoryStream
+    {
+        public Failing() : base(new byte[100]) { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new OrderConflictException("gone");
+        public override int Read(Span<byte> buffer) => throw new OrderConflictException("gone");
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => throw new OrderConflictException("gone");
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => throw new OrderConflictException("gone");
+    }
 }
 
 /// <summary>[RemoteException] types reach the client as themselves; everything else stays a 500 without details.</summary>
@@ -46,6 +57,18 @@ public sealed class RemoteExceptionTests : IAsyncLifetime
         Assert.Equal("race", race.Message);
         Assert.IsType<Faults.NestedException>(await Assert.ThrowsAnyAsync<Exception>(() => client.NestedAsync()));
         Assert.Equal("order 7", (await Assert.ThrowsAsync<OrderConflictException>(() => client.GetConflictAsync(7))).Message);
+    }
+
+    [Fact]
+    public async Task A_file_whose_stream_throws_before_writing_is_problem_details_not_a_download()
+    {
+        Assert.Equal("gone", (await Assert.ThrowsAsync<OrderConflictException>(() => _app.Client<IFaultService>().FileAsync())).Message);
+        var response = await _app.GetTestClient().PostAsJsonAsync("/api/faults/FileAsync", new Dictionary<string, string>());
+        Assert.Equal(409, (int)response.StatusCode);
+        Assert.Null(response.Content.Headers.ContentDisposition);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Equal(body.Length, response.Content.Headers.ContentLength ?? body.Length);
+        Assert.Contains("\"exception\"", body);
     }
 
     [Fact]

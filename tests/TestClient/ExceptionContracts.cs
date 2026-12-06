@@ -28,4 +28,5 @@ public interface IFaultService
     Task NestedAsync();
     Task<int> PlainAsync();
     Task<int> GetConflictAsync(int id); // a GET: query endpoints catch them too
+    Task<RemoteFile> FileAsync();       // a file whose stream throws before anything is written
 }
