@@ -1276,12 +1276,17 @@ namespace Blazor.AutoGen.Generator
         {
             var call = Call(i, m, guards, args);
             if (!catches) return call;
+            // JSON and items go through the response pipe, which holds what it was given until a flush, without
+            // starting the response: problem details after it would be a corrupt body. Their content type is set just
+            // before the first write, so none means nothing was written. A file or stream is copied through Body, which
+            // flushes every write.
+            var unwritten = m.FileResult || m.StreamResult ? "" : " && context.Response.ContentType is null";
             return $$"""
                 try
                             {
                                 {{call.Replace("\n", "\n    ")}}
                             }
-                            catch (global::System.Exception e) when (!context.Response.HasStarted && RemoteException(e) is { } __x)
+                            catch (global::System.Exception e) when (!context.Response.HasStarted{{unwritten}} && RemoteException(e) is { } __x)
                             {
                                 await RemoteProblem(context, __x.Status, __x.Id, e.Message);
                             }

@@ -29,4 +29,12 @@ public interface IFaultService
     Task<int> PlainAsync();
     Task<int> GetConflictAsync(int id); // a GET: query endpoints catch them too
     Task<RemoteFile> FileAsync();       // a file whose stream throws before anything is written
+    IAsyncEnumerable<int> ItemsFirstAsync(); // throws before its first item
+    IAsyncEnumerable<int> ItemsLaterAsync(); // throws after an item was written (not yet flushed)
+    Task<Faulty> ResultAsync();              // throws while its result is written
+}
+
+public sealed class Faulty
+{
+    public int Value => throw new OrderConflictException("getter");
 }

@@ -19,6 +19,25 @@ public class FaultService : IFaultService
     public Task<int> PlainAsync() => throw new InvalidOperationException("secret detail");
     public Task<int> GetConflictAsync(int id) => throw new OrderConflictException($"order {id}");
     public Task<RemoteFile> FileAsync() => Task.FromResult(new RemoteFile(new Failing(), "a.txt", "text/plain", 100));
+    public Task<Faulty> ResultAsync() => Task.FromResult(new Faulty());
+
+    public async IAsyncEnumerable<int> ItemsFirstAsync()
+    {
+        await Task.Yield();
+        throw new OrderConflictException("no items");
+#pragma warning disable CS0162
+        yield break;
+#pragma warning restore CS0162
+    }
+
+    // Never waits: the second MoveNextAsync fails synchronously, with "[1" written to the response but not flushed.
+#pragma warning disable CS1998
+    public async IAsyncEnumerable<int> ItemsLaterAsync()
+    {
+        yield return 1;
+        throw new OrderConflictException("later");
+    }
+#pragma warning restore CS1998
 
     // Seekable with a length, so the endpoint sets Content-Length before the first read throws.
     private sealed class Failing : MemoryStream
@@ -69,6 +88,28 @@ public sealed class RemoteExceptionTests : IAsyncLifetime
         var body = await response.Content.ReadAsStringAsync();
         Assert.Equal(body.Length, response.Content.Headers.ContentLength ?? body.Length);
         Assert.Contains("\"exception\"", body);
+    }
+
+    [Fact]
+    public async Task A_stream_that_throws_before_its_first_item_is_thrown_again()
+    {
+        var e = await Assert.ThrowsAsync<OrderConflictException>(async () => { await foreach (var _ in _app.Client<IFaultService>().ItemsFirstAsync()) { } });
+        Assert.Equal("no items", e.Message);
+    }
+
+    // Something is already written (not yet flushed): problem details after it would be a corrupt body, so it's left alone.
+    [Theory]
+    [InlineData("ItemsLaterAsync")]
+    [InlineData("ResultAsync")]
+    public async Task An_exception_after_the_body_began_is_not_problem_details(string method)
+    {
+        try
+        {
+            var response = await _app.GetTestClient().PostAsJsonAsync($"/api/faults/{method}", new Dictionary<string, string>());
+            Assert.NotEqual(409, (int)response.StatusCode);
+            Assert.DoesNotContain("\"exception\"", await response.Content.ReadAsStringAsync());
+        }
+        catch (Exception e) when (e is not Xunit.Sdk.XunitException) { } // the host aborts the response: also fine
     }
 
     [Fact]
