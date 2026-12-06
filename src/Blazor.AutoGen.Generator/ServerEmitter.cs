@@ -6,7 +6,10 @@ namespace Blazor.AutoGen.Generator
 {
     internal static class ServerEmitter
     {
-        public static string Emit(IReadOnlyList<InterfaceModel> interfaces, IReadOnlyList<ImplementationModel> registrations, Capabilities caps)
+        private const string Nl = "\n";
+
+        public static string Emit(IReadOnlyList<InterfaceModel> interfaces, IReadOnlyList<ImplementationModel> registrations, Capabilities caps,
+            IReadOnlyList<ExceptionModel> exceptions)
         {
             var sb = new StringBuilder();
             sb.AppendLine(Shared.Header);
@@ -1091,10 +1094,38 @@ namespace Blazor.AutoGen.Generator
                     """);
             sb.AppendLine("        }");
 
+            if (exceptions.Count > 0)
+                sb.AppendLine($$"""
+
+                        // [RemoteException] types, most derived first: the status, and the name the client knows the type by.
+                        private static (int Status, string Id)? RemoteException(global::System.Exception e) => e switch
+                        {
+                {{string.Concat(exceptions.Select(x => $"            {x.Fqn} => ({x.Status}, \"{x.Id}\"),{Nl}"))}}            _ => null,
+                        };
+
+                        // Problem details with the exception's message and name, which the generated client turns back into it.
+                        private static async global::System.Threading.Tasks.Task RemoteProblem(global::Microsoft.AspNetCore.Http.HttpContext context, int status, string id, string message)
+                        {
+                            var body = new global::System.Buffers.ArrayBufferWriter<byte>();
+                            using (var writer = new global::System.Text.Json.Utf8JsonWriter(body, new global::System.Text.Json.JsonWriterOptions { Encoder = global::System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+                            {
+                                writer.WriteStartObject();
+                                writer.WriteString("title", global::Microsoft.AspNetCore.WebUtilities.ReasonPhrases.GetReasonPhrase(status));
+                                writer.WriteNumber("status", status);
+                                writer.WriteString("detail", message);
+                                writer.WriteString("exception", id);
+                                writer.WriteEndObject();
+                            }
+                            context.Response.StatusCode = status;
+                            context.Response.ContentType = "application/problem+json";
+                            await context.Response.Body.WriteAsync(body.WrittenMemory, context.RequestAborted);
+                        }
+                """);
+
             var requests = new List<string>();
             foreach (var i in interfaces)
                 foreach (var m in i.Methods.Where(m => m.IsRemote))
-                    if (EmitHandler(sb, i, m, guards) is { } request) requests.Add(request);
+                    if (EmitHandler(sb, i, m, guards, exceptions.Count > 0) is { } request) requests.Add(request);
 
             // Hands System.Text.Json the metadata of the request types; everything else goes to the app's resolvers.
             sb.AppendLine("""
@@ -1234,7 +1265,25 @@ namespace Blazor.AutoGen.Generator
 
         /// <summary>
         /// Calls the service and writes the answer. With in-process guards, a refusal by a guarded service it calls is 401 or 403.
+        /// With [RemoteException] types, one the service throws before the answer started is problem details the client
+        /// throws again.
         /// </summary>
+        private static string Call(InterfaceModel i, MethodModel m, bool guards, bool catches, string args)
+        {
+            var call = Call(i, m, guards, args);
+            if (!catches) return call;
+            return $$"""
+                try
+                            {
+                                {{call.Replace("\n", "\n    ")}}
+                            }
+                            catch (global::System.Exception e) when (!context.Response.HasStarted && RemoteException(e) is { } __x)
+                            {
+                                await RemoteProblem(context, __x.Status, __x.Id, e.Message);
+                            }
+                """;
+        }
+
         private static string Call(InterfaceModel i, MethodModel m, bool guards, string args)
         {
             if (!guards) return string.Format(ResolveService, i.Fqn) + "\n            " + Respond(m, args);
@@ -1490,12 +1539,12 @@ namespace Blazor.AutoGen.Generator
                 : "new global::System.Type[] { " + string.Join(", ", m.Parameters.Select(p => $"typeof({p.TypeOf})")) + " }";
 
         /// <summary>Emits the endpoint's handler; returns its JSON request type, if it has one.</summary>
-        private static string? EmitHandler(StringBuilder sb, InterfaceModel i, MethodModel m, bool guards)
+        private static string? EmitHandler(StringBuilder sb, InterfaceModel i, MethodModel m, bool guards, bool catches)
         {
             EmitChecks(sb, i, m);
             if (Routes.InQuery(m.HttpMethod))
             {
-                EmitQueryHandler(sb, i, m, guards);
+                EmitQueryHandler(sb, i, m, guards, catches);
                 return null;
             }
             var request = Handler(i, m) + "_Request";
@@ -1540,7 +1589,7 @@ namespace Blazor.AutoGen.Generator
             }
             else shape.Add($"[__BodyValue] {request} __body");
             sb.AppendLine($$"""
-                            {{Call(i, m, guards, string.Join(", ", args))}}
+                            {{Call(i, m, guards, catches, string.Join(", ", args))}}
                         }
 
                         private sealed class {{request}}
@@ -1660,7 +1709,7 @@ namespace Blazor.AutoGen.Generator
         /// doesn't parse, or a repeated single value answers 400. A missing optional value is null; a missing
         /// collection is empty.
         /// </summary>
-        private static void EmitQueryHandler(StringBuilder sb, InterfaceModel i, MethodModel m, bool guards)
+        private static void EmitQueryHandler(StringBuilder sb, InterfaceModel i, MethodModel m, bool guards, bool catches)
         {
             var lines = new List<string>
             {
@@ -1749,7 +1798,7 @@ namespace Blazor.AutoGen.Generator
             var shape = m.Parameters.Where(p => !p.IsCancellationToken)
                 .Select(p => $"[{(p.InRoute ? "__RouteValue" : "__QueryValue")}] {p.Type}{(LenientQuery(p) ? "?" : "")} {p.Name}");
             sb.AppendLine($$"""
-                            {{Call(i, m, guards, string.Join(", ", args))}}
+                            {{Call(i, m, guards, catches, string.Join(", ", args))}}
                         }
 
                         private static void {{Handler(i, m)}}_Shape({{string.Join(", ", shape)}}) { }

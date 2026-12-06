@@ -6,8 +6,10 @@ namespace Blazor.AutoGen.Generator
 {
     internal static class ClientEmitter
     {
+        private const string Nl = "\n";
+
         public static string Emit(IReadOnlyList<InterfaceModel> interfaces, Capabilities caps, IReadOnlyList<ClientClassModel> clients,
-            IReadOnlyList<ClientClassModel> stubs)
+            IReadOnlyList<ClientClassModel> stubs, IReadOnlyList<ExceptionModel> exceptions)
         {
             var sb = new StringBuilder();
             sb.AppendLine(Shared.Header);
@@ -18,7 +20,11 @@ namespace Blazor.AutoGen.Generator
             // in the WebAssembly download, along with the framework code it uses (multipart, streaming JSON).
             var remote = interfaces.SelectMany(i => i.Methods).Where(m => m.IsRemote).ToList();
             var anyRouted = remote.Any(m => m.Parameters.Any(p => p.InRoute));
-            sb.Append(Splice(Splice(RemoteHttp, "route-start", anyRouted ? RouteStart : null), "route-rebuild", anyRouted ? RouteRebuild : null));
+            var remoteHttp = Splice(Splice(RemoteHttp, "route-start", anyRouted ? RouteStart : null), "route-rebuild", anyRouted ? RouteRebuild : null);
+            var rethrows = exceptions.Count > 0;
+            remoteHttp = Splice(Splice(Splice(remoteHttp, "exception-field", rethrows ? ExceptionField : null),
+                "exception-info", rethrows ? ExceptionInfo : null), "exception-rebuild", rethrows ? ExceptionRebuild : null);
+            sb.Append(remoteHttp);
             if (remote.Any(m => m.Kind == ReturnKind.AsyncEnumerable)) sb.Append(ItemHelpers);
             if (remote.Any(m => m.StreamResult)) sb.Append(Splice(StreamHelpers, "file-owned", remote.Any(m => m.FileResult) ? FileOwned : null));
             if (remote.Any(m => m.FileResult)) sb.Append(FileHelpers);
@@ -28,6 +34,20 @@ namespace Blazor.AutoGen.Generator
             if (remote.Any(m => m.Kind == ReturnKind.AsyncEnumerable && (m.Parameters.Any(p => p.InRoute) || Routes.InQuery(m.HttpMethod) && CanRefuse(m))))
                 sb.Append(FailHelpers);
             sb.AppendLine("    }");
+            if (rethrows)
+                sb.Append($$"""
+
+                    // [RemoteException] types, by the name the server sends. Only these are created: a name is never resolved to a type.
+                    [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
+                    internal static class RemoteExceptions
+                    {
+                        public static global::System.Exception? Create(string id, string message) => id switch
+                        {
+            {{string.Concat(exceptions.Select(x => $"                \"{x.Id}\" => new {x.Fqn}(message),{Nl}"))}}                _ => null,
+                        };
+                    }
+
+            """);
             sb.AppendLine("}");
 
             // Request types, for the JSON metadata resolver below: (type, metadata method).
@@ -533,11 +553,14 @@ namespace Blazor.AutoGen.Generator
                 {
                     public string? Title;
                     public string? Detail;
+                    //@exception-field
 
                     public static global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<Problem> Info(global::System.Text.Json.JsonSerializerOptions o) =>
                         RemoteHttp.Object<Problem>(o, static () => new Problem(),
                             RemoteHttp.Field<Problem, string?>(o, "title", static p => ((Problem)p).Title, static (p, v) => ((Problem)p).Title = v),
-                            RemoteHttp.Field<Problem, string?>(o, "detail", static p => ((Problem)p).Detail, static (p, v) => ((Problem)p).Detail = v));
+                            RemoteHttp.Field<Problem, string?>(o, "detail", static p => ((Problem)p).Detail, static (p, v) => ((Problem)p).Detail = v)
+                            //@exception-info
+                            );
                 }
 
                 [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
@@ -662,7 +685,7 @@ namespace Blazor.AutoGen.Generator
                     // Only runs when a call failed, so the message costs nothing on success. A problem details body
                     // (RFC 9457, what ASP.NET Core's AddProblemDetails() and the generated endpoints send) adds its
                     // detail, or else its title, to the message.
-                    private async global::System.Threading.Tasks.Task<global::System.Net.Http.HttpRequestException> FailureAsync(
+                    private async global::System.Threading.Tasks.Task<global::System.Exception> FailureAsync(
                         global::System.Net.Http.HttpResponseMessage response, string interfaceName, string name, global::System.Threading.CancellationToken cancellationToken)
                     {
                         var message = $"Remote call {interfaceName}.{name} failed: {(int)response.StatusCode} {response.StatusCode}.";
@@ -672,6 +695,7 @@ namespace Blazor.AutoGen.Generator
                             {
                                 // Through the serializer the client already uses: JsonDocument would add its own code to the download.
                                 var problem = await global::System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<Problem>(response.Content, Info<Problem>(_json), cancellationToken).ConfigureAwait(false);
+                                //@exception-rebuild
                                 if ((problem?.Detail ?? problem?.Title) is { } detail)
                                     message += " " + (detail.Length > 1000 ? detail.Substring(0, 1000) + "..." : detail);
                             }
@@ -995,6 +1019,21 @@ namespace Blazor.AutoGen.Generator
                                                 owned.Clear();
                                             }
                                         }
+            """;
+
+        // [RemoteException] support, only for apps that mark exception types.
+        private const string ExceptionField = """
+                    public string? Exception;
+            """;
+
+        private const string ExceptionInfo = """
+                            , RemoteHttp.Field<Problem, string?>(o, "exception", static p => ((Problem)p).Exception, static (p, v) => ((Problem)p).Exception = v)
+            """;
+
+        private const string ExceptionRebuild = """
+                                // A [RemoteException] the service threw: the same type again, with its message.
+                                if (problem?.Exception is { } id && RemoteExceptions.Create(id, problem.Detail ?? "") is { } thrown)
+                                    return thrown;
             """;
 
         private static string Splice(string code, string marker, string? replacement) =>

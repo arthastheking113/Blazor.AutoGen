@@ -123,8 +123,13 @@ namespace Blazor.AutoGen.Generator
             "[Remote] outside an interface has no effect",
             "[Remote] on '{0}' has no effect: it only works on an interface or an interface method. Put it on the interface the class implements, or remove it.");
 
+        public static readonly DiagnosticDescriptor InvalidRemoteException = Error("BAG030",
+            "Invalid [RemoteException] type",
+            "{0}");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [InvalidRemoteException.Id] = InvalidRemoteException,
             [MisplacedRemote.Id] = MisplacedRemote,
             [AmbiguousInheritedMethod.Id] = AmbiguousInheritedMethod,
             [UnsupportedMember.Id] = UnsupportedMember,

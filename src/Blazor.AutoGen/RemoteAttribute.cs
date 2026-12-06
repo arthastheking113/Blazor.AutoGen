@@ -109,6 +109,32 @@ namespace Blazor.AutoGen
         public Type Contract { get; }
     }
 
+    /// <summary>
+    /// Lets this exception reach the WebAssembly client as itself, so <c>catch (OrderConflictException)</c> works in
+    /// every render mode. When a remote endpoint's service throws it (or a type derived from it that isn't marked
+    /// itself), the endpoint answers <see cref="StatusCode"/> with problem details carrying the message, and the
+    /// generated client throws a new instance of the same type with that message. Only the message travels: no stack
+    /// trace, inner exception or other properties. Unmarked exceptions stay a 500 without details.
+    /// </summary>
+    /// <remarks>
+    /// The type must be public, not abstract or generic, derive from <see cref="Exception"/> and have a public
+    /// constructor that takes only the message (BAG030). Declare it where the client and server both see it, usually the
+    /// .Client project. The client only creates types it knew at compile time; it never resolves a type name it receives.
+    /// Mark only exceptions whose message is safe for the caller to read.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// [RemoteException(StatusCode = 409)]
+    /// public sealed class OrderConflictException(string message) : Exception(message);
+    /// </code>
+    /// </example>
+    [AttributeUsage(AttributeTargets.Class, Inherited = false)]
+    public sealed class RemoteExceptionAttribute : Attribute
+    {
+        /// <summary>The HTTP status code the endpoint answers with, from 400 to 599. Default: 400.</summary>
+        public int StatusCode { get; set; } = 400;
+    }
+
     /// <summary>The HTTP method of a remote endpoint. See <see cref="RemoteAttribute.Method"/>.</summary>
     public enum RemoteHttpMethod
     {
