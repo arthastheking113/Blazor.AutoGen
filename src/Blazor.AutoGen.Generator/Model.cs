@@ -98,6 +98,12 @@ namespace Blazor.AutoGen.Generator
 
     internal sealed record ImplementationModel(string InterfaceFqn, string ClassFqn, LocationInfo? Location);
 
+    /// <summary>A [RemoteException] type: the endpoints send it as problem details, the client throws it again.</summary>
+    /// <param name="Id">The name on the wire: the type's full name, without global::.</param>
+    /// <param name="Depth">Base types above it, so catches go most derived first.</param>
+    /// <param name="Problem">Why it can't be used (BAG030), or null.</param>
+    internal sealed record ExceptionModel(string Fqn, string Id, int Status, int Depth, string? Problem, LocationInfo? Location);
+
     internal sealed record DiagnosticInfo(string Id, LocationInfo? Location, EquatableArray<string> Arguments);
 
     internal sealed record LocationInfo(string Path, TextSpan Span, LinePositionSpan LineSpan)

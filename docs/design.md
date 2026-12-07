@@ -51,7 +51,7 @@ src/Blazor.AutoGen.Generator/    incremental source generator (netstandard2.0, R
   Controllers.cs                         reads MVC controller attribute routes
   ClientEmitter.cs / ServerEmitter.cs    generated code
   Model.cs                               equatable pipeline model
-  Diagnostics.cs                         BAG001-BAG029
+  Diagnostics.cs                         BAG001-BAG030
 samples/SampleApp, SampleApp.Client      stock Interactive Auto + Individual auth template using the generator
 tests/TestContracts                      plain contracts library (must generate nothing; has a RemoteConvention)
 tests/TestClient                         plays the .Client project: interfaces + generated proxies

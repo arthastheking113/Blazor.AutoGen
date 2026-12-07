@@ -416,6 +416,53 @@ public class GeneratorTests
         Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error && d.Location.SourceTree?.FilePath.EndsWith(".g.cs") == true);
     }
 
+    [Theory]
+    [InlineData("[RemoteException] public class E { public E(string m) { } }")]                                       // not an exception
+    [InlineData("[RemoteException] public abstract class E(string m) : Exception(m);")]
+    [InlineData("[RemoteException] public class E<T>(string m) : Exception(m);")]
+    [InlineData("[RemoteException] internal class E(string m) : Exception(m);")]
+    [InlineData("internal static class O { [RemoteException] public class E(string m) : Exception(m); }")]
+    [InlineData("[RemoteException] public class E : Exception { public E() { } }")]                                 // no (string) constructor
+    [InlineData("[RemoteException] public class E : Exception { internal E(string m) : base(m) { } }")]
+    [InlineData("[RemoteException(StatusCode = 302)] public class E(string m) : Exception(m);")]
+    [InlineData("[RemoteException(StatusCode = 600)] public class E(string m) : Exception(m);")]
+    [InlineData("[RemoteException] public class E(string m) : Exception(m) { public required int Code { get; init; } }")] // new E(m) can't set it
+    public void Reports_remote_exceptions_that_cant_be_sent(string source)
+    {
+        foreach (var kind in new[] { ProjectKind.BlazorWasm, ProjectKind.Server })
+        {
+            Driver().RunGeneratorsAndUpdateCompilation(Compile("[Remote] public interface I { Task A(); }\n" + source, kind), out var output, out var diagnostics);
+            Assert.Single(diagnostics, d => d.Id == "BAG030" && d.Location != Location.None);
+            // Left out of the generated code, which still compiles.
+            Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error && d.Location.SourceTree?.FilePath.EndsWith(".g.cs") == true);
+        }
+    }
+
+    [Fact]
+    public void A_remote_exception_whose_constructor_sets_its_required_members_compiles()
+    {
+        const string source = """
+            [Remote] public interface I { Task A(); }
+            public class E : Exception
+            {
+                [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public E(string m) : base(m) => Code = 1;
+                public required int Code { get; init; }
+            }
+            [RemoteException] public sealed class F : E { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public F(string m) : base(m) { } }
+            """;
+        RunClean(Compile(source, ProjectKind.BlazorWasm));
+        RunClean(Compile(source, ProjectKind.Server));
+    }
+
+    [Fact]
+    public void Without_remote_exceptions_the_generated_code_has_no_trace_of_them()
+    {
+        var client = Generated(RunClean(Compile("[Remote] public interface I { Task A(); }", ProjectKind.BlazorWasm)), "Client.g.cs")!;
+        Assert.DoesNotContain("RemoteExceptions", client);
+        Assert.DoesNotContain("\"exception\"", client);
+        Assert.DoesNotContain("RemoteProblem", Generated(RunClean(Compile("[Remote] public interface I { Task A(); }", ProjectKind.Server)), "Server.g.cs")!);
+    }
+
     // The generator writes no client member for a default interface method: a class member of that name is no clash.
     [Theory]
     [InlineData("private string Describe() => \"y\";")]

@@ -16,6 +16,7 @@ namespace Blazor.AutoGen.Generator
     {
         internal const string AttributeName = "Blazor.AutoGen.RemoteAttribute";
         internal const string AttributeAssembly = "Blazor.AutoGen";
+        internal const string ExceptionAttributeName = "Blazor.AutoGen.RemoteExceptionAttribute";
 
         private static readonly SymbolDisplayFormat TypeFormat =
             SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
@@ -150,16 +151,33 @@ namespace Blazor.AutoGen.Generator
                 .Collect()
                 .WithTrackingName("MisplacedRemote");
 
+            // [RemoteException] types: this project's (with BAG030 for the ones that can't work) and referenced assemblies'.
+            var localExceptions = context.SyntaxProvider
+                .ForAttributeWithMetadataName(ExceptionAttributeName,
+                    static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
+                    static (ctx, _) => ReadException((INamedTypeSymbol)ctx.TargetSymbol, ctx.Attributes[0], withLocation: true))
+                .Collect()
+                .WithTrackingName("LocalExceptions");
+            var exceptionDiagnostics = localExceptions.Select(static (x, _) => new EquatableArray<DiagnosticInfo>(
+                x.Where(e => e.Problem is not null).Select(e => Diag(Diagnostics.InvalidRemoteException, e.Location, e.Problem!))));
+            // Most derived first: the server's catches and the client's switch must test a type before its base types.
+            var exceptions = localExceptions.Combine(context.CompilationProvider.Select(static (c, ct) => ExceptionsFromReferences(c, ct)))
+                .Select(static (x, _) => new EquatableArray<ExceptionModel>(x.Left.Where(e => e.Problem is null).Select(e => e with { Location = null })
+                    .Concat(x.Right).GroupBy(e => e.Fqn).Select(g => g.First())
+                    .OrderByDescending(e => e.Depth).ThenBy(e => e.Fqn, System.StringComparer.Ordinal)))
+                .WithTrackingName("Exceptions");
+
             // Diagnostics: their own output, joined with the compilation so they get real source locations
             // (squiggles, #pragma suppression). Re-runs on every edit but only reports; emitting code stays cached.
             var diagnostics = interfaces.Combine(classes).Combine(capabilities).Combine(enabled).Combine(callsAddRemoteServices)
-                .Combine(clientClasses).Combine(unusedLibrary).Combine(misplaced)
+                .Combine(clientClasses).Combine(unusedLibrary).Combine(misplaced).Combine(exceptionDiagnostics)
                 .Select(static (x, _) =>
                 {
-                    var (((((((models, classInfos), caps), on), calls), clients), unused), wrongPlace) = x;
+                    var ((((((((models, classInfos), caps), on), calls), clients), unused), wrongPlace), badExceptions) = x;
                     var found = ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on, calls, unused);
                     found.AddRange(ClientDiagnostics(models, clients, generatesClient: on && caps.Supported && !caps.FromReference && caps.IsClient && !caps.IsServer && !unused));
                     found.AddRange(wrongPlace);
+                    found.AddRange(badExceptions);
                     return new EquatableArray<DiagnosticInfo>(found);
                 })
                 .Combine(context.CompilationProvider);
@@ -214,16 +232,16 @@ namespace Blazor.AutoGen.Generator
                 })
                 .WithTrackingName("EmitInput");
 
-            context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary), static (spc, input) =>
+            context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary).Combine(exceptions), static (spc, input) =>
             {
-                var ((x, on), unused) = input;
+                var (((x, on), unused), marked) = input;
                 // A referenced assembly's generated code is visible here (InternalsVisibleTo, as test projects often get):
                 // a second copy would make every AddRemoteServices()/MapRemoteServices()/AddRemoteClients() call ambiguous.
                 var generates = on && x.Caps.Supported && !x.Caps.FromReference;
                 if (generates && x.Caps.IsServer)
-                    spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps));
+                    spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps, marked.ToList()));
                 if (generates && x.Caps.IsClient && !x.Caps.IsServer && !unused)
-                    spc.AddSource("Blazor.AutoGen.Client.g.cs", ClientEmitter.Emit(x.Interfaces.ToList(), x.Caps, x.Clients.ToList(), x.Stubs.ToList()));
+                    spc.AddSource("Blazor.AutoGen.Client.g.cs", ClientEmitter.Emit(x.Interfaces.ToList(), x.Caps, x.Clients.ToList(), x.Stubs.ToList(), marked.ToList()));
                 // No client here (a server project, a library that never calls AddRemoteClients(), generation off, or a
                 // referenced project's generated code in use): a [RemoteClient] class can't be one (BAG026 says so), but its
                 // own code still compiles. Not below .NET 8, which has its own error.
@@ -499,25 +517,31 @@ namespace Blazor.AutoGen.Generator
 
         // A referenced assembly's symbol is shared by every compilation with the same references (Roslyn reuses them), so
         // each assembly is walked once, not on every edit. Only the accessibility check depends on the compilation.
-        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, List<(INamedTypeSymbol Type, InterfaceModel Model)>> ReferenceCache = new();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, ReferenceScan> ReferenceCache = new();
 
-        private static EquatableArray<InterfaceModel> FromReferences(Compilation compilation, CancellationToken ct)
+        private sealed class ReferenceScan
         {
-            var found = new List<InterfaceModel>();
-            foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
-            {
-                if (!assembly.Modules.Any(m => m.ReferencedAssemblies.Any(r => r.Name == AttributeAssembly)))
-                    continue;
-                foreach (var (type, model) in ReferenceCache.GetValue(assembly, a => Remote(a, ct)))
-                    if (compilation.IsSymbolAccessibleWithin(type, compilation.Assembly)) found.Add(model);
-            }
-            return new EquatableArray<InterfaceModel>(found);
+            public readonly List<(INamedTypeSymbol Type, InterfaceModel Model)> Interfaces = new();
+            public readonly List<(INamedTypeSymbol Type, ExceptionModel Model)> Exceptions = new();
         }
 
+        private static IEnumerable<ReferenceScan> Scans(Compilation compilation, CancellationToken ct) =>
+            compilation.SourceModule.ReferencedAssemblySymbols
+                .Where(a => a.Modules.Any(m => m.ReferencedAssemblies.Any(r => r.Name == AttributeAssembly)))
+                .Select(a => ReferenceCache.GetValue(a, x => Remote(x, ct)));
+
+        private static EquatableArray<InterfaceModel> FromReferences(Compilation compilation, CancellationToken ct) =>
+            new(Scans(compilation, ct).SelectMany(s => s.Interfaces)
+                .Where(x => compilation.IsSymbolAccessibleWithin(x.Type, compilation.Assembly)).Select(x => x.Model));
+
+        private static EquatableArray<ExceptionModel> ExceptionsFromReferences(Compilation compilation, CancellationToken ct) =>
+            new(Scans(compilation, ct).SelectMany(s => s.Exceptions)
+                .Where(x => x.Model.Problem is null && compilation.IsSymbolAccessibleWithin(x.Type, compilation.Assembly)).Select(x => x.Model));
+
         // A cancelled walk throws out of the cache's factory, so nothing partial is stored.
-        private static List<(INamedTypeSymbol, InterfaceModel)> Remote(IAssemblySymbol assembly, CancellationToken ct)
+        private static ReferenceScan Remote(IAssemblySymbol assembly, CancellationToken ct)
         {
-            var found = new List<(INamedTypeSymbol, InterfaceModel)>();
+            var found = new ReferenceScan();
             Walk(assembly.GlobalNamespace);
             return found;
 
@@ -528,10 +552,46 @@ namespace Blazor.AutoGen.Generator
                 {
                     if (member is INamespaceSymbol ns) { Walk(ns); continue; }
                     if (member is not INamedTypeSymbol type) continue;
-                    if (IsRemoteInterface(type) && Build(type, withDiagnostics: false, ct) is { } model) found.Add((type, model));
+                    if (IsRemoteInterface(type) && Build(type, withDiagnostics: false, ct) is { } model) found.Interfaces.Add((type, model));
+                    else if (type.TypeKind == TypeKind.Class && type.DeclaredAccessibility == Accessibility.Public
+                             && type.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == ExceptionAttributeName) is { } marked)
+                        found.Exceptions.Add((type, ReadException(type, marked, withLocation: false)));
                     Walk(type);
                 }
             }
+        }
+
+        // A [RemoteException] type and what's wrong with it, if anything (BAG030).
+        private static ExceptionModel ReadException(INamedTypeSymbol type, AttributeData attribute, bool withLocation)
+        {
+            var status = 400;
+            foreach (var named in attribute.NamedArguments)
+                if (named.Key == "StatusCode" && named.Value.Value is int s) status = s;
+            var depth = 0;
+            var isException = false;
+            for (var b = type.BaseType; b is not null; b = b.BaseType, depth++)
+                if (b.ToDisplayString() == "System.Exception") isException = true;
+            var publicEverywhere = true;
+            for (var t = type; t is not null; t = t.ContainingType)
+                if (t.DeclaredAccessibility != Accessibility.Public || t.IsFileLocal) publicEverywhere = false;
+            var name = type.ToDisplayString();
+            var constructor = type.InstanceConstructors.FirstOrDefault(c => c.DeclaredAccessibility == Accessibility.Public && c.Parameters.Length == 1 && c.Parameters[0].Type.SpecialType == SpecialType.System_String);
+            // new T(message) doesn't compile (CS9035) if required members are left unset.
+            var required = false;
+            for (var t = type; t is not null; t = t.BaseType)
+                required |= t.GetMembers().Any(m => m is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true });
+            required &= constructor?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute") == false;
+            var problem =
+                !isException ? $"[RemoteException] type '{name}' must derive from System.Exception."
+                : type.IsAbstract || type.IsGenericType ? $"[RemoteException] type '{name}' can't be abstract or generic: the client creates it."
+                : !publicEverywhere ? $"[RemoteException] type '{name}' must be public, and so must any type it is nested in: the server and the client both name it."
+                : constructor is null
+                    ? $"[RemoteException] type '{name}' needs a public constructor that takes only the message (string): the client creates it with the message the server sent."
+                : required
+                    ? $"[RemoteException] type '{name}' has required members its (string message) constructor doesn't set: the client creates it with only the message. Make them optional or mark the constructor [SetsRequiredMembers]."
+                : status is < 400 or > 599 ? $"[RemoteException] on '{name}' has StatusCode {status}; use an error status from 400 to 599."
+                : null;
+            return new ExceptionModel(Display(type), name, status, depth, problem, withLocation ? LocationInfo.From(type, lineSpan: false) : null);
         }
 
         private static EquatableArray<ImplementationModel> Implementations(INamedTypeSymbol type)

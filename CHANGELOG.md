@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **Added: `[RemoteException]`, the same exception in every render mode** (opt-in). Mark an
+  exception type that is safe to show the caller; when a service throws it, the endpoint answers
+  its status code with problem details carrying the message and the type's name, and the
+  WebAssembly proxy throws the same type again, so `catch (MyException)` works in-process and in
+  WebAssembly alike. Only the message travels, and the client only creates the marked types it was
+  compiled with. A file, a stream or an `IAsyncEnumerable<T>` that fails before its first byte or
+  item is caught too; an exception after the answer began is left alone rather than appended to a
+  partial body. New rule BAG030 checks the marked types, including `required` members the
+  `(string message)` constructor doesn't set. Apps that mark nothing see no change.
+
 - **Documented: caching GET responses.** `[OutputCache]` on an interface method or the implementation
   already becomes endpoint metadata, like `[Authorize]`, so ASP.NET Core output caching works for
   the generated endpoints (HTTP calls only; in-process calls from prerendering and Interactive

@@ -1017,6 +1017,41 @@ sealed class BusinessErrorHandler(IProblemDetailsService problems) : IExceptionH
 Only map exceptions whose message is meant for users. An unhandled exception stays a 500, and in
 production `AddProblemDetails()` doesn't put its message in the response.
 
+### The same exception in every render mode (`[RemoteException]`, opt-in)
+
+In-process (prerendering, Interactive Server) a component gets the service's own exception; in
+WebAssembly it gets `HttpRequestException`. Mark the exception types that are safe to show the
+caller, and WebAssembly gets them too, so one `catch` works everywhere:
+
+```csharp
+// In the .Client project, next to the interfaces
+[RemoteException(StatusCode = 409)]   // default: 400
+public sealed class OrderConflictException(string message) : Exception(message);
+```
+
+```csharp
+try { await Orders.SaveAsync(order); }
+catch (OrderConflictException e) { error = e.Message; }   // every render mode
+```
+
+* **Server:** when the service throws a marked type (or a type derived from one that isn't marked
+  itself), the endpoint answers its `StatusCode` with problem details: `title`, `status`, `detail`
+  (the message) and `exception` (the type's full name). Nothing else: no stack trace, inner
+  exception or other properties. A file or stream answer whose stream throws before its first
+  byte, or a stream (`IAsyncEnumerable<T>`) before its first item, is caught too; an exception
+  after the answer began (a stream past its first item, a result that fails while it is written)
+  is left alone, so the client never gets problem details glued to a partial body. A content type
+  a middleware set before the endpoint changes neither.
+* **Client:** the proxy throws a new instance of that type, created with the message. Only the
+  marked types the client was compiled with are created; the name the server sends is never
+  resolved to a type. Filters (`IRemoteCallFilter`) see that exception.
+* **Off until you mark a type.** Without one, the generated code doesn't change. Unmarked exceptions
+  reach your `IExceptionHandler` as before; marked ones are answered by the endpoint first.
+
+The type must be public (and so must any type it is nested in), not abstract or generic, derive
+from `Exception` and have a public constructor that takes only the message (and sets any
+`required` members); the status must be 400 to 599. The build reports BAG030 otherwise.
+
 ## Validating requests
 
 Blazor's `EditForm` validates in the browser, but anyone can call the endpoints with anything, so the
@@ -1444,6 +1479,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG027 | Error | A remote interface doesn't inherit one method (same name and parameters) from two unrelated interfaces: a call to it would be ambiguous. Re-declare it on the remote interface with `new` |
 | BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
 | BAG029 | Warning | `[Remote]` on a method of a class or struct, where it has no effect: it belongs on an interface or an interface method |
+| BAG030 | Error | A `[RemoteException]` type the client can't create again: it must derive from `Exception`, be public (and so must any type it is nested in), not be abstract or generic, have a public constructor that takes only the message (`string`) and sets any `required` members, and have a `StatusCode` from 400 to 599 |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see
