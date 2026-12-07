@@ -1278,11 +1278,13 @@ namespace Blazor.AutoGen.Generator
             if (!catches) return call;
             // JSON and items go through the response pipe, which holds what it was given until a flush, without
             // starting the response: problem details after it would be a corrupt body. Their content type is set just
-            // before the first write, so none means nothing was written. A file or stream is copied through Body, which
-            // flushes every write.
-            var unwritten = m.FileResult || m.StreamResult ? "" : " && context.Response.ContentType is null";
+            // before the first write, so none means nothing was written; one a middleware set earlier is cleared first (the
+            // answer replaces it anyway). A file or stream is copied through Body, which flushes every write.
+            var copied = m.FileResult || m.StreamResult;
+            var unwritten = copied ? "" : " && context.Response.ContentType is null";
+            var clear = copied ? "" : "context.Response.ContentType = null;\n            ";
             return $$"""
-                try
+                {{clear}}try
                             {
                                 {{call.Replace("\n", "\n    ")}}
                             }

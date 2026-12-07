@@ -112,6 +112,24 @@ public sealed class RemoteExceptionTests : IAsyncLifetime
         catch (Exception e) when (e is not Xunit.Sdk.XunitException) { } // the host aborts the response: also fine
     }
 
+    // A content type set before the endpoint doesn't hide the exception, nor make a partial body look unwritten.
+    [Fact]
+    public async Task A_content_type_set_by_middleware_changes_nothing()
+    {
+        await using var app = await StartAsync(pipeline: a => a.Use((context, next) =>
+        {
+            context.Response.ContentType = "application/json; charset=utf-8";
+            return next(context);
+        }));
+        Assert.Equal("m", (await Assert.ThrowsAsync<OrderConflictException>(() => app.Client<IFaultService>().ConflictAsync("m"))).Message);
+        try
+        {
+            var response = await app.GetTestClient().PostAsJsonAsync("/api/faults/ResultAsync", new Dictionary<string, string>());
+            Assert.NotEqual(409, (int)response.StatusCode);
+        }
+        catch (Exception e) when (e is not Xunit.Sdk.XunitException) { } // the host aborts the response: also fine
+    }
+
     [Fact]
     public async Task Unmarked_exceptions_stay_a_500_without_details()
     {
