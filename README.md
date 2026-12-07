@@ -1037,7 +1037,8 @@ catch (OrderConflictException e) { error = e.Message; }   // every render mode
 * **Server:** when the service throws a marked type (or a type derived from one that isn't marked
   itself), the endpoint answers its `StatusCode` with problem details: `title`, `status`, `detail`
   (the message) and `exception` (the type's full name). Nothing else: no stack trace, inner
-  exception or other properties. An exception after the answer began (a stream past its first item, a result that fails while it is written) is left alone.
+  exception or other properties. An exception after the answer began (a stream past its first
+  item, a result that fails while it is written) is left alone.
 * **Client:** the proxy throws a new instance of that type, created with the message. Only the
   marked types the client was compiled with are created; the name the server sends is never
   resolved to a type. Filters (`IRemoteCallFilter`) see that exception.
