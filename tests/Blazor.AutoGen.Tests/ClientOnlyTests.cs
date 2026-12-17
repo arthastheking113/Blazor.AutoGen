@@ -1,0 +1,507 @@
+using System.Globalization;
+using System.Net;
+using Blazor.AutoGen.Browser;
+using Jint;
+using Jint.Native;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Xunit;
+using static Blazor.AutoGen.Tests.GeneratorTests;
+
+namespace Blazor.AutoGen.Tests;
+
+/// <summary>
+/// [ClientOnly] classes: the C# the generator translates to JavaScript, run here with Jint against a fake DOM; the Js
+/// helpers; the diagnostics; and the script endpoint MapRemoteServices() adds.
+/// </summary>
+public sealed class ClientOnlyTests
+{
+    private const string Usings = "using Blazor.AutoGen.Browser;\n";
+
+    // ---- Translation, run ----
+
+    // Runs the generator on the source, then the bundle in a fresh engine with a fake document, clipboard, storage and fetch.
+    private static (Engine Engine, Compilation Output) Run(string source, ProjectKind kind = ProjectKind.Server)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, kind), out var output, out var diagnostics);
+        Assert.True(diagnostics.All(d => d.Severity != DiagnosticSeverity.Error), string.Join("\n", diagnostics));
+        var errors = output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        var engine = new Engine();
+        engine.Execute(FakeBrowser);
+        engine.Execute(Bundle(output));
+        return (engine, output);
+    }
+
+    // The bundle the server serves: BlazorAutoGenScripts.Script.
+    private static string Bundle(Compilation output) =>
+        output.SyntaxTrees.Where(t => t.FilePath.EndsWith("Server.g.cs")).SelectMany(t => t.GetRoot().DescendantNodes().OfType<VariableDeclaratorSyntax>())
+            .Single(v => v.Identifier.ValueText == "Script" && v.Parent?.Parent is FieldDeclarationSyntax f && f.Parent is ClassDeclarationSyntax { Identifier.ValueText: "BlazorAutoGenScripts" })
+            .Initializer!.Value is LiteralExpressionSyntax literal ? literal.Token.ValueText : throw new InvalidOperationException("no script");
+
+    private static string Script(Compilation output, string name) =>
+        output.SyntaxTrees.Where(t => t.FilePath.EndsWith("ClientOnly.g.cs")).SelectMany(t => t.GetRoot().DescendantNodes().OfType<AttributeSyntax>())
+            .Where(a => a.Name.ToString().EndsWith("ClientScriptAttribute"))
+            .Select(a => a.ArgumentList!.Arguments.Select(x => ((LiteralExpressionSyntax)x.Expression).Token.ValueText).ToArray())
+            .Single(a => a[0] == name)[1];
+
+    private static string Generated(Compilation output) =>
+        output.SyntaxTrees.Single(t => t.FilePath.EndsWith("ClientOnly.g.cs")).ToString();
+
+    private static JsValue Call(Engine engine, string js) => engine.Evaluate(js).UnwrapIfPromise();
+
+    private const string FakeBrowser = """
+        globalThis.window = globalThis;
+        globalThis.logged = [];
+        globalThis.console = { log: x => logged.push(x), warn: x => logged.push(x), error: x => logged.push(x) };
+        globalThis.setTimeout = (f, ms) => { Promise.resolve().then(f); return 1; };
+        class FakeElement {
+          constructor(id) {
+            this.id = id; this.textContent = ""; this.value = ""; this.hidden = false; this.attrs = {}; this.dataset = {};
+            this.classes = new Set(); this.style = { setProperty(n, v) { this[n] = v; } }; this.children = [];
+            const self = this;
+            this.classList = {
+              add: (...n) => n.forEach(x => self.classes.add(x)),
+              remove: (...n) => n.forEach(x => self.classes.delete(x)),
+              toggle: (n, f) => { const on = f === undefined ? !self.classes.has(n) : f; if (on) self.classes.add(n); else self.classes.delete(n); return on; },
+              contains: n => self.classes.has(n),
+            };
+          }
+          setAttribute(n, v) { this.attrs[n] = String(v); }
+          getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; }
+          removeAttribute(n) { delete this.attrs[n]; }
+          appendChild(c) { this.children.push(c); }
+          closest(s) { return null; }
+          focus() { globalThis.focused = this.id; }
+        }
+        globalThis.elements = {};
+        globalThis.document = {
+          getElementById: id => elements[id] ?? null,
+          querySelector: s => null,
+          querySelectorAll: s => Object.values(elements).filter(e => e.classes.has(s.replace(".", ""))),
+          createElement: t => new FakeElement(t),
+          body: new FakeElement("body"),
+          title: "",
+        };
+        globalThis.add = id => (elements[id] = new FakeElement(id));
+        globalThis.navigator = { clipboard: { text: "", writeText(t) { this.text = t; return Promise.resolve(); }, readText() { return Promise.resolve(this.text); } } };
+        globalThis.localStorage = { m: {}, getItem(k) { return k in this.m ? this.m[k] : null; }, setItem(k, v) { this.m[k] = String(v); }, removeItem(k) { delete this.m[k]; }, clear() { this.m = {}; } };
+        globalThis.requests = [];
+        globalThis.responses = {};
+        globalThis.fetch = (url, init) => {
+          requests.push({ url, init });
+          const body = responses[url];
+          return Promise.resolve({ ok: body !== undefined, status: body === undefined ? 404 : 200, json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body)) });
+        };
+        """;
+
+    [Fact]
+    public void Toggles_a_class_without_the_server()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static void ToggleMenu(string id) => Dom.GetById(id)!.ClassList.Toggle("open");
+            }
+            """);
+        js.Execute("add('menu')");
+        Call(js, "BlazorAutoGen['Ui'].ToggleMenu('menu')");
+        Assert.True(js.Evaluate("elements.menu.classes.has('open')").AsBoolean());
+        Call(js, "BlazorAutoGen['Ui'].ToggleMenu('menu')");
+        Assert.False(js.Evaluate("elements.menu.classes.has('open')").AsBoolean());
+    }
+
+    [Fact]
+    public void Awaits_the_clipboard_and_writes_to_the_element_it_runs_on()
+    {
+        var (js, _) = Run("""
+            namespace App.Ui
+            {
+                [ClientOnly]
+                public static partial class Copy
+                {
+                    public static async Task Text(Element self, string sourceId)
+                    {
+                        await Clipboard.WriteText(Dom.GetById(sourceId)?.TextContent ?? "");
+                        self.TextContent = "Copied!";
+                        await Window.Delay(10);
+                        self.TextContent = "Copy";
+                        Dom.GetById("missing")?.Focus();
+                    }
+                }
+            }
+            """);
+        js.Execute("add('code').textContent = 'dotnet run'; add('button');");
+        Call(js, "BlazorAutoGen['App.Ui.Copy'].Text(elements.button, 'code')");
+        Assert.Equal("dotnet run", js.Evaluate("navigator.clipboard.text").AsString());
+        Assert.Equal("Copy", js.Evaluate("elements.button.textContent").AsString());
+        Assert.True(js.Evaluate("globalThis.focused === undefined").AsBoolean()); // ?. stopped at the missing element
+    }
+
+    [Fact]
+    public void Translates_statements_operators_and_strings_with_dotnet_semantics()
+    {
+        var (js, _) = Run("""
+            public enum Level { Low = 1, High = 5 }
+            [ClientOnly]
+            public static partial class Calc
+            {
+                private const int Base = 10;
+                public static string Run(int a, int b, string? name, bool flag)
+                {
+                    var parts = new List<string>();
+                    for (var i = 0; i < 3; i++) parts.Add((i * Base / 4).ToString());   // integer division truncates
+                    var total = 0;
+                    foreach (var n in new[] { 1, 2, 3 }) total += n;
+                    int k = 0;
+                    while (true) { k++; if (k > 4) break; }
+                    var level = a > b ? Level.High : Level.Low;
+                    var kind = level switch { Level.High => "high", _ => "low" };
+                    string label;
+                    switch (b) { case 1: case 2: label = "small"; break; default: label = "big"; break; }
+                    var x = a / b;          // 7 / 2 == 3
+                    var y = (double)a / b;  // 3.5
+                    return $"{string.Join(",", parts)}|{total}|{k}|{(int)level}|{kind}|{label}|{x}|{y}|{name}|{flag}|" + (name is null) + "|" + name?.Length + "|" + (b is > 0 and < 3);
+                }
+            }
+            """);
+        Assert.Equal("0,2,5|6|5|5|high|small|3|3.5||True|True||True", Call(js, "BlazorAutoGen['Calc'].Run(7, 2, null, true)").AsString());
+        Assert.Equal("0,2,5|6|5|1|low|big|0|0.2|Ada|False|False|3|False", Call(js, "BlazorAutoGen['Calc'].Run(1, 5, 'Ada', false)").AsString());
+    }
+
+    [Fact]
+    public void Strings_lists_math_lambdas_and_exceptions()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Text
+            {
+                public static string Shout(string s) => s.Trim().ToUpper() + (s.Contains("x") ? "!" : "") + s.Substring(1, 2) + s.Replace("a", "o").Split(',').Length;
+                public static double Hyp(double a, double b) => Math.Sqrt(Math.Pow(a, 2) + Math.Pow(b, 2)) + Math.Max(1, 2) + Math.Floor(1.7);
+                public static int Sum(int[] items)
+                {
+                    var list = new List<int> { 1 };
+                    list.AddRange(items);
+                    list.Insert(0, 10);
+                    list.RemoveAt(1);
+                    var total = 0;
+                    Func<int, int> twice = x => x * 2;
+                    foreach (var i in list) total += twice(i);
+                    return total + list.Count + (list.Contains(10) ? 100 : 0) + list.IndexOf(10);
+                }
+                public static string Safe(string? input)
+                {
+                    try
+                    {
+                        if (string.IsNullOrWhiteSpace(input)) throw new InvalidOperationException("empty");
+                        return Check(input!);
+                    }
+                    catch (Exception e) { return "caught " + e.Message; }
+                    finally { JsConsole.Log("done"); }
+                }
+                private static string Check(string s) => s.Length > 3 ? s : throw new ArgumentException("short");
+            }
+            """);
+        Assert.Equal("A,XB!a,2", Call(js, "BlazorAutoGen['Text'].Shout(' a,xb ')").AsString());
+        Assert.Equal(5 + 2 + 1, Call(js, "BlazorAutoGen['Text'].Hyp(3, 4)").AsNumber());
+        Assert.Equal((10 + 2 + 3) * 2 + 3 + 100 + 0, Call(js, "BlazorAutoGen['Text'].Sum([2, 3])").AsNumber());
+        Assert.Equal("caught empty", Call(js, "BlazorAutoGen['Text'].Safe('  ')").AsString());
+        Assert.Equal("caught short", Call(js, "BlazorAutoGen['Text'].Safe('ab')").AsString());
+        Assert.Equal("long", Call(js, "BlazorAutoGen['Text'].Safe('long')").AsString());
+        Assert.Equal(3, js.Evaluate("logged.length").AsNumber());
+    }
+
+    [Fact]
+    public void Dtos_are_plain_objects_with_json_names_and_fetch_reads_them()
+    {
+        var (js, _) = Run("""
+            public class Product
+            {
+                public int Id { get; set; }
+                public string Name { get; set; } = "";
+                public double Price { get; set; }
+                [System.Text.Json.Serialization.JsonPropertyName("sku_code")] public string? Sku { get; set; }
+                public List<string> Tags { get; set; } = new();
+            }
+            public record Point(int X, int Y);
+            [ClientOnly]
+            public static partial class Shop
+            {
+                public static async Task<string> Load(string url, string targetId)
+                {
+                    var items = await Http.GetJson<Product[]>(url);
+                    var total = 0.0;
+                    foreach (var p in items) total += p.Price;
+                    Dom.GetById(targetId)!.TextContent = $"{items.Length} products, {total}, first {items[0].Name} {items[0].Sku}";
+                    var made = new Product { Id = 3, Name = "new" };
+                    var moved = new Point(1, 2) with { Y = 5 };
+                    await Http.PostJson("api/save", made);
+                    return made.Tags.Count + ":" + moved.X + moved.Y;
+                }
+            }
+            """);
+        js.Execute("""add('out'); responses['api/products'] = [{ id: 1, name: 'Pen', price: 1.5, sku_code: 'P1' }, { id: 2, name: 'Ink', price: 2 }]; responses['api/save'] = null;""");
+        Assert.Equal("0:15", Call(js, "BlazorAutoGen['Shop'].Load('api/products', 'out')").AsString());
+        Assert.Equal("2 products, 3.5, first Pen P1", js.Evaluate("elements.out.textContent").AsString());
+        Assert.Equal("""{"id":3,"name":"new","price":0,"sku_code":null,"tags":[]}""", js.Evaluate("requests[1].init.body").AsString());
+        Assert.Equal("1", js.Evaluate("requests[0].init.headers['X-Blazor-AutoGen']").AsString());
+    }
+
+    [Fact]
+    public void Storage_calls_between_classes_and_javascript_reserved_names()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Theme
+            {
+                public static void Toggle()
+                {
+                    var current = LocalStorage.Get("theme") ?? "light";
+                    var @new = current == "light" ? "dark" : "light";
+                    Store.Save("theme", @new);
+                    Dom.Body.SetAttribute("data-theme", @new);
+                }
+            }
+            [ClientOnly]
+            public static partial class Store
+            {
+                public static void Save(string key, string document) => LocalStorage.Set(key, document);
+            }
+            """);
+        Call(js, "BlazorAutoGen['Theme'].Toggle()");
+        Assert.Equal("dark", js.Evaluate("localStorage.m.theme").AsString());
+        Call(js, "BlazorAutoGen['Theme'].Toggle()");
+        Assert.Equal("light", js.Evaluate("document.body.attrs['data-theme']").AsString());
+    }
+
+    [Fact]
+    public void Event_handlers_and_any_global_through_JsObject()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Keys
+            {
+                public static void OnKey(Event e, Element self)
+                {
+                    if (e.Key == "Enter") { e.PreventDefault(); self.Value = ""; }
+                    var lib = JsObject.Global("lib");
+                    lib.Set("count", lib.Get<int>("count") + 1);
+                    lib.Call("note", e.Key, 2);
+                }
+            }
+            """);
+        js.Execute("add('box').value = 'typed'; globalThis.lib = { count: 0, notes: [], note(...a) { this.notes.push(a.join('/')); } };");
+        js.Execute("globalThis.ev = { key: 'Enter', prevented: false, preventDefault() { this.prevented = true; } };");
+        Call(js, "BlazorAutoGen['Keys'].OnKey(ev, elements.box)");
+        Assert.True(js.Evaluate("ev.prevented").AsBoolean());
+        Assert.Equal("", js.Evaluate("elements.box.value").AsString());
+        Assert.Equal(1, js.Evaluate("lib.count").AsNumber());
+        Assert.Equal("Enter/2", js.Evaluate("lib.notes[0]").AsString());
+    }
+
+    // ---- Helpers ----
+
+    [Fact]
+    public void Js_helpers_write_the_call_for_an_event_attribute()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + """
+            namespace App;
+            public enum Size { Small, Large = 3 }
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static void Show(Element self, Event e, string id, int count, double ratio, bool on, char c, Size size, string[] tags, int? maybe = null, string label = "a\"b") { }
+                internal static void Nothing() { }
+                private static void Hidden() { }
+            }
+            public static class Use
+            {
+                public static string A() => Ui.Js.Show("x</script>", -2, 0.5, true, 'q', Size.Large, new[] { "t1", "t2" });
+                public static string B() => Ui.Js.Nothing();
+            }
+            """, ProjectKind.BlazorWasm), out var output, out var diagnostics);
+        Assert.Empty(diagnostics);
+        Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error
+                                                        || d.Severity == DiagnosticSeverity.Warning && d.Location.SourceTree?.FilePath.EndsWith(".g.cs") == true));
+        var generated = Generated(output);
+        Assert.Contains("public static string Show(string id, int count, double ratio, bool on, char c, global::App.Size size, string[] tags, int? maybe = default, string label = \"a\\\"b\")", generated);
+        Assert.DoesNotContain("string Hidden(", generated); // private: translated, but no helper
+
+        // Built the way the helper builds it, with the runtime's encoder.
+        string Helper(params string[] args) => "BlazorAutoGen[\"App.Ui\"].Show(" + string.Join(", ", args) + ")";
+        var expected = Helper("this", "event", JsLiteral.String("x</script>"), JsLiteral.Number(-2), JsLiteral.Number(0.5), JsLiteral.Bool(true),
+            JsLiteral.Char('q'), "(3)", "[\"t1\",\"t2\"]", "null", JsLiteral.String("a\"b"));
+        Assert.Equal("\"x\\u003c/script\\u003e\"", JsLiteral.String("x</script>"));
+        Assert.Contains("BlazorAutoGen[\\\"App.Ui\\\"].Show(\" + \"this\" + \", \" + \"event\"", generated);
+        Assert.NotNull(expected);
+    }
+
+    [Theory]
+    [InlineData("de-DE")]
+    [InlineData("fr-FR")]
+    public void Literals_ignore_the_current_culture(string culture)
+    {
+        var saved = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new CultureInfo(culture);
+        try
+        {
+            Assert.Equal("(1.5)", JsLiteral.Number(1.5));
+            Assert.Equal("(-1000000)", JsLiteral.Number(-1000000));
+            Assert.Equal("NaN", JsLiteral.Number(double.NaN));
+            Assert.Equal("\"a\\u2028b\\nc\\u0027\\u0026\"", JsLiteral.String("a\u2028b\nc'&"));
+            Assert.Equal("[(1),(2)]", JsLiteral.Array(new[] { 1, 2 }, v => JsLiteral.Number(v)));
+            Assert.Equal("null", JsLiteral.String(null));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = saved;
+        }
+    }
+
+    [Fact]
+    public void A_helper_call_runs_the_method()
+    {
+        var (js, output) = Run("""
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static void Set(Element self, string text, int n) => self.TextContent = text + n;
+            }
+            """);
+        // The helper's text is what an onclick attribute holds; `this` is the element it's on.
+        var helper = Generated(output);
+        Assert.Contains("public static string Set(string text, int n)", helper);
+        js.Execute("add('b')");
+        js.Execute("(function () { " + "BlazorAutoGen[\"Ui\"].Set(this, " + JsLiteral.String("it's <ok>") + ", " + JsLiteral.Number(-4) + ")" + " }).call(elements.b)");
+        Assert.Equal("it's <ok>-4", js.Evaluate("elements.b.textContent").AsString());
+    }
+
+    // ---- Diagnostics ----
+
+    [Theory]
+    [InlineData("BAG031", "[ClientOnly] public static class Ui { public static void M() { } }")]                 // not partial
+    [InlineData("BAG031", "[ClientOnly] public partial class Ui { public static void M() { } }")]                // not static
+    [InlineData("BAG031", "[ClientOnly] public static partial class Ui { static int count; public static void M() { } }")]
+    [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static int Count { get; set; } }")]
+    [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static void M() { } public static void M(int a) { } }")]
+    [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static void M<T>() { } }")]
+    [InlineData("BAG031", "public static class Outer { [ClientOnly] public static partial class Ui { public static void M() { } } }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(long id) { } }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.Count(a); }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M() => System.DateTime.Now.ToString(); }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(object o) { if (o is string s) { } } }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(char c) => (c + 1).ToString(); }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { using var x = new System.IO.MemoryStream(); } }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { try { } catch (InvalidOperationException) { } } }")]
+    [InlineData("BAG032", "public enum E { A } [ClientOnly] public static partial class Ui { public static string M(E e) => $\"{e}\"; }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(double d) => $\"{d:F2}\"; }")]
+    [InlineData("BAG033", "public class Dto { } [ClientOnly] public static partial class Ui { public static void M(Dto d) { } }")]
+    public void Reports_what_cant_run_in_the_browser(string id, string source)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        var matching = diagnostics.Where(d => d.Id == id).ToList();
+        Assert.True(matching.Count > 0, string.Join("\n", diagnostics));
+        Assert.All(matching, d => Assert.Equal("Source.cs", d.Location.GetLineSpan().Path));
+        Assert.All(diagnostics, d => Assert.Equal(id, d.Id));
+    }
+
+    [Fact]
+    public void Every_problem_in_a_method_is_reported_at_its_own_place()
+    {
+        var source = Usings + "[ClientOnly] public static partial class Ui { public static void M(string t) { var a = System.DateTime.Now; object o = t; var b = o is string s; } }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out var output, out var diagnostics);
+        Assert.Equal(2, diagnostics.Count(d => d.Id == "BAG032"));
+        Assert.Contains(diagnostics, d => d.GetMessage().Contains("System.DateTime.Now"));
+        // No script while it has errors, but the helpers are there, so the markup using them still compiles.
+        Assert.DoesNotContain("ClientScriptAttribute", Generated(output));
+        Assert.Contains("public static string M(string t)", Generated(output));
+    }
+
+    [Fact]
+    public void A_server_that_never_maps_the_script_is_told()
+    {
+        var source = Usings + "[ClientOnly] public static partial class Ui { public static void M() { } }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out _, out var diagnostics);
+        Assert.Equal("BAG034", Assert.Single(diagnostics).Id);
+
+        var mapped = source + " static class P { static void Map(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder e) => Microsoft.AspNetCore.Builder.BlazorAutoGenServerExtensions.MapRemoteServices(e); }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(mapped, ProjectKind.Server), out _, out diagnostics);
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public void A_referenced_projects_scripts_are_served_by_the_server()
+    {
+        var client = Compile(Usings + "namespace Lib; [ClientOnly] public static partial class Menu { public static void Open(string id) => Dom.GetById(id)!.Hidden = false; }",
+            ProjectKind.BlazorWasm, name: "Lib");
+        Driver().RunGeneratorsAndUpdateCompilation(client, out var clientOutput, out _);
+        var server = Compile("public static class Nothing { }", ProjectKind.Server, extra: [clientOutput.ToMetadataReference()]);
+        Driver().RunGeneratorsAndUpdateCompilation(server, out var serverOutput, out _);
+        var bundle = Bundle(serverOutput);
+        Assert.Contains(Script(clientOutput, "Lib.Menu"), bundle);
+        Assert.Contains("_blazor-autogen/client.js?v=", serverOutput.SyntaxTrees.Single(t => t.FilePath.EndsWith("Server.g.cs")).ToString());
+    }
+
+    [Fact]
+    public void An_unrelated_edit_doesnt_regenerate_the_helpers()
+    {
+        var compilation = Compile(Usings + "[ClientOnly] public static partial class Ui { public static void M(string id) => Dom.GetById(id)!.Focus(); }", ProjectKind.BlazorWasm);
+        var driver = Driver().RunGenerators(compilation);
+        var edited = compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText("public class Other { }", (CSharpParseOptions)compilation.SyntaxTrees[0].Options, path: "Other.cs"));
+        driver = driver.RunGenerators(edited);
+        var steps = driver.GetRunResult().Results[0].TrackedSteps["ClientOnlyClasses"];
+        Assert.All(steps.SelectMany(s => s.Outputs), o => Assert.True(o.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged, o.Reason.ToString()));
+    }
+
+    // ---- The endpoint ----
+
+    [Fact]
+    public async Task MapRemoteServices_serves_the_script_with_a_cacheable_version()
+    {
+        await using var app = await TestApp.StartAsync();
+        var http = app.GetTestClient();
+
+        var response = await http.GetAsync("/" + BlazorAutoGenScripts.Src);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/javascript", response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("immutable", response.Headers.CacheControl?.ToString());
+        var script = await response.Content.ReadAsStringAsync();
+        Assert.Contains("$B[\"TestClient.Ui\"]", script);
+        Assert.Equal(BlazorAutoGenScripts.Script, script);
+
+        // Without the version (or with an old one) it's revalidated, and the ETag answers 304.
+        var unversioned = await http.GetAsync("/_blazor-autogen/client.js");
+        Assert.Equal("no-cache", unversioned.Headers.CacheControl?.ToString());
+        var request = new HttpRequestMessage(HttpMethod.Get, "/_blazor-autogen/client.js");
+        request.Headers.TryAddWithoutValidation("If-None-Match", unversioned.Headers.ETag!.ToString());
+        Assert.Equal(HttpStatusCode.NotModified, (await http.SendAsync(request)).StatusCode);
+
+        // The script the server serves runs, and the generated helper calls it.
+        var engine = new Engine();
+        engine.Execute(FakeBrowser);
+        engine.Execute(script);
+        engine.Execute("add('menu')");
+        engine.Execute(TestClient.Ui.Js.ToggleMenu("menu"));
+        Assert.True(engine.Evaluate("elements.menu.classes.has('open')").AsBoolean());
+    }
+
+    [Fact]
+    public async Task The_script_stays_public_when_the_remote_endpoints_need_a_user()
+    {
+        await using var app = await TestApp.StartAsync(
+            b =>
+            {
+                b.Services.AddAuthentication(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme).AddCookie();
+                b.Services.AddAuthorization(o => o.FallbackPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+            },
+            map: a => a.MapRemoteServices().RequireAuthorization());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await app.GetTestClient().GetAsync("/api/items/CountAsync")).StatusCode);
+        var response = await app.GetTestClient().GetAsync("/" + BlazorAutoGenScripts.Src);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+}

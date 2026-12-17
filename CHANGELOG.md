@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **Added: `[ClientOnly]` methods, C# that runs in the browser as JavaScript** (opt-in). Mark a
+  `static partial class` with `[ClientOnly]` and the generator translates its methods (a checked
+  subset of C#, using the new `Blazor.AutoGen.Browser` types: `Dom`, `Element`, `Window`,
+  `Clipboard`, `LocalStorage`, `Http`, `JsObject`...) to JavaScript, and adds a `Js` class whose
+  methods write the `onclick="..."` call. The click runs in the browser alone: no SignalR message,
+  no circuit, no WebAssembly, static pages included. `MapRemoteServices()` serves the script of
+  every `[ClientOnly]` class the server can see at `_blazor-autogen/client.js`; add
+  `<script src="@BlazorAutoGenScripts.Src"></script>` to `App.razor`. New rules BAG031-BAG034 report
+  classes and code that can't run in the browser. Apps that don't use it see no change.
+
 ## [1.1.0] - 2026-12-17
 
 - **Added: `[RemoteException]`, the same exception in every render mode** (opt-in). Mark an

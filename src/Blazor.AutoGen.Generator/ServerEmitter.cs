@@ -9,8 +9,9 @@ namespace Blazor.AutoGen.Generator
         private const string Nl = "\n";
 
         public static string Emit(IReadOnlyList<InterfaceModel> interfaces, IReadOnlyList<ImplementationModel> registrations, Capabilities caps,
-            IReadOnlyList<ExceptionModel> exceptions)
+            IReadOnlyList<ExceptionModel> exceptions, IReadOnlyList<ClientScriptModel>? scripts = null)
         {
+            scripts ??= new List<ClientScriptModel>();
             var sb = new StringBuilder();
             sb.AppendLine(Shared.Header);
             sb.AppendLine("""
@@ -127,6 +128,10 @@ namespace Blazor.AutoGen.Generator
                     """);
             }
 
+            // The [ClientOnly] script, on the app's endpoints rather than the group: conventions added to the group
+            // (RequireAuthorization, say) must not keep it from pages that anyone can open.
+            if (scripts.Count > 0)
+                sb.AppendLine("            MapClientScript(endpoints);");
             sb.AppendLine("""
                             return group;
                         }
@@ -1201,8 +1206,61 @@ namespace Blazor.AutoGen.Generator
                 foreach (var i in interfaces) EmitGuard(sb, i);
             }
 
+            if (scripts.Count > 0)
+                sb.AppendLine($$"""
+                            private static void MapClientScript(global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints)
+                            {
+                                var bytes = global::System.Text.Encoding.UTF8.GetBytes(global::BlazorAutoGenScripts.Script);
+                                const string etag = "\"" + global::BlazorAutoGenScripts.Version + "\"";
+                                var endpoint = global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.MapMethods(endpoints, "{{ClientOnly.Route}}", new[] { "GET", "HEAD" }, (global::Microsoft.AspNetCore.Http.RequestDelegate)(context =>
+                                {
+                                    var response = context.Response;
+                                    response.Headers.ETag = etag;
+                                    // The versioned URL (BlazorAutoGenScripts.Src) never changes content: browsers keep it. Any other is revalidated.
+                                    response.Headers.CacheControl = context.Request.Query["v"] == global::BlazorAutoGenScripts.Version ? "public, max-age=31536000, immutable" : "no-cache";
+                                    response.Headers["X-Content-Type-Options"] = "nosniff";
+                                    if (context.Request.Headers.IfNoneMatch == etag)
+                                    {
+                                        response.StatusCode = 304;
+                                        return global::System.Threading.Tasks.Task.CompletedTask;
+                                    }
+                                    response.ContentType = "text/javascript; charset=utf-8";
+                                    response.ContentLength = bytes.Length;
+                                    return global::Microsoft.AspNetCore.Http.HttpMethods.IsHead(context.Request.Method)
+                                        ? global::System.Threading.Tasks.Task.CompletedTask
+                                        : response.Body.WriteAsync(bytes, 0, bytes.Length, context.RequestAborted);
+                                }));
+                                global::Microsoft.AspNetCore.Builder.AuthorizationEndpointConventionBuilderExtensions.AllowAnonymous(endpoint);
+                                global::Microsoft.AspNetCore.Http.OpenApiRouteHandlerBuilderExtensions.ExcludeFromDescription(endpoint);
+                            }
+                    """);
+
             sb.AppendLine("    }");
             sb.AppendLine("}");
+            if (scripts.Count > 0)
+            {
+                var bundle = ClientOnly.Bundle(scripts);
+                var version = ClientOnly.Version(bundle);
+                sb.AppendLine($$"""
+
+                    /// <summary>The script with this app's [ClientOnly] methods, translated to JavaScript, which MapRemoteServices() serves.</summary>
+                    [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
+                    internal static class BlazorAutoGenScripts
+                    {
+                        /// <summary>
+                        /// The script's address, for App.razor: <c>&lt;script src="@BlazorAutoGenScripts.Src"&gt;&lt;/script&gt;</c>,
+                        /// after blazor.web.js. It changes whenever the script does, so browsers can keep each version.
+                        /// </summary>
+                        public const string Src = "{{ClientOnly.Route}}?v={{version}}";
+
+                        /// <summary>The script's version: a hash of its content.</summary>
+                        public const string Version = "{{version}}";
+
+                        /// <summary>The script.</summary>
+                        public const string Script = {{Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(bundle, quote: true)}};
+                    }
+                    """);
+            }
             return sb.ToString();
         }
 

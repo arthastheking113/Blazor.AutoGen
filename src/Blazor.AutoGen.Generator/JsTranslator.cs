@@ -1,0 +1,1269 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Blazor.AutoGen.Generator
+{
+    /// <summary>
+    /// Translates the methods of a [ClientOnly] class, a subset of C#, to JavaScript. Anything outside the subset is
+    /// reported (BAG032) at its own node and translation goes on, so every problem shows at once.
+    /// </summary>
+    /// <remarks>
+    /// The script is one statement, <c>$B["Ns.Class"] = { M(a) { ... }, ... };</c>, run inside the bundle's
+    /// <c>($B => { ... })(globalThis.BlazorAutoGen ??= {})</c>. Names the translator introduces start with '$', which C#
+    /// identifiers can't, so they never collide with the method's own.
+    /// </remarks>
+    internal sealed class JsTranslator
+    {
+        internal const string ClientOnlyAttributeName = "Blazor.AutoGen.ClientOnlyAttribute";
+        private const string TemplateAttributeName = "Blazor.AutoGen.Browser.JsTemplateAttribute";
+        private const string BrowserTypeAttributeName = "Blazor.AutoGen.Browser.BrowserTypeAttribute";
+        private const char Binding = '\u0001'; // marks a receiver reached through ?. (see Substitute)
+
+        private readonly Compilation _compilation;
+        private readonly CancellationToken _ct;
+        private readonly List<DiagnosticInfo> _diagnostics = new();
+        private readonly Dictionary<SyntaxTree, SemanticModel> _models = new();
+        private SemanticModel _model = null!;
+        private string? _binding;               // the receiver of the ?. being translated
+        private readonly Stack<string> _catches = new(); // the catch variable of each enclosing catch, for "throw;"
+        private int _temp;
+
+        private JsTranslator(Compilation compilation, CancellationToken ct)
+        {
+            _compilation = compilation;
+            _ct = ct;
+        }
+
+        /// <summary>The class's script, and the problems found in it.</summary>
+        public static (string Script, List<DiagnosticInfo> Diagnostics) Translate(INamedTypeSymbol type, IEnumerable<IMethodSymbol> methods,
+            Compilation compilation, CancellationToken ct)
+        {
+            var t = new JsTranslator(compilation, ct);
+            var sb = new StringBuilder();
+            sb.Append("$B[").Append(Str(ScriptName(type))).Append("] = {\n");
+            foreach (var m in methods) t.Method(m, sb);
+            sb.Append("};\n");
+            return (sb.ToString(), t._diagnostics);
+        }
+
+        public static string ScriptName(INamedTypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "");
+
+        // ---------------------------------------------------------------- methods and statements
+
+        private void Method(IMethodSymbol m, StringBuilder sb)
+        {
+            var syntax = m.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<MethodDeclarationSyntax>()
+                .FirstOrDefault(d => d.Body is not null || d.ExpressionBody is not null);
+            if (syntax is null) return; // reported by the class checks (BAG031)
+            Use(syntax.SyntaxTree);
+            foreach (var p in m.Parameters) CheckType(p.Type, syntax.ParameterList.Parameters[p.Ordinal], $"parameter '{p.Name}'");
+            if (!m.ReturnsVoid && !IsTask(m.ReturnType)) CheckType(m.ReturnType, syntax.ReturnType, "the return type");
+
+            var w = new Writer(1);
+            w.Line($"{(m.IsAsync ? "async " : "")}{m.Name}({Parameters(m.Parameters, syntax.ParameterList)}) {{");
+            w.Indent++;
+            Body(m, syntax.Body, syntax.ExpressionBody?.Expression, w);
+            w.Indent--;
+            w.Line("},");
+            sb.Append(w);
+        }
+
+        private string Parameters(IEnumerable<IParameterSymbol> parameters, BaseParameterListSyntax? list) =>
+            string.Join(", ", parameters.Select(p =>
+            {
+                if (p.RefKind != RefKind.None && list is not null) Error(list.Parameters[p.Ordinal], "ref, out and in parameters don't exist in JavaScript");
+                var name = Name(p.Name);
+                return p.HasExplicitDefaultValue ? name + " = " + Literal(p.ExplicitDefaultValue, list?.Parameters[p.Ordinal] ?? (SyntaxNode?)null) : name;
+            }));
+
+        // A method's, local function's or lambda's body. An expression body returns its value unless there is none.
+        private void Body(IMethodSymbol m, BlockSyntax? block, ExpressionSyntax? expression, Writer w)
+        {
+            if (block is not null)
+            {
+                foreach (var s in block.Statements) Statement(s, w);
+                return;
+            }
+            if (expression is null) return;
+            var returns = !m.ReturnsVoid && !(m.IsAsync && IsTask(m.ReturnType) && m.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 });
+            w.Line((returns ? "return " : "") + Expr(expression) + ";");
+        }
+
+        private void Statement(StatementSyntax s, Writer w)
+        {
+            _ct.ThrowIfCancellationRequested();
+            switch (s)
+            {
+                case BlockSyntax b:
+                    w.Line("{");
+                    w.Indent++;
+                    foreach (var x in b.Statements) Statement(x, w);
+                    w.Indent--;
+                    w.Line("}");
+                    break;
+                case LocalDeclarationStatementSyntax d:
+                    if (d.UsingKeyword != default || d.AwaitKeyword != default) { Error(d, "'using' needs IDisposable, which JavaScript doesn't have"); break; }
+                    w.Line(Declaration(d.Declaration, d.IsConst ? "const" : "let") + ";");
+                    break;
+                case ExpressionStatementSyntax e:
+                    w.Line(Expr(e.Expression, statement: true) + ";");
+                    break;
+                case IfStatementSyntax i:
+                    w.Line("if (" + Expr(i.Condition) + ") {");
+                    Embedded(i.Statement, w);
+                    var elseClause = i.Else;
+                    while (elseClause is not null)
+                    {
+                        if (elseClause.Statement is IfStatementSyntax nested)
+                        {
+                            w.Line("} else if (" + Expr(nested.Condition) + ") {");
+                            Embedded(nested.Statement, w);
+                            elseClause = nested.Else;
+                        }
+                        else
+                        {
+                            w.Line("} else {");
+                            Embedded(elseClause.Statement, w);
+                            elseClause = null;
+                        }
+                    }
+                    w.Line("}");
+                    break;
+                case WhileStatementSyntax wh:
+                    w.Line("while (" + Expr(wh.Condition) + ") {");
+                    Embedded(wh.Statement, w);
+                    w.Line("}");
+                    break;
+                case DoStatementSyntax d:
+                    w.Line("do {");
+                    Embedded(d.Statement, w);
+                    w.Line("} while (" + Expr(d.Condition) + ");");
+                    break;
+                case ForStatementSyntax f:
+                {
+                    var init = f.Declaration is not null ? Declaration(f.Declaration, "let") : string.Join(", ", f.Initializers.Select(x => Expr(x, statement: true)));
+                    var condition = f.Condition is null ? "" : Expr(f.Condition);
+                    var next = string.Join(", ", f.Incrementors.Select(x => Expr(x, statement: true)));
+                    w.Line($"for ({init}; {condition}; {next}) {{");
+                    Embedded(f.Statement, w);
+                    w.Line("}");
+                    break;
+                }
+                case ForEachStatementSyntax fe:
+                {
+                    if (fe.AwaitKeyword != default) { Error(fe, "'await foreach' isn't supported"); break; }
+                    var collection = _model.GetTypeInfo(fe.Expression, _ct).Type;
+                    if (collection is not null && IsDictionary(collection)) Error(fe.Expression, "dictionaries aren't supported; use a list or an array");
+                    var local = (ILocalSymbol?)_model.GetDeclaredSymbol(fe, _ct);
+                    w.Line($"for (const {Name(local?.Name ?? fe.Identifier.ValueText)} of {Wrap(Expr(fe.Expression))}) {{");
+                    Embedded(fe.Statement, w);
+                    w.Line("}");
+                    break;
+                }
+                case ReturnStatementSyntax r:
+                    w.Line(r.Expression is null ? "return;" : "return " + Expr(r.Expression) + ";");
+                    break;
+                case BreakStatementSyntax:
+                    w.Line("break;");
+                    break;
+                case ContinueStatementSyntax:
+                    w.Line("continue;");
+                    break;
+                case ThrowStatementSyntax t:
+                    if (t.Expression is not null) w.Line("throw " + Expr(t.Expression) + ";");
+                    else if (_catches.Count > 0) w.Line("throw " + _catches.Peek() + ";");
+                    else Error(t, "'throw;' outside a catch");
+                    break;
+                case TryStatementSyntax t:
+                    Try(t, w);
+                    break;
+                case SwitchStatementSyntax sw:
+                    Switch(sw, w);
+                    break;
+                case LocalFunctionStatementSyntax lf:
+                {
+                    if (_model.GetDeclaredSymbol(lf, _ct) is not IMethodSymbol fn) { Error(lf, "unknown local function"); break; }
+                    if (fn.IsGenericMethod) Error(lf, "generic local functions aren't supported");
+                    w.Line($"{(fn.IsAsync ? "async " : "")}function {Name(fn.Name)}({Parameters(fn.Parameters, lf.ParameterList)}) {{");
+                    w.Indent++;
+                    Body(fn, lf.Body, lf.ExpressionBody?.Expression, w);
+                    w.Indent--;
+                    w.Line("}");
+                    break;
+                }
+                case EmptyStatementSyntax:
+                    break;
+                default:
+                    Error(s, Describe(s) + " isn't supported in a [ClientOnly] method");
+                    break;
+            }
+        }
+
+        private static string Describe(StatementSyntax s) => s switch
+        {
+            UsingStatementSyntax => "'using'",
+            LockStatementSyntax => "'lock'",
+            YieldStatementSyntax => "'yield'",
+            GotoStatementSyntax or LabeledStatementSyntax => "'goto'",
+            CheckedStatementSyntax => "'checked'",
+            UnsafeStatementSyntax or FixedStatementSyntax => "unsafe code",
+            ForEachVariableStatementSyntax => "deconstruction in foreach",
+            _ => "this statement",
+        };
+
+        private void Embedded(StatementSyntax s, Writer w)
+        {
+            w.Indent++;
+            if (s is BlockSyntax b) foreach (var x in b.Statements) Statement(x, w);
+            else Statement(s, w);
+            w.Indent--;
+        }
+
+        private string Declaration(VariableDeclarationSyntax d, string keyword)
+        {
+            if (d.Type is RefTypeSyntax) Error(d.Type, "ref locals don't exist in JavaScript");
+            var parts = new List<string>();
+            foreach (var v in d.Variables)
+            {
+                if (_model.GetDeclaredSymbol(v, _ct) is ILocalSymbol local) CheckType(local.Type, v, $"local '{local.Name}'");
+                var name = Name(v.Identifier.ValueText);
+                parts.Add(v.Initializer is null ? name : name + " = " + Expr(v.Initializer.Value));
+            }
+            return keyword + " " + string.Join(", ", parts);
+        }
+
+        private void Try(TryStatementSyntax t, Writer w)
+        {
+            w.Line("try {");
+            Embedded(t.Block, w);
+            if (t.Catches.Count > 1) Error(t.Catches[1], "one catch per try: JavaScript can't tell exception types apart");
+            if (t.Catches.FirstOrDefault() is { } c)
+            {
+                if (c.Filter is not null) Error(c.Filter, "exception filters ('when') aren't supported");
+                if (c.Declaration is not null && _model.GetTypeInfo(c.Declaration.Type, _ct).Type?.ToDisplayString() != "System.Exception")
+                    Error(c.Declaration.Type, "catch only Exception: JavaScript errors don't carry .NET exception types");
+                var name = c.Declaration is not null && c.Declaration.Identifier != default ? Name(c.Declaration.Identifier.ValueText) : "$e" + _temp++;
+                w.Line($"}} catch ({name}) {{");
+                _catches.Push(name);
+                Embedded(c.Block, w);
+                _catches.Pop();
+            }
+            if (t.Finally is not null)
+            {
+                w.Line("} finally {");
+                Embedded(t.Finally.Block, w);
+            }
+            w.Line("}");
+        }
+
+        private void Switch(SwitchStatementSyntax sw, Writer w)
+        {
+            w.Line("switch (" + Expr(sw.Expression) + ") {");
+            w.Indent++;
+            foreach (var section in sw.Sections)
+            {
+                foreach (var label in section.Labels)
+                {
+                    switch (label)
+                    {
+                        case CaseSwitchLabelSyntax c:
+                            w.Line("case " + Expr(c.Value) + ":");
+                            break;
+                        case DefaultSwitchLabelSyntax:
+                            w.Line("default:");
+                            break;
+                        case CasePatternSwitchLabelSyntax { Pattern: ConstantPatternSyntax cp, WhenClause: null }:
+                            w.Line("case " + Expr(cp.Expression) + ":");
+                            break;
+                        default:
+                            Error(label, "only constant cases are supported in a switch");
+                            break;
+                    }
+                }
+                w.Indent++;
+                foreach (var s in section.Statements) Statement(s, w);
+                w.Indent--;
+            }
+            w.Indent--;
+            w.Line("}");
+        }
+
+        // ---------------------------------------------------------------- expressions
+
+        private string Expr(ExpressionSyntax e, bool statement = false)
+        {
+            _ct.ThrowIfCancellationRequested();
+            var info = _model.GetTypeInfo(e, _ct);
+            if (info.Type is { } type && e is not LambdaExpressionSyntax) CheckType(type, e, null);
+
+            // Constants (literals, const fields and locals, enum members, nameof...) are written as their value.
+            if (e is not InterpolatedStringExpressionSyntax && _model.GetConstantValue(e, _ct) is { HasValue: true } constant)
+                return Literal(constant.Value, e);
+
+            switch (e)
+            {
+                case ParenthesizedExpressionSyntax p:
+                    return "(" + Expr(p.Expression) + ")";
+                case LiteralExpressionSyntax l when l.IsKind(SyntaxKind.DefaultLiteralExpression):
+                    return Default(info.ConvertedType, e);
+                case DefaultExpressionSyntax:
+                    return Default(info.Type, e);
+                case IdentifierNameSyntax id:
+                    return Identifier(id);
+                case MemberAccessExpressionSyntax ma:
+                    return Member(ma, ma.Expression, write: false);
+                case MemberBindingExpressionSyntax mb:
+                    return Member(mb, null, write: false);
+                case ElementBindingExpressionSyntax eb:
+                    return _binding + "?.[" + Arguments(eb.ArgumentList.Arguments) + "]";
+                case InvocationExpressionSyntax inv:
+                    return Invocation(inv);
+                case ElementAccessExpressionSyntax ea:
+                    return ElementAccess(ea);
+                case ConditionalAccessExpressionSyntax ca:
+                    return ConditionalAccess(ca);
+                case BinaryExpressionSyntax b:
+                    return Binary(b);
+                case AssignmentExpressionSyntax a:
+                    return Assignment(a);
+                case PrefixUnaryExpressionSyntax u:
+                    return Prefix(u);
+                case PostfixUnaryExpressionSyntax u:
+                    if (u.IsKind(SyntaxKind.SuppressNullableWarningExpression)) return Expr(u.Operand);
+                    return Wrap(Expr(u.Operand)) + u.OperatorToken.Text;
+                case ConditionalExpressionSyntax c:
+                    return Wrap(Expr(c.Condition)) + " ? " + Wrap(Expr(c.WhenTrue)) + " : " + Wrap(Expr(c.WhenFalse));
+                case AwaitExpressionSyntax aw:
+                    return "await " + Wrap(Expr(aw.Expression));
+                case InterpolatedStringExpressionSyntax s:
+                    return Interpolated(s);
+                case CastExpressionSyntax c:
+                    return Cast(c);
+                case IsPatternExpressionSyntax ip:
+                    return Pattern(ip.Expression, ip.Pattern);
+                case BaseObjectCreationExpressionSyntax oc:
+                    return Create(oc);
+                case AnonymousObjectCreationExpressionSyntax ao:
+                    return Anonymous(ao);
+                case ArrayCreationExpressionSyntax ac:
+                    return NewArray(ac);
+                case ImplicitArrayCreationExpressionSyntax ia:
+                    return "[" + string.Join(", ", ia.Initializer.Expressions.Select(x => Expr(x))) + "]";
+                case InitializerExpressionSyntax init when init.IsKind(SyntaxKind.ArrayInitializerExpression):
+                    return "[" + string.Join(", ", init.Expressions.Select(x => Expr(x))) + "]";
+                case CollectionExpressionSyntax ce:
+                    return Collection(ce, info.ConvertedType);
+                case LambdaExpressionSyntax lambda:
+                    return Lambda(lambda);
+                case ThrowExpressionSyntax t:
+                    return "(() => { throw " + Expr(t.Expression) + "; })()";
+                case WithExpressionSyntax we:
+                    return With(we);
+                case SwitchExpressionSyntax se:
+                    return SwitchExpression(se);
+                case ThisExpressionSyntax or BaseExpressionSyntax:
+                    return Error(e, "'this' and 'base' don't exist in a static class");
+                case TupleExpressionSyntax:
+                    return Error(e, "tuples aren't supported");
+                case AnonymousMethodExpressionSyntax:
+                    return Error(e, "anonymous methods ('delegate') aren't supported; use a lambda");
+                case TypeOfExpressionSyntax:
+                    return Error(e, "'typeof' needs .NET types, which don't exist in JavaScript");
+                case DeclarationExpressionSyntax:
+                    return Error(e, "out variables aren't supported");
+                case RangeExpressionSyntax:
+                    return Error(e, "ranges aren't supported");
+                default:
+                    return Error(e, "this expression isn't supported in a [ClientOnly] method");
+            }
+        }
+
+        private string Identifier(IdentifierNameSyntax id)
+        {
+            var symbol = _model.GetSymbolInfo(id, _ct).Symbol;
+            switch (symbol)
+            {
+                case ILocalSymbol local:
+                    return Name(local.Name);
+                case IParameterSymbol parameter:
+                    return Name(parameter.Name);
+                case IMethodSymbol method:
+                    return MethodGroup(method, id);
+                case IPropertySymbol:
+                    return Member(id, null, write: false);
+                case IFieldSymbol f:
+                    return Error(id, $"field '{f.Name}': only constants can be used, a [ClientOnly] class keeps no state");
+                default:
+                    return Error(id, $"'{id.Identifier.ValueText}' is unknown here");
+            }
+        }
+
+        private string MethodGroup(IMethodSymbol method, SyntaxNode node) =>
+            IsClientOnly(method.ContainingType) && method.IsStatic
+                ? Ref(method)
+                : Error(node, $"'{method.Name}' can only be called, not passed around: only [ClientOnly] methods can be");
+
+        private static string Ref(IMethodSymbol method) => "$B[" + Str(ScriptName(method.ContainingType)) + "]." + method.Name;
+
+        // A property: obj.Prop, Prop, or .Prop after ?. (receiver null: the member is reached through _binding).
+        private string Member(ExpressionSyntax node, ExpressionSyntax? receiver, bool write)
+        {
+            var symbol = _model.GetSymbolInfo(node, _ct).Symbol;
+            switch (symbol)
+            {
+                case IMethodSymbol m:
+                    return MethodGroup(m, node);
+                case IFieldSymbol f:
+                    return Error(node, $"field '{f.Name}': only constants and properties can be used");
+                case IEventSymbol:
+                    return Error(node, "events aren't supported; use Element.AddEventListener");
+                case IPropertySymbol p:
+                {
+                    var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiver is null ? null : Wrap(Expr(receiver));
+                    if (PropertyTemplate(p, write) is { } template) return Substitute(template, self, new List<string>(), node);
+                    if (p.IsStatic && IsClientOnly(p.ContainingType)) return Error(node, $"'{p.ContainingType.Name}.{p.Name}': a [ClientOnly] class keeps no state");
+                    if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
+                    if (self is null) return Error(node, $"'{p.Name}' has no receiver");
+                    if (IsBrowserType(p.ContainingType)) return Substitute("{this}." + Camel(p.Name), self, new List<string>(), node);
+                    if (IsDto(p.ContainingType)) return Substitute("{this}." + PropertyKey(p), self, new List<string>(), node);
+                    return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
+                }
+                default:
+                    return Error(node, "this member can't be translated");
+            }
+        }
+
+        private string Invocation(InvocationExpressionSyntax inv)
+        {
+            var symbol = _model.GetSymbolInfo(inv, _ct).Symbol as IMethodSymbol;
+            if (symbol is null) return Error(inv, "the method can't be resolved");
+            var operation = _model.GetOperation(inv, _ct) as IInvocationOperation;
+
+            // A delegate: action(x), action.Invoke(x).
+            if (symbol.MethodKind == MethodKind.DelegateInvoke)
+            {
+                var target = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } ma ? ma.Expression : inv.Expression;
+                return Wrap(Expr(target)) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
+            }
+
+            var args = Arguments(operation, inv);
+            string? self = null;
+            if (!symbol.IsStatic || symbol.ReducedFrom is not null)
+                self = inv.Expression switch
+                {
+                    MemberAccessExpressionSyntax ma => Wrap(Expr(ma.Expression)),
+                    MemberBindingExpressionSyntax => Binding + _binding,
+                    _ => null,
+                };
+
+            if (MethodTemplate(symbol, inv) is { } template)
+            {
+                foreach (var index in MustBeDefault(symbol))
+                    if (operation is not null && operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == index) is { } arg
+                        && arg.ArgumentKind != ArgumentKind.DefaultValue && !(arg.Value.ConstantValue is { HasValue: true, Value: 0 }))
+                        Error(arg.Syntax, "only the default value is supported for this argument");
+                return Substitute(template, self, args, inv);
+            }
+            if (symbol.IsStatic && IsClientOnly(symbol.ContainingType))
+            {
+                if (symbol.IsGenericMethod) return Error(inv, "generic methods aren't supported");
+                return Ref(symbol) + "(" + string.Join(", ", args) + ")";
+            }
+            if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
+                return Substitute("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv);
+            return Error(inv, $"'{symbol.ContainingType.ToDisplayString()}.{symbol.Name}' has no JavaScript equivalent");
+        }
+
+        // Arguments in parameter order, with omitted optional ones written as their default and a params list as an array.
+        private List<string> Arguments(IInvocationOperation? operation, InvocationExpressionSyntax inv) =>
+            operation is null ? inv.ArgumentList.Arguments.Select(a => Expr(a.Expression)).ToList() : Arguments(operation.Arguments, inv.ArgumentList);
+
+        private List<string> Arguments(IEnumerable<IArgumentOperation> arguments, ArgumentListSyntax? list)
+        {
+            var result = new List<string>();
+            foreach (var a in arguments.Where(a => a.Parameter is not null).OrderBy(a => a.Parameter!.Ordinal))
+            {
+                var p = a.Parameter!;
+                if (a.ArgumentKind == ArgumentKind.Explicit)
+                {
+                    var syntax = (a.Syntax as ArgumentSyntax)?.Expression ?? a.Syntax as ExpressionSyntax;
+                    if (a.Syntax is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } refArg) Error(refArg, "ref and out arguments don't exist in JavaScript");
+                    result.Add(syntax is null ? Error(a.Syntax, "unsupported argument") : Expr(syntax));
+                }
+                else if (a.ArgumentKind == ArgumentKind.DefaultValue)
+                    result.Add(p.HasExplicitDefaultValue ? Literal(p.ExplicitDefaultValue, a.Syntax) : "undefined");
+                else
+                {
+                    // A params list written out: its items, as an array.
+                    IEnumerable<SyntaxNode> items = a.Value is IArrayCreationOperation { Initializer: { } init }
+                        ? init.ElementValues.Select(v => v.Syntax)
+                        : list?.Arguments.Skip(p.Ordinal).Where(x => x.NameColon is null).Select(x => (SyntaxNode)x.Expression) ?? Enumerable.Empty<SyntaxNode>();
+                    result.Add("[" + string.Join(", ", items.Select(x => x is ArgumentSyntax arg ? Expr(arg.Expression) : x is ExpressionSyntax ex ? Expr(ex) : Error(x, "unsupported argument"))) + "]");
+                }
+            }
+            return result;
+        }
+
+        private string Arguments(SeparatedSyntaxList<ArgumentSyntax> arguments) => string.Join(", ", arguments.Select(a => Expr(a.Expression)));
+
+        private string ElementAccess(ElementAccessExpressionSyntax ea)
+        {
+            var type = _model.GetTypeInfo(ea.Expression, _ct).Type;
+            if (ea.ArgumentList.Arguments.Count != 1) return Error(ea, "only one index is supported");
+            var index = ea.ArgumentList.Arguments[0].Expression;
+            if (index is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } or RangeExpressionSyntax)
+                return Error(index, "^ indexes and ranges aren't supported");
+            if (_model.GetSymbolInfo(ea, _ct).Symbol is IPropertySymbol { IsIndexer: true } indexer && Attribute(indexer, TemplateAttributeName) is { } template)
+                return Substitute(template, Wrap(Expr(ea.Expression)), new List<string> { Expr(index) }, ea);
+            if (type is null || !IsListLike(type)) return Error(ea, "indexing works on strings, arrays and lists");
+            return Wrap(Expr(ea.Expression)) + "[" + Expr(index) + "]";
+        }
+
+        private string ConditionalAccess(ConditionalAccessExpressionSyntax ca)
+        {
+            var receiver = Wrap(Expr(ca.Expression));
+            var saved = _binding;
+            _binding = receiver;
+            var result = Expr(ca.WhenNotNull);
+            _binding = saved;
+            if (result.Length > 0 && result[0] == Binding) result = result.Substring(1); // never consumed: shouldn't happen
+            return result;
+        }
+
+        private string Binary(BinaryExpressionSyntax b)
+        {
+            var kind = b.Kind();
+            if (kind == SyntaxKind.AsExpression) return Expr(b.Left);
+            if (kind == SyntaxKind.IsExpression) return Error(b, "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types");
+            var left = _model.GetTypeInfo(b.Left, _ct).Type;
+            var right = _model.GetTypeInfo(b.Right, _ct).Type;
+            var result = _model.GetTypeInfo(b, _ct).Type;
+            var op = b.OperatorToken.Text;
+
+            if (kind == SyntaxKind.AddExpression && (IsString(left) || IsString(right) || IsString(result)))
+                return Wrap(Text(b.Left)) + " + " + Wrap(Text(b.Right));
+
+            switch (kind)
+            {
+                case SyntaxKind.EqualsExpression:
+                case SyntaxKind.NotEqualsExpression:
+                    if (IsRecord(left) || IsRecord(right)) return Error(b, "records compare by value in C# and by reference in JavaScript; compare their properties");
+                    var loose = IsNullLiteral(b.Left) || IsNullLiteral(b.Right); // == null also matches undefined
+                    op = kind == SyntaxKind.EqualsExpression ? (loose ? "==" : "===") : (loose ? "!=" : "!==");
+                    break;
+                case SyntaxKind.AddExpression:
+                case SyntaxKind.SubtractExpression:
+                case SyntaxKind.MultiplyExpression:
+                case SyntaxKind.ModuloExpression:
+                case SyntaxKind.DivideExpression:
+                    if (IsChar(left) || IsChar(right)) return Error(b, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
+                    if (kind == SyntaxKind.DivideExpression && IsIntegral(result))
+                        return "Math.trunc(" + Wrap(Expr(b.Left)) + " / " + Wrap(Expr(b.Right)) + ")";
+                    break;
+                case SyntaxKind.BitwiseAndExpression:
+                case SyntaxKind.BitwiseOrExpression:
+                case SyntaxKind.ExclusiveOrExpression:
+                    if (IsBool(left) || IsBool(right)) return Error(b, "& | ^ on bools give numbers in JavaScript; use && or ||");
+                    break;
+            }
+            return Wrap(Expr(b.Left)) + " " + op + " " + Wrap(Expr(b.Right));
+        }
+
+        private string Assignment(AssignmentExpressionSyntax a)
+        {
+            if (a.Left is TupleExpressionSyntax || a.Left is DeclarationExpressionSyntax) return Error(a, "deconstruction isn't supported");
+            if (_model.GetSymbolInfo(a.Left, _ct).Symbol is IEventSymbol) return Error(a, "events aren't supported; use Element.AddEventListener");
+            var target = Target(a.Left);
+            var value = Expr(a.Right);
+            if (a.IsKind(SyntaxKind.DivideAssignmentExpression) && IsIntegral(_model.GetTypeInfo(a.Left, _ct).Type))
+                return a.Left is IdentifierNameSyntax
+                    ? target + " = Math.trunc(" + target + " / " + Wrap(value) + ")"
+                    : Error(a, "integer /= works on locals only; write x = x / y");
+            if (a.IsKind(SyntaxKind.AddAssignmentExpression) && IsString(_model.GetTypeInfo(a.Left, _ct).Type))
+                return target + " += " + Wrap(Text(a.Right));
+            return target + " " + a.OperatorToken.Text + " " + value;
+        }
+
+        // What an assignment writes to: a local, a parameter, a property or an element.
+        private string Target(ExpressionSyntax left) => left switch
+        {
+            IdentifierNameSyntax id when _model.GetSymbolInfo(id, _ct).Symbol is IPropertySymbol => Member(id, null, write: true),
+            IdentifierNameSyntax id => Identifier(id),
+            MemberAccessExpressionSyntax ma => Member(ma, ma.Expression, write: true),
+            ElementAccessExpressionSyntax ea => ElementAccess(ea),
+            ParenthesizedExpressionSyntax p => Target(p.Expression),
+            _ => Error(left, "this can't be assigned to"),
+        };
+
+        private string Prefix(PrefixUnaryExpressionSyntax u)
+        {
+            switch (u.Kind())
+            {
+                case SyntaxKind.LogicalNotExpression:
+                case SyntaxKind.UnaryMinusExpression:
+                case SyntaxKind.UnaryPlusExpression:
+                case SyntaxKind.BitwiseNotExpression:
+                case SyntaxKind.PreIncrementExpression:
+                case SyntaxKind.PreDecrementExpression:
+                    if (IsChar(_model.GetTypeInfo(u.Operand, _ct).Type) && !u.IsKind(SyntaxKind.LogicalNotExpression))
+                        return Error(u, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
+                    return u.OperatorToken.Text + Wrap(Expr(u.Operand));
+                default:
+                    return Error(u, "this operator isn't supported");
+            }
+        }
+
+        private string Cast(CastExpressionSyntax c)
+        {
+            var to = _model.GetTypeInfo(c.Type, _ct).Type;
+            var from = _model.GetTypeInfo(c.Expression, _ct).Type;
+            var value = Expr(c.Expression);
+            if (IsChar(to) != IsChar(from) && (IsNumeric(to) || IsNumeric(from)))
+                return Error(c, "casts between char and numbers aren't supported: a char is a one-letter string in JavaScript");
+            if (IsIntegral(to) && from?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
+                return "Math.trunc(" + value + ")";
+            return value;
+        }
+
+        // x is null, x is not null, x is 3, x is > 0 and < 10...
+        private string Pattern(ExpressionSyntax subject, PatternSyntax pattern)
+        {
+            var code = Wrap(Expr(subject));
+            if (Repeats(pattern) && !IsSimple(code)) return Error(subject, "assign it to a local first: the pattern reads it more than once");
+            return Test(code, pattern);
+        }
+
+        private static bool Repeats(PatternSyntax p) => p is BinaryPatternSyntax || p is ParenthesizedPatternSyntax pp && Repeats(pp.Pattern) || p is UnaryPatternSyntax u && Repeats(u.Pattern);
+
+        private string Test(string subject, PatternSyntax pattern)
+        {
+            switch (pattern)
+            {
+                case ConstantPatternSyntax c when IsNullLiteral(c.Expression):
+                    return subject + " == null";
+                case ConstantPatternSyntax c:
+                    return subject + " === " + Wrap(Expr(c.Expression));
+                case UnaryPatternSyntax { Pattern: ConstantPatternSyntax c } when IsNullLiteral(c.Expression):
+                    return subject + " != null";
+                case UnaryPatternSyntax u:
+                    return "!(" + Test(subject, u.Pattern) + ")";
+                case RelationalPatternSyntax r:
+                    return subject + " " + r.OperatorToken.Text + " " + Wrap(Expr(r.Expression));
+                case BinaryPatternSyntax b:
+                    return "(" + Test(subject, b.Left) + (b.IsKind(SyntaxKind.AndPattern) ? " && " : " || ") + Test(subject, b.Right) + ")";
+                case ParenthesizedPatternSyntax p:
+                    return "(" + Test(subject, p.Pattern) + ")";
+                case DiscardPatternSyntax:
+                    return "true";
+                default:
+                    return Error(pattern, "only null, constant and relational patterns are supported");
+            }
+        }
+
+        private string SwitchExpression(SwitchExpressionSyntax se)
+        {
+            var subject = Wrap(Expr(se.GoverningExpression));
+            if (!IsSimple(subject)) return Error(se.GoverningExpression, "assign it to a local first: the switch reads it once per arm");
+            var arms = new List<(string Test, string Value)>();
+            var fallback = "(() => { throw new Error(\"No switch arm matched.\"); })()";
+            foreach (var arm in se.Arms)
+            {
+                if (arm.WhenClause is not null) { Error(arm.WhenClause, "'when' isn't supported in a switch expression"); continue; }
+                var value = Wrap(Expr(arm.Expression));
+                if (arm.Pattern is DiscardPatternSyntax) { fallback = value; break; }
+                arms.Add((Test(subject, arm.Pattern), value));
+            }
+            var result = fallback;
+            for (var i = arms.Count - 1; i >= 0; i--) result = "(" + arms[i].Test + " ? " + arms[i].Value + " : " + result + ")";
+            return result;
+        }
+
+        private string Interpolated(InterpolatedStringExpressionSyntax s)
+        {
+            var sb = new StringBuilder("`");
+            foreach (var part in s.Contents)
+            {
+                if (part is InterpolatedStringTextSyntax text)
+                    sb.Append(text.TextToken.ValueText.Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${"));
+                else if (part is InterpolationSyntax hole)
+                {
+                    if (hole.AlignmentClause is not null || hole.FormatClause is not null)
+                        Error(hole, "alignment and format strings aren't supported in interpolations");
+                    sb.Append("${").Append(Text(hole.Expression)).Append('}');
+                }
+            }
+            return sb.Append('`').ToString();
+        }
+
+        // A value as .NET would turn it into text: null is "", bools are "True" and "False".
+        private string Text(ExpressionSyntax e)
+        {
+            var info = _model.GetTypeInfo(e, _ct);
+            var type = info.Type;
+            var code = Expr(e);
+            if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool }) return code;
+            if (IsBool(type)) return Wrap(code) + " ? \"True\" : \"False\"";
+            if (Underlying(type)?.TypeKind == TypeKind.Enum)
+                return Error(e, "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch");
+            if (IsString(type) || IsChar(type) || IsNumeric(type) || type is null) return CanBeNull(e, info) ? Wrap(code) + " ?? \"\"" : code;
+            if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return Wrap(code) + " ?? \"\"";
+            return Error(e, $"'{type.ToDisplayString()}' has no text form in JavaScript");
+        }
+
+        private static bool CanBeNull(ExpressionSyntax e, TypeInfo info) =>
+            info.Type is { IsReferenceType: true } && info.Nullability.FlowState != NullableFlowState.NotNull
+            || info.Type?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+
+        private string Create(BaseObjectCreationExpressionSyntax oc)
+        {
+            var type = _model.GetTypeInfo(oc, _ct).Type as INamedTypeSymbol;
+            var ctor = _model.GetSymbolInfo(oc, _ct).Symbol as IMethodSymbol;
+            var operation = _model.GetOperation(oc, _ct) as IObjectCreationOperation;
+            var args = operation is null ? new List<string>() : Arguments(operation.Arguments, oc.ArgumentList);
+            if (type is null) return Error(oc, "the type can't be resolved");
+            if (ctor is not null && Attribute(ctor, TemplateAttributeName) is { } template) return Substitute(template, null, args, oc);
+            if (IsException(type))
+            {
+                if (oc.Initializer is not null) Error(oc.Initializer, "exception initializers aren't supported");
+                return "new Error(" + (args.Count > 0 ? args[0] : "") + ")";
+            }
+            if (IsList(type))
+            {
+                var items = new List<string>();
+                if (ctor?.Parameters.FirstOrDefault() is { } p && p.Type.SpecialType != SpecialType.System_Int32) items.Add("..." + Wrap(args[0]));
+                if (oc.Initializer is { } init)
+                    foreach (var x in init.Expressions)
+                        items.Add(x is InitializerExpressionSyntax ? Error(x, "unsupported list initializer") : Expr(x));
+                return "[" + string.Join(", ", items) + "]";
+            }
+            if (IsDto(type)) return ObjectLiteral(type, ctor, args, oc.Initializer, oc);
+            return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript");
+        }
+
+        // A DTO as the plain object JSON makes of it: every property, by its JSON name, with its value or its default.
+        private string ObjectLiteral(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, InitializerExpressionSyntax? initializer, SyntaxNode node)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            var properties = Properties(type).ToList();
+            if (ctor is not null && ctor.Parameters.Length > 0)
+            {
+                // A record's primary constructor: its parameters are its properties.
+                if (!type.IsRecord) Error(node, "only parameterless constructors and records' primary constructors are supported; set properties in an initializer");
+                foreach (var p in ctor.Parameters)
+                    if (p.Ordinal < args.Count && properties.FirstOrDefault(x => x.Name == p.Name) is { } prop) values[prop.Name] = args[p.Ordinal];
+            }
+            if (initializer is not null)
+                foreach (var x in initializer.Expressions)
+                {
+                    if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression))
+                        values[name.Identifier.ValueText] = Expr(a.Right);
+                    else Error(x, "only 'Property = value' is supported in an object initializer");
+                }
+            var parts = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Default(p)));
+            return "{ " + string.Join(", ", parts) + " }";
+        }
+
+        private string Anonymous(AnonymousObjectCreationExpressionSyntax ao) =>
+            "{ " + string.Join(", ", ao.Initializers.Select(i =>
+            {
+                var name = i.NameEquals?.Name.Identifier.ValueText ?? (_model.GetDeclaredSymbol(i, _ct) as IPropertySymbol)?.Name ?? "value";
+                return Key(Camel(name)) + ": " + Expr(i.Expression);
+            })) + " }";
+
+        private string With(WithExpressionSyntax we)
+        {
+            var type = _model.GetTypeInfo(we, _ct).Type;
+            var parts = new List<string> { "..." + Wrap(Expr(we.Expression)) };
+            foreach (var x in we.Initializer.Expressions)
+            {
+                if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && type is INamedTypeSymbol t
+                    && Properties(t).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
+                    parts.Add(PropertyKey(prop) + ": " + Expr(a.Right));
+                else Error(x, "only 'Property = value' is supported in 'with'");
+            }
+            return "{ " + string.Join(", ", parts) + " }";
+        }
+
+        private string NewArray(ArrayCreationExpressionSyntax ac)
+        {
+            if (ac.Initializer is not null) return "[" + string.Join(", ", ac.Initializer.Expressions.Select(x => Expr(x))) + "]";
+            var ranks = ac.Type.RankSpecifiers;
+            if (ranks.Count != 1 || ranks[0].Sizes.Count != 1) return Error(ac, "only one-dimensional arrays are supported");
+            var element = (_model.GetTypeInfo(ac, _ct).Type as IArrayTypeSymbol)?.ElementType;
+            return "Array(" + Expr(ranks[0].Sizes[0]) + ").fill(" + Default(element, ac) + ")";
+        }
+
+        private string Collection(CollectionExpressionSyntax ce, ITypeSymbol? target)
+        {
+            if (target is not null && !IsListLike(target) && !(target is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>"))
+                return Error(ce, "collection expressions work for arrays and lists only");
+            return "[" + string.Join(", ", ce.Elements.Select(x => x switch
+            {
+                ExpressionElementSyntax ee => Expr(ee.Expression),
+                SpreadElementSyntax se => "..." + Wrap(Expr(se.Expression)),
+                _ => Error(x, "unsupported element"),
+            })) + "]";
+        }
+
+        private string Lambda(LambdaExpressionSyntax lambda)
+        {
+            if (_model.GetSymbolInfo(lambda, _ct).Symbol is not IMethodSymbol fn) return Error(lambda, "the lambda can't be resolved");
+            var parameters = lambda switch
+            {
+                SimpleLambdaExpressionSyntax s => Name(s.Parameter.Identifier.ValueText),
+                ParenthesizedLambdaExpressionSyntax p => Parameters(fn.Parameters, p.ParameterList),
+                _ => "",
+            };
+            var head = (fn.IsAsync ? "async " : "") + "(" + parameters + ") => ";
+            if (lambda.ExpressionBody is { } body)
+            {
+                var code = Expr(body, statement: true);
+                return head + (code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code);
+            }
+            var w = new Writer(0);
+            w.Line("{");
+            w.Indent++;
+            foreach (var s in lambda.Block!.Statements) Statement(s, w);
+            w.Indent--;
+            w.Line("}");
+            return head + w.ToString().TrimEnd('\n').Replace("\n", "\n" + new string(' ', 4));
+        }
+
+        // ---------------------------------------------------------------- templates and builtins
+
+        // Replaces {this} and {0}, {1}... A receiver reached through ?. becomes "x?." where the template reads a member of it.
+        private string Substitute(string template, string? self, List<string> args, SyntaxNode node)
+        {
+            var failed = false;
+            var result = Placeholder.Replace(template, m =>
+            {
+                if (m.Groups[1].Value == "this")
+                {
+                    if (self is null) { failed = true; return "undefined"; }
+                    if (self.Length == 0 || self[0] != Binding) return self;
+                    var receiver = self.Substring(1);
+                    var next = m.Index + m.Length < template.Length ? template[m.Index + m.Length] : '\0';
+                    if (next == '.') return receiver + "?";
+                    if (next is '[' or '(') return receiver + "?.";
+                    failed = true;
+                    return receiver;
+                }
+                var i = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+                if (i < args.Count) return Wrap(args[i]);
+                failed = true;
+                return "undefined";
+            });
+            return failed ? Error(node, "this member can't be used here (with ?. or without its arguments)") : result;
+        }
+
+        private static readonly Regex Placeholder = new(@"\{(this|\d+)\}", RegexOptions.CultureInvariant);
+
+        private static string? PropertyTemplate(IPropertySymbol p, bool write)
+        {
+            for (var x = p; x is not null; x = x.OverriddenProperty)
+            {
+                if (Attribute(x, TemplateAttributeName) is { } t) return t;
+                if ((write ? x.SetMethod : x.GetMethod) is { } accessor && Attribute(accessor, TemplateAttributeName) is { } a) return a;
+                if (x.OriginalDefinition is { } o && !SymbolEqualityComparer.Default.Equals(o, x) && Attribute(o, TemplateAttributeName) is { } ot) return ot;
+            }
+            var type = p.ContainingType.OriginalDefinition;
+            if (type.SpecialType == SpecialType.System_Nullable_T)
+                return p.Name switch { "HasValue" => "{this} != null", "Value" => "{this}", _ => null };
+            if (p.Name == "Message" && IsException(p.ContainingType)) return "{this}.message";
+            if (p.Name is "Length" && (type.SpecialType == SpecialType.System_String || type.SpecialType == SpecialType.System_Array)) return "{this}.length";
+            if (p.Name == "Count" && IsListLike(p.ContainingType)) return "{this}.length";
+            return Builtins.TryGetValue(TypeKey(type) + "." + p.Name, out var builtin) ? builtin : null;
+        }
+
+        private static string? MethodTemplate(IMethodSymbol m, SyntaxNode node)
+        {
+            foreach (var x in new[] { m, m.OriginalDefinition, m.ReducedFrom, m.ConstructedFrom, m.OverriddenMethod })
+                if (x is not null && Attribute(x, TemplateAttributeName) is { } t) return t;
+            var d = (m.ReducedFrom ?? m).OriginalDefinition;
+            var containing = d.ContainingType.OriginalDefinition;
+            if (Builtins.TryGetValue(Key(d), out var builtin)) return builtin;
+            if (containing.ToDisplayString() == "System.Math")
+            {
+                if (MathNames.TryGetValue(d.Name, out var js) && !d.Parameters.Any(p => p.Type.SpecialType is SpecialType.System_Decimal or SpecialType.System_Int64 or SpecialType.System_UInt64))
+                    return js + "(" + string.Join(", ", d.Parameters.Select((_, i) => "{" + i + "}")) + ")";
+                if (d.Name == "Clamp" && d.Parameters.Length == 3) return "Math.min(Math.max({0}, {1}), {2})";
+                return null;
+            }
+            if (containing.ToDisplayString() == "System.Console" && d.Name == "WriteLine" && d.Parameters.Length <= 1)
+                return d.Parameters.Length == 0 ? "console.log(\"\")" : "console.log({0})";
+            if (d.Name == "ToString" && d.Parameters.Length == 0)
+            {
+                var receiver = m.ReceiverType;
+                if (IsBool(receiver)) return "{this} ? \"True\" : \"False\"";
+                if (IsString(receiver) || IsChar(receiver)) return "{this}";
+                if (IsNumeric(receiver)) return "String({this})";
+            }
+            return null;
+        }
+
+        private static IEnumerable<int> MustBeDefault(IMethodSymbol m) =>
+            DefaultOnly.TryGetValue(Key((m.ReducedFrom ?? m).OriginalDefinition), out var indexes) ? indexes : Enumerable.Empty<int>();
+
+        private static readonly Dictionary<string, string> MathNames = new()
+        {
+            ["Abs"] = "Math.abs", ["Min"] = "Math.min", ["Max"] = "Math.max", ["Floor"] = "Math.floor", ["Ceiling"] = "Math.ceil",
+            ["Sqrt"] = "Math.sqrt", ["Cbrt"] = "Math.cbrt", ["Pow"] = "Math.pow", ["Sin"] = "Math.sin", ["Cos"] = "Math.cos",
+            ["Tan"] = "Math.tan", ["Asin"] = "Math.asin", ["Acos"] = "Math.acos", ["Atan"] = "Math.atan", ["Atan2"] = "Math.atan2",
+            ["Exp"] = "Math.exp", ["Log10"] = "Math.log10", ["Log2"] = "Math.log2", ["Sign"] = "Math.sign", ["Truncate"] = "Math.trunc",
+        };
+
+        // .NET members with a JavaScript equivalent, by signature (see Key). Math, Console and ToString are matched by name above.
+        private static readonly Dictionary<string, string> Builtins = new()
+        {
+            ["System.Math.Log(double)"] = "Math.log({0})",
+            ["string.ToUpper()"] = "{this}.toUpperCase()",
+            ["string.ToUpperInvariant()"] = "{this}.toUpperCase()",
+            ["string.ToLower()"] = "{this}.toLowerCase()",
+            ["string.ToLowerInvariant()"] = "{this}.toLowerCase()",
+            ["string.Trim()"] = "{this}.trim()",
+            ["string.TrimStart()"] = "{this}.trimStart()",
+            ["string.TrimEnd()"] = "{this}.trimEnd()",
+            ["string.Contains(string)"] = "{this}.includes({0})",
+            ["string.Contains(char)"] = "{this}.includes({0})",
+            ["string.StartsWith(string)"] = "{this}.startsWith({0})",
+            ["string.StartsWith(char)"] = "{this}.startsWith({0})",
+            ["string.EndsWith(string)"] = "{this}.endsWith({0})",
+            ["string.EndsWith(char)"] = "{this}.endsWith({0})",
+            ["string.IndexOf(string)"] = "{this}.indexOf({0})",
+            ["string.IndexOf(char)"] = "{this}.indexOf({0})",
+            ["string.LastIndexOf(string)"] = "{this}.lastIndexOf({0})",
+            ["string.LastIndexOf(char)"] = "{this}.lastIndexOf({0})",
+            ["string.Substring(int)"] = "{this}.substring({0})",
+            ["string.Substring(int, int)"] = "{this}.substr({0}, {1})",
+            ["string.Replace(string, string)"] = "{this}.replaceAll({0}, {1})",
+            ["string.Replace(char, char)"] = "{this}.replaceAll({0}, {1})",
+            ["string.Split(char, System.StringSplitOptions)"] = "{this}.split({0})",
+            ["string.Split(string, System.StringSplitOptions)"] = "{this}.split({0})",
+            ["string.PadLeft(int)"] = "{this}.padStart({0})",
+            ["string.PadLeft(int, char)"] = "{this}.padStart({0}, {1})",
+            ["string.PadRight(int)"] = "{this}.padEnd({0})",
+            ["string.PadRight(int, char)"] = "{this}.padEnd({0}, {1})",
+            ["string.Equals(string)"] = "{this} === {0}",
+            ["string.Equals(string, string)"] = "{0} === {1}",
+            ["string.IsNullOrEmpty(string)"] = "!{0}",
+            ["string.IsNullOrWhiteSpace(string)"] = "!{0}?.trim()",
+            ["string.Join(string, string[])"] = "{1}.join({0})",
+            ["string.Join(char, string[])"] = "{1}.join({0})",
+            ["string.Join(string, object[])"] = "{1}.join({0})",
+            ["string.Join(string, System.ReadOnlySpan<string>)"] = "{1}.join({0})",
+            ["string.Join(char, System.ReadOnlySpan<string>)"] = "{1}.join({0})",
+            ["string.Join(string, System.ReadOnlySpan<object>)"] = "{1}.join({0})",
+            ["string.Join(string, System.Collections.Generic.IEnumerable<string>)"] = "[...{1}].join({0})",
+            ["string.Join(string, System.Collections.Generic.IEnumerable<T>)"] = "[...{1}].join({0})",
+            ["int.Parse(string)"] = "Number({0})",
+            ["double.Parse(string)"] = "Number({0})",
+            ["double.IsNaN(double)"] = "Number.isNaN({0})",
+            ["System.Threading.Tasks.Task.Delay(int)"] = "new Promise($r => setTimeout($r, {0}))",
+            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task[])"] = "Promise.all({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task>)"] = "Promise.all({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task>)"] = "Promise.all({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task<TResult>[])"] = "Promise.all({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task<TResult>>)"] = "Promise.all({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task<TResult>>)"] = "Promise.all({0})",
+            ["System.Threading.Tasks.Task.FromResult(TResult)"] = "Promise.resolve({0})",
+            ["System.Threading.Tasks.Task.ConfigureAwait(bool)"] = "{this}",
+            ["System.Threading.Tasks.Task<TResult>.ConfigureAwait(bool)"] = "{this}",
+            ["System.Threading.Tasks.Task.CompletedTask"] = "Promise.resolve()",
+            ["System.Collections.Generic.List<T>.Add(T)"] = "{this}.push({0})",
+            ["System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)"] = "{this}.push(...{0})",
+            ["System.Collections.Generic.List<T>.Clear()"] = "{this}.splice(0)",
+            ["System.Collections.Generic.List<T>.Contains(T)"] = "{this}.includes({0})",
+            ["System.Collections.Generic.List<T>.IndexOf(T)"] = "{this}.indexOf({0})",
+            ["System.Collections.Generic.List<T>.Insert(int, T)"] = "{this}.splice({0}, 0, {1})",
+            ["System.Collections.Generic.List<T>.RemoveAt(int)"] = "{this}.splice({0}, 1)",
+            ["System.Collections.Generic.List<T>.ToArray()"] = "[...{this}]",
+            ["System.Collections.Generic.List<T>.Reverse()"] = "{this}.reverse()",
+            ["System.Array.IndexOf(T[], T)"] = "{0}.indexOf({1})",
+            ["System.Array.Empty()"] = "[]",
+            ["System.Text.Json.JsonSerializer.Serialize(TValue, System.Text.Json.JsonSerializerOptions)"] = "JSON.stringify({0})",
+            ["System.Text.Json.JsonSerializer.Deserialize(string, System.Text.Json.JsonSerializerOptions)"] = "JSON.parse({0})",
+        };
+
+        // Builtins whose other arguments must be left out (or 0): the JavaScript has no equivalent of them.
+        private static readonly Dictionary<string, int[]> DefaultOnly = new()
+        {
+            ["string.Split(char, System.StringSplitOptions)"] = new[] { 1 },
+            ["string.Split(string, System.StringSplitOptions)"] = new[] { 1 },
+            ["System.Text.Json.JsonSerializer.Serialize(TValue, System.Text.Json.JsonSerializerOptions)"] = new[] { 1 },
+            ["System.Text.Json.JsonSerializer.Deserialize(string, System.Text.Json.JsonSerializerOptions)"] = new[] { 1 },
+        };
+
+        private static string Key(IMethodSymbol m) =>
+            TypeKey(m.ContainingType.OriginalDefinition) + "." + m.Name + "(" + string.Join(", ", m.Parameters.Select(p => TypeKey(p.Type))) + ")";
+
+        private static string TypeKey(ITypeSymbol t) => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "");
+
+        // ---------------------------------------------------------------- types
+
+        public static bool IsClientOnly(INamedTypeSymbol? t) => t is not null && t.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == ClientOnlyAttributeName);
+
+        public static bool IsBrowserType(ITypeSymbol? t)
+        {
+            for (var x = t; x is not null; x = x.BaseType)
+                if (x.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == BrowserTypeAttributeName)) return true;
+            return false;
+        }
+
+        private static bool IsException(ITypeSymbol? t)
+        {
+            for (var x = t; x is not null; x = x.BaseType)
+                if (x.ToDisplayString() == "System.Exception") return true;
+            return false;
+        }
+
+        private static bool IsList(ITypeSymbol? t) => t is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.List<T>";
+
+        private static bool IsListLike(ITypeSymbol t) =>
+            t.SpecialType == SpecialType.System_String || t is IArrayTypeSymbol
+            || t is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>" or "System.Collections.Generic.IList<T>"
+                or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>";
+
+        private static bool IsDictionary(ITypeSymbol t) =>
+            t.AllInterfaces.Concat(t is INamedTypeSymbol self ? new[] { self } : Array.Empty<INamedTypeSymbol>())
+                .Any(i => i.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IDictionary<TKey, TValue>" or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>");
+
+        // A type the app sends as JSON: its own classes, records and structs (and anonymous types).
+        private bool IsDto(INamedTypeSymbol t)
+        {
+            if (t.IsAnonymousType) return true;
+            if (t.TypeKind is not (TypeKind.Class or TypeKind.Struct) || t.IsStatic || t.SpecialType != SpecialType.None) return false;
+            if (IsBrowserType(t) || IsClientOnly(t) || IsException(t) || t.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return false;
+            var ns = t.ContainingNamespace?.ToDisplayString() ?? "";
+            return !(ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal));
+        }
+
+        // The properties JSON carries: public, instance, not indexers, base types' first.
+        private static IEnumerable<IPropertySymbol> Properties(INamedTypeSymbol type)
+        {
+            var chain = new List<INamedTypeSymbol>();
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object && t.ToDisplayString() != "System.ValueType"; t = t.BaseType) chain.Insert(0, t);
+            var seen = new HashSet<string>();
+            foreach (var t in chain)
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
+                    if (!p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod is not null
+                        && p.Name != "EqualityContract" && !p.GetAttributes().Any(a => a.AttributeClass?.Name == "JsonIgnoreAttribute") && seen.Add(p.Name))
+                        yield return p;
+        }
+
+        private static string PropertyKey(IPropertySymbol p)
+        {
+            var named = p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute");
+            return Key(named?.ConstructorArguments.FirstOrDefault().Value as string ?? Camel(p.Name));
+        }
+
+        private static string Key(string name) => Regex.IsMatch(name, "^[A-Za-z_$][A-Za-z0-9_$]*$") ? name : Str(name);
+
+        // A property's value when the code doesn't set it: its initializer, or the type's default.
+        private string Default(IPropertySymbol p)
+        {
+            foreach (var r in p.DeclaringSyntaxReferences)
+                if (r.GetSyntax(_ct) is PropertyDeclarationSyntax { Initializer: { } init })
+                {
+                    var saved = _model;
+                    Use(init.SyntaxTree);
+                    var code = Expr(init.Value);
+                    _model = saved;
+                    return code;
+                }
+            return Default(p.Type, null);
+        }
+
+        private string Default(ITypeSymbol? t, SyntaxNode? node)
+        {
+            if (t is null || t.IsReferenceType || t.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return "null";
+            if (IsBool(t)) return "false";
+            if (IsNumeric(t) || t.TypeKind == TypeKind.Enum) return "0";
+            if (IsChar(t)) return "\"\\0\"";
+            if (t is INamedTypeSymbol n && IsDto(n)) return ObjectLiteral(n, null, new List<string>(), null, node!);
+            return node is null ? "null" : Error(node, $"'{t.ToDisplayString()}' has no default in JavaScript");
+        }
+
+        private void CheckType(ITypeSymbol type, SyntaxNode node, string? what)
+        {
+            var t = type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? ((INamedTypeSymbol)type).TypeArguments[0] : type;
+            if (t.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Decimal or SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
+                Error(node, $"{what ?? "the value"} is {t.ToDisplayString()}, which JavaScript numbers can't hold exactly; use int or double");
+            else if (t.TypeKind == TypeKind.Dynamic)
+                Error(node, "dynamic isn't supported");
+            else if (t.TypeKind == TypeKind.Pointer)
+                Error(node, "pointers aren't supported");
+        }
+
+        private static bool IsTask(ITypeSymbol t) =>
+            t.OriginalDefinition.ToDisplayString() is "System.Threading.Tasks.Task" or "System.Threading.Tasks.Task<TResult>"
+                or "System.Threading.Tasks.ValueTask" or "System.Threading.Tasks.ValueTask<TResult>";
+
+        private static bool IsString(ITypeSymbol? t) => t?.SpecialType == SpecialType.System_String;
+
+        private static bool IsChar(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Char;
+
+        private static bool IsBool(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Boolean;
+
+        private static bool IsRecord(ITypeSymbol? t) => t is { IsRecord: true, IsReferenceType: true };
+
+        private static bool IsIntegral(ITypeSymbol? t) => Underlying(t)?.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int16
+            or SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_UInt16 or SpecialType.System_UInt32;
+
+        private static bool IsNumeric(ITypeSymbol? t) => IsIntegral(t) || Underlying(t)?.SpecialType is SpecialType.System_Double or SpecialType.System_Single;
+
+        private static ITypeSymbol? Underlying(ITypeSymbol? t) =>
+            t is INamedTypeSymbol n && n.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? n.TypeArguments[0] : t;
+
+        private bool IsNullLiteral(ExpressionSyntax e) => e.IsKind(SyntaxKind.NullLiteralExpression)
+                                                          || _model.GetConstantValue(e, _ct) is { HasValue: true, Value: null };
+
+        private static string? Attribute(ISymbol symbol, string name) =>
+            symbol.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == name)?.ConstructorArguments.FirstOrDefault().Value as string;
+
+        // ---------------------------------------------------------------- text
+
+        private void Use(SyntaxTree tree)
+        {
+            if (!_models.TryGetValue(tree, out var model)) _models[tree] = model = _compilation.GetSemanticModel(tree);
+            _model = model;
+        }
+
+        private string Error(SyntaxNode node, string reason)
+        {
+            var text = node.ToString().Replace("\r", "").Replace("\n", " ");
+            if (text.Length > 60) text = text.Substring(0, 57) + "...";
+            var location = node.GetLocation();
+            _diagnostics.Add(new DiagnosticInfo(Diagnostics.NotTranslatable.Id,
+                new LocationInfo(node.SyntaxTree.FilePath, location.SourceSpan, location.GetLineSpan().Span),
+                new EquatableArray<string>(new[] { text, reason })));
+            return "undefined";
+        }
+
+        private string Literal(object? value, SyntaxNode? node) => value switch
+        {
+            null => "null",
+            string s => Str(s),
+            char c => Str(c.ToString()),
+            bool b => b ? "true" : "false",
+            double d => Number(d),
+            float f => Number(f),
+            decimal or long or ulong => node is null ? "0" : Error(node, "long, ulong and decimal can't be held exactly by JavaScript numbers"),
+            IFormattable n => n.ToString(null, CultureInfo.InvariantCulture),
+            _ => node is null ? "null" : Error(node, "unsupported constant"),
+        };
+
+        private static string Number(double d) =>
+            double.IsNaN(d) ? "NaN" : double.IsPositiveInfinity(d) ? "Infinity" : double.IsNegativeInfinity(d) ? "-Infinity" : d.ToString("R", CultureInfo.InvariantCulture);
+
+        public static string Str(string s)
+        {
+            var sb = new StringBuilder(s.Length + 2).Append('"');
+            foreach (var c in s)
+            {
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < ' ' || c == (char)0x7f || c == (char)0x2028 || c == (char)0x2029 || c == '<')
+                            sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.Append('"').ToString();
+        }
+
+        private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
+        {
+            "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
+            "else", "enum", "eval", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in",
+            "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static",
+            "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "undefined",
+            "NaN", "Infinity",
+            // globals the templates use
+            "document", "window", "navigator", "location", "history", "localStorage", "sessionStorage", "console", "fetch",
+            "JSON", "Math", "Number", "String", "Error", "Array", "Object", "Promise", "setTimeout", "clearTimeout",
+            "setInterval", "clearInterval", "globalThis",
+        };
+
+        private static string Name(string name) => Reserved.Contains(name) ? name + "$" : name;
+
+        /// <summary>System.Text.Json's camelCase (JsonNamingPolicy.CamelCase): "URLValue" is "urlValue".</summary>
+        public static string Camel(string name)
+        {
+            if (name.Length == 0 || !char.IsUpper(name[0])) return name;
+            var chars = name.ToCharArray();
+            for (var i = 0; i < chars.Length; i++)
+            {
+                if (i == 1 && !char.IsUpper(chars[i])) break;
+                var hasNext = i + 1 < chars.Length;
+                if (i > 0 && hasNext && !char.IsUpper(chars[i + 1]))
+                {
+                    if (chars[i + 1] == ' ') chars[i] = char.ToLowerInvariant(chars[i]);
+                    break;
+                }
+                chars[i] = char.ToLowerInvariant(chars[i]);
+            }
+            return new string(chars);
+        }
+
+        // Code that can be used as an operand or receiver without parentheses: a name, a call, a member, a literal...
+        internal static string Wrap(string code) => IsAtomic(code) ? code : "(" + code + ")";
+
+        private static bool IsAtomic(string code)
+        {
+            if (code.Length == 0 || char.IsDigit(code[0]) || code[0] == '{' || code[0] == Binding) return code.Length > 0 && code[0] == Binding;
+            var depth = 0;
+            char quote = '\0';
+            for (var i = 0; i < code.Length; i++)
+            {
+                var c = code[i];
+                if (quote != '\0')
+                {
+                    if (c == '\\') i++;
+                    else if (c == quote) quote = '\0';
+                    continue;
+                }
+                switch (c)
+                {
+                    case '"': case '\'': case '`': quote = c; break;
+                    case '(': case '[': case '{': depth++; break;
+                    case ')': case ']': case '}': depth--; break;
+                    case '?' when i + 1 < code.Length && code[i + 1] == '.' && depth == 0: i++; break;
+                    default:
+                        if (depth == 0 && (char.IsWhiteSpace(c) || "+-*/%<>=!&|^?:,~".IndexOf(c) >= 0)) return false;
+                        break;
+                }
+            }
+            return true;
+        }
+
+        // Code that reads the same value twice: a name or a chain of members, without calls.
+        private static bool IsSimple(string code) => Regex.IsMatch(code, @"^[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*)*$");
+
+        private sealed class Writer
+        {
+            private readonly StringBuilder _sb = new();
+            public int Indent;
+
+            public Writer(int indent) => Indent = indent;
+
+            public void Line(string text) => _sb.Append(' ', Indent * 2).Append(text).Append('\n');
+
+            public override string ToString() => _sb.ToString();
+        }
+    }
+}

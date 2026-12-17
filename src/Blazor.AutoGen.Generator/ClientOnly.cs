@@ -1,0 +1,213 @@
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace Blazor.AutoGen.Generator
+{
+    /// <summary>
+    /// [ClientOnly] classes: reads one (shape checks, translation, helpers), writes the C# part with its Js helpers and
+    /// the assembly attribute carrying its script, and builds the bundle the server serves.
+    /// </summary>
+    internal static class ClientOnly
+    {
+        internal const string ScriptAttributeName = "Blazor.AutoGen.ClientScriptAttribute";
+        internal const string Route = "_blazor-autogen/client.js";
+
+        private static readonly SymbolDisplayFormat TypeFormat =
+            SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+        public static ClientOnlyModel Read(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
+        {
+            var diagnostics = new List<DiagnosticInfo>();
+            var name = type.ToDisplayString();
+            void Problem(ISymbol at, string message) =>
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidClientOnly.Id, LocationInfo.From(at), new EquatableArray<string>(new[] { message })));
+
+            var partial = type.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<TypeDeclarationSyntax>()
+                .Any(d => d.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)));
+            var fileLocal = type.IsFileLocal;
+            var canEmit = type.IsStatic && partial && type.ContainingType is null && !type.IsGenericType && !fileLocal && type.TypeKind == TypeKind.Class;
+            if (type.TypeKind != TypeKind.Class || !type.IsStatic || !partial)
+                Problem(type, $"[ClientOnly] class '{name}' must be a 'static partial class': the generator adds its Js helpers to it.");
+            if (type.ContainingType is not null || type.IsGenericType || fileLocal)
+                Problem(type, $"[ClientOnly] class '{name}' can't be nested, generic or file-local.");
+
+            var methods = new List<IMethodSymbol>();
+            foreach (var member in type.GetMembers())
+            {
+                switch (member)
+                {
+                    case IMethodSymbol { MethodKind: MethodKind.Ordinary } m:
+                        if (m.IsGenericMethod) Problem(m, $"[ClientOnly] method '{name}.{m.Name}' can't be generic: JavaScript has no type arguments.");
+                        else if (m.IsExtensionMethod) Problem(m, $"[ClientOnly] method '{name}.{m.Name}' can't be an extension method.");
+                        else if (m.IsPartialDefinition && m.PartialImplementationPart is null) Problem(m, $"[ClientOnly] method '{name}.{m.Name}' needs a body to translate.");
+                        else methods.Add(m);
+                        break;
+                    case IMethodSymbol { MethodKind: MethodKind.StaticConstructor } m:
+                        Problem(m, $"[ClientOnly] class '{name}' can't have a static constructor: it keeps no state.");
+                        break;
+                    case IMethodSymbol:
+                        break; // accessors: their property is reported
+                    case IFieldSymbol { IsConst: true }:
+                    case IFieldSymbol { IsImplicitlyDeclared: true }:
+                        break;
+                    default:
+                        if (!member.IsImplicitlyDeclared)
+                            Problem(member, $"'{name}.{member.Name}': a [ClientOnly] class holds only methods and constants, since nothing it keeps would be shared between the browser and .NET.");
+                        break;
+                }
+                if (member.Name == "Js" && !member.IsImplicitlyDeclared)
+                    Problem(member, $"'{name}.Js' clashes with the generated Js class; rename it.");
+            }
+            foreach (var group in methods.GroupBy(m => m.Name).Where(g => g.Count() > 1))
+                foreach (var m in group)
+                    Problem(m, $"[ClientOnly] method '{name}.{m.Name}' is overloaded: a JavaScript object has one member per name. Rename one.");
+
+            // Source order, so the script reads like the class.
+            methods = methods.OrderBy(m => m.Locations.FirstOrDefault()?.SourceTree?.FilePath, System.StringComparer.Ordinal)
+                .ThenBy(m => m.Locations.FirstOrDefault()?.SourceSpan.Start ?? 0).ToList();
+            var (script, translation) = JsTranslator.Translate(type, methods, compilation, ct);
+            diagnostics.AddRange(translation);
+
+            var helpers = new List<HelperModel>();
+            foreach (var m in methods.Where(m => m.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal))
+            {
+                var parameters = new List<HelperParameter>();
+                IParameterSymbol? unsupported = null;
+                foreach (var p in m.Parameters)
+                {
+                    var special = p.Type.ToDisplayString() switch
+                    {
+                        "Blazor.AutoGen.Browser.Element" => "this",
+                        "Blazor.AutoGen.Browser.Event" => "event",
+                        _ => null,
+                    };
+                    var encoder = special is null ? Encoder(p.Type) : null;
+                    if (special is null && encoder is null) { unsupported = p; break; }
+                    parameters.Add(new HelperParameter(Identifier(p.Name), p.Type.ToDisplayString(TypeFormat), encoder, special, special is null ? CSharpDefault(p) : null));
+                }
+                if (unsupported is not null)
+                {
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.NoClientOnlyHelper.Id, LocationInfo.From(unsupported),
+                        new EquatableArray<string>(new[] { $"{type.Name}.{m.Name}", type.Name, unsupported.Name })));
+                    continue;
+                }
+                helpers.Add(new HelperModel(m.Name, new EquatableArray<HelperParameter>(parameters)));
+            }
+
+            var hasErrors = diagnostics.Any(d => d.Id != Diagnostics.NoClientOnlyHelper.Id);
+            return new ClientOnlyModel(
+                type.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() : "",
+                type.Name, JsTranslator.ScriptName(type), hasErrors ? null : script, canEmit,
+                new EquatableArray<HelperModel>(helpers), new EquatableArray<DiagnosticInfo>(diagnostics));
+        }
+
+        // C# that writes a parameter's value as a JavaScript literal, or null when it has no literal form.
+        private static string? Encoder(ITypeSymbol type)
+        {
+            const string Literal = "global::Blazor.AutoGen.Browser.JsLiteral.";
+            if (type is IArrayTypeSymbol { Rank: 1 } array)
+                return Encoder(array.ElementType) is { } item ? Literal + "Array({v}, static v => " + item.Replace("{v}", "v") + ")" : null;
+            var t = type is INamedTypeSymbol n && n.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? n.TypeArguments[0] : type;
+            if (t.TypeKind == TypeKind.Enum) return Literal + "Enum({v})";
+            return t.SpecialType switch
+            {
+                SpecialType.System_String => Literal + "String({v})",
+                SpecialType.System_Char => Literal + "Char({v})",
+                SpecialType.System_Boolean => Literal + "Bool({v})",
+                SpecialType.System_Int32 or SpecialType.System_Int16 or SpecialType.System_SByte or SpecialType.System_Byte
+                    or SpecialType.System_UInt16 or SpecialType.System_UInt32 => Literal + "Number((long?){v})",
+                SpecialType.System_Double or SpecialType.System_Single => Literal + "Number((double?){v})",
+                _ => null,
+            };
+        }
+
+        private static string? CSharpDefault(IParameterSymbol p)
+        {
+            if (!p.HasExplicitDefaultValue) return null;
+            var value = p.ExplicitDefaultValue;
+            var type = p.Type.ToDisplayString(TypeFormat);
+            if (value is null) return "default";
+            if (p.Type.TypeKind == TypeKind.Enum || p.Type is INamedTypeSymbol { TypeArguments.Length: 1 } nt && nt.TypeArguments[0].TypeKind == TypeKind.Enum)
+                return $"({type})({System.Convert.ToString(value, CultureInfo.InvariantCulture)})";
+            return value switch
+            {
+                string s => SymbolDisplay.FormatLiteral(s, quote: true),
+                char c => SymbolDisplay.FormatLiteral(c, quote: true),
+                bool b => b ? "true" : "false",
+                double d => double.IsNaN(d) ? "double.NaN" : double.IsPositiveInfinity(d) ? "double.PositiveInfinity" : double.IsNegativeInfinity(d) ? "double.NegativeInfinity" : d.ToString("R", CultureInfo.InvariantCulture) + "d",
+                float f => float.IsNaN(f) ? "float.NaN" : float.IsPositiveInfinity(f) ? "float.PositiveInfinity" : float.IsNegativeInfinity(f) ? "float.NegativeInfinity" : f.ToString("R", CultureInfo.InvariantCulture) + "f",
+                System.IFormattable n => $"({type})({n.ToString(null, CultureInfo.InvariantCulture)})",
+                _ => "default",
+            };
+        }
+
+        private static string Identifier(string name) => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
+
+        /// <summary>The C# for this project's [ClientOnly] classes: their Js helpers, and their scripts as assembly attributes.</summary>
+        public static string Emit(IReadOnlyList<ClientOnlyModel> models)
+        {
+            var sb = new StringBuilder(Shared.Header);
+            foreach (var m in models.Where(m => m.Script is not null))
+                sb.Append("[assembly: global::Blazor.AutoGen.ClientScriptAttribute(").Append(SymbolDisplay.FormatLiteral(m.ScriptName, quote: true))
+                    .Append(", ").Append(SymbolDisplay.FormatLiteral(m.Script!, quote: true)).Append(")]\n");
+            foreach (var m in models.Where(m => m.CanEmit))
+            {
+                var indent = m.Namespace.Length == 0 ? "" : "    ";
+                if (m.Namespace.Length > 0) sb.Append("namespace ").Append(m.Namespace).Append("\n{\n");
+                sb.Append(indent).Append("static partial class ").Append(m.Name).Append('\n').Append(indent).Append("{\n");
+                sb.Append(indent).Append("    /// <summary>The JavaScript that calls each [ClientOnly] method in the browser, for an HTML event attribute:\n");
+                sb.Append(indent).Append("    /// <c>onclick=\"@(").Append(m.Name).Append(".Js.Method(...))\"</c>. Runs without the server; needs the script from MapRemoteServices() on the page.</summary>\n");
+                sb.Append(indent).Append("    [global::System.CodeDom.Compiler.GeneratedCode(\"Blazor.AutoGen\", null)]\n");
+                sb.Append(indent).Append("    public static class Js\n").Append(indent).Append("    {\n");
+                foreach (var h in m.Helpers)
+                {
+                    var parameters = string.Join(", ", h.Parameters.Where(p => p.Special is null)
+                        .Select(p => p.Type + " " + p.Name + (p.Default is null ? "" : " = " + p.Default)));
+                    var call = SymbolDisplay.FormatLiteral("BlazorAutoGen[" + JsTranslator.Str(m.ScriptName) + "]." + h.Name + "(", quote: true);
+                    var args = h.Parameters.Select(p => p.Special is not null ? SymbolDisplay.FormatLiteral(p.Special, quote: true) : p.Encoder!.Replace("{v}", p.Name)).ToList();
+                    var body = args.Count == 0
+                        ? SymbolDisplay.FormatLiteral("BlazorAutoGen[" + JsTranslator.Str(m.ScriptName) + "]." + h.Name + "()", quote: true)
+                        : call + " + " + string.Join(" + \", \" + ", args) + " + \")\"";
+                    sb.Append(indent).Append("        public static string ").Append(Identifier(h.Name)).Append('(').Append(parameters).Append(") => ").Append(body).Append(";\n");
+                }
+                sb.Append(indent).Append("    }\n").Append(indent).Append("}\n");
+                if (m.Namespace.Length > 0) sb.Append("}\n");
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>The script served to the browser: every class's script, in one function that shares <c>$B</c>.</summary>
+        public static string Bundle(IReadOnlyList<ClientScriptModel> scripts)
+        {
+            var sb = new StringBuilder("// Blazor.AutoGen: [ClientOnly] methods, translated to JavaScript.\n\"use strict\";\n(($B) => {\n");
+            foreach (var s in scripts) sb.Append(s.Script);
+            return sb.Append("})(globalThis.BlazorAutoGen ??= {});\n").ToString();
+        }
+
+        /// <summary>A short, stable hash of the bundle (FNV-1a, 64 bits), for its URL and ETag.</summary>
+        public static string Version(string bundle)
+        {
+            var hash = 14695981039346656037UL;
+            foreach (var c in bundle)
+            {
+                hash ^= c;
+                hash *= 1099511628211UL;
+            }
+            return hash.ToString("x16", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>[assembly: ClientScript(name, script)] attributes of a referenced assembly.</summary>
+        public static IEnumerable<ClientScriptModel> FromAssembly(IAssemblySymbol assembly) =>
+            assembly.GetAttributes()
+                .Where(a => a.AttributeClass?.ToDisplayString() == ScriptAttributeName && a.ConstructorArguments.Length == 2)
+                .Select(a => (Name: a.ConstructorArguments[0].Value as string, Script: a.ConstructorArguments[1].Value as string))
+                .Where(x => x.Name is not null && x.Script is not null)
+                .Select(x => new ClientScriptModel(x.Name!, x.Script!));
+    }
+}

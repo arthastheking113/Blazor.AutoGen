@@ -127,8 +127,28 @@ namespace Blazor.AutoGen.Generator
             "Invalid [RemoteException] type",
             "{0}");
 
+        public static readonly DiagnosticDescriptor InvalidClientOnly = Error("BAG031",
+            "Invalid [ClientOnly] class",
+            "{0}");
+
+        public static readonly DiagnosticDescriptor NotTranslatable = Error("BAG032",
+            "Code can't be translated to JavaScript",
+            "'{0}' can't run in the browser: {1}");
+
+        public static readonly DiagnosticDescriptor NoClientOnlyHelper = Warning("BAG033",
+            "[ClientOnly] method gets no Js helper",
+            "'{0}' gets no {1}.Js helper: parameter '{2}' can't be written in an HTML attribute (strings, chars, bools, numbers, enums and arrays of them can, and Element and Event take this and event). Other [ClientOnly] methods can still call it.");
+
+        public static readonly DiagnosticDescriptor ClientScriptNotServed = Warning("BAG034",
+            "[ClientOnly] script isn't served",
+            "This app has [ClientOnly] methods ({0}) but never calls MapRemoteServices(), which serves their script; call app.MapRemoteServices() and add <script src=\"@BlazorAutoGenScripts.Src\"></script> to App.razor");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [InvalidClientOnly.Id] = InvalidClientOnly,
+            [NotTranslatable.Id] = NotTranslatable,
+            [NoClientOnlyHelper.Id] = NoClientOnlyHelper,
+            [ClientScriptNotServed.Id] = ClientScriptNotServed,
             [InvalidRemoteException.Id] = InvalidRemoteException,
             [MisplacedRemote.Id] = MisplacedRemote,
             [AmbiguousInheritedMethod.Id] = AmbiguousInheritedMethod,

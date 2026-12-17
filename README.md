@@ -125,6 +125,14 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Cancellation.** A `CancellationToken` parameter cancels the HTTP call on the client and
   becomes `RequestAborted` on the server. [How it works](#how-it-works)
 
+**Browser-only code**
+
+* **Client-only methods** (opt-in). Mark a static class `[ClientOnly]` and its C# methods are
+  translated to JavaScript at build time. `onclick="@(Ui.Js.ToggleMenu("menu"))"` then runs in the
+  browser: no SignalR message, no circuit, no WebAssembly, on static pages too. Menus, copy
+  buttons, printing, `localStorage` and `fetch` stop costing the server anything.
+  [Client-only methods](#client-only-methods-clientonly-opt-in)
+
 **JSON**
 
 * **JSON you control.** System.Text.Json on the wire, separate from your app's JSON settings, and
@@ -133,7 +141,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 27 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 31 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -1387,6 +1395,98 @@ methods or the route group instead (see [Authorization and the current user](#au
 GET and DELETE endpoints always refuse cross-site requests without the `X-Blazor-AutoGen` header in that case:
 turning the check off takes `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)`.
 
+## Client-only methods (`[ClientOnly]`, opt-in)
+
+Plenty of UI work never needs the server: opening a menu, expanding a panel, copying text,
+printing, remembering a setting in `localStorage`, calling an API with the browser's own `fetch`.
+In Blazor that usually means a `.js` file, a `<script>` tag and `IJSRuntime`, and in Interactive
+Server every click still travels over SignalR to the circuit before anything happens.
+
+Write it in C# instead, in a `static partial class` marked `[ClientOnly]`:
+
+```csharp
+using Blazor.AutoGen;
+using Blazor.AutoGen.Browser;
+
+[ClientOnly]
+public static partial class Ui
+{
+    public static void ToggleMenu(string id) => Dom.GetById(id)!.ClassList.Toggle("open");
+
+    // An Element parameter is the element the attribute is on ("this"); an Event one is the event.
+    public static async Task Copy(Element self, string sourceId)
+    {
+        await Clipboard.WriteText(Dom.GetById(sourceId)?.TextContent ?? "");
+        self.TextContent = "Copied!";
+        await Window.Delay(1500);
+        self.TextContent = "Copy";
+    }
+
+    public static async Task ShowCount(string targetId)
+    {
+        var count = await Http.GetJson<int>("api/products/CountAsync");
+        Dom.GetById(targetId)!.TextContent = $"{count} products";
+    }
+}
+```
+
+The generator translates each method to JavaScript and adds a nested `Ui.Js` class whose methods
+return the JavaScript that calls them, for an HTML event attribute:
+
+```razor
+<button onclick="@(Ui.Js.ToggleMenu("menu"))">Menu</button>
+<button onclick="@(Ui.Js.Copy("install"))">Copy</button>
+```
+
+Note `onclick`, not `@onclick`: it's a plain HTML attribute, so the browser runs it by itself, in
+every render mode, static server rendering included. `MapRemoteServices()` serves the script of
+every `[ClientOnly]` class the server project can see (its own and its referenced projects'); add
+it to `App.razor` once, after `blazor.web.js`:
+
+```razor
+<script src="@BlazorAutoGenScripts.Src"></script>
+```
+
+`Src` carries a hash of the script, so browsers cache each version for good and fetch the new one
+when it changes. The endpoint allows anonymous access even when the remote endpoints require a
+user (`MapRemoteServices().RequireAuthorization()`), since public pages need it too.
+
+**What you can write.** Locals, `if`, `switch` on constants, `for`, `foreach`, `while`, `try`/`catch
+(Exception)`/`finally`, `throw`, `async`/`await`, lambdas, local functions, string interpolation,
+`?.`, `??`, `is null` and relational patterns, switch expressions, calls between `[ClientOnly]`
+methods (also across classes), constants and enums. Integer division truncates as in C#, and text
+reads as .NET writes it (`null` is `""`, `true` is `"True"`). The browser comes through the types in
+`Blazor.AutoGen.Browser`:
+
+| Type | For |
+| --- | --- |
+| `Dom`, `Element`, `ClassList`, `Style`, `Event` | Finding, changing and creating elements, classes, attributes, `data-*` values, focus, scrolling |
+| `Window` | `Print`, `Alert`, `Confirm`, `Prompt`, `Open`, `ScrollTo`, `Delay`, timers, media queries, `Location` |
+| `Clipboard`, `LocalStorage`, `SessionStorage`, `JsConsole` | The clipboard, browser storage, the developer console |
+| `Http`, `Response` | `fetch`: `GetJson<T>`, `PostJson`, or the raw response |
+| `JsObject` | Anything else, such as a library: `JsObject.Global("html2canvas").InvokeAsync<JsObject>(Dom.Body)` |
+
+Your own DTOs work as the plain objects JSON makes of them: properties by their camelCase JSON
+names (or `[JsonPropertyName]`), `new Product { Name = "x" }`, records and `with`. Strings, lists,
+arrays and `Math` have their common members, and `JsonSerializer.Serialize`/`Deserialize` become
+`JSON.stringify`/`JSON.parse`. Your own browser APIs can be added with `[BrowserType]` and
+`[JsTemplate("...")]`, the way the types above are written.
+
+**What you can't.** Anything else in .NET: LINQ, `DateTime`, dictionaries, reflection, `long` and
+`decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), fields and
+properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
+generic methods. Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
+what compiles runs. Calling a `[ClientOnly]` method or a browser type from .NET throws
+`NotSupportedException`.
+
+A `Js` helper takes strings, chars, bools, numbers, enums and arrays of them, written as
+JavaScript literals (escaped, culture-independent). A public method with another parameter type
+gets no helper (BAG033) but other client-only methods can still call it.
+
+**Content Security Policy.** The attributes are inline event handlers, which a strict CSP blocks
+unless it allows them (`'unsafe-hashes'` with their hashes, or `'unsafe-inline'`). The script
+itself is a normal same-origin file.
+
 ## How it works
 
 The generator runs in both projects and decides what to emit from what the project references:
@@ -1480,6 +1580,10 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
 | BAG029 | Warning | `[Remote]` on a method of a class or struct, where it has no effect: it belongs on an interface or an interface method |
 | BAG030 | Error | A `[RemoteException]` type the client can't create again: it must derive from `Exception`, be public (and so must any type it is nested in), not be abstract or generic, have a public constructor that takes only the message (`string`) and sets any `required` members, and have a `StatusCode` from 400 to 599 |
+| BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` with only methods and constants, no overloads, no generic or extension methods, and no member named `Js` |
+| BAG032 | Error | Code in a `[ClientOnly]` method has a JavaScript translation: the message names the expression and why it can't run in the browser |
+| BAG033 | Warning | A public `[ClientOnly]` method whose parameters can't all be written in an HTML attribute gets no `Js` helper |
+| BAG034 | Warning | A server project that has `[ClientOnly]` scripts calls `MapRemoteServices()`, which serves them |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see
@@ -1506,6 +1610,11 @@ severity settings both work.
 * Streaming is one way, server to client: an `IAsyncEnumerable<T>` parameter isn't streamed (it is
   sent as one JSON array).
 * Class-first authoring (`[Remote]` on a class instead of an interface) isn't supported.
+* `[ClientOnly]` methods run as JavaScript, so only the subset of C# listed under
+  [Client-only methods](#client-only-methods-clientonly-opt-in) is allowed, numbers are doubles
+  (integer overflow and division by zero behave as in JavaScript), and they can't be called from
+  .NET code through `IJSRuntime` yet. A standalone WebAssembly app or a Blazor Hybrid app has no
+  server to serve their script.
 * A remote interface or method can't be generic itself (BAG005, BAG002): an endpoint has one
   route and one set of types, and the client can't send a type argument. Inherit a closed generic
   interface instead (`IProductRepository : IRepository<Product>`).
@@ -1643,6 +1752,7 @@ streaming, files, OpenAPI, hand-written client methods):
 | Request validation (on by default) | `NewProduct`'s rules; Products: **Add** with an empty name answers 400 with the error |
 | Response compression (`o.CompressResponses = true`) | `SampleApp/Program.cs`; Products: **Load all** comes back Brotli-compressed |
 | An `IRemoteCallFilter` | `SampleApp.Client/Services/CallLog.cs` logs each call's HTTP method on the Products page |
+| `[ClientOnly]` methods: a panel, a click counter, a theme in `localStorage`, print, copy and `fetch` with no server round trip | `SampleApp.Client/BrowserUi.cs`; the static **Client-only** page, and **Count in the browser only** on Counter |
 
 ```powershell
 dotnet run --project samples/SampleApp --launch-profile http
