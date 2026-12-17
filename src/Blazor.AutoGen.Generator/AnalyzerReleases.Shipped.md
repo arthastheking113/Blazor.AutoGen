@@ -34,3 +34,11 @@ BAG026 | Blazor.AutoGen | Error | Diagnostics
 BAG027 | Blazor.AutoGen | Error | Diagnostics
 BAG028 | Blazor.AutoGen | Error | Diagnostics
 BAG029 | Blazor.AutoGen | Warning | Diagnostics
+
+## Release 1.1.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+BAG030 | Blazor.AutoGen | Error | Diagnostics

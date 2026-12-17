@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-17
+
 - **Added: `[RemoteException]`, the same exception in every render mode** (opt-in). Mark an
   exception type that is safe to show the caller; when a service throws it, the endpoint answers
   its status code with problem details carrying the message and the type's name, and the
