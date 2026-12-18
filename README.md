@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 838 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 903 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1589,11 +1589,19 @@ method (an old cached copy), `$run` says so.
 
 **Size.** The served script is one minified line: whitespace and comments go, strings, templates and
 regular expressions stay as they are. Names aren't shortened, since Brotli takes care of repetition.
-The sample's script is 10,106 bytes: 8,513 of them are the runtime helpers every app gets (the
-.NET behaviour above: culture-aware numbers, checked indexes, list versions, casing, exception
-messages), and 1,593 are its seven methods. On the wire that is 3,706 bytes with Brotli and 4,189
-with gzip, downloaded once and then cached. To read it, use the browser's pretty-print (`{}` in
-the Sources panel).
+The .NET behaviour above comes from small runtime helpers (culture-aware numbers, checked indexes,
+list versions, casing, exception messages), and the script carries only the ones your methods
+use, plus the ones those need: an app that only toggles classes gets none of them.
+
+| Script | Minified | gzip | Brotli |
+|---|---|---|---|
+| One method that toggles a class | 674 bytes | 416 | 347 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`) | 3,452 bytes | 1,677 | 1,433 |
+| Methods using nearly every helper (the tests' `Parity` class) | 22,561 bytes | 6,823 | 6,120 |
+
+Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
+(3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's
+pretty-print (`{}` in the Sources panel).
 
 **Content Security Policy.** The attributes are inline event handlers, which a strict CSP blocks
 unless it allows them (`'unsafe-hashes'` with their hashes, or `'unsafe-inline'`). The script

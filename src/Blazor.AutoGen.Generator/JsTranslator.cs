@@ -1893,7 +1893,9 @@ namespace Blazor.AutoGen.Generator
         private static bool IsFloat(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Single;
 
         // The runtime function that writes a number as .NET does: a float has fewer digits (0.1f is "0.1").
-        private static string NumberText(ITypeSymbol? t) => IsFloat(t) ? "$numF" : "$num";
+        // An integer's text needs only the culture's minus sign: not $num's NaN, infinity and E+ forms (a smaller script).
+        private static string NumberText(ITypeSymbol? t) =>
+            IsFloat(t) ? "$numF" : IntRange(t) is not null && Underlying(t)?.TypeKind != TypeKind.Enum ? "$numI" : "$num";
 
         private static bool IsChar(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Char;
 

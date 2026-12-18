@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -187,9 +188,72 @@ namespace Blazor.AutoGen.Generator
         /// <summary>The script served to the browser: every class's script, in one function that shares <c>$B</c>.</summary>
         public static string Bundle(IReadOnlyList<ClientScriptModel> scripts)
         {
-            var sb = new StringBuilder("\"use strict\";\n(($B) => {\n").Append(Runtime).Append(EntryRuntime);
-            foreach (var s in scripts) sb.Append(s.Script);
-            return JsMinifier.Minify(sb.Append("})(globalThis.BlazorAutoGen ??= {});\n").ToString());
+            var code = new StringBuilder(EntryRuntime);
+            foreach (var s in scripts) code.Append(s.Script);
+            var sb = new StringBuilder("\"use strict\";\n(($B) => {\n");
+            foreach (var helper in HelpersFor(code.ToString())) sb.Append(helper);
+            return JsMinifier.Minify(sb.Append(code).Append("})(globalThis.BlazorAutoGen ??= {});\n").ToString());
+        }
+
+        // The runtime's helpers the code needs, in the runtime's order: those it names, and the helpers those name, and so
+        // on. A name in a string or a comment only adds a helper nobody calls, never leaves one out.
+        internal static IEnumerable<string> HelpersFor(string code)
+        {
+            var needed = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<string>(Names(code));
+            while (pending.Count > 0)
+            {
+                var name = pending.Pop();
+                if (!HelperByName.TryGetValue(name, out var helper)) continue;
+                foreach (var declared in helper.Declares) needed.Add(declared);
+                if (!needed.Add(helper.Code)) continue;
+                foreach (var used in helper.Uses) pending.Push(used);
+            }
+            return Helpers.Where(h => needed.Contains(h.Code)).Select(h => h.Code);
+        }
+
+        // $name, not part of a longer name (a$b, $b$c).
+        private static readonly System.Text.RegularExpressions.Regex HelperName =
+            new(@"(?<![\w$])\$[A-Za-z_][A-Za-z0-9_]*(?![\w$])", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        private static IEnumerable<string> Names(string code) =>
+            HelperName.Matches(code).Cast<System.Text.RegularExpressions.Match>().Select(m => m.Value).Distinct();
+
+        /// <summary>A top-level statement of the runtime: what it declares and the helpers it names.</summary>
+        internal sealed class Helper
+        {
+            public Helper(string code, IReadOnlyList<string> declares, IReadOnlyList<string> uses) => (Code, Declares, Uses) = (code, declares, uses);
+            public string Code { get; }
+            public IReadOnlyList<string> Declares { get; }
+            public IReadOnlyList<string> Uses { get; }
+        }
+
+        // The runtime split into its top-level statements, each starting a line with const or let.
+        internal static readonly IReadOnlyList<Helper> Helpers = Split(Runtime);
+
+        private static readonly Dictionary<string, Helper> HelperByName =
+            Helpers.SelectMany(h => h.Declares.Select(d => (d, h))).ToDictionary(x => x.d, x => x.h, StringComparer.Ordinal);
+
+        private static IReadOnlyList<Helper> Split(string runtime)
+        {
+            var lines = runtime.Replace("\r\n", "\n").Split('\n');
+            var chunks = new List<StringBuilder>();
+            foreach (var line in lines)
+            {
+                if (line.StartsWith("const $", StringComparison.Ordinal) || line.StartsWith("let $", StringComparison.Ordinal)) chunks.Add(new StringBuilder());
+                if (chunks.Count == 0) { if (line.Trim().Length > 0) throw new InvalidOperationException("the runtime starts with: " + line); continue; }
+                chunks[chunks.Count - 1].Append(line).Append('\n');
+            }
+            // Declared: the first name, and any more in the same statement's first line ("const $a = ..., $b = ...").
+            var declared = new System.Text.RegularExpressions.Regex(@"^(?:const|let) (\$\w+)|, (\$\w+) = ", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            return chunks.Select(c =>
+            {
+                var code = c.ToString();
+                var first = code.Substring(0, code.IndexOf('\n'));
+                var declares = declared.Matches(first).Cast<System.Text.RegularExpressions.Match>()
+                    .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).ToList();
+                return new Helper(code, declares, Names(code).Where(n => !declares.Contains(n)).ToList());
+            }).ToList();
         }
 
         /// <summary>
@@ -353,6 +417,7 @@ namespace Blazor.AutoGen.Generator
               return (x < 0 || Object.is(x, -0) ? c.m : "") + s;
             };
             const $num = (x, inv) => $fmt(x, inv, 1e17);
+            const $numI = (x, inv) => x == null ? "" : x < 0 ? $culture(inv).m + String(x).slice(1) : String(x); // not -x: an engine may keep -2147483648 as an int32, whose negation overflows
             // A float: the fewest digits that read back as the same float (0.1f, not 0.100000001), E+ from 1E+09.
             const $numF = (x, inv) => {
               if (x == null || !Number.isFinite(x)) return $fmt(x, inv, 1e9);

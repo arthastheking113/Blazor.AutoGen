@@ -325,6 +325,14 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   could end a statement. Names aren't shortened: Brotli removes the repetition, and a JavaScript
   parser to rename safely wasn't worth it. The endpoint compresses the script once at startup,
   Brotli and gzip at their smallest size, and picks one by `Accept-Encoding`, with `Vary`.
+- **Only the helpers used.** `ClientOnly.Bundle` splits the runtime into its top-level statements
+  (each line that starts `const $` or `let $` begins one), notes the `$names` each declares and
+  names, and keeps those the classes' scripts and `$run` name, then the helpers those name, in the
+  runtime's order. It works on the scripts' text, so it covers classes from referenced assemblies
+  too. A `$name` in a string can only keep a helper nobody calls, never drop one that's needed;
+  `ClientScriptSizeTests` checks that every helper brings what it needs, and keeps the sizes under
+  budgets. Integers have their own text helper (`$numI`, the culture's minus sign only), so code
+  that shows an `int` doesn't bring `$num`'s NaN, infinity and `E+` forms.
 
 ## 6. Decisions and why
 
@@ -636,9 +644,11 @@ What changed for 0.1.0-preview.4:
   - Products (compressed GET, POST with a DTO) and Weather still worked; no errors on any page or in
     the server log, apart from the SDK's own `hot-reload-settings.json` 404.
   - After the parity audits, again on the static page: the panel, counter, theme and `fetch` work
-    with no errors. The served script is 10,106 bytes (8,513 of runtime helpers, 1,593 for the
+    with no errors. The served script was 10,106 bytes (8,513 of runtime helpers, 1,593 for the
     sample's seven methods): 3,706 bytes with Brotli, 4,189 with gzip.
-- **Tests:** 838 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+  - With only the helpers used: 3,452 bytes, 1,433 with Brotli, 1,677 with gzip; the page's
+    buttons (panel, counter, theme, copy, fetch) work with no errors.
+- **Tests:** 903 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

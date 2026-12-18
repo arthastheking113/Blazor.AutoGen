@@ -38,7 +38,7 @@ public sealed class ClientOnlyTests
     }
 
     // The bundle the server serves: BlazorAutoGenScripts.Script.
-    private static string Bundle(Compilation output) =>
+    internal static string Bundle(Compilation output) =>
         output.SyntaxTrees.Where(t => t.FilePath.EndsWith("Server.g.cs")).SelectMany(t => t.GetRoot().DescendantNodes().OfType<VariableDeclaratorSyntax>())
             .Single(v => v.Identifier.ValueText == "Script" && v.Parent?.Parent is FieldDeclarationSyntax f && f.Parent is ClassDeclarationSyntax { Identifier.ValueText: "BlazorAutoGenScripts" })
             .Initializer!.Value is LiteralExpressionSyntax literal ? literal.Token.ValueText : throw new InvalidOperationException("no script");
