@@ -1477,10 +1477,10 @@ would differ the generated code does what .NET does:
 * **Constructors.** `new Order(5)` runs the constructor: its initializers, the base constructor
   (`: base(...)`) or the one it calls (`: this(...)`), then its body, as .NET orders them.
   A body that does anything JavaScript can't is a build error at that line. An overridden
-  auto-property has the override's initializer. Two things one JavaScript property per name can't
-  hold are build errors: a property that hides another (`new`), and an override with code over an
-  auto-property (.NET runs that code wherever the property is read). Code over an abstract or
-  computed property is fine.
+  auto-property has the override's initializer. Three things one JavaScript property per name can't
+  hold are build errors: a property that hides another (`new`), a virtual property with a setter of
+  code, and `base.V` of an auto-property the type overrides (.NET keeps the base's value apart).
+  Code over an abstract, computed or auto-property is fine, and `base.Kind` of a computed one calls it.
 * **JSON.** What `Http.GetJson<T>`, `Http.PostJson<T>` and `Response.Json<T>` read is `T` as
   System.Text.Json (web defaults) makes it:
   * The object is made with the constructor .NET uses (`[JsonConstructor]`, else a public

@@ -1575,6 +1575,9 @@ public sealed class ClientOnlyTests
             public abstract class Ab { protected Ab() { Seen = V + W; } public abstract int V { get; } public int W { get; set; } = 6; public int Seen { get; set; } }
             public class SAb : Ab { public override int V => 5; }
             public class Base2 { public virtual string Kind => "base"; public int N { get; set; } }
+            public class KS { public virtual string Kind => "ks"; }
+            public class KS2 : KS { public override string Kind => base.Kind + "2"; }
+            public class Auto { public Auto() { Seen = V; } public virtual int V { get; set; } = 3; public int Seen { get; set; } }
         }
         """;
 
@@ -1587,6 +1590,7 @@ public sealed class ClientOnlyTests
             public class SP : Made.LP { public SP() { Mk += "+sp"; } }
             public class AK : Made.LBk { public override string Kind => "ak"; }
             public class Der2 : Made.Base2 { public override string Kind => "der"; }
+            public class AAuto : Made.Auto { public override int V => 9; }
             [ClientOnly]
             public static partial class Maker
             {
@@ -1628,6 +1632,14 @@ public sealed class ClientOnlyTests
                     return s.Name + ":" + s.Area + "|" + t + "|" + new Made.SAb().Seen + "|" + b.Kind + "," + d.Kind;
                 }
 
+                // base.Kind: the base's getter. Code over an auto-property: what's set goes to the base's field, which
+                // no read sees.
+                public static async Task<string> Bases()
+                {
+                    Made.KS k = new Made.KS2(); Made.Auto a = new AAuto(); var j = await Http.GetJson<AAuto>("v4");
+                    return k.Kind + "|" + a.V + "," + a.Seen + "|" + j.V + "," + j.Seen;
+                }
+
                 public static async Task<string> ReadOverrides()
                 {
                     var j1 = await Http.GetJson<Made.VB2>("obj"); var j2 = await Http.GetJson<Made.VB2>("v9"); var j3 = await Http.GetJson<Made.LPub>("obj"); var j4 = await Http.GetJson<Made.Gd<int>>("obj");
@@ -1661,6 +1673,8 @@ public sealed class ClientOnlyTests
         Assert.Equal("1|1,9|7|1", Call(js, "BlazorAutoGen['Maker'].Valid()").AsString());
         js.Execute("responses.sq = [{ side: 3 }];");
         Assert.Equal("s:4|9|11|base,der", Call(js, "BlazorAutoGen['Maker'].Virtuals()").AsString());
+        js.Execute("responses.v4 = { v: 4 };");
+        Assert.Equal("ks2|9,9|9,9", Call(js, "BlazorAutoGen['Maker'].Bases()").AsString());
     }
 
     // The types compiled in a project of their own, with Blazor.AutoGen (which records what the reader can't see in
@@ -1684,7 +1698,8 @@ public sealed class ClientOnlyTests
     [InlineData("public class D { public D() { X = System.Environment.ProcessorCount; } public int X { get; set; } }", "has no JavaScript equivalent")]
     [InlineData("public class D { public D() { if (X == 0) return; } public int X { get; set; } }", "'return' in a data type's constructor")]
     [InlineData("public class D { public D() { Next = new D(); } public D? Next { get; set; } }", "endlessly")]
-    [InlineData("public class A0 { public virtual int V { get; set; } = 1; } public class D : A0 { public override int V { get => base.V * 10; set => base.V = value; } }", "overrides an auto-property with code")]
+    [InlineData("public class A0 { public virtual int V { get; set; } = 1; } public class D : A0 { public override int V { get => base.V * 10; set => base.V = value; } }", "with a setter of code")]
+    [InlineData("public class A0 { public virtual int V { get; set; } = 1; } public class D : A0 { public override int V => base.V * 10; }", "'base.V' is the base's own value")]
     [InlineData("public class A0 { public int V { get; set; } = 1; } public class D : A0 { public new int V { get; set; } = 7; }", "hides 'A0.V'")]
     public void Constructors_that_cant_run_in_the_browser_fail_the_build(string type, string reason)
     {

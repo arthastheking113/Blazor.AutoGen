@@ -636,6 +636,15 @@ namespace Blazor.AutoGen.Generator
                         return Error(node, $"'{p.Name}' travels as its enum's names ({named}), and an enum here is its number; read it as a string, or drop the converter");
                     // A virtual or abstract property reads what the object has: a value, or the getter of the override
                     // its type defines (see Getters), as .NET calls the override.
+                    // base.P: the base's getter itself (the object's P is the override's); a base auto-property the type
+                    // overrides keeps a value of its own in .NET, which one JavaScript property can't.
+                    if (receiver is BaseExpressionSyntax && IsDto(p.ContainingType) && !write && Getter(p))
+                        return GetterFunction(p, node) is { } baseGetter ? "(" + baseGetter + ")()" : "undefined";
+                    if (receiver is BaseExpressionSyntax && IsDto(p.ContainingType) && Dispatched(p)
+                        && node.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault() is { } within
+                        && _model.GetDeclaredSymbol(within, _ct) is INamedTypeSymbol owner
+                        && owner.GetMembers(p.Name).OfType<IPropertySymbol>().Any(x => x.IsOverride))
+                        return Error(node, $"'base.{p.Name}' is the base's own value, which .NET keeps apart from the override's and a JavaScript object can't");
                     if (IsDto(p.ContainingType) && (IsData(p) || Dispatched(p)))
                     {
                         // A JSON name that isn't an identifier ("my-prop", "größe") is read with brackets. A float read from
@@ -2053,7 +2062,8 @@ namespace Blazor.AutoGen.Generator
             foreach (var p in Getters(type))
             {
                 if (GetterFunction(p, node) is not { } get) return false;
-                w.Line("Object.defineProperty($this, " + Str(JsonName(p)) + ", { get: " + get + ", enumerable: true, configurable: true });");
+                // A set (an inherited auto setter, a constructor's initializer, JSON) changes nothing a read sees.
+                w.Line("Object.defineProperty($this, " + Str(JsonName(p)) + ", { get: " + get + ", set: () => {}, enumerable: true, configurable: true });");
             }
             return true;
         }
@@ -2127,8 +2137,8 @@ namespace Blazor.AutoGen.Generator
                 {
                     // (Over an abstract property, or a computed one, the code is the only value: fine. One compiled
                     // elsewhere doesn't show whether it's an auto-property, and is taken as computed.)
-                    if (p.IsOverride && !IsAuto(p) && p.OverriddenProperty is { IsAbstract: false } o && o.DeclaringSyntaxReferences.Length > 0 && IsAuto(o))
-                        return $"'{t.Name}.{p.Name}' overrides an auto-property with code, which .NET runs wherever the property is read";
+                    // (An override with code over an auto-property is a getter whose setter keeps nothing: in .NET the
+                    // setter sets the base's field, which no read sees.)
                     // A getter is defined on the object (Getters); a setter of code can't go with it.
                     if (Dispatched(p) && !IsAuto(p) && p.SetMethod is not null)
                         return $"'{t.Name}.{p.Name}' is virtual with a setter of code, which .NET runs wherever it's set";
