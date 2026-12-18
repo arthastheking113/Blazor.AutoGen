@@ -185,10 +185,18 @@ namespace Blazor.AutoGen.Generator
         /// <summary>The script served to the browser: every class's script, in one function that shares <c>$B</c>.</summary>
         public static string Bundle(IReadOnlyList<ClientScriptModel> scripts)
         {
-            var sb = new StringBuilder("// Blazor.AutoGen: [ClientOnly] methods, translated to JavaScript.\n\"use strict\";\n(($B) => {\n");
+            var sb = new StringBuilder("// Blazor.AutoGen: [ClientOnly] methods, translated to JavaScript.\n\"use strict\";\n(($B) => {\n").Append(Runtime);
             foreach (var s in scripts) sb.Append(s.Script);
             return sb.Append("})(globalThis.BlazorAutoGen ??= {});\n").ToString();
         }
+
+        // What the translated code calls where an operator alone can't do what .NET does: integer division and remainder
+        // (which throw on zero and on int.MinValue / -1) and string arguments that .NET refuses when null or empty.
+        private const string Runtime =
+            "const $int = (a, b) => { if (b === 0) throw new Error(\"Attempted to divide by zero.\"); if (a === -2147483648 && b === -1) throw new Error(\"Arithmetic operation resulted in an overflow.\"); };\n" +
+            "const $div = (a, b) => { $int(a, b); return Math.trunc(a / b) + 0; };\n" +
+            "const $mod = (a, b) => { $int(a, b); return a % b + 0; };\n" +
+            "const $nonEmpty = s => { if (s == null) throw new Error(\"Value cannot be null.\"); if (s === \"\") throw new Error(\"The value cannot be an empty string.\"); return s; };\n";
 
         /// <summary>A short, stable hash of the bundle (FNV-1a, 64 bits), for its URL and ETag.</summary>
         public static string Version(string bundle)

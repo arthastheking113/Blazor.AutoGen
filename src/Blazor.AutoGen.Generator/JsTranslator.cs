@@ -204,6 +204,9 @@ namespace Blazor.AutoGen.Generator
                 }
                 case EmptyStatementSyntax:
                     break;
+                case CheckedStatementSyntax { RawKind: (int)SyntaxKind.UncheckedStatement } uc:
+                    Statement(uc.Block, w);
+                    break;
                 default:
                     Error(s, Describe(s) + " isn't supported in a [ClientOnly] method");
                     break;
@@ -341,7 +344,7 @@ namespace Blazor.AutoGen.Generator
                     return Prefix(u);
                 case PostfixUnaryExpressionSyntax u:
                     if (u.IsKind(SyntaxKind.SuppressNullableWarningExpression)) return Expr(u.Operand);
-                    return Wrap(Expr(u.Operand)) + u.OperatorToken.Text;
+                    return Step(u, u.Operand, u.IsKind(SyntaxKind.PostIncrementExpression), postfix: !statement);
                 case ConditionalExpressionSyntax c:
                     return Wrap(Expr(c.Condition)) + " ? " + Wrap(Expr(c.WhenTrue)) + " : " + Wrap(Expr(c.WhenFalse));
                 case AwaitExpressionSyntax aw:
@@ -372,6 +375,11 @@ namespace Blazor.AutoGen.Generator
                     return With(we);
                 case SwitchExpressionSyntax se:
                     return SwitchExpression(se);
+                // The translation is unchecked C#: integers wrap.
+                case CheckedExpressionSyntax ch when ch.IsKind(SyntaxKind.UncheckedExpression):
+                    return Expr(ch.Expression, statement);
+                case CheckedExpressionSyntax:
+                    return Error(e, "'checked' isn't supported: integers wrap, as in unchecked C#");
                 case ThisExpressionSyntax or BaseExpressionSyntax:
                     return Error(e, "'this' and 'base' don't exist in a static class");
                 case TupleExpressionSyntax:
@@ -568,17 +576,107 @@ namespace Blazor.AutoGen.Generator
                 case SyntaxKind.ModuloExpression:
                 case SyntaxKind.DivideExpression:
                     if (IsChar(left) || IsChar(right)) return Error(b, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
-                    if (kind == SyntaxKind.DivideExpression && IsIntegral(result))
-                        return "Math.trunc(" + Wrap(Expr(b.Left)) + " / " + Wrap(Expr(b.Right)) + ")";
-                    break;
+                    return Arithmetic(kind, result, Expr(b.Left), Expr(b.Right));
                 case SyntaxKind.BitwiseAndExpression:
                 case SyntaxKind.BitwiseOrExpression:
                 case SyntaxKind.ExclusiveOrExpression:
                     if (IsBool(left) || IsBool(right)) return Error(b, "& | ^ on bools give numbers in JavaScript; use && or ||");
+                    return Arithmetic(kind, result, Expr(b.Left), Expr(b.Right));
+                case SyntaxKind.LeftShiftExpression:
+                case SyntaxKind.RightShiftExpression:
+                case SyntaxKind.UnsignedRightShiftExpression:
+                    return Arithmetic(kind, result, Expr(b.Left), Expr(b.Right));
+                case SyntaxKind.LessThanExpression:
+                case SyntaxKind.LessThanOrEqualExpression:
+                case SyntaxKind.GreaterThanExpression:
+                case SyntaxKind.GreaterThanOrEqualExpression:
+                    // Lifted: false when either side is null (JavaScript has null >= 0).
+                    if (IsNullable(left) || IsNullable(right))
+                        return "(($a, $b) => $a != null && $b != null && $a " + op + " $b)(" + Expr(b.Left) + ", " + Expr(b.Right) + ")";
                     break;
             }
             return Wrap(Expr(b.Left)) + " " + op + " " + Wrap(Expr(b.Right));
         }
+
+        private static readonly Dictionary<SyntaxKind, string> Operators = new()
+        {
+            [SyntaxKind.AddExpression] = "+", [SyntaxKind.SubtractExpression] = "-", [SyntaxKind.MultiplyExpression] = "*",
+            [SyntaxKind.DivideExpression] = "/", [SyntaxKind.ModuloExpression] = "%", [SyntaxKind.BitwiseAndExpression] = "&",
+            [SyntaxKind.BitwiseOrExpression] = "|", [SyntaxKind.ExclusiveOrExpression] = "^", [SyntaxKind.LeftShiftExpression] = "<<",
+            [SyntaxKind.RightShiftExpression] = ">>", [SyntaxKind.UnsignedRightShiftExpression] = ">>>",
+        };
+
+        private static readonly Dictionary<SyntaxKind, SyntaxKind> Compound = new()
+        {
+            [SyntaxKind.AddAssignmentExpression] = SyntaxKind.AddExpression, [SyntaxKind.SubtractAssignmentExpression] = SyntaxKind.SubtractExpression,
+            [SyntaxKind.MultiplyAssignmentExpression] = SyntaxKind.MultiplyExpression, [SyntaxKind.DivideAssignmentExpression] = SyntaxKind.DivideExpression,
+            [SyntaxKind.ModuloAssignmentExpression] = SyntaxKind.ModuloExpression, [SyntaxKind.AndAssignmentExpression] = SyntaxKind.BitwiseAndExpression,
+            [SyntaxKind.OrAssignmentExpression] = SyntaxKind.BitwiseOrExpression, [SyntaxKind.ExclusiveOrAssignmentExpression] = SyntaxKind.ExclusiveOrExpression,
+            [SyntaxKind.LeftShiftAssignmentExpression] = SyntaxKind.LeftShiftExpression, [SyntaxKind.RightShiftAssignmentExpression] = SyntaxKind.RightShiftExpression,
+            [SyntaxKind.UnsignedRightShiftAssignmentExpression] = SyntaxKind.UnsignedRightShiftExpression,
+        };
+
+        // a op b as C# computes it in type: integers wrap at their size, integer division and % throw on zero (and on
+        // int.MinValue / -1), and a nullable operand that is null makes the result null.
+        private static string Arithmetic(SyntaxKind kind, ITypeSymbol? type, string a, string b)
+        {
+            string Core(string x, string y)
+            {
+                var op = Operators[kind];
+                if (!IsIntegral(type)) return Wrap(x) + " " + op + " " + Wrap(y);
+                var unsigned = Underlying(type)!.SpecialType == SpecialType.System_UInt32;
+                switch (kind)
+                {
+                    case SyntaxKind.DivideExpression: return "$div(" + x + ", " + y + ")";
+                    case SyntaxKind.ModuloExpression: return "$mod(" + x + ", " + y + ")";
+                    case SyntaxKind.MultiplyExpression: return Fit(type, "Math.imul(" + x + ", " + y + ")");
+                    case SyntaxKind.RightShiftExpression when unsigned: op = ">>>"; break;
+                    // JavaScript's bitwise operators already give an int.
+                    case SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression or SyntaxKind.ExclusiveOrExpression
+                        or SyntaxKind.LeftShiftExpression or SyntaxKind.RightShiftExpression when IntRange(type) == (int.MinValue, int.MaxValue):
+                        return Wrap(x) + " " + op + " " + Wrap(y);
+                }
+                return Fit(type, Wrap(x) + " " + op + " " + Wrap(y));
+            }
+            return IsNullable(type) ? "(($a, $b) => $a == null || $b == null ? null : " + Core("$a", "$b") + ")(" + a + ", " + b + ")" : Core(a, b);
+        }
+
+        // An integer value cut to the size of an integral type, as unchecked C# does; anything else as it is.
+        private static string Fit(ITypeSymbol? type, string code)
+        {
+            if (IntRange(type) is null) return code;
+            var u = Underlying(type);
+            if (u is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } e }) u = e;
+            return "(" + Wrap(code) + u!.SpecialType switch
+            {
+                SpecialType.System_SByte => " << 24 >> 24",
+                SpecialType.System_Byte => " & 255",
+                SpecialType.System_Int16 => " << 16 >> 16",
+                SpecialType.System_UInt16 => " & 65535",
+                SpecialType.System_UInt32 => " >>> 0",
+                _ => " | 0",
+            } + ")";
+        }
+
+        // ++ and --: wrapped like any integer arithmetic, and null stays null.
+        private string Step(ExpressionSyntax node, ExpressionSyntax operand, bool increment, bool postfix)
+        {
+            var type = _model.GetTypeInfo(operand, _ct).Type;
+            if (IsChar(type)) return Error(node, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
+            var target = Target(operand);
+            var op = increment ? "++" : "--";
+            if (!IsIntegral(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
+            if (!ReadsTwice(target)) return Error(node, "assign it to a local first: ++ and -- on integers read it twice");
+            var kind = increment ? SyntaxKind.AddExpression : SyntaxKind.SubtractExpression;
+            if (!postfix) return "(" + target + " = " + Arithmetic(kind, type, target, "1") + ")";
+            return "(($o) => (" + target + " = " + Arithmetic(kind, type, "$o", "1") + ", $o))(" + target + ")";
+        }
+
+        private static bool IsNullable(ITypeSymbol? t) => t?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+
+        // A target that can be read again without side effects: a name, a member chain, or one indexed by a name or number.
+        private static bool ReadsTwice(string code) =>
+            IsSimple(code) || Regex.IsMatch(code, @"^[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*)*\[([A-Za-z_$][\w$]*|\d+)\]$");
 
         private string Assignment(AssignmentExpressionSyntax a)
         {
@@ -590,13 +688,13 @@ namespace Blazor.AutoGen.Generator
             if (a.Kind() is not (SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression) && IsChar(leftType))
                 return Error(a, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
             var target = Target(a.Left);
-            var value = Expr(a.Right);
-            if (a.IsKind(SyntaxKind.DivideAssignmentExpression) && IsIntegral(_model.GetTypeInfo(a.Left, _ct).Type))
-                return a.Left is IdentifierNameSyntax
-                    ? target + " = Math.trunc(" + target + " / " + Wrap(value) + ")"
-                    : Error(a, "integer /= works on locals only; write x = x / y");
-            if (a.IsKind(SyntaxKind.AddAssignmentExpression) && IsString(_model.GetTypeInfo(a.Left, _ct).Type))
+            if (a.IsKind(SyntaxKind.AddAssignmentExpression) && IsString(leftType))
                 return target + " += " + Wrap(Text(a.Right));
+            var value = Expr(a.Right);
+            if (Compound.TryGetValue(a.Kind(), out var binary) && (IsIntegral(leftType) || IsNullable(leftType) && !IsBool(leftType)))
+                return ReadsTwice(target)
+                    ? target + " = " + Arithmetic(binary, leftType, target, value)
+                    : Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
             return target + " " + a.OperatorToken.Text + " " + value;
         }
 
@@ -615,15 +713,24 @@ namespace Blazor.AutoGen.Generator
         {
             switch (u.Kind())
             {
+                case SyntaxKind.PreIncrementExpression:
+                case SyntaxKind.PreDecrementExpression:
+                    return Step(u, u.Operand, u.IsKind(SyntaxKind.PreIncrementExpression), postfix: false);
                 case SyntaxKind.LogicalNotExpression:
                 case SyntaxKind.UnaryMinusExpression:
                 case SyntaxKind.UnaryPlusExpression:
                 case SyntaxKind.BitwiseNotExpression:
-                case SyntaxKind.PreIncrementExpression:
-                case SyntaxKind.PreDecrementExpression:
+                {
                     if (IsChar(_model.GetTypeInfo(u.Operand, _ct).Type) && !u.IsKind(SyntaxKind.LogicalNotExpression))
                         return Error(u, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
-                    return u.OperatorToken.Text + Wrap(Expr(u.Operand));
+                    var type = _model.GetTypeInfo(u, _ct).Type;
+                    // -int.MinValue and ~ on a uint wrap; a null operand gives null (JavaScript has -null === -0, !null === true).
+                    string Core(string x) => u.IsKind(SyntaxKind.UnaryPlusExpression) ? x
+                        : u.IsKind(SyntaxKind.LogicalNotExpression) || IntRange(type) == (int.MinValue, int.MaxValue) && u.IsKind(SyntaxKind.BitwiseNotExpression)
+                            ? u.OperatorToken.Text + Wrap(x) : Fit(type, u.OperatorToken.Text + Wrap(x));
+                    var operand = Expr(u.Operand);
+                    return IsNullable(type) ? "(($a) => $a == null ? null : " + Core("$a") + ")(" + operand + ")" : Core(operand);
+                }
                 default:
                     return Error(u, "this operator isn't supported");
             }
@@ -639,15 +746,7 @@ namespace Blazor.AutoGen.Generator
             if (IsIntegral(to) && from?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
                 return "Math.trunc(" + value + ")";
             if (IntRange(to) is { } target && IntRange(from) is { } source && (source.Min < target.Min || source.Max > target.Max))
-                return "(" + Wrap(value) + Underlying(to)!.SpecialType switch
-                {
-                    SpecialType.System_SByte => " << 24 >> 24",
-                    SpecialType.System_Byte => " & 255",
-                    SpecialType.System_Int16 => " << 16 >> 16",
-                    SpecialType.System_UInt16 => " & 65535",
-                    SpecialType.System_UInt32 => " >>> 0",
-                    _ => " | 0",
-                } + ")";
+                return Fit(to, value);
             return value;
         }
 
@@ -981,7 +1080,7 @@ namespace Blazor.AutoGen.Generator
             ["string.Substring(int)"] = "{this}.substring({0})",
             ["string.Substring(int, int)"] = "{this}.substr({0}, {1})",
             // split/join: replaceAll would read $&, $1... in the new value as patterns.
-            ["string.Replace(string, string)"] = "{this}.split({0}).join({1} ?? \"\")",
+            ["string.Replace(string, string)"] = "{this}.split($nonEmpty({0})).join({1} ?? \"\")",
             ["string.Replace(char, char)"] = "{this}.split({0}).join({1})",
             ["string.Split(char, System.StringSplitOptions)"] = "{this}.split({0})",
             ["string.Split(string, System.StringSplitOptions)"] = "{this}.split({0})",

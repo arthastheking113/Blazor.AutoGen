@@ -292,7 +292,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   Anything else is BAG032 at its node, and translation continues, so one build shows every problem.
   Names the translator adds start with `$`, which C# identifiers can't; a local or parameter named
   like a JavaScript keyword or a global the templates use (`document`, `fetch`) gets a `$` suffix.
-  Operands are parenthesized unless they are a name, a call, a member or a literal.
+  Operands are parenthesized unless they are a name, a call, a member or a literal. Integer
+  arithmetic is cut to its type's size (`| 0`, `>>> 0`, `Math.imul`...), as unchecked C# does;
+  nullable operands are lifted through a small arrow function; and the bundle starts with a few
+  helpers the operators can't replace (`$div`, `$mod`: throw on zero; `$nonEmpty`).
 - **Carrying it to the server.** A generator can only add C#, and the class usually lives in the
   `.Client` project while the server serves the page. So the script travels as an assembly
   attribute, `[assembly: ClientScript("Ns.Class", "...")]`, which the server project's generator

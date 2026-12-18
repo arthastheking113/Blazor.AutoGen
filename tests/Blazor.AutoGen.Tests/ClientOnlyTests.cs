@@ -257,6 +257,55 @@ public sealed class ClientOnlyTests
     }
 
     [Fact]
+    public void Integers_wrap_divide_and_lift_like_dotnet()
+    {
+        var (js, _) = Run("""
+            public class Box { public int Count { get; set; } }
+            [ClientOnly]
+            public static partial class Ints
+            {
+                public static string Overflow(int max, uint u)
+                {
+                    var a = max + 1;
+                    var b = max * 2;
+                    var c = -(max + 1);
+                    var i = max; i++;
+                    var j = max; var old = j++;
+                    var k = max; k += 1;
+                    byte small = 255; small++;
+                    var arr = new[] { max };
+                    arr[0] += 1;
+                    var box = new Box { Count = max };
+                    box.Count++;
+                    return unchecked($"{a}|{b}|{c}|{i}|{old}|{j}|{k}|{small}|{arr[0]}|{box.Count}|{u * 2u}|{u >> 1}|{~u}|{u << 1}|{u & 0xFFFFFFFFu}");
+                }
+                public static string Divide(int a, int b)
+                {
+                    try { return (a / b).ToString() + "," + (a % b).ToString(); }
+                    catch (Exception e) { return e.Message; }
+                }
+                public static string Lifted(int? a, int? b, double? d) =>
+                    (a + b).ToString() + "|" + (-a).ToString() + "|" + (a > 0) + "|" + (a >= 0) + "|" + (a < b) + "|" + (d * 2).ToString();
+                public static int? Bump(int? a) { a += 1; a++; return a; }
+                public static string Replace(string s, string old) { try { return s.Replace(old, "x"); } catch (Exception e) { return e.Message; } }
+            }
+            """);
+        int max = int.MaxValue; uint u = 3_000_000_000;
+        var expected = unchecked($"{max + 1}|{max * 2}|{-(max + 1)}|{max + 1}|{max}|{max + 1}|{max + 1}|0|{max + 1}|{max + 1}|{u * 2u}|{u >> 1}|{~u}|{u << 1}|{u & 0xFFFFFFFFu}");
+        Assert.Equal(expected, Call(js, "BlazorAutoGen['Ints'].Overflow(2147483647, 3000000000)").AsString());
+        Assert.Equal("-3,-1", Call(js, "BlazorAutoGen['Ints'].Divide(-7, 2)").AsString());
+        Assert.Equal("-2,0", Call(js, "BlazorAutoGen['Ints'].Divide(-4, 2)").AsString());
+        Assert.Equal("Attempted to divide by zero.", Call(js, "BlazorAutoGen['Ints'].Divide(1, 0)").AsString());
+        Assert.Equal("Arithmetic operation resulted in an overflow.", Call(js, "BlazorAutoGen['Ints'].Divide(-2147483648, -1)").AsString());
+        Assert.Equal("||False|False|False|", Call(js, "BlazorAutoGen['Ints'].Lifted(null, 1, null)").AsString());
+        Assert.Equal("3|-1|True|True|True|3", Call(js, "BlazorAutoGen['Ints'].Lifted(1, 2, 1.5)").AsString());
+        Assert.True(Call(js, "BlazorAutoGen['Ints'].Bump(null)").IsNull());
+        Assert.Equal(3, Call(js, "BlazorAutoGen['Ints'].Bump(1)").AsNumber());
+        Assert.Equal("The value cannot be an empty string.", Call(js, "BlazorAutoGen['Ints'].Replace('abc', '')").AsString());
+        Assert.Equal("Value cannot be null.", Call(js, "BlazorAutoGen['Ints'].Replace('abc', null)").AsString());
+    }
+
+    [Fact]
     public void Dtos_are_plain_objects_with_json_names_and_fetch_reads_them()
     {
         var (js, _) = Run("""
