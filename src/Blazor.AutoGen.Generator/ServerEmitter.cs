@@ -1219,7 +1219,9 @@ namespace Blazor.AutoGen.Generator
                                     // The versioned URL (BlazorAutoGenScripts.Src) never changes content: browsers keep it. Any other is revalidated.
                                     response.Headers.CacheControl = context.Request.Query["v"] == global::BlazorAutoGenScripts.Version ? "public, max-age=31536000, immutable" : "no-cache";
                                     response.Headers["X-Content-Type-Options"] = "nosniff";
-                                    if (context.Request.Headers.IfNoneMatch == etag)
+                                    // One or a list of ETags, weak ones (W/"...", after a compressing proxy) included, or *.
+                                    var ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
+                                    if (ifNoneMatch.Contains(etag, global::System.StringComparison.Ordinal) || ifNoneMatch.Trim() == "*")
                                     {
                                         response.StatusCode = 304;
                                         return global::System.Threading.Tasks.Task.CompletedTask;

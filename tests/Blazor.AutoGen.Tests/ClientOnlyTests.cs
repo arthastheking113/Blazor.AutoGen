@@ -217,6 +217,46 @@ public sealed class ClientOnlyTests
     }
 
     [Fact]
+    public void Parsing_replacing_casts_and_nullable_text_keep_dotnet_semantics()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Sem
+            {
+                public static string Replace(string s, string? with) => s.Replace("a", with);
+                public static int ParseInt(string s) => int.Parse(s);
+                public static double ParseDouble(string s) => double.Parse(s);
+                public static string Try(string s)
+                {
+                    try { return int.Parse(s).ToString(); }
+                    catch (Exception) { return "bad"; }
+                }
+                public static string Nullables(int? n, bool? b) => n.ToString() + "|" + b.ToString();
+                public static string Casts(int i) => (byte)i + "|" + (sbyte)i + "|" + (short)(i * 1000) + "|" + (ushort)(-i) + "|" + (uint)(-i);
+                public static int Units(string s)
+                {
+                    var count = 0;
+                    foreach (var c in s) count++;
+                    return count;
+                }
+                public static string Lines(string a) => $"{a}\r\n";
+            }
+            """);
+        Assert.Equal("x$&$&y", Call(js, "BlazorAutoGen['Sem'].Replace('xay', '$&$&')").AsString());
+        Assert.Equal("xy", Call(js, "BlazorAutoGen['Sem'].Replace('xay', null)").AsString());
+        Assert.Equal(-12, Call(js, "BlazorAutoGen['Sem'].ParseInt(' -12 ')").AsNumber());
+        Assert.Equal("bad|bad|bad|bad|bad", string.Join("|", new[] { "''", "'1.5'", "'0x10'", "'abc'", "'2147483648'" }
+            .Select(x => Call(js, $"BlazorAutoGen['Sem'].Try({x})").AsString())));
+        Assert.Equal(1234.5, Call(js, "BlazorAutoGen['Sem'].ParseDouble('1,234.5')").AsNumber());
+        Assert.Throws<Jint.Runtime.JavaScriptException>(() => Call(js, "BlazorAutoGen['Sem'].ParseDouble('')"));
+        Assert.Equal("|", Call(js, "BlazorAutoGen['Sem'].Nullables(null, null)").AsString());
+        Assert.Equal("3|True", Call(js, "BlazorAutoGen['Sem'].Nullables(3, true)").AsString());
+        Assert.Equal(unchecked($"{(byte)300}|{(sbyte)300}|{(short)300000}|{(ushort)-300}|{(uint)-300}"), Call(js, "BlazorAutoGen['Sem'].Casts(300)").AsString());
+        Assert.Equal(2, Call(js, "BlazorAutoGen['Sem'].Units('\\u{1F600}')").AsNumber());
+        Assert.Equal("a\r\n", Call(js, "BlazorAutoGen['Sem'].Lines('a')").AsString());
+    }
+
+    [Fact]
     public void Dtos_are_plain_objects_with_json_names_and_fetch_reads_them()
     {
         var (js, _) = Run("""
@@ -400,6 +440,8 @@ public sealed class ClientOnlyTests
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { try { } catch (InvalidOperationException) { } } }")]
     [InlineData("BAG032", "public enum E { A } [ClientOnly] public static partial class Ui { public static string M(E e) => $\"{e}\"; }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(double d) => $\"{d:F2}\"; }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static bool M(bool a, bool b) { a &= b; return a; } }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static char M(char c) { c += (char)1; return c; } }")]
     [InlineData("BAG033", "public class Dto { } [ClientOnly] public static partial class Ui { public static void M(Dto d) { } }")]
     public void Reports_what_cant_run_in_the_browser(string id, string source)
     {
@@ -480,6 +522,10 @@ public sealed class ClientOnlyTests
         var request = new HttpRequestMessage(HttpMethod.Get, "/_blazor-autogen/client.js");
         request.Headers.TryAddWithoutValidation("If-None-Match", unversioned.Headers.ETag!.ToString());
         Assert.Equal(HttpStatusCode.NotModified, (await http.SendAsync(request)).StatusCode);
+        // A weak ETag (from a compressing proxy) in a list matches too.
+        var weak = new HttpRequestMessage(HttpMethod.Get, "/_blazor-autogen/client.js");
+        weak.Headers.TryAddWithoutValidation("If-None-Match", "\"other\", W/" + unversioned.Headers.ETag!.Tag);
+        Assert.Equal(HttpStatusCode.NotModified, (await http.SendAsync(weak)).StatusCode);
 
         // The script the server serves runs, and the generated helper calls it.
         var engine = new Engine();

@@ -1454,7 +1454,8 @@ user (`MapRemoteServices().RequireAuthorization()`), since public pages need it 
 **What you can write.** Locals, `if`, `switch` on constants, `for`, `foreach`, `while`, `try`/`catch
 (Exception)`/`finally`, `throw`, `async`/`await`, lambdas, local functions, string interpolation,
 `?.`, `??`, `is null` and relational patterns, switch expressions, calls between `[ClientOnly]`
-methods (also across classes), constants and enums. Integer division truncates as in C#, and text
+methods (also across classes), constants and enums. Integer division truncates and narrowing casts
+wrap as in C#, `int.Parse`/`double.Parse` throw on bad input (in the invariant format), and text
 reads as .NET writes it (`null` is `""`, `true` is `"True"`). The browser comes through the types in
 `Blazor.AutoGen.Browser`:
 

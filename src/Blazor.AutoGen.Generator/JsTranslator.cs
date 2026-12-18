@@ -164,7 +164,9 @@ namespace Blazor.AutoGen.Generator
                     var collection = _model.GetTypeInfo(fe.Expression, _ct).Type;
                     if (collection is not null && IsDictionary(collection)) Error(fe.Expression, "dictionaries aren't supported; use a list or an array");
                     var local = (ILocalSymbol?)_model.GetDeclaredSymbol(fe, _ct);
-                    w.Line($"for (const {Name(local?.Name ?? fe.Identifier.ValueText)} of {Wrap(Expr(fe.Expression))}) {{");
+                    // A string's for...of yields code points; C# yields UTF-16 chars, as Length and the indexer count them.
+                    var items = Wrap(Expr(fe.Expression)) + (IsString(collection) ? ".split(\"\")" : "");
+                    w.Line($"for (const {Name(local?.Name ?? fe.Identifier.ValueText)} of {items}) {{");
                     Embedded(fe.Statement, w);
                     w.Line("}");
                     break;
@@ -582,6 +584,11 @@ namespace Blazor.AutoGen.Generator
         {
             if (a.Left is TupleExpressionSyntax || a.Left is DeclarationExpressionSyntax) return Error(a, "deconstruction isn't supported");
             if (_model.GetSymbolInfo(a.Left, _ct).Symbol is IEventSymbol) return Error(a, "events aren't supported; use Element.AddEventListener");
+            var leftType = _model.GetTypeInfo(a.Left, _ct).Type;
+            if (a.Kind() is SyntaxKind.AndAssignmentExpression or SyntaxKind.OrAssignmentExpression or SyntaxKind.ExclusiveOrAssignmentExpression && IsBool(leftType))
+                return Error(a, "&= |= ^= on bools give numbers in JavaScript; write x = x && y");
+            if (a.Kind() is not (SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression) && IsChar(leftType))
+                return Error(a, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
             var target = Target(a.Left);
             var value = Expr(a.Right);
             if (a.IsKind(SyntaxKind.DivideAssignmentExpression) && IsIntegral(_model.GetTypeInfo(a.Left, _ct).Type))
@@ -631,7 +638,34 @@ namespace Blazor.AutoGen.Generator
                 return Error(c, "casts between char and numbers aren't supported: a char is a one-letter string in JavaScript");
             if (IsIntegral(to) && from?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
                 return "Math.trunc(" + value + ")";
+            if (IntRange(to) is { } target && IntRange(from) is { } source && (source.Min < target.Min || source.Max > target.Max))
+                return "(" + Wrap(value) + Underlying(to)!.SpecialType switch
+                {
+                    SpecialType.System_SByte => " << 24 >> 24",
+                    SpecialType.System_Byte => " & 255",
+                    SpecialType.System_Int16 => " << 16 >> 16",
+                    SpecialType.System_UInt16 => " & 65535",
+                    SpecialType.System_UInt32 => " >>> 0",
+                    _ => " | 0",
+                } + ")";
             return value;
+        }
+
+        // The values an integral type (or an enum, by its underlying type) holds; null for the others.
+        private static (long Min, long Max)? IntRange(ITypeSymbol? t)
+        {
+            var u = Underlying(t);
+            if (u is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } e }) u = e;
+            return u?.SpecialType switch
+            {
+                SpecialType.System_SByte => (sbyte.MinValue, sbyte.MaxValue),
+                SpecialType.System_Byte => (byte.MinValue, byte.MaxValue),
+                SpecialType.System_Int16 => (short.MinValue, short.MaxValue),
+                SpecialType.System_UInt16 => (ushort.MinValue, ushort.MaxValue),
+                SpecialType.System_Int32 => (int.MinValue, int.MaxValue),
+                SpecialType.System_UInt32 => (uint.MinValue, uint.MaxValue),
+                _ => null,
+            };
         }
 
         // x is null, x is not null, x is 3, x is > 0 and < 10...
@@ -693,7 +727,7 @@ namespace Blazor.AutoGen.Generator
             foreach (var part in s.Contents)
             {
                 if (part is InterpolatedStringTextSyntax text)
-                    sb.Append(text.TextToken.ValueText.Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${"));
+                    sb.Append(text.TextToken.ValueText.Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${").Replace("\r", "\\r"));
                 else if (part is InterpolationSyntax hole)
                 {
                     if (hole.AlignmentClause is not null || hole.FormatClause is not null)
@@ -903,9 +937,11 @@ namespace Blazor.AutoGen.Generator
             if (d.Name == "ToString" && d.Parameters.Length == 0)
             {
                 var receiver = m.ReceiverType;
-                if (IsBool(receiver)) return "{this} ? \"True\" : \"False\"";
-                if (IsString(receiver) || IsChar(receiver)) return "{this}";
-                if (IsNumeric(receiver)) return "String({this})";
+                // A null int? or bool? is "" in .NET; the receiver is read once.
+                var nullable = receiver?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+                if (IsBool(receiver)) return nullable ? "(($v) => $v == null ? \"\" : $v ? \"True\" : \"False\")({this})" : "{this} ? \"True\" : \"False\"";
+                if (IsString(receiver) || IsChar(receiver)) return nullable ? "({this} ?? \"\")" : "{this}";
+                if (IsNumeric(receiver)) return nullable ? "(($v) => $v == null ? \"\" : String($v))({this})" : "String({this})";
             }
             return null;
         }
@@ -944,8 +980,9 @@ namespace Blazor.AutoGen.Generator
             ["string.LastIndexOf(char)"] = "{this}.lastIndexOf({0})",
             ["string.Substring(int)"] = "{this}.substring({0})",
             ["string.Substring(int, int)"] = "{this}.substr({0}, {1})",
-            ["string.Replace(string, string)"] = "{this}.replaceAll({0}, {1})",
-            ["string.Replace(char, char)"] = "{this}.replaceAll({0}, {1})",
+            // split/join: replaceAll would read $&, $1... in the new value as patterns.
+            ["string.Replace(string, string)"] = "{this}.split({0}).join({1} ?? \"\")",
+            ["string.Replace(char, char)"] = "{this}.split({0}).join({1})",
             ["string.Split(char, System.StringSplitOptions)"] = "{this}.split({0})",
             ["string.Split(string, System.StringSplitOptions)"] = "{this}.split({0})",
             ["string.PadLeft(int)"] = "{this}.padStart({0})",
@@ -964,8 +1001,9 @@ namespace Blazor.AutoGen.Generator
             ["string.Join(string, System.ReadOnlySpan<object>)"] = "{1}.join({0})",
             ["string.Join(string, System.Collections.Generic.IEnumerable<string>)"] = "[...{1}].join({0})",
             ["string.Join(string, System.Collections.Generic.IEnumerable<T>)"] = "[...{1}].join({0})",
-            ["int.Parse(string)"] = "Number({0})",
-            ["double.Parse(string)"] = "Number({0})",
+            // Number() takes "", "1.5" and "0x10" and gives NaN for the rest, where .NET throws.
+            ["int.Parse(string)"] = @"(($s) => { if (!/^\s*[+-]?\d+\s*$/.test($s)) throw new Error(""The input string '"" + $s + ""' was not in a correct format.""); const $n = Number($s); if ($n < -2147483648 || $n > 2147483647) throw new Error(""Value was either too large or too small for an Int32.""); return $n; })({0})",
+            ["double.Parse(string)"] = @"(($s) => { const $t = String($s).trim(); if (/^[+-]?(\d[\d,]*(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test($t)) return Number($t.replaceAll("","", """")); if (/^[+-]?(Infinity|∞)$/.test($t)) return $t[0] === ""-"" ? -Infinity : Infinity; if ($t === ""NaN"") return NaN; throw new Error(""The input string '"" + $s + ""' was not in a correct format.""); })({0})",
             ["double.IsNaN(double)"] = "Number.isNaN({0})",
             ["System.Threading.Tasks.Task.Delay(int)"] = "new Promise($r => setTimeout($r, {0}))",
             ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task[])"] = "Promise.all({0})",
