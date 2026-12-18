@@ -292,8 +292,44 @@ public static partial class Parity
                 }
                 return n + "|" + array[0];
             }),
+            Try(() =>
+            {
+                var owner = new List<int> { 1, 2 };
+                IList<int> alias = owner; // the same list: a write through it changes the list
+                foreach (var x in owner) alias[0] = 5;
+                return "no throw";
+            }),
+            Try(() =>
+            {
+                IList<int> list2 = new List<int> { 1 };
+                return list2[3].ToString();
+            }),
+            Try(() => array[3].ToString()),
+            Try(() =>
+            {
+                IList<int> made = [1, 2];
+                foreach (var x in made) made[1] = 3;
+                return "no throw";
+            }),
         });
     }
+
+    // Run in V8 only, like WhenAllSlowFirst: the Task<T> overloads throw the first task's failure in their order.
+    public static async Task<string> WhenAllGeneric()
+    {
+        try { await Task.WhenAll(FailWith(50, "first-in-array"), FailWith(1, "second-in-array")); }
+        catch (Exception e) { return e.Message; }
+        return "no throw";
+    }
+
+    private static async Task<int> FailWith(int ms, string message)
+    {
+        await Task.Delay(ms);
+        throw new InvalidOperationException(message);
+    }
+
+    // Its helper's optional parameters are nullable with defaults: the generated C# must compile (constants).
+    public static void Nudge(int? by = 5, Small? size = Small.Max, double? scale = -1.5) => JsConsole.Log(by + "|" + (int?)size + "|" + scale);
 
 #pragma warning disable CS8509 // meant to miss
     public static string NoMatch(float f)

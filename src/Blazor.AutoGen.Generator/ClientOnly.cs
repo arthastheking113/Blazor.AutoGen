@@ -131,9 +131,11 @@ namespace Blazor.AutoGen.Generator
         {
             if (!p.HasExplicitDefaultValue) return null;
             var value = p.ExplicitDefaultValue;
-            var type = p.Type.ToDisplayString(TypeFormat);
             if (value is null) return "default";
-            if (p.Type.TypeKind == TypeKind.Enum || p.Type is INamedTypeSymbol { TypeArguments.Length: 1 } nt && nt.TypeArguments[0].TypeKind == TypeKind.Enum)
+            // Cast to the type itself, not its Nullable: (int)(5) is a constant, (int?)(5) isn't (CS1736).
+            var underlying = p.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : p.Type;
+            var type = underlying.ToDisplayString(TypeFormat);
+            if (underlying.TypeKind == TypeKind.Enum)
                 return $"({type})({System.Convert.ToString(value, CultureInfo.InvariantCulture)})";
             return value switch
             {
@@ -230,8 +232,12 @@ namespace Blazor.AutoGen.Generator
             "const $mod = (a, b) => { $int(a, b); return a % b + 0; };\n" +
             // Indexes and lengths, checked with .NET's exceptions (list: a List<T>'s message, else an array's or a string's).
             "const $range = (i, n, list) => { if (i >= 0 && i < n) return i; throw new Error(list ? \"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\" : \"Index was outside the bounds of the array.\"); };\n" +
-            "const $at = (a, i, list) => a[$range(i, a.length, list)];\n" +
-            "const $ref = (a, i, list, versioned) => { $range(i, a.length, list); if (versioned) $bump(a); return { get v() { return a[i]; }, set v(x) { a[i] = x; } }; };\n" +
+            // k: 0 an array or a string, 1 a List<T>, 2 an IList<T> (or IReadOnlyList<T>...). Through an interface the
+            // message is a list's even for an array, as .NET's is; a write moves the version of a list only (which has one
+            // from the start when made here, see $newList), not of an array behind the interface.
+            "const $versioned = (a, k) => k === 1 || k === 2 && $ver in a;\n" +
+            "const $at = (a, i, k) => a[$range(i, a.length, k)];\n" +
+            "const $ref = (a, i, k) => { $range(i, a.length, k); if ($versioned(a, k)) $bump(a); return { get v() { return a[i]; }, set v(x) { a[i] = x; } }; };\n" +
             "const $sub = (s, i, n) => {\n" +
             "  if (i < 0) throw new Error(\"startIndex ('\" + i + \"') must be a non-negative value. (Parameter 'startIndex')\\nActual value was \" + i + \".\");\n" +
             "  if (i > s.length) throw new Error(\"startIndex cannot be larger than length of string. (Parameter 'startIndex')\");\n" +
@@ -246,7 +252,8 @@ namespace Blazor.AutoGen.Generator
             "const $bump = l => { l[$ver] = (l[$ver] | 0) + 1; return l; };\n" +
             // The index is checked first: a call that throws hasn't changed the list.
             "const $removeAt = (l, i) => { $range(i, l.length, 1); $bump(l).splice(i, 1); };\n" +
-            "const $wi = (l, i) => { $range(i, l.length, 1); $bump(l); return i; };\n" +
+            "const $wi = (l, i, k) => { $range(i, l.length, k); if ($versioned(l, k)) $bump(l); return i; };\n" +
+            "const $newList = a => { a[$ver] = 0; return a; };\n" +
             "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +
@@ -303,11 +310,12 @@ namespace Blazor.AutoGen.Generator
             "const $noMatch = (v, t) => new Error(\"Non-exhaustive switch expression failed to match its input.\" + (v == null ? \"\" : \"\\nUnmatched value was \" + (t ?? $text(v)) + \".\"));\n" +
             // Task.Delay(-1) waits for ever; Task.WhenAll lets every task finish, then throws the failure that came first.
             "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return new Promise(r => { if (ms !== -1) setTimeout(r, ms); }); };\n" +
-            "const $whenAll = ps => new Promise((ok, fail) => {\n" +
-            "  const a = [...ps], out = new Array(a.length); let left = a.length, failed = false, first;\n" +
+            // byIndex: the Task<T> overloads, which throw the failure of the first task in their order instead.
+            "const $whenAll = (ps, byIndex) => new Promise((ok, fail) => {\n" +
+            "  const a = [...ps], out = new Array(a.length); let left = a.length, first = -1, failure;\n" +
             "  if (left === 0) { ok(out); return; }\n" +
-            "  a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (!failed) { failed = true; first = e; } })\n" +
-            "    .then(() => { if (--left === 0) failed ? fail(first) : ok(out); }));\n" +
+            "  a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (first < 0 || byIndex && i < first) { first = i; failure = e; } })\n" +
+            "    .then(() => { if (--left === 0) first >= 0 ? fail(failure) : ok(out); }));\n" +
             "});\n" +
             Numbers;
 

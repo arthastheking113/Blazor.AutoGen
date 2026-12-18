@@ -885,16 +885,15 @@ namespace Blazor.AutoGen.Generator
             var i = Expr(index);
             var kind = RangeKind(type);
             if (!write) return "$at(" + receiver + ", " + i + kind + ")";
-            // A List<T>'s write moves its version (after the check: a write that throws changes nothing). Only List<T>:
-            // an IList<T> may be an array, which has none.
-            var versioned = IsList(type);
+            // A list's write moves its version (after the check: a write that throws changes nothing); an array has none.
             if (IsSimple(receiver))
-                return versioned ? receiver + "[$wi(" + receiver + ", " + i + ")]" : receiver + "[$range(" + i + ", " + receiver + ".length" + kind + ")]";
-            return "$ref(" + receiver + ", " + i + (kind.Length > 0 ? ", 1" : ", 0") + (versioned ? ", 1" : "") + ").v";
+                return kind.Length == 0 ? receiver + "[$range(" + i + ", " + receiver + ".length)]" : receiver + "[$wi(" + receiver + ", " + i + kind + ")]";
+            return "$ref(" + receiver + ", " + i + (kind.Length == 0 ? ", 0" : kind) + ").v";
         }
 
-        // The exception's message: a list's (", 1"), or an array's and a string's ("").
-        private static string RangeKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_String || t is IArrayTypeSymbol ? "" : ", 1";
+        // What the runtime is told about a collection (see $versioned): "" an array or a string, ", 1" a List<T>, ", 2" an
+        // interface (IList<T>...), which may be either: only a list has a version. Both throw a list's message.
+        private static string RangeKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_String || t is IArrayTypeSymbol ? "" : IsList(t) ? ", 1" : ", 2";
 
         // a?.B..., where JavaScript's ?. can carry the chain; else (a?.Substring(1), a?[i], which call a function with a)
         // the whole chain is guarded: (a == null ? null : ...), as C# skips all of it.
@@ -1068,7 +1067,7 @@ namespace Blazor.AutoGen.Generator
         // A target that can be read again without side effects: a name, a member chain, or one indexed (and checked, see
         // ElementAccess) by a name or number.
         private static bool ReadsTwice(string code) =>
-            IsSimple(code) || Regex.IsMatch(code, @"^(?<r>[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*)(\[\$range\(([A-Za-z_$][\w$]*|\d+), \k<r>\.length(, 1)?\)\]|\[\$wi\(\k<r>, ([A-Za-z_$][\w$]*|\d+)\)\])$");
+            IsSimple(code) || Regex.IsMatch(code, @"^(?<r>[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*)(\[\$range\(([A-Za-z_$][\w$]*|\d+), \k<r>\.length(, 1)?\)\]|\[\$wi\(\k<r>, ([A-Za-z_$][\w$]*|\d+), [12]\)\])$");
 
         private string Assignment(AssignmentExpressionSyntax a)
         {
@@ -1346,7 +1345,7 @@ namespace Blazor.AutoGen.Generator
                 if (oc.Initializer is { } init)
                     foreach (var x in init.Expressions)
                         items.Add(x is InitializerExpressionSyntax ? Error(x, "unsupported list initializer") : Value(x));
-                var list = "[" + string.Join(", ", items) + "]";
+                var list = "$newList([" + string.Join(", ", items) + "])"; // a List<T> has a version from the start (see $versioned)
                 return capacity ? "($cap(" + args[0] + "), " + list + ")" : list; // a negative capacity throws
             }
             if (IsDto(type) && Behaviour(type) is { } behaviour)
@@ -1522,12 +1521,16 @@ namespace Blazor.AutoGen.Generator
         {
             if (target is not null && !IsListLike(target) && !(target is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>"))
                 return Error(ce, "collection expressions work for arrays and lists only");
-            return "[" + string.Join(", ", ce.Elements.Select(x => x switch
+            var array = "[" + string.Join(", ", ce.Elements.Select(x => x switch
             {
                 ExpressionElementSyntax ee => Value(ee.Expression),
                 SpreadElementSyntax se => "..." + Wrap(Items(_model.GetTypeInfo(se.Expression, _ct).Type, Expr(se.Expression))),
                 _ => Error(x, "unsupported element"),
             })) + "]";
+            // For List<T>, IList<T> and ICollection<T> C# makes a List<T>, which has a version (see $versioned).
+            return target is INamedTypeSymbol t && t.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>"
+                       or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>"
+                ? "$newList(" + array + ")" : array;
         }
 
         private string Lambda(LambdaExpressionSyntax lambda)
@@ -1696,9 +1699,9 @@ namespace Blazor.AutoGen.Generator
             ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task[])"] = "$whenAll({0})", // every task finishes, then the first failure
             ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task>)"] = "$whenAll({0})",
             ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task>)"] = "$whenAll({0})",
-            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task<TResult>[])"] = "$whenAll({0})",
-            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task<TResult>>)"] = "$whenAll({0})",
-            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task<TResult>>)"] = "$whenAll({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task<TResult>[])"] = "$whenAll({0}, true)", // the first failure in the tasks' order
+            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task<TResult>>)"] = "$whenAll({0}, true)", // the first failure in the tasks' order
+            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task<TResult>>)"] = "$whenAll({0}, true)", // the first failure in the tasks' order
             ["System.Threading.Tasks.Task.FromResult(TResult)"] = "Promise.resolve({0})",
             ["System.Threading.Tasks.Task.ConfigureAwait(bool)"] = "{this}",
             ["System.Threading.Tasks.Task<TResult>.ConfigureAwait(bool)"] = "{this}",
