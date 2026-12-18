@@ -324,6 +324,17 @@ namespace Blazor.AutoGen.Generator
 
         private string Expr(ExpressionSyntax e, bool statement = false)
         {
+            var code = ExprCore(e, statement);
+            // An int, say, used as a float is rounded to one (16777217 is 16777216f), as .NET converts it.
+            var info = _model.GetTypeInfo(e, _ct);
+            if (!IsFloat(info.ConvertedType) || IsFloat(info.Type) || !IsNumeric(info.Type)) return code;
+            return _model.GetConstantValue(e, _ct) is { HasValue: true, Value: { } constant }
+                ? Literal((float)Convert.ToDouble(constant, CultureInfo.InvariantCulture), e)
+                : "Math.fround(" + code + ")";
+        }
+
+        private string ExprCore(ExpressionSyntax e, bool statement)
+        {
             _ct.ThrowIfCancellationRequested();
             var info = _model.GetTypeInfo(e, _ct);
             if (info.Type is { } type && e is not LambdaExpressionSyntax) CheckType(type, e, null);
@@ -602,6 +613,21 @@ namespace Blazor.AutoGen.Generator
                         if (IsStructDto(symbol.ContainingType.TypeArguments[0]))
                             template = "{this}.map($v => " + Copy(symbol.ContainingType.TypeArguments[0], "$v") + ")";
                         break;
+                    // Items that aren't text are written as .NET writes them ("True", the culture's numbers, null as "").
+                    case var join when join.StartsWith("string.Join(", StringComparison.Ordinal) && args.Count == 2:
+                        var joined = symbol.Parameters[1].Type switch
+                        {
+                            IArrayTypeSymbol a => a.ElementType,
+                            INamedTypeSymbol { TypeArguments.Length: 1 } n => n.TypeArguments[0],
+                            _ => null,
+                        };
+                        if (joined is null || IsString(joined) || IsChar(joined)) break;
+                        if (!IsNumeric(joined) && !IsBool(joined) && joined.SpecialType != SpecialType.System_Object)
+                            return Error(inv, Underlying(joined)?.TypeKind == TypeKind.Enum
+                                ? "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch"
+                                : $"'{joined.ToDisplayString()}' has no text form in JavaScript");
+                        args[1] = "[..." + Wrap(args[1]) + "].map($v => " + (IsFloat(joined) ? "$numF" : "$text") + "($v))";
+                        break;
                     // .NET finds structs and records by value; JavaScript's includes and indexOf, by reference.
                     case "System.Collections.Generic.List<T>.Contains(T)":
                     case "System.Collections.Generic.List<T>.IndexOf(T)":
@@ -659,7 +685,7 @@ namespace Blazor.AutoGen.Generator
                     MemberBindingExpressionSyntax => Binding + _binding,
                     _ => null,
                 };
-                return Substitute("$num({this}, " + Invariant(0) + ")", self, new List<string>(), inv);
+                return Substitute(NumberText(symbol.ReceiverType) + "({this}, " + Invariant(0) + ")", self, new List<string>(), inv);
             }
             return null;
         }
@@ -741,7 +767,12 @@ namespace Blazor.AutoGen.Generator
                     ? Expr(b.Left)
                     : Error(b, "'as' to a derived type is a type test, which isn't supported: JavaScript values don't carry .NET types");
             if (kind == SyntaxKind.IsExpression) return Error(b, "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types");
-            if (UserOperator(b, _model.GetSymbolInfo(b, _ct).Symbol) is { } refused) return refused;
+            // x == null is a null test whatever == the type defines.
+            var nullTest = kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && (IsNullLiteral(b.Left) || IsNullLiteral(b.Right));
+            if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression
+                && (_model.GetTypeInfo(b.Left, _ct).Type is { IsRecord: true } || _model.GetTypeInfo(b.Right, _ct).Type is { IsRecord: true }))
+                return Error(b, "records compare by value in C# and by reference in JavaScript; compare their properties");
+            if (!nullTest && UserOperator(b, _model.GetSymbolInfo(b, _ct).Symbol) is { } refused) return refused;
             if (kind is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression && IsDelegateCombination(b.Left))
                 return Error(b, "combining delegates isn't supported: a JavaScript function holds one");
             var left = _model.GetTypeInfo(b.Left, _ct).Type;
@@ -756,7 +787,6 @@ namespace Blazor.AutoGen.Generator
             {
                 case SyntaxKind.EqualsExpression:
                 case SyntaxKind.NotEqualsExpression:
-                    if (IsRecord(left) || IsRecord(right)) return Error(b, "records compare by value in C# and by reference in JavaScript; compare their properties");
                     var loose = IsNullLiteral(b.Left) || IsNullLiteral(b.Right); // == null also matches undefined
                     op = kind == SyntaxKind.EqualsExpression ? (loose ? "==" : "===") : (loose ? "!=" : "!==");
                     break;
@@ -813,6 +843,7 @@ namespace Blazor.AutoGen.Generator
             string Core(string x, string y)
             {
                 var op = Operators[kind];
+                if (IsFloat(type)) return "Math.fround(" + Wrap(x) + " " + op + " " + Wrap(y) + ")"; // computed as a double, then rounded: as exact as .NET's float
                 if (!IsIntegral(type)) return Wrap(x) + " " + op + " " + Wrap(y);
                 var unsigned = Underlying(type)!.SpecialType == SpecialType.System_UInt32;
                 switch (kind)
@@ -856,7 +887,7 @@ namespace Blazor.AutoGen.Generator
             if (UserOperator(node, _model.GetSymbolInfo(node, _ct).Symbol) is { } refused) return refused;
             var target = Target(operand);
             var op = increment ? "++" : "--";
-            if (!IsIntegral(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
+            if (!IsIntegral(type) && !IsFloat(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
             if (!ReadsTwice(target)) return Error(node, "assign it to a local first: ++ and -- on integers read it twice");
             var kind = increment ? SyntaxKind.AddExpression : SyntaxKind.SubtractExpression;
             if (!postfix) return "(" + target + " = " + Arithmetic(kind, type, target, "1") + ")";
@@ -891,7 +922,7 @@ namespace Blazor.AutoGen.Generator
                     : target + " += " + text;
             }
             var value = Value(a.Right);
-            if (Compound.TryGetValue(a.Kind(), out var binary) && (IsIntegral(leftType) || IsNullable(leftType) && !IsBool(leftType)))
+            if (Compound.TryGetValue(a.Kind(), out var binary) && (IsIntegral(leftType) || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType)))
                 return ReadsTwice(target)
                     ? target + " = " + Arithmetic(binary, leftType, target, value)
                     : Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
@@ -945,10 +976,12 @@ namespace Blazor.AutoGen.Generator
                 && UserOperator(c, conversion) is { } refused)
                 return refused;
             var value = Expr(c.Expression);
+            if (IsFloat(to) && !IsFloat(from) && IsNumeric(from)) return "Math.fround(" + value + ")";
             if (IsChar(to) != IsChar(from) && (IsNumeric(to) || IsNumeric(from)))
                 return Error(c, "casts between char and numbers aren't supported: a char is a one-letter string in JavaScript");
-            if (IsIntegral(to) && from?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
-                return "Math.trunc(" + value + ")";
+            // .NET (9 and later, on every platform) saturates: (byte)300.7 is 255, (int)1e10 is int.MaxValue, NaN is 0.
+            if (IntRange(to) is { } range && Underlying(from)?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
+                return "$toInt(" + value + ", " + range.Min.ToString(CultureInfo.InvariantCulture) + ", " + range.Max.ToString(CultureInfo.InvariantCulture) + ")";
             if (IntRange(to) is { } target && IntRange(from) is { } source && (source.Min < target.Min || source.Max > target.Max))
                 return Fit(to, value);
             return value;
@@ -1062,7 +1095,7 @@ namespace Blazor.AutoGen.Generator
                     ? Str(named[0].Name)
                     : Error(e, "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch");
             var code = Expr(e);
-            var number = "$num(" + code + (invariant ? ", true" : "") + ")"; // the culture's decimal separator and minus sign
+            var number = NumberText(type) + "(" + code + (invariant ? ", true" : "") + ")"; // the culture's decimal separator and minus sign
             if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool } constant)
                 return IsNumeric(type) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
             if (IsNumeric(type)) return number;
@@ -1269,7 +1302,7 @@ namespace Blazor.AutoGen.Generator
                 var nullable = receiver?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
                 if (IsBool(receiver)) return nullable ? "(($v) => $v == null ? \"\" : $v ? \"True\" : \"False\")({this})" : "{this} ? \"True\" : \"False\"";
                 if (IsString(receiver) || IsChar(receiver)) return nullable ? "({this} ?? \"\")" : "{this}";
-                if (IsNumeric(receiver)) return "$num({this})"; // the current culture; null is ""
+                if (IsNumeric(receiver)) return NumberText(receiver) + "({this})"; // the current culture; null is ""
             }
             return null;
         }
@@ -1499,6 +1532,11 @@ namespace Blazor.AutoGen.Generator
 
         private static bool IsString(ITypeSymbol? t) => t?.SpecialType == SpecialType.System_String;
 
+        private static bool IsFloat(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Single;
+
+        // The runtime function that writes a number as .NET does: a float has fewer digits (0.1f is "0.1").
+        private static string NumberText(ITypeSymbol? t) => IsFloat(t) ? "$numF" : "$num";
+
         private static bool IsChar(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Char;
 
         private static bool IsBool(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Boolean;
@@ -1545,7 +1583,7 @@ namespace Blazor.AutoGen.Generator
             char c => Str(c.ToString()),
             bool b => b ? "true" : "false",
             double d => Number(d),
-            float f => Number(double.Parse(f.ToString("R", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture)), // 0.1f is 0.1, not 0.10000000149011612
+            float f => Number(f), // its exact value, 0.10000000149011612 for 0.1f, so arithmetic rounds as .NET's does; $numF writes "0.1"
             decimal or long or ulong => node is null ? "0" : Error(node, "long, ulong and decimal can't be held exactly by JavaScript numbers"),
             IFormattable n => n.ToString(null, CultureInfo.InvariantCulture),
             _ => node is null ? "null" : Error(node, "unsupported constant"),

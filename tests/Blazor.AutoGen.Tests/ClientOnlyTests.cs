@@ -983,6 +983,70 @@ public sealed class ClientOnlyTests
     }
 
     [Fact]
+    public void Casts_from_double_saturate_and_joins_write_values_as_dotnet_does()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Conv
+            {
+                public static string Casts(double d) => $"{(int)d} {(byte)d} {(uint)d} {(short)d}";
+                public static string NullableCast(double? d) => ((int?)d).ToString() + "|";
+                public static string Floats(int big, double d)
+                {
+                    float a = 1.1f;
+                    float b = a * 3;
+                    float c = big;
+                    float e = (float)d;
+                    var sum = 0f;
+                    for (var i = 0; i < 10; i++) sum += 0.1f;
+                    float g = 1e9f, h = 123456789f, third = 1f / 3, tiny = 1e-5f;
+                    var n = 0f;
+                    n++;
+                    return $"{b}|{c}|{e}|{sum}|{g}|{h}|{third}|{tiny}|{-0f}|{n}|{(int)(a * 100)}|" + string.Join(",", new[] { a, b }) + "|" + b.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+                public static string Joins(bool b, double d, int? n) =>
+                    string.Join(",", new[] { b, !b }) + "|" + string.Join(",", new List<double> { d, 1.5 }) + "|" + string.Join(",", n, "x", 2.5, true);
+            }
+            """);
+        Assert.Equal("2147483647 255 4294967295 32767", Call(js, "BlazorAutoGen['Conv'].Casts(1e10)").AsString());
+        Assert.Equal("0 0 0 0", Call(js, "BlazorAutoGen['Conv'].Casts(NaN)").AsString());
+        Assert.Equal("-2147483648 0 0 -32768", Call(js, "BlazorAutoGen['Conv'].Casts(-1e10)").AsString());
+        Assert.Equal("300 255 300 300", Call(js, "BlazorAutoGen['Conv'].Casts(300.7)").AsString());
+        Assert.Equal("-5 0 0 -5", Call(js, "BlazorAutoGen['Conv'].Casts(-5.5)").AsString());
+        Assert.Equal("|", Call(js, "BlazorAutoGen['Conv'].NullableCast(null)").AsString());
+        Assert.Equal("3|", Call(js, "BlazorAutoGen['Conv'].NullableCast(3.9)").AsString());
+        Assert.Equal("True,False|1E+20,1.5|,x,2.5,True", Call(js, "BlazorAutoGen['Conv'].Joins(true, 1e20, null)").AsString());
+        Assert.Equal(Floats(16777217, 0.1), Call(js, "BlazorAutoGen['Conv'].Floats(16777217, 0.1)").AsString());
+        Assert.Equal(Floats(3, 1e40), Call(js, "BlazorAutoGen['Conv'].Floats(3, 1e40)").AsString());
+    }
+
+    // The same code as Conv.Floats, run by .NET.
+    private static string Floats(int big, double d)
+    {
+        float a = 1.1f;
+        float b = a * 3;
+        float c = big;
+        float e = (float)d;
+        var sum = 0f;
+        for (var i = 0; i < 10; i++) sum += 0.1f;
+        float g = 1e9f, h = 123456789f, third = 1f / 3, tiny = 1e-5f;
+        var n = 0f;
+        n++;
+        return FormattableString.Invariant($"{b}|{c}|{e}|{sum}|{g}|{h}|{third}|{tiny}|{-0f}|{n}|{(int)(a * 100)}|")
+               + string.Join(",", new[] { a, b }.Select(x => x.ToString(CultureInfo.InvariantCulture))) + "|" + b.ToString(CultureInfo.InvariantCulture);
+    }
+
+    [Theory]
+    [InlineData("compare by value", "public record R(int X); [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a == b; }")]
+    [InlineData("compare by value", "public record struct R(int X); [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a != b; }")]
+    [InlineData("names can't be shown", "public enum E { A } [ClientOnly] public static partial class Ui { private static string M(E[] e) => string.Join(\",\", e); }")]
+    public void Values_javascript_cant_show_as_dotnet_does_fail_the_build(string reason, string source)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains(reason));
+    }
+
+    [Fact]
     public void Lambdas_in_loops_capture_the_variables_csharp_gives_them()
     {
         var (js, _) = Run("""

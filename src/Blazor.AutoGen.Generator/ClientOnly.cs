@@ -223,6 +223,8 @@ namespace Blazor.AutoGen.Generator
         private const string Runtime =
             "const $throw = e => { throw e; };\n" +
             "const $copy = s => s == null ? s : { ...s };\n" +
+            "const $toInt = (x, min, max) => x == null ? x : Number.isNaN(x) ? 0 : Math.min(Math.max(Math.trunc(x), min), max) + 0;\n" +
+            "const $text = v => v == null ? \"\" : typeof v === \"number\" ? $num(v) : typeof v === \"boolean\" ? (v ? \"True\" : \"False\") : String(v);\n" +
             "const $int = (a, b) => { if (b === 0) throw new Error(\"Attempted to divide by zero.\"); if (a === -2147483648 && b === -1) throw new Error(\"Arithmetic operation resulted in an overflow.\"); };\n" +
             "const $div = (a, b) => { $int(a, b); return Math.trunc(a / b) + 0; };\n" +
             "const $mod = (a, b) => { $int(a, b); return a % b + 0; };\n" +
@@ -248,19 +250,28 @@ namespace Blazor.AutoGen.Generator
                 return c;
               } catch (e) { return $invariant; }
             })();
-            const $num = (x, inv) => {
+            const $fmt = (x, inv, big) => {
               if (x == null) return "";
               const c = $culture(inv);
               if (Number.isNaN(x)) return c.nan;
               const a = Math.abs(x);
               let s;
               if (a === Infinity) s = c.inf;
-              else if (a !== 0 && (a >= 1e17 || a < 1e-4)) {
+              else if (a !== 0 && (a >= big || a < 1e-4)) {
                 const [m, e] = a.toExponential().split("e");
                 const n = Math.abs(Number(e));
                 s = m.replace(".", c.d) + "E" + (e[0] === "-" ? c.m : "+") + (n < 10 ? "0" : "") + n;
               } else s = String(a).replace(".", c.d);
               return (x < 0 || Object.is(x, -0) ? c.m : "") + s;
+            };
+            const $num = (x, inv) => $fmt(x, inv, 1e17);
+            // A float: the fewest digits that read back as the same float (0.1f, not 0.100000001), E+ from 1E+09.
+            const $numF = (x, inv) => {
+              if (x == null || !Number.isFinite(x)) return $fmt(x, inv, 1e9);
+              const f = Math.fround(x), a = Math.abs(f);
+              let n = a;
+              for (let p = 1; p <= 9; p++) { const t = Number(a.toPrecision(p)); if (Math.fround(t) === a) { n = t; break; } }
+              return $fmt(f < 0 || Object.is(f, -0) ? -n : n, inv, 1e9);
             };
             const $ws = /^[\t-\r ]+|[\t-\r ]+$/g;
             const $bad = s => new Error("The input string '" + s + "' was not in a correct format.");

@@ -1455,7 +1455,8 @@ user (`MapRemoteServices().RequireAuthorization()`), since public pages need it 
 (Exception)`/`finally`, `throw`, `async`/`await`, lambdas, local functions, string interpolation,
 `?.`, `??`, `is null` and relational patterns, switch expressions, calls between `[ClientOnly]`
 methods (also across classes), constants and enums. Integers behave as in unchecked C#: they wrap
-on overflow and in narrowing casts, division truncates, and `/` or `%` by zero throws; a null
+on overflow and in narrowing casts, division truncates, and `/` or `%` by zero throws; casts from
+`double` saturate (`(byte)300.7` is 255, NaN is 0); `float` math rounds to single precision; a null
 `int?` makes arithmetic null and comparisons false. `int.Parse`/`double.Parse` throw on bad input,
 `Replace` throws on an empty search string, and text reads as .NET writes it (`null` is `""`,
 `true` is `"True"`, `1E+17`, `-0`). Structs are copied where C# copies them (assigned, passed,
