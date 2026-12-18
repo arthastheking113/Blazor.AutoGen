@@ -303,10 +303,11 @@ namespace Blazor.AutoGen.Generator
             "const $at = (a, i, k) => a[$range(i, a.length, k)];\n" +
             "const $ref = (a, i, k) => { $range(i, a.length, k); if ($versioned(a, k)) $bump(a); return { get v() { return a[i]; }, set v(x) { a[i] = x; } }; };\n" +
             "const $sub = (s, i, n) => {\n" +
-            "  if (i < 0) throw new Error(\"startIndex ('\" + i + \"') must be a non-negative value. (Parameter 'startIndex')\\nActual value was \" + i + \".\");\n" +
+            // A number in a message is in the current culture, as .NET writes it ('−1' in Swedish).
+            "  if (i < 0) throw new Error(\"startIndex ('\" + $numI(i) + \"') must be a non-negative value. (Parameter 'startIndex')\\nActual value was \" + $numI(i) + \".\");\n" +
             "  if (i > s.length) throw new Error(\"startIndex cannot be larger than length of string. (Parameter 'startIndex')\");\n" +
             "  if (n === undefined) return s.substring(i);\n" +
-            "  if (n < 0) throw new Error(\"length ('\" + n + \"') must be a non-negative value. (Parameter 'length')\\nActual value was \" + n + \".\");\n" +
+            "  if (n < 0) throw new Error(\"length ('\" + $numI(n) + \"') must be a non-negative value. (Parameter 'length')\\nActual value was \" + $numI(n) + \".\");\n" +
             "  if (i + n > s.length) throw new Error(\"Index and length must refer to a location within the string. (Parameter 'length')\");\n" +
             "  return s.substr(i, n);\n" +
             "};\n" +
@@ -344,7 +345,7 @@ namespace Blazor.AutoGen.Generator
             "const $wsStart = new RegExp(\"^\" + $wsClass + \"+\"), $wsEnd = new RegExp($wsClass + \"+$\"), $wsAll = new RegExp(\"^\" + $wsClass + \"*$\");\n" +
             "const $trim = (s, how) => { if (how & 1) s = s.replace($wsStart, \"\"); if (how & 2) s = s.replace($wsEnd, \"\"); return s; };\n" +
             "const $blank = s => s == null || $wsAll.test(s);\n" +
-            "const $pad = (s, n, c, left) => { if (n < 0) throw new Error(\"totalWidth ('\" + n + \"') must be a non-negative value. (Parameter 'totalWidth')\\nActual value was \" + n + \".\"); return left ? s.padStart(n, c) : s.padEnd(n, c); };\n" +
+            "const $pad = (s, n, c, left) => { if (n < 0) throw new Error(\"totalWidth ('\" + $numI(n) + \"') must be a non-negative value. (Parameter 'totalWidth')\\nActual value was \" + $numI(n) + \".\"); return left ? s.padStart(n, c) : s.padEnd(n, c); };\n" +
             "const $eq = (a, b, ci) => (a ?? null) === (b ?? null) || !!ci && a != null && b != null && $ci(a) === $ci(b);\n" +
             "const $iota = c => { const k = c.charCodeAt(0); return k >= 0x1f80 && k <= 0x1fa7 && (k & 15) < 8 ? String.fromCharCode(k + 8) : k === 0x1fb3 || k === 0x1fc3 || k === 0x1ff3 ? String.fromCharCode(k + 9) : c; };\n" +
             "const $case = (s, up, inv) => {\n" +
