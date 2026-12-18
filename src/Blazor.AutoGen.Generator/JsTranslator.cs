@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -31,11 +32,13 @@ namespace Blazor.AutoGen.Generator
         private readonly Compilation _compilation;
         private readonly CancellationToken _ct;
         private readonly List<DiagnosticInfo> _diagnostics = new();
+        private readonly HashSet<(string, Microsoft.CodeAnalysis.Text.TextSpan, string)> _reported = new();
         private readonly Dictionary<SyntaxTree, SemanticModel> _models = new();
         private SemanticModel _model = null!;
         private string? _binding;               // the receiver of the ?. being translated
         private ITypeSymbol? _bindingType;      // and its type
         private bool _guard;                    // the ?. chain uses its receiver where JavaScript's ?. can't carry it
+        private readonly HashSet<ILocalSymbol> _hoisted = new(SymbolEqualityComparer.Default); // a switch's locals, declared before it
         private readonly Stack<string> _catches = new(); // the catch variable of each enclosing catch, for "throw;"
         private int _temp;
         private bool _invariantNext;            // the next interpolated string formats its holes in the invariant culture
@@ -86,8 +89,13 @@ namespace Blazor.AutoGen.Generator
                 if (p.RefKind != RefKind.None && list is not null) Error(list.Parameters[p.Ordinal], "ref, out and in parameters don't exist in JavaScript");
                 // Discards, (_, _) =>, would be a duplicate parameter name, which JavaScript refuses.
                 var name = p.IsDiscard ? "$_" + p.Ordinal : Name(p.Name);
-                return p.HasExplicitDefaultValue ? name + " = " + Literal(p.ExplicitDefaultValue, list?.Parameters[p.Ordinal] ?? (SyntaxNode?)null) : name;
+                if (!p.HasExplicitDefaultValue) return name;
+                return name + " = " + DefaultArgument(p, list?.Parameters[p.Ordinal]);
             }));
+
+        // An optional parameter's default: its constant, or for Point p = default a Point of zeros, not null.
+        private string DefaultArgument(IParameterSymbol p, SyntaxNode? node) =>
+            p.ExplicitDefaultValue is null && !IsNullable(p.Type) && IsStructDto(p.Type) ? Default(p.Type, node) : Literal(p.ExplicitDefaultValue, node);
 
         // A method's, local function's or lambda's body. An expression body returns its value unless there is none.
         private void Body(IMethodSymbol m, BlockSyntax? block, ExpressionSyntax? expression, Writer w)
@@ -99,8 +107,11 @@ namespace Blazor.AutoGen.Generator
             }
             if (expression is null) return;
             var returns = !m.ReturnsVoid && !(m.IsAsync && IsTask(m.ReturnType) && m.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 });
-            w.Line((returns ? "return " + Value(expression) : Expr(expression)) + ";");
+            w.Line((returns ? "return " + Value(expression) : StatementOf(Expr(expression, statement: true))) + ";");
         }
+
+        // An expression as a statement: one that starts with { would be read as a block.
+        private static string StatementOf(string code) => code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code;
 
         private void Statement(StatementSyntax s, Writer w)
         {
@@ -116,11 +127,14 @@ namespace Blazor.AutoGen.Generator
                     break;
                 case LocalDeclarationStatementSyntax d:
                     if (d.UsingKeyword != default || d.AwaitKeyword != default) { Error(d, "'using' needs IDisposable, which JavaScript doesn't have"); break; }
-                    w.Line(Declaration(d.Declaration, d.IsConst ? "const" : "let") + ";");
+                    if (Declaration(d.Declaration, d.IsConst ? "const" : "let") is { Length: > 0 } declared) w.Line(declared + ";");
                     break;
                 case ExpressionStatementSyntax e:
-                    w.Line(Expr(e.Expression, statement: true) + ";");
+                {
+                    var code = Expr(e.Expression, statement: true);
+                    w.Line(StatementOf(code) + ";");
                     break;
+                }
                 case IfStatementSyntax i:
                     w.Line("if (" + Expr(i.Condition) + ") {");
                     Embedded(i.Statement, w);
@@ -185,7 +199,11 @@ namespace Blazor.AutoGen.Generator
                     if (collection is not null && IsDictionary(collection)) Error(fe.Expression, "dictionaries aren't supported; use a list or an array");
                     var local = (ILocalSymbol?)_model.GetDeclaredSymbol(fe, _ct);
                     // A string's for...of yields code points; C# yields UTF-16 chars, as Length and the indexer count them.
-                    var items = Wrap(Expr(fe.Expression)) + (IsString(collection) ? ".split(\"\")" : "");
+                    // A list changed while it's enumerated (Add, Remove...) throws in .NET; $each checks its length. An array's
+                    // length never changes, so the check is only for the other collections.
+                    var items = IsString(collection) ? Wrap(Expr(fe.Expression)) + ".split(\"\")"
+                        : collection is IArrayTypeSymbol ? Wrap(Expr(fe.Expression))
+                        : "$each(" + Expr(fe.Expression) + ")";
                     w.Line($"for (const {Name(local?.Name ?? fe.Identifier.ValueText)} of {items}) {{");
                     Embedded(fe.Statement, w);
                     w.Line("}");
@@ -257,13 +275,19 @@ namespace Blazor.AutoGen.Generator
         {
             if (d.Type is RefTypeSyntax) Error(d.Type, "ref locals don't exist in JavaScript");
             var parts = new List<string>();
+            var assignedOnly = false;
             foreach (var v in d.Variables)
             {
                 if (_model.GetDeclaredSymbol(v, _ct) is ILocalSymbol local) CheckType(local.Type, v, $"local '{local.Name}'");
                 var name = Name(v.Identifier.ValueText);
+                // Declared before its switch (see Switch): here it's only assigned.
+                var hoisted = _model.GetDeclaredSymbol(v, _ct) is ILocalSymbol h && _hoisted.Contains(h);
+                if (hoisted && v.Initializer is null) continue;
                 parts.Add(v.Initializer is null ? name : name + " = " + Value(v.Initializer.Value));
+                if (hoisted) assignedOnly = true;
             }
-            return keyword + " " + string.Join(", ", parts);
+            if (parts.Count == 0) return "";
+            return (assignedOnly ? "" : keyword + " ") + string.Join(", ", parts);
         }
 
         private void Try(TryStatementSyntax t, Writer w)
@@ -292,7 +316,21 @@ namespace Blazor.AutoGen.Generator
 
         private void Switch(SwitchStatementSyntax sw, Writer w)
         {
-            w.Line("switch (" + Expr(sw.Expression) + ") {");
+            // case null matches undefined too (switch compares with ===).
+            var governing = Expr(sw.Expression);
+            if (CanBeNull(sw.Expression, _model.GetTypeInfo(sw.Expression, _ct))) governing = Wrap(governing) + " ?? null";
+            // A local declared in one section can be assigned and read in another in C#; a JavaScript let there would be
+            // in its dead zone. So the switch's locals are declared before it, in a block of their own.
+            var locals = sw.Sections.SelectMany(x => x.Statements).OfType<LocalDeclarationStatementSyntax>().Where(d => !d.IsConst)
+                .SelectMany(d => d.Declaration.Variables).Select(v => _model.GetDeclaredSymbol(v, _ct)).OfType<ILocalSymbol>().ToList();
+            if (locals.Count > 0)
+            {
+                w.Line("{");
+                w.Indent++;
+                w.Line("let " + string.Join(", ", locals.Select(l => Name(l.Name))) + ";");
+                foreach (var l in locals) _hoisted.Add(l);
+            }
+            w.Line("switch (" + governing + ") {");
             w.Indent++;
             foreach (var section in sw.Sections)
             {
@@ -320,6 +358,11 @@ namespace Blazor.AutoGen.Generator
             }
             w.Indent--;
             w.Line("}");
+            if (locals.Count > 0)
+            {
+                w.Indent--;
+                w.Line("}");
+            }
         }
 
         // ---------------------------------------------------------------- expressions
@@ -562,6 +605,8 @@ namespace Blazor.AutoGen.Generator
                     if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
                     if (self is null) return Error(node, $"'{p.Name}' has no receiver");
                     if (IsBrowserType(p.ContainingType)) return Substitute("{this}." + Camel(p.Name), self, new List<string>(), node);
+                    if (IsDto(p.ContainingType) && IsData(p) && StringEnum(p) is { } named)
+                        return Error(node, $"'{p.Name}' travels as its enum's names ({named}), and an enum here is its number; read it as a string, or drop the converter");
                     if (IsDto(p.ContainingType))
                         return IsData(p)
                             ? Substitute("{this}." + PropertyKey(p), self, new List<string>(), node)
@@ -571,6 +616,16 @@ namespace Blazor.AutoGen.Generator
                 default:
                     return Error(node, "this member can't be translated");
             }
+        }
+
+        // The converter that makes an enum property JSON text ("Blue", not 2), on the property or on its enum type; null if none.
+        private static string? StringEnum(IPropertySymbol p)
+        {
+            static string? Converter(ISymbol s) => s.GetAttributes()
+                .Where(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute")
+                .Select(a => (a.ConstructorArguments.FirstOrDefault().Value as ITypeSymbol)?.OriginalDefinition.Name)
+                .FirstOrDefault(n => n is "JsonStringEnumConverter" or "JsonStringEnumMemberConverter");
+            return Underlying(p.Type) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e ? Converter(p) ?? Converter(e) : null;
         }
 
         private string Invocation(InvocationExpressionSyntax inv)
@@ -604,6 +659,20 @@ namespace Blazor.AutoGen.Generator
                     _ => null,
                 };
 
+            var key = Key((symbol.ReducedFrom ?? symbol).OriginalDefinition);
+            if (CultureSearch.Contains(key))
+                return Error(inv, $"'{symbol.Name}(string)' compares by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase");
+            // The StringComparison overloads: Ordinal and OrdinalIgnoreCase, which JavaScript can do exactly.
+            if (Comparisons.TryGetValue(key, out var forms))
+            {
+                var comparison = operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == symbol.Parameters.Length - 1);
+                var ignoreCase = comparison?.Value.ConstantValue is { HasValue: true, Value: int c } ? c switch { 4 => false, 5 => true, _ => (bool?)null } : null;
+                if (ignoreCase is null)
+                    return Error(comparison?.Syntax ?? inv, "only StringComparison.Ordinal and StringComparison.OrdinalIgnoreCase can be used: JavaScript has no culture's comparison rules");
+                args.RemoveAt(args.Count - 1);
+                return Substitute(ignoreCase.Value ? forms.IgnoreCase : forms.Ordinal, self, args, inv);
+            }
+
             if (MethodTemplate(symbol, inv) is { } template)
             {
                 foreach (var index in MustBeDefault(symbol))
@@ -629,6 +698,13 @@ namespace Blazor.AutoGen.Generator
                             _ => null,
                         };
                         if (joined is null || IsString(joined) || IsChar(joined)) break;
+                        // Items written out (params): each as its own type writes itself (a float, an enum constant...).
+                        // (params T[] or params ReadOnlySpan<T>: the items are the arguments after the separator.)
+                        if (operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 1) is { ArgumentKind: not (ArgumentKind.Explicit or ArgumentKind.DefaultValue) })
+                        {
+                            args[1] = "[" + string.Join(", ", inv.ArgumentList.Arguments.Skip(1).Where(x => x.NameColon is null).Select(x => Text(x.Expression))) + "]";
+                            break;
+                        }
                         if (!IsNumeric(joined) && !IsBool(joined) && joined.SpecialType != SpecialType.System_Object)
                             return Error(inv, Underlying(joined)?.TypeKind == TypeKind.Enum
                                 ? "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch"
@@ -716,6 +792,16 @@ namespace Blazor.AutoGen.Generator
 
         private List<string> Arguments(IEnumerable<IArgumentOperation> arguments, ArgumentListSyntax? list)
         {
+            // JavaScript evaluates them in parameter order, C# in the order written: named arguments out of order must not
+            // be able to tell (constants and variables only).
+            var explicitOnes = arguments.Where(a => a.ArgumentKind == ArgumentKind.Explicit && a.Parameter is not null && a.Syntax is ArgumentSyntax)
+                .OrderBy(a => a.Parameter!.Ordinal).Select(a => ((ArgumentSyntax)a.Syntax).Expression).ToList();
+            for (var k = 1; k < explicitOnes.Count; k++)
+                if (explicitOnes[k].SpanStart < explicitOnes[k - 1].SpanStart && !explicitOnes.All(IsPure))
+                {
+                    Error(explicitOnes[k], "write the named arguments in parameter order: JavaScript would run them in that order, not as written");
+                    break;
+                }
             var result = new List<string>();
             foreach (var a in arguments.Where(a => a.Parameter is not null).OrderBy(a => a.Parameter!.Ordinal))
             {
@@ -727,7 +813,7 @@ namespace Blazor.AutoGen.Generator
                     result.Add(syntax is null ? Error(a.Syntax, "unsupported argument") : Value(syntax));
                 }
                 else if (a.ArgumentKind == ArgumentKind.DefaultValue)
-                    result.Add(p.HasExplicitDefaultValue ? Literal(p.ExplicitDefaultValue, a.Syntax) : "undefined");
+                    result.Add(p.HasExplicitDefaultValue ? DefaultArgument(p, a.Syntax) : "undefined");
                 else
                 {
                     // A params list written out: its items, as an array.
@@ -739,6 +825,10 @@ namespace Blazor.AutoGen.Generator
             }
             return result;
         }
+
+        // An expression whose evaluation does nothing else: a constant, a local or a parameter.
+        private bool IsPure(ExpressionSyntax e) =>
+            _model.GetConstantValue(e, _ct).HasValue || e is IdentifierNameSyntax && _model.GetSymbolInfo(e, _ct).Symbol is ILocalSymbol or IParameterSymbol;
 
         private string Arguments(SeparatedSyntaxList<ArgumentSyntax> arguments) => string.Join(", ", arguments.Select(a => Expr(a.Expression)));
 
@@ -780,9 +870,12 @@ namespace Blazor.AutoGen.Generator
             _bindingType = _model.GetTypeInfo(ca.Expression, _ct).Type;
             _guard = false;
             var result = Expr(ca.WhenNotNull);
-            var guarded = _guard;
-            (_binding, _bindingType, _guard) = (savedBinding, savedType, savedGuard);
             if (result.Length > 0 && result[0] == Binding) result = result.Substring(1); // never consumed: shouldn't happen
+            // JavaScript's ?. short-circuits a chain of members and calls only: a?.b.c(x) is fine, but in $at(a?.b, 0),
+            // a?.b.length === x or [...a?.b] the rest still runs when a is null. So unless the result is such a chain
+            // from the receiver, the whole of it is guarded, as C# skips all of it.
+            var guarded = _guard || !(result.StartsWith(name + "?", StringComparison.Ordinal) && IsAtomic(result));
+            (_binding, _bindingType, _guard) = (savedBinding, savedType, savedGuard);
             if (!guarded) return simple ? result : result.Replace(name, receiver);
             if (simple) return "(" + receiver + " == null ? null : " + result + ")";
             if (ca.WhenNotNull.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
@@ -820,6 +913,10 @@ namespace Blazor.AutoGen.Generator
                 case SyntaxKind.NotEqualsExpression:
                     var loose = IsNullLiteral(b.Left) || IsNullLiteral(b.Right); // == null also matches undefined
                     op = kind == SyntaxKind.EqualsExpression ? (loose ? "==" : "===") : (loose ? "!=" : "!==");
+                    // Both may be null: one may be undefined instead (a missing data-* value, a ?. that stopped), which ===
+                    // tells apart from null. ?? null makes them the same, as .NET's one null.
+                    if (!loose && CanBeNull(b.Left, _model.GetTypeInfo(b.Left, _ct)) && CanBeNull(b.Right, _model.GetTypeInfo(b.Right, _ct)))
+                        return "(" + Wrap(Expr(b.Left)) + " ?? null) " + op + " (" + Wrap(Expr(b.Right)) + " ?? null)"; // Wrap: ?? can't mix with || unparenthesized
                     break;
                 case SyntaxKind.AddExpression:
                 case SyntaxKind.SubtractExpression:
@@ -1152,7 +1249,7 @@ namespace Blazor.AutoGen.Generator
             if (IsException(type))
             {
                 if (oc.Initializer is not null) Error(oc.Initializer, "exception initializers aren't supported");
-                return "new Error(" + (args.Count > 0 ? args[0] : "") + ")";
+                return ctor is null ? Error(oc, "the constructor can't be resolved") : "new Error(" + ExceptionMessage(type, ctor, args, oc, 0) + ")";
             }
             if (IsList(type))
             {
@@ -1168,6 +1265,89 @@ namespace Blazor.AutoGen.Generator
             if (IsDto(type)) return ObjectLiteral(type, ctor, args, oc.Initializer, oc);
             return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript");
         }
+
+        // The Message .NET gives an exception made with this constructor: the message (or the type's default), then the
+        // parameter, the actual value or the object name the framework adds. An app's own exception class works when its
+        // constructors only pass their parameters on (: base(message), : this(...)); anything else in them is .NET code.
+        private string ExceptionMessage(INamedTypeSymbol created, IMethodSymbol ctor, IReadOnlyList<string> args, SyntaxNode node, int depth)
+        {
+            var type = ctor.ContainingType;
+            if (depth > 16) return Error(node, $"'{type.Name}'s constructors call each other too deeply");
+            if (!IsAppCode(type))
+            {
+                string? Arg(string name) => ctor.Parameters.FirstOrDefault(p => p.Name == name) is { } p && p.Ordinal < args.Count ? args[p.Ordinal] : null;
+                if (ctor.Parameters.FirstOrDefault(p => p.Name is not ("message" or "paramName" or "innerException" or "actualValue" or "objectName")) is { } other)
+                    return Error(node, $"the constructor of '{type.ToDisplayString()}' with '{other.Name}' isn't supported; use one that takes a message");
+                var name = type.ToDisplayString();
+                var fallback = name == "System.Exception" ? $"Exception of type '{created.ToDisplayString()}' was thrown."
+                    : DefaultMessages.TryGetValue(name, out var known) ? known : null;
+                var message = Arg("message");
+                if (fallback is null && message is null)
+                    return Error(node, $"'{name}' has a default message this translator doesn't know; give it a message");
+                return "$exMsg(" + (message ?? "null") + ", " + (fallback is null ? "null" : Str(fallback)) + ", " + (Arg("paramName") ?? "null")
+                       + ", " + (Arg("actualValue") ?? "null") + ", " + (Arg("objectName") ?? "null") + ")";
+            }
+
+            // The app's: its constructor must hand its parameters (or constants) to another, and do nothing else.
+            if (ctor.IsImplicitlyDeclared)
+                return type.BaseType?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0) is { } implicitBase
+                    ? ExceptionMessage(created, implicitBase, new List<string>(), node, depth + 1)
+                    : Error(node, $"'{type.Name}' has no parameterless base constructor");
+            var declaration = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<ConstructorDeclarationSyntax>().FirstOrDefault();
+            if (declaration is null)
+                return Error(node, $"'{type.ToDisplayString()}' is compiled .NET code: its constructor, which makes the message, can't be read");
+            if (declaration.ExpressionBody is not null || declaration.Body is { Statements.Count: > 0 })
+                return Error(node, $"'{type.Name}'s constructor runs .NET code, which isn't in the browser; give it only ': base(message)' and an empty body");
+            if (!_models.TryGetValue(declaration.SyntaxTree, out var model)) _models[declaration.SyntaxTree] = model = _compilation.GetSemanticModel(declaration.SyntaxTree);
+            IMethodSymbol? next;
+            var passed = new List<string>();
+            if (declaration.Initializer is { } initializer)
+            {
+                next = model.GetSymbolInfo(initializer, _ct).Symbol as IMethodSymbol;
+                if (next is null) return Error(node, $"'{type.Name}'s base constructor can't be resolved");
+                var operation = model.GetOperation(initializer, _ct)?.DescendantsAndSelf().OfType<IInvocationOperation>().FirstOrDefault();
+                foreach (var a in (operation?.Arguments ?? ImmutableArray<IArgumentOperation>.Empty).Where(a => a.Parameter is not null).OrderBy(a => a.Parameter!.Ordinal))
+                {
+                    var value = a.Value is IConversionOperation { IsImplicit: true } conversion ? conversion.Operand : a.Value;
+                    if (value is IParameterReferenceOperation parameter && parameter.Parameter.Ordinal < args.Count) passed.Add(args[parameter.Parameter.Ordinal]);
+                    else if (value.ConstantValue is { HasValue: true } constant) passed.Add(Literal(constant.Value, node));
+                    else if (a.ArgumentKind == ArgumentKind.DefaultValue && a.Parameter!.HasExplicitDefaultValue) passed.Add(Literal(a.Parameter.ExplicitDefaultValue, node));
+                    else return Error(node, $"'{type.Name}'s constructor computes the message in .NET code; pass its parameters to the base constructor as they are");
+                }
+            }
+            else
+            {
+                next = type.BaseType?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
+                if (next is null) return Error(node, $"'{type.Name}' has no parameterless base constructor");
+            }
+            return ExceptionMessage(created, next, passed, node, depth + 1);
+        }
+
+        // The Message of framework exceptions made without one, as .NET 10 writes them.
+        private static readonly Dictionary<string, string> DefaultMessages = new(StringComparer.Ordinal)
+        {
+            ["System.InvalidOperationException"] = "Operation is not valid due to the current state of the object.",
+            ["System.NotSupportedException"] = "Specified method is not supported.",
+            ["System.NotImplementedException"] = "The method or operation is not implemented.",
+            ["System.ArgumentException"] = "Value does not fall within the expected range.",
+            ["System.ArgumentNullException"] = "Value cannot be null.",
+            ["System.ArgumentOutOfRangeException"] = "Specified argument was out of the range of valid values.",
+            ["System.FormatException"] = "One of the identified items was in an invalid format.",
+            ["System.OperationCanceledException"] = "The operation was canceled.",
+            ["System.Threading.Tasks.TaskCanceledException"] = "A task was canceled.",
+            ["System.TimeoutException"] = "The operation has timed out.",
+            ["System.Collections.Generic.KeyNotFoundException"] = "The given key was not present in the dictionary.",
+            ["System.IndexOutOfRangeException"] = "Index was outside the bounds of the array.",
+            ["System.NullReferenceException"] = "Object reference not set to an instance of an object.",
+            ["System.DivideByZeroException"] = "Attempted to divide by zero.",
+            ["System.OverflowException"] = "Arithmetic operation resulted in an overflow.",
+            ["System.ArithmeticException"] = "Overflow or underflow in the arithmetic operation.",
+            ["System.InvalidCastException"] = "Specified cast is not valid.",
+            ["System.ObjectDisposedException"] = "Cannot access a disposed object.",
+            ["System.ApplicationException"] = "Error in the application.",
+            ["System.SystemException"] = "System error.",
+            ["System.UnauthorizedAccessException"] = "Attempted to perform an unauthorized operation.",
+        };
 
         // A DTO as the plain object JSON makes of it: every property, by its JSON name, with its value or its default.
         private string ObjectLiteral(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, InitializerExpressionSyntax? initializer, SyntaxNode node)
@@ -1304,7 +1484,7 @@ namespace Blazor.AutoGen.Generator
             var type = p.ContainingType.OriginalDefinition;
             if (type.SpecialType == SpecialType.System_Nullable_T)
                 return p.Name switch { "HasValue" => "{this} != null", "Value" => "{this}", _ => null };
-            if (p.Name == "Message" && IsException(p.ContainingType)) return "{this}.message";
+            if (p.Name == "Message" && IsException(p.ContainingType)) return "$message({this})"; // a library may throw a string, which has no .message
             if (p.Name is "Length" && (type.SpecialType == SpecialType.System_String || type.SpecialType == SpecialType.System_Array)) return "{this}.length";
             if (p.Name == "Count" && IsListLike(p.ContainingType)) return "{this}.length";
             return Builtins.TryGetValue(TypeKey(type) + "." + p.Name, out var builtin) ? builtin : null;
@@ -1319,10 +1499,18 @@ namespace Blazor.AutoGen.Generator
             if (Builtins.TryGetValue(Key(d), out var builtin)) return builtin;
             if (containing.ToDisplayString() == "System.Math")
             {
+                // Where .NET throws, or gives another value: Abs(int.MinValue) overflows, Sign(NaN) throws, Sign(-0.0) is 0,
+                // and Clamp throws when min > max.
+                var first = d.Parameters.FirstOrDefault()?.Type;
+                if (d.Name == "Abs" && d.Parameters.Length == 1 && IntRange(first) is { } abs)
+                    return "$abs({0}, " + abs.Min.ToString(CultureInfo.InvariantCulture) + ")";
+                if (d.Name == "Sign" && d.Parameters.Length == 1 && first?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
+                    return "$mathSign({0})";
+                if (d.Name == "Clamp" && d.Parameters.Length == 3 && IsNumeric(first))
+                    return "$clamp({0}, {1}, {2})";
                 if (MathNames.TryGetValue(d.Name, out var js) && !d.Parameters.Any(p => p.Type.SpecialType is SpecialType.System_Decimal or SpecialType.System_Int64 or SpecialType.System_UInt64))
                     return js + "(" + string.Join(", ", d.Parameters.Select((_, i) => "{" + i + "}")) + ")";
-                if (d.Name == "Clamp" && d.Parameters.Length == 3) return "Math.min(Math.max({0}, {1}), {2})";
-                return null;
+               return null;
             }
             if (containing.ToDisplayString() == "System.Console" && d.Name == "WriteLine" && d.Parameters.Length <= 1)
                 return d.Parameters.Length == 0 ? "console.log(\"\")" : "console.log({0})";
@@ -1353,23 +1541,19 @@ namespace Blazor.AutoGen.Generator
         private static readonly Dictionary<string, string> Builtins = new()
         {
             ["System.Math.Log(double)"] = "Math.log({0})",
-            ["string.ToUpper()"] = "{this}.toUpperCase()",
-            ["string.ToUpperInvariant()"] = "{this}.toUpperCase()",
-            ["string.ToLower()"] = "{this}.toLowerCase()",
-            ["string.ToLowerInvariant()"] = "{this}.toLowerCase()",
-            ["string.Trim()"] = "{this}.trim()",
-            ["string.TrimStart()"] = "{this}.trimStart()",
-            ["string.TrimEnd()"] = "{this}.trimEnd()",
+            ["string.ToUpper()"] = "$case({this}, true)", // in the current culture, one char for one, as .NET does
+            ["string.ToUpperInvariant()"] = "$case({this}, true, true)",
+            ["string.ToLower()"] = "$case({this}, false)",
+            ["string.ToLowerInvariant()"] = "$case({this}, false, true)",
+            ["string.Trim()"] = "$trim({this}, 3)", // .NET's white space, which isn't JavaScript's
+            ["string.TrimStart()"] = "$trim({this}, 1)",
+            ["string.TrimEnd()"] = "$trim({this}, 2)",
             ["string.Contains(string)"] = "{this}.includes({0})",
             ["string.Contains(char)"] = "{this}.includes({0})",
-            ["string.StartsWith(string)"] = "{this}.startsWith({0})",
-            ["string.StartsWith(char)"] = "{this}.startsWith({0})",
-            ["string.EndsWith(string)"] = "{this}.endsWith({0})",
-            ["string.EndsWith(char)"] = "{this}.endsWith({0})",
-            ["string.IndexOf(string)"] = "{this}.indexOf({0})",
-            ["string.IndexOf(char)"] = "{this}.indexOf({0})",
-            ["string.LastIndexOf(string)"] = "{this}.lastIndexOf({0})",
-            ["string.LastIndexOf(char)"] = "{this}.lastIndexOf({0})",
+           ["string.StartsWith(char)"] = "{this}.startsWith({0})",
+           ["string.EndsWith(char)"] = "{this}.endsWith({0})",
+           ["string.IndexOf(char)"] = "{this}.indexOf({0})",
+           ["string.LastIndexOf(char)"] = "{this}.lastIndexOf({0})",
             ["string.Substring(int)"] = "$sub({this}, {0})", // throws out of range, as .NET does
             ["string.Substring(int, int)"] = "$sub({this}, {0}, {1})",
             // split/join: replaceAll would read $&, $1... in the new value as patterns.
@@ -1378,14 +1562,14 @@ namespace Blazor.AutoGen.Generator
             ["string.Split(char, System.StringSplitOptions)"] = "{this}.split({0})",
             // A null or empty separator splits nothing in .NET, and into chars in JavaScript: /(?!)/ never matches.
             ["string.Split(string, System.StringSplitOptions)"] = "{this}.split({0} || /(?!)/)",
-            ["string.PadLeft(int)"] = "{this}.padStart({0})",
-            ["string.PadLeft(int, char)"] = "{this}.padStart({0}, {1})",
-            ["string.PadRight(int)"] = "{this}.padEnd({0})",
-            ["string.PadRight(int, char)"] = "{this}.padEnd({0}, {1})",
-            ["string.Equals(string)"] = "{this} === {0}",
-            ["string.Equals(string, string)"] = "{0} === {1}",
+            ["string.PadLeft(int)"] = "$pad({this}, {0}, \" \", true)",
+            ["string.PadLeft(int, char)"] = "$pad({this}, {0}, {1}, true)",
+            ["string.PadRight(int)"] = "$pad({this}, {0}, \" \", false)",
+            ["string.PadRight(int, char)"] = "$pad({this}, {0}, {1}, false)",
+            ["string.Equals(string)"] = "$eq({this}, {0})",
+            ["string.Equals(string, string)"] = "$eq({0}, {1})",
             ["string.IsNullOrEmpty(string)"] = "!{0}",
-            ["string.IsNullOrWhiteSpace(string)"] = "!{0}?.trim()",
+            ["string.IsNullOrWhiteSpace(string)"] = "$blank({0})",
             ["string.Join(string, string[])"] = "{1}.join({0})",
             ["string.Join(char, string[])"] = "{1}.join({0})",
             ["string.Join(string, object[])"] = "{1}.join({0})",
@@ -1422,6 +1606,28 @@ namespace Blazor.AutoGen.Generator
             ["System.Array.Empty()"] = "[]",
             ["System.Text.Json.JsonSerializer.Serialize(TValue, System.Text.Json.JsonSerializerOptions)"] = "JSON.stringify({0})",
             ["System.Text.Json.JsonSerializer.Deserialize(string, System.Text.Json.JsonSerializerOptions)"] = "JSON.parse({0})",
+        };
+
+        // .NET's culture-sensitive searches: they follow ICU's collation (ignorable characters, canonical equivalence),
+        // which JavaScript can't search with.
+        private static readonly HashSet<string> CultureSearch = new(StringComparer.Ordinal)
+        {
+            "string.StartsWith(string)", "string.EndsWith(string)", "string.IndexOf(string)", "string.LastIndexOf(string)",
+        };
+
+        // The members that take a StringComparison (the last argument), as JavaScript writes them for Ordinal and for
+        // OrdinalIgnoreCase. Ignoring case is comparing the invariant upper case, one char for one, as .NET does.
+        private static readonly Dictionary<string, (string Ordinal, string IgnoreCase)> Comparisons = new(StringComparer.Ordinal)
+        {
+            ["string.StartsWith(string, System.StringComparison)"] = ("{this}.startsWith({0})", "$ci({this}).startsWith($ci({0}))"),
+            ["string.EndsWith(string, System.StringComparison)"] = ("{this}.endsWith({0})", "$ci({this}).endsWith($ci({0}))"),
+            ["string.IndexOf(string, System.StringComparison)"] = ("{this}.indexOf({0})", "$ci({this}).indexOf($ci({0}))"),
+            ["string.IndexOf(char, System.StringComparison)"] = ("{this}.indexOf({0})", "$ci({this}).indexOf($ci({0}))"),
+            ["string.LastIndexOf(string, System.StringComparison)"] = ("{this}.lastIndexOf({0})", "$ci({this}).lastIndexOf($ci({0}))"),
+            ["string.Contains(string, System.StringComparison)"] = ("{this}.includes({0})", "$ci({this}).includes($ci({0}))"),
+            ["string.Contains(char, System.StringComparison)"] = ("{this}.includes({0})", "$ci({this}).includes($ci({0}))"),
+            ["string.Equals(string, System.StringComparison)"] = ("$eq({this}, {0})", "$eq({this}, {0}, true)"),
+            ["string.Equals(string, string, System.StringComparison)"] = ("$eq({0}, {1})", "$eq({0}, {1}, true)"),
         };
 
         // Builtins whose other arguments must be left out (or 0): the JavaScript has no equivalent of them.
@@ -1601,6 +1807,8 @@ namespace Blazor.AutoGen.Generator
             var text = node.ToString().Replace("\r", "").Replace("\n", " ");
             if (text.Length > 60) text = text.Substring(0, 57) + "...";
             var location = node.GetLocation();
+            // Some code is translated twice (as a value, then as text): its problems are reported once.
+            if (!_reported.Add((node.SyntaxTree.FilePath, location.SourceSpan, reason))) return "undefined";
             _diagnostics.Add(new DiagnosticInfo(Diagnostics.NotTranslatable.Id,
                 new LocationInfo(node.SyntaxTree.FilePath, location.SourceSpan, location.GetLineSpan().Span),
                 new EquatableArray<string>(new[] { text, reason })));

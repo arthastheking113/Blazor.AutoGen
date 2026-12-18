@@ -1482,7 +1482,10 @@ The browser comes through the types in `Blazor.AutoGen.Browser`:
 | `JsObject` | Anything else, such as a library: `JsObject.Global("html2canvas").InvokeAsync<JsObject>(Dom.Body)` |
 
 Your own DTOs work as the plain objects JSON makes of them: properties by their camelCase JSON
-names (or `[JsonPropertyName]`), `new Product { Name = "x" }`, records and `with`. Strings, lists,
+names (or `[JsonPropertyName]`), `new Product { Name = "x" }`, records and `with`. Enums are their
+numbers, as JSON carries them by default: an app that adds `JsonStringEnumConverter` to its JSON
+options gets names (`"Blue"`) instead, which these methods would compare as numbers, so read such
+values as strings (a converter on the enum or the property is a build error at the read). Strings, lists,
 arrays and `Math` have their common members, and `JsonSerializer.Serialize`/`Deserialize` become
 `JSON.stringify`/`JSON.parse`. Your own browser APIs can be added with `[BrowserType]` and
 `[JsTemplate("...")]`, the way the types above are written.
@@ -1491,7 +1494,9 @@ arrays and `Math` have their common members, and `JsonSerializer.Serialize`/`Des
 `decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), fields and
 properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
 generic methods, operators and conversions your types define (`operator +`, `implicit operator`),
-combining delegates. Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
+combining delegates, and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
+(pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
+rules). Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
 what compiles runs.
 
 That includes reaching for the server. A client-only method can't call a `[Remote]` method or the
@@ -1527,7 +1532,7 @@ time, in four steps:
 1. **Translate.** For each method, the generator reads your code with the compiler's semantic model,
    so every call is resolved exactly. A browser type's member becomes its `[JsTemplate]`
    (`Dom.GetById(id)` is `document.getElementById(id)`); a .NET member with a JavaScript equivalent
-   becomes it (`s.ToUpper()` is `s.toUpperCase()`, `list.Add(x)` is `list.push(x)`); another
+   becomes it (`s.Contains(x)` is `s.includes(x)`, `list.Add(x)` is `list.push(x)`); another
    `[ClientOnly]` method is called through the shared `BlazorAutoGen` object; a DTO is an object with
    its JSON names; constants and enum members are written as their values. Anything else is BAG032.
 2. **Helpers.** The generated `Ui.Js` class has one method per public method, which returns the

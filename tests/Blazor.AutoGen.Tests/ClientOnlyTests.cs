@@ -1046,6 +1046,114 @@ public sealed class ClientOnlyTests
         Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains(reason));
     }
 
+    // TestClient.Parity runs in .NET here and as JavaScript in the served bundle: the two must give the same text.
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("straße ﬁ ŉ")]
+    [InlineData("ΟΔΟΣ İ ᾳ ᾀ ᾈ 𐐨")]
+    [InlineData("﻿a\u0085")]
+    [InlineData(" \t")]
+    [InlineData("")]
+    [InlineData("i ı I İ")]
+    [InlineData("ǅ ǆ Ǆ ŉ ǰ ΐ")]
+    [InlineData("ſ µ ÿ ẞ ꭰ Ꭰ ﬀ ǈ ᾼ ῼ ͅ")]
+    [InlineData("Ⅻ ⓐ Ｚ ǲ ϐ ϑ ϕ ϰ ϱ ϵ ẛ ι")]
+    public void Strings_behave_as_in_dotnet(string s) =>
+        Same(() => TestClient.Parity.Strings(s), $"Strings({JsLiteral.String(s)})");
+
+    [Theory]
+    [InlineData(int.MinValue, double.NaN)]
+    [InlineData(-5, -0.0)]
+    [InlineData(2, 2.5)]
+    [InlineData(-32768, 1)]
+    public void Math_behaves_as_in_dotnet(int i, double d) =>
+        Same(() => TestClient.Parity.Numbers(i, d), $"Numbers({i}, {JsLiteral.Number(d)})");
+
+    [Theory]
+    [InlineData(null, null, false, "undefined, undefined, false")] // undefined: what a missing data-* value or a stopped ?. gives
+    [InlineData(null, null, false, "null, null, false")]
+    [InlineData("xyz", 3, true, "'xyz', 3, true")]
+    public void Nulls_and_lists_behave_as_in_dotnet(string? a, int? n, bool crate, string js) =>
+        Same(() => TestClient.Parity.Nulls(a, n, crate), $"Nulls({js})");
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("Broken.", "id")]
+    [InlineData("", "")]
+    public void Exception_messages_are_dotnets(string? message, string? param) =>
+        Same(() => TestClient.Parity.Exceptions(message, param), $"Exceptions({JsLiteral.String(message)}, {JsLiteral.String(param)})");
+
+    [Theory]
+    [InlineData("runs .NET code", "public class E : Exception { public E(int code) : base(\"x\") { Code = code; } public int Code { get; } } [ClientOnly] public static partial class Ui { private static void M() => throw new E(1); }")]
+    [InlineData("computes the message", "public class E : Exception { public E(int code) : base($\"Code {code}\") { } } [ClientOnly] public static partial class Ui { private static void M() => throw new E(1); }")]
+    [InlineData("travels as its enum's names", "[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))] public enum Color { Red } public class P { public Color C { get; set; } } [ClientOnly] public static partial class Ui { private static bool M(P p) => p.C == Color.Red; }")]
+    [InlineData("default message this translator doesn't know", "[ClientOnly] public static partial class Ui { private static void M() => throw new System.Net.Http.HttpRequestException(); }")]
+    public void Exceptions_dotnet_code_makes_fail_the_build(string reason, string source)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains(reason));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Statements_behave_as_in_dotnet(int k) => Same(() => TestClient.Parity.Statements(k), $"Statements({k})");
+
+    [Theory]
+    [InlineData(true, "[ClientOnly] public static partial class Ui { private static int Next(int[] n) => ++n[0]; private static int F(int a, int b) => a * 10 + b; private static int M(int[] n) => F(b: Next(n), a: Next(n)); }")]
+    [InlineData(false, "[ClientOnly] public static partial class Ui { private static int F(int a, int b) => a * 10 + b; private static int M(int x) => F(b: x, a: 2); }")]
+    [InlineData(false, "[ClientOnly] public static partial class Ui { private static int Next(int[] n) => ++n[0]; private static int F(int a, int b) => a * 10 + b; private static int M(int[] n) => F(a: Next(n), b: Next(n)); }")]
+    public void Named_arguments_out_of_order_fail_the_build_when_order_shows(bool fails, string source)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Equal(fails, diagnostics.Any(d => d.Id == "BAG032" && d.GetMessage().Contains("named arguments in parameter order")));
+        if (!fails) Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void A_string_a_library_throws_has_a_message()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Lib
+            {
+                public static string Call()
+                {
+                    try { JsObject.Global("thrower").Invoke<int>(); return "no"; }
+                    catch (Exception e) { return e.Message; }
+                }
+            }
+            """);
+        js.Execute("globalThis.thrower = () => { throw 'plain text'; };");
+        Assert.Equal("plain text", Call(js, "BlazorAutoGen['Lib'].Call()").AsString());
+    }
+    private static void Same(Func<string> dotnet, string call)
+    {
+        var culture = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new CultureInfo("en-US"); // the fake browser's language
+        try
+        {
+            // Exception messages break lines with Environment.NewLine, which is "\n" in the browser's .NET.
+            Assert.Equal(dotnet().Replace("\r\n", "\n"), Call(Served(), "BlazorAutoGen['TestClient.Parity']." + call).AsString());
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+        }
+    }
+
+    [Theory]
+    [InlineData("compares by the current culture's rules", "[ClientOnly] public static partial class Ui { private static bool M(string s) => s.StartsWith(\"a\"); }")]
+    [InlineData("compares by the current culture's rules", "[ClientOnly] public static partial class Ui { private static int M(string s) => s.IndexOf(\"a\"); }")]
+    [InlineData("only StringComparison.Ordinal", "[ClientOnly] public static partial class Ui { private static bool M(string s) => s.EndsWith(\"a\", StringComparison.CurrentCulture); }")]
+    [InlineData("only StringComparison.Ordinal", "[ClientOnly] public static partial class Ui { private static bool M(string s, StringComparison c) => s.Contains(\"a\", c); }")]
+    public void Culture_sensitive_comparisons_fail_the_build(string reason, string source)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains(reason));
+    }
+
     [Fact]
     public void Indexes_and_substrings_out_of_range_throw_as_in_dotnet()
     {

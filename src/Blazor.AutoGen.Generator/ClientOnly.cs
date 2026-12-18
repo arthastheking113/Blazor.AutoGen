@@ -242,6 +242,45 @@ namespace Blazor.AutoGen.Generator
             "const $removeAt = (l, i) => { l.splice($range(i, l.length, 1), 1); };\n" +
             "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); l.splice(i, 0, x); };\n" +
             "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +
+            // A list's items, throwing as .NET's enumerator does when the list is changed meanwhile (its length, here).
+            "const $each = l => !Array.isArray(l) ? l : { [Symbol.iterator]() {\n" +
+            "  let i = 0; const n = l.length;\n" +
+            "  return { next() {\n" +
+            "    if (l.length !== n) throw new Error(\"Collection was modified; enumeration operation may not execute.\");\n" +
+            "    return i < n ? { value: l[i++], done: false } : { value: undefined, done: true };\n" +
+            "  } };\n" +
+            "} };\n" +
+            // Math where .NET throws, or gives another value.
+            "const $abs = (x, min) => { if (x === min) throw new Error(\"Negating the minimum value of a twos complement number is invalid.\"); return Math.abs(x); };\n" +
+            "const $mathSign = x => { if (Number.isNaN(x)) throw new Error(\"Function does not accept floating point Not-a-Number values.\"); return Math.sign(x) + 0; };\n" +
+            "const $clamp = (x, min, max) => { if (min > max) throw new Error(\"'\" + $num(min) + \"' cannot be greater than \" + $num(max) + \".\"); return Math.min(Math.max(x, min), max); };\n" +
+            // Strings as .NET treats them: its white space (U+0085 is, U+FEFF isn't), padding that refuses a negative
+            // width, null equal to undefined, and case changed one char for one (ß stays, final sigma is σ), in the
+            // current culture (the browser's language) or the invariant one. Greek letters with iota subscript become
+            // their title-case letter, as .NET's simple mapping has it; İ lower-cases to i and ı upper-cases to I, except invariantly (where they stay).
+            "const $wsClass = \"[\\\\t-\\\\r \\\\x85\\\\xa0\\\\u1680\\\\u2000-\\\\u200a\\\\u2028\\\\u2029\\\\u202f\\\\u205f\\\\u3000]\";\n" +
+            "const $wsStart = new RegExp(\"^\" + $wsClass + \"+\"), $wsEnd = new RegExp($wsClass + \"+$\"), $wsAll = new RegExp(\"^\" + $wsClass + \"*$\");\n" +
+            "const $trim = (s, how) => { if (how & 1) s = s.replace($wsStart, \"\"); if (how & 2) s = s.replace($wsEnd, \"\"); return s; };\n" +
+            "const $blank = s => s == null || $wsAll.test(s);\n" +
+            "const $pad = (s, n, c, left) => { if (n < 0) throw new Error(\"totalWidth ('\" + n + \"') must be a non-negative value. (Parameter 'totalWidth')\\nActual value was \" + n + \".\"); return left ? s.padStart(n, c) : s.padEnd(n, c); };\n" +
+            "const $eq = (a, b, ci) => (a ?? null) === (b ?? null) || !!ci && a != null && b != null && $ci(a) === $ci(b);\n" +
+            "const $iota = c => { const k = c.charCodeAt(0); return k >= 0x1f80 && k <= 0x1fa7 && (k & 15) < 8 ? String.fromCharCode(k + 8) : k === 0x1fb3 || k === 0x1fc3 || k === 0x1ff3 ? String.fromCharCode(k + 9) : c; };\n" +
+            "const $case = (s, up, inv) => {\n" +
+            "  let r = \"\";\n" +
+            "  for (const c of s) {\n" +
+            "    if (!up && c === \"\\u0130\") { r += inv ? c : \"i\"; continue; }\n" +
+            "    if (up && c === \"\\u0131\") { r += inv ? c : \"I\"; continue; }\n" +
+            "    let m = up ? (inv ? c.toUpperCase() : c.toLocaleUpperCase()) : (inv ? c.toLowerCase() : c.toLocaleLowerCase());\n" +
+            "    if (m.length !== c.length) m = up ? c.toUpperCase() : c.toLowerCase();\n" +
+            "    if (m.length !== c.length) m = up ? $iota(c) : c;\n" +
+            "    r += m;\n" +
+            "  }\n" +
+            "  return r;\n" +
+            "};\n" +
+            "const $ci = s => $case(s, true, true);\n" +
+            // An exception's Message as .NET makes it (see JsTranslator.ExceptionMessage), and as code reads it.
+            "const $exMsg = (m, d, p, a, o) => { let s = m ?? d; if (o) s += \"\\nObject name: '\" + o + \"'.\"; if (p) s += \" (Parameter '\" + p + \"')\"; if (a != null) s += \"\\nActual value was \" + $text(a) + \".\"; return s; };\n" +
+            "const $message = e => e instanceof Error ? e.message : String(e);\n" +
             "const $nonEmpty = s => { if (s == null) throw new Error(\"Value cannot be null.\"); if (s === \"\") throw new Error(\"The value cannot be an empty string.\"); return s; };\n" +
             Numbers;
 
