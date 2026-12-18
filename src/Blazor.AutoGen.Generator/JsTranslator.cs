@@ -36,6 +36,7 @@ namespace Blazor.AutoGen.Generator
         private string? _binding;               // the receiver of the ?. being translated
         private readonly Stack<string> _catches = new(); // the catch variable of each enclosing catch, for "throw;"
         private int _temp;
+        private bool _invariantNext;            // the next interpolated string formats its holes in the invariant culture
 
         private JsTranslator(Compilation compilation, CancellationToken ct)
         {
@@ -494,6 +495,8 @@ namespace Blazor.AutoGen.Generator
                 return Wrap(Expr(target)) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
             }
 
+            if (Culture(symbol, operation, inv) is { } cultured) return cultured;
+
             var args = Arguments(operation, inv);
             string? self = null;
             if (!symbol.IsStatic || symbol.ReducedFrom is not null)
@@ -520,6 +523,60 @@ namespace Blazor.AutoGen.Generator
             if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
                 return Substitute("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv);
             return Error(inv, NotInBrowser(symbol));
+        }
+
+        // Members that take a culture: Parse(s, provider), number.ToString(provider), FormattableString.Invariant($"..."),
+        // string.Create(provider, $"..."). The provider must be the invariant culture or the current one (the browser's).
+        private string? Culture(IMethodSymbol symbol, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            var d = (symbol.ReducedFrom ?? symbol).OriginalDefinition;
+            var key = Key(d);
+            ExpressionSyntax? Argument(int ordinal) =>
+                operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == ordinal && a.ArgumentKind == ArgumentKind.Explicit)?.Syntax is ArgumentSyntax a ? a.Expression : null;
+            string Invariant(int ordinal) => Argument(ordinal) is { } e ? Provider(e) : "false";
+            string Formatted(int ordinal)
+            {
+                if (Argument(ordinal) is not InterpolatedStringExpressionSyntax text) return Error(inv, "give it an interpolated string, $\"...\"");
+                _invariantNext = Invariant(ordinal - 1) == "true";
+                return Expr(text);
+            }
+            switch (key)
+            {
+                case "int.Parse(string, System.IFormatProvider)":
+                case "double.Parse(string, System.IFormatProvider)":
+                    return (d.ContainingType.SpecialType == SpecialType.System_Int32 ? "$parseInt(" : "$parseDouble(")
+                           + (Argument(0) is { } value ? Expr(value) : "undefined") + ", " + Invariant(1) + ")";
+                case "System.FormattableString.Invariant(System.FormattableString)":
+                    if (Argument(0) is not InterpolatedStringExpressionSyntax text) return Error(inv, "give it an interpolated string, $\"...\"");
+                    _invariantNext = true;
+                    return Expr(text);
+                case "string.Create(System.IFormatProvider, System.Runtime.CompilerServices.DefaultInterpolatedStringHandler)":
+                    return Formatted(1);
+            }
+            if (d.Name == "ToString" && d.Parameters.Length == 1 && TypeKey(d.Parameters[0].Type) == "System.IFormatProvider" && IsNumeric(symbol.ReceiverType))
+            {
+                var self = inv.Expression switch
+                {
+                    MemberAccessExpressionSyntax ma => Wrap(Expr(ma.Expression)),
+                    MemberBindingExpressionSyntax => Binding + _binding,
+                    _ => null,
+                };
+                return Substitute("$num({this}, " + Invariant(0) + ")", self, new List<string>(), inv);
+            }
+            return null;
+        }
+
+        // "true" for the invariant culture, "false" for the current one (the browser's language).
+        private string Provider(ExpressionSyntax e)
+        {
+            if (IsNullLiteral(e)) return "false";
+            var name = _model.GetSymbolInfo(e, _ct).Symbol is IPropertySymbol p ? p.ContainingType.ToDisplayString() + "." + p.Name : null;
+            return name switch
+            {
+                "System.Globalization.CultureInfo.InvariantCulture" or "System.Globalization.NumberFormatInfo.InvariantInfo" => "true",
+                "System.Globalization.CultureInfo.CurrentCulture" or "System.Globalization.CultureInfo.CurrentUICulture" or "System.Globalization.NumberFormatInfo.CurrentInfo" => "false",
+                _ => Error(e, "only CultureInfo.InvariantCulture and CultureInfo.CurrentCulture (the browser's language) can be used here"),
+            };
         }
 
         // Arguments in parameter order, with omitted optional ones written as their default and a params list as an array.
@@ -851,6 +908,8 @@ namespace Blazor.AutoGen.Generator
 
         private string Interpolated(InterpolatedStringExpressionSyntax s)
         {
+            var invariant = _invariantNext; // only this string's own holes: a nested $"..." uses the current culture, as in .NET
+            _invariantNext = false;
             var sb = new StringBuilder("`");
             foreach (var part in s.Contents)
             {
@@ -860,19 +919,22 @@ namespace Blazor.AutoGen.Generator
                 {
                     if (hole.AlignmentClause is not null || hole.FormatClause is not null)
                         Error(hole, "alignment and format strings aren't supported in interpolations");
-                    sb.Append("${").Append(Text(hole.Expression)).Append('}');
+                    sb.Append("${").Append(Text(hole.Expression, invariant)).Append('}');
                 }
             }
             return sb.Append('`').ToString();
         }
 
         // A value as .NET would turn it into text: null is "", bools are "True" and "False".
-        private string Text(ExpressionSyntax e)
+        private string Text(ExpressionSyntax e, bool invariant = false)
         {
             var info = _model.GetTypeInfo(e, _ct);
             var type = info.Type;
             var code = Expr(e);
-            if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool }) return code;
+            var number = "$num(" + code + (invariant ? ", true" : "") + ")"; // the culture's decimal separator and minus sign
+            if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool } constant)
+                return IsNumeric(type) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
+            if (IsNumeric(type)) return number;
             if (IsBool(type)) return Wrap(code) + " ? \"True\" : \"False\"";
             if (Underlying(type)?.TypeKind == TypeKind.Enum)
                 return Error(e, "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch");
@@ -1071,7 +1133,7 @@ namespace Blazor.AutoGen.Generator
                 var nullable = receiver?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
                 if (IsBool(receiver)) return nullable ? "(($v) => $v == null ? \"\" : $v ? \"True\" : \"False\")({this})" : "{this} ? \"True\" : \"False\"";
                 if (IsString(receiver) || IsChar(receiver)) return nullable ? "({this} ?? \"\")" : "{this}";
-                if (IsNumeric(receiver)) return nullable ? "(($v) => $v == null ? \"\" : String($v))({this})" : "String({this})";
+                if (IsNumeric(receiver)) return "$num({this})"; // the current culture; null is ""
             }
             return null;
         }
@@ -1131,9 +1193,9 @@ namespace Blazor.AutoGen.Generator
             ["string.Join(string, System.ReadOnlySpan<object>)"] = "{1}.join({0})",
             ["string.Join(string, System.Collections.Generic.IEnumerable<string>)"] = "[...{1}].join({0})",
             ["string.Join(string, System.Collections.Generic.IEnumerable<T>)"] = "[...{1}].join({0})",
-            // Number() takes "", "1.5" and "0x10" and gives NaN for the rest, where .NET throws.
-            ["int.Parse(string)"] = @"(($s) => { if (!/^\s*[+-]?\d+\s*$/.test($s)) throw new Error(""The input string '"" + $s + ""' was not in a correct format.""); const $n = Number($s); if ($n < -2147483648 || $n > 2147483647) throw new Error(""Value was either too large or too small for an Int32.""); return $n; })({0})",
-            ["double.Parse(string)"] = @"(($s) => { const $t = String($s).trim(); if (/^[+-]?(\d[\d,]*(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test($t)) return Number($t.replaceAll("","", """")); if (/^[+-]?(Infinity|∞)$/.test($t)) return $t[0] === ""-"" ? -Infinity : Infinity; if ($t === ""NaN"") return NaN; throw new Error(""The input string '"" + $s + ""' was not in a correct format.""); })({0})",
+            // In the current culture (the browser's language), throwing where .NET does; see ClientOnly.Numbers.
+            ["int.Parse(string)"] = "$parseInt({0})",
+            ["double.Parse(string)"] = "$parseDouble({0})",
             ["double.IsNaN(double)"] = "Number.isNaN({0})",
             ["System.Threading.Tasks.Task.Delay(int)"] = "new Promise($r => setTimeout($r, {0}))",
             ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task[])"] = "Promise.all({0})",
@@ -1346,7 +1408,7 @@ namespace Blazor.AutoGen.Generator
             char c => Str(c.ToString()),
             bool b => b ? "true" : "false",
             double d => Number(d),
-            float f => Number(f),
+            float f => Number(double.Parse(f.ToString("R", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture)), // 0.1f is 0.1, not 0.10000000149011612
             decimal or long or ulong => node is null ? "0" : Error(node, "long, ulong and decimal can't be held exactly by JavaScript numbers"),
             IFormattable n => n.ToString(null, CultureInfo.InvariantCulture),
             _ => node is null ? "null" : Error(node, "unsupported constant"),

@@ -223,7 +223,67 @@ namespace Blazor.AutoGen.Generator
             "const $int = (a, b) => { if (b === 0) throw new Error(\"Attempted to divide by zero.\"); if (a === -2147483648 && b === -1) throw new Error(\"Arithmetic operation resulted in an overflow.\"); };\n" +
             "const $div = (a, b) => { $int(a, b); return Math.trunc(a / b) + 0; };\n" +
             "const $mod = (a, b) => { $int(a, b); return a % b + 0; };\n" +
-            "const $nonEmpty = s => { if (s == null) throw new Error(\"Value cannot be null.\"); if (s === \"\") throw new Error(\"The value cannot be an empty string.\"); return s; };\n";
+            "const $nonEmpty = s => { if (s == null) throw new Error(\"Value cannot be null.\"); if (s === \"\") throw new Error(\"The value cannot be an empty string.\"); return s; };\n" +
+            Numbers;
+
+        // Numbers as text, and text as numbers, the way .NET does it in the browser: in the current culture, which is the
+        // browser's language (read once from Intl), or the invariant culture when the code asks for it. Text is .NET's
+        // shortest round-trip form: "1.5" (or "1,5"), "1E+17", "1E-05", "-0", "∞" or "Infinity", "NaN".
+        private const string Numbers = """
+            const $invariant = { d: ".", g: ",", m: "-", inf: "Infinity", nan: "NaN" };
+            let $current;
+            const $culture = inv => inv ? $invariant : $current ??= (() => {
+              try {
+                const f = new Intl.NumberFormat(), c = { ...$invariant };
+                for (const p of f.formatToParts(-1234.5)) {
+                  if (p.type === "decimal") c.d = p.value;
+                  else if (p.type === "group") c.g = p.value;
+                  else if (p.type === "minusSign") c.m = p.value;
+                }
+                c.inf = f.format(Infinity);
+                c.nan = f.format(NaN);
+                return c;
+              } catch (e) { return $invariant; }
+            })();
+            const $num = (x, inv) => {
+              if (x == null) return "";
+              const c = $culture(inv);
+              if (Number.isNaN(x)) return c.nan;
+              const a = Math.abs(x);
+              let s;
+              if (a === Infinity) s = c.inf;
+              else if (a !== 0 && (a >= 1e17 || a < 1e-4)) {
+                const [m, e] = a.toExponential().split("e");
+                const n = Math.abs(Number(e));
+                s = m.replace(".", c.d) + "E" + (e[0] === "-" ? c.m : "+") + (n < 10 ? "0" : "") + n;
+              } else s = String(a).replace(".", c.d);
+              return (x < 0 || Object.is(x, -0) ? c.m : "") + s;
+            };
+            const $ws = /^[\t-\r ]+|[\t-\r ]+$/g;
+            const $bad = s => new Error("The input string '" + s + "' was not in a correct format.");
+            const $sign = (t, c) => c.m !== "-" && t.startsWith(c.m) ? "-" + t.slice(c.m.length) : t;
+            const $parseInt = (s, inv) => {
+              if (s == null) throw new Error("Value cannot be null.");
+              const t = $sign(String(s).replace($ws, ""), $culture(inv));
+              if (!/^[+-]?\d+$/.test(t)) throw $bad(s);
+              const n = Number(t) + 0;
+              if (n < -2147483648 || n > 2147483647) throw new Error("Value was either too large or too small for an Int32.");
+              return n;
+            };
+            const $parseDouble = (s, inv) => {
+              if (s == null) throw new Error("Value cannot be null.");
+              const c = $culture(inv), t = $sign(String(s).replace($ws, ""), c), k = t.indexOf(c.d);
+              let i = (k < 0 ? t : t.slice(0, k)).split(c.g).join("");
+              if (/^[ \u00a0\u202f]$/.test(c.g)) i = i.replace(/[ \u00a0\u202f]/g, "");
+              const n = i + (k < 0 ? "" : "." + t.slice(k + c.d.length));
+              if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(n)) return Number(n);
+              const u = t.replace(/^[+-]/, "").toLowerCase();
+              if (u === c.inf.toLowerCase() || u === "infinity" || u === "\u221e") return t[0] === "-" ? -Infinity : Infinity;
+              if (u === c.nan.toLowerCase() || u === "nan") return NaN;
+              throw $bad(s);
+            };
+
+            """;
 
         /// <summary>A short, stable hash of the bundle (FNV-1a, 64 bits), for its URL and ETag.</summary>
         public static string Version(string bundle)

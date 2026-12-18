@@ -323,6 +323,71 @@ public sealed class ClientOnlyTests
         Assert.Equal("<a b> 7", Call(js, "BlazorAutoGen['Ui'].Show('a\"{} b`')").AsString());
     }
 
+    private const string CultureSource = """
+        using System.Globalization;
+        [ClientOnly]
+        public static partial class Num
+        {
+            public static string Show(double d, int i) => $"{d}|{i}|" + d + "|" + d.ToString() + "|" + i.ToString();
+            public static string Invariant(double d) =>
+                FormattableString.Invariant($"{d}px") + "|" + d.ToString(CultureInfo.InvariantCulture) + "|" + string.Create(CultureInfo.InvariantCulture, $"{d}");
+            public static string Nested(double d) => FormattableString.Invariant($"{d} {$"{d}"}");
+            public static double Parse(string s) => double.Parse(s);
+            public static double ParseInvariant(string s) => double.Parse(s, CultureInfo.InvariantCulture);
+            public static int ParseInt(string s) => int.Parse(s, CultureInfo.CurrentCulture);
+            public static string Text(double d) => d.ToString();
+            public static string Float() => $"{0.1f}";
+        }
+        """;
+
+    [Fact]
+    public void Numbers_use_the_browsers_language_unless_the_code_asks_for_the_invariant_culture()
+    {
+        var (js, _) = Run(CultureSource);
+        // A German browser: "," for decimals, "." between thousands.
+        js.Execute("""
+            globalThis.Intl = { NumberFormat: function () { return {
+                formatToParts: () => [{ type: 'minusSign', value: '-' }, { type: 'integer', value: '1' }, { type: 'group', value: '.' },
+                                      { type: 'integer', value: '234' }, { type: 'decimal', value: ',' }, { type: 'fraction', value: '5' }],
+                format: x => Number.isNaN(x) ? 'NaN' : '∞' }; } };
+            """);
+        Assert.Equal("1,5|-3|1,5|1,5|-3", Call(js, "BlazorAutoGen['Num'].Show(1.5, -3)").AsString());
+        Assert.Equal("1.5px|1.5|1.5", Call(js, "BlazorAutoGen['Num'].Invariant(1.5)").AsString());
+        Assert.Equal("1.5 1,5", Call(js, "BlazorAutoGen['Num'].Nested(1.5)").AsString()); // a nested $"..." is formatted on its own, in the current culture
+        Assert.Equal(1234.5, Call(js, "BlazorAutoGen['Num'].Parse(' 1.234,5 ')").AsNumber());
+        Assert.Equal(15, Call(js, "BlazorAutoGen['Num'].Parse('1.5')").AsNumber()); // as double.Parse("1.5") in de-DE
+        Assert.Equal(1234.5, Call(js, "BlazorAutoGen['Num'].ParseInvariant('1,234.5')").AsNumber());
+        Assert.Equal(-12, Call(js, "BlazorAutoGen['Num'].ParseInt('-12')").AsNumber());
+        Assert.Equal("∞|-∞", Call(js, "BlazorAutoGen['Num'].Text(Infinity) + '|' + BlazorAutoGen['Num'].Text(-Infinity)").AsString());
+        Assert.Equal(double.PositiveInfinity, Call(js, "BlazorAutoGen['Num'].Parse('∞')").AsNumber());
+    }
+
+    [Theory]
+    [InlineData(1.5)]
+    [InlineData(-0.0)]
+    [InlineData(1e15)]
+    [InlineData(123456789012345)]
+    [InlineData(1e16)]
+    [InlineData(1e17)]
+    [InlineData(1.2345678901234568e17)]
+    [InlineData(1e21)]
+    [InlineData(0.00009)]
+    [InlineData(1.5e-5)]
+    [InlineData(1e-5)]
+    [InlineData(0.0001)]
+    [InlineData(-2.5e-300)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void Numbers_read_as_dotnet_writes_them_without_intl(double value)
+    {
+        var (js, _) = Run(CultureSource);
+        js.Execute("globalThis.Intl = undefined;"); // no Intl: the invariant culture
+        var literal = double.IsNaN(value) ? "NaN" : double.IsPositiveInfinity(value) ? "Infinity" : value == 0 && double.IsNegative(value) ? "-0" : value.ToString("R", CultureInfo.InvariantCulture);
+        Assert.Equal(value.ToString(CultureInfo.InvariantCulture), Call(js, $"BlazorAutoGen['Num'].Text({literal})").AsString());
+        Assert.Equal(0.1f.ToString(CultureInfo.InvariantCulture), Call(js, "BlazorAutoGen['Num'].Float()").AsString());
+        if (!double.IsNaN(value)) Assert.Equal(value, Call(js, $"BlazorAutoGen['Num'].Parse(BlazorAutoGen['Num'].Text({literal}))").AsNumber());
+    }
+
     [Fact]
     public void Dtos_are_plain_objects_with_json_names_and_fetch_reads_them()
     {

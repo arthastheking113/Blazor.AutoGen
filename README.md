@@ -1456,10 +1456,18 @@ user (`MapRemoteServices().RequireAuthorization()`), since public pages need it 
 `?.`, `??`, `is null` and relational patterns, switch expressions, calls between `[ClientOnly]`
 methods (also across classes), constants and enums. Integers behave as in unchecked C#: they wrap
 on overflow and in narrowing casts, division truncates, and `/` or `%` by zero throws; a null
-`int?` makes arithmetic null and comparisons false. `int.Parse`/`double.Parse` throw on bad input
-(in the invariant format), `Replace` throws on an empty search string, and text
-reads as .NET writes it (`null` is `""`, `true` is `"True"`). The browser comes through the types in
-`Blazor.AutoGen.Browser`:
+`int?` makes arithmetic null and comparisons false. `int.Parse`/`double.Parse` throw on bad input,
+`Replace` throws on an empty search string, and text reads as .NET writes it (`null` is `""`,
+`true` is `"True"`, `1E+17`, `-0`).
+
+Numbers follow the current culture, as in .NET: here that is the browser's language, as it is in
+Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5"` as `1234.5`.
+For text a machine reads, such as CSS values, data attributes or URLs, ask for the invariant
+culture: `FormattableString.Invariant($"{width}px")`, `string.Create(CultureInfo.InvariantCulture, $"...")`,
+`x.ToString(CultureInfo.InvariantCulture)`, `double.Parse(s, CultureInfo.InvariantCulture)`.
+`CultureInfo.CurrentCulture` works too; other cultures and format strings (`{x:F2}`) don't.
+
+The browser comes through the types in `Blazor.AutoGen.Browser`:
 
 | Type | For |
 | --- | --- |
