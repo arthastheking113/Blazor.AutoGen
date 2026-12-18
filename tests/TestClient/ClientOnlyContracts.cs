@@ -208,7 +208,7 @@ public static partial class Parity
             Try(() => new List<int>(-n).Count.ToString()), Try(() => "abc".Contains(s!).ToString()),
             Try(() => "abc".StartsWith(s!, StringComparison.Ordinal).ToString()), Try(() => s!.Equals("x").ToString()),
         };
-        try { await Task.WhenAll(Fail("fast", 1), Fail("slow", 30)); }
+        try { await Task.WhenAll(Fail("fast", 0), Fail("slow", 30)); } // "fast" fails before WhenAll starts: a 1 ms timer could fire in the same tick as the 30 ms one on a busy machine
         catch (Exception e) { r.Add(e.Message); }
         try { await Task.Delay(-2); }
         catch (Exception e) { r.Add(e.Message); }
