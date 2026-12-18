@@ -54,4 +54,34 @@ namespace Blazor.AutoGen
         /// <summary>The JavaScript.</summary>
         public string Script { get; }
     }
+
+    /// <summary>
+    /// A data type's property initializer, translated to JavaScript. Written by the generator into the assembly that
+    /// declares the type, because compiled code doesn't keep initializers: a <see cref="ClientOnlyAttribute"/> method in
+    /// a project that references it gives a property missing from JSON this value, as System.Text.Json does. Not for your
+    /// code.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
+    public sealed class ClientDefaultAttribute : Attribute
+    {
+        /// <param name="type">The type's metadata name (<c>Namespace.Outer+Inner</c>).</param>
+        /// <param name="property">The property's name.</param>
+        /// <param name="script">The JavaScript of its initializer.</param>
+        public ClientDefaultAttribute(string type, string property, string script)
+        {
+            Type = type;
+            Property = property;
+            Script = script;
+        }
+
+        /// <summary>The type's metadata name (<c>Namespace.Outer+Inner</c>).</summary>
+        public string Type { get; }
+
+        /// <summary>The property's name.</summary>
+        public string Property { get; }
+
+        /// <summary>The JavaScript of its initializer.</summary>
+        public string Script { get; }
+    }
 }

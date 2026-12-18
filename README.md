@@ -1471,13 +1471,21 @@ would differ the generated code does what .NET does:
   of a null `int?`, a switch expression no arm matches; `new ArgumentNullException("id")` says
   `"Value cannot be null. (Parameter 'id')"`.
 * **Values.** Structs are copied where C# copies them (assigned, passed, returned, put in a list,
-  a `foreach` variable), so changing a copy leaves the original alone; a value-type property
-  missing from JSON reads as its default (`0`, `false`), as .NET deserializes it (a missing reference
-  property reads as `null`, where .NET would keep the property's initializer).
+  a `foreach` variable), so changing a copy leaves the original alone.
+* **JSON.** What `Http.GetJson<T>`, `Http.PostJson<T>` and `Response.Json<T>` read is `T` as
+  System.Text.Json makes it: a property the JSON lacks keeps its initializer (`= 10`, `= new()`,
+  `= ""`) or a record parameter's default, a `[JsonIgnore]` one always does, an explicit `null`
+  stays `null`, a missing `required` or `[JsonRequired]` property and a `null` where `T` has a
+  non-nullable number, `bool`, enum or struct throw System.Text.Json's message (with its path,
+  `$.items[1]`), and its lists are lists (a change during their `foreach` throws) while its arrays are
+  arrays. This holds for types compiled in another project too: the generator records the
+  initializers of each project's public data types (as `[assembly: ClientDefault]`, since compiled
+  code doesn't keep them), and the project that reads them uses those.
 
-One difference remains: a value-type property missing from JSON, on a DTO compiled in another
-assembly (a package, not a project of the solution), reads as its type's default, not as its
-initializer, which compiled code doesn't carry.
+Where that can't reach: a data type from a package that doesn't use Blazor.AutoGen gives a missing
+property its type's default (`0`, `null`), not its initializer (nothing recorded it); and the
+message for a `null` where a value can't be ends at its path, without the line and byte position
+System.Text.Json adds, which a parsed object no longer has.
 
 Numbers follow the current culture, as in .NET: here that is the browser's language, as it is in
 Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5"` as `1234.5`.
@@ -1619,6 +1627,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
 | Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[assembly: ClientScript]` attributes; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
+| Any project with public data types | their property initializers, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere read JSON as System.Text.Json does |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 

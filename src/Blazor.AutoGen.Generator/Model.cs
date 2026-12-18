@@ -119,6 +119,9 @@ namespace Blazor.AutoGen.Generator
     /// <summary>A [ClientOnly] class's script, by the class's full name.</summary>
     internal sealed record ClientScriptModel(string Name, string Script);
 
+    /// <summary>A data type's property initializer, as JavaScript, for its assembly to record (ClientDefaultAttribute).</summary>
+    internal sealed record ClientDefaultModel(string Type, string Property, string Script);
+
     internal sealed record DiagnosticInfo(string Id, LocationInfo? Location, EquatableArray<string> Arguments);
 
     internal sealed record LocationInfo(string Path, TextSpan Span, LinePositionSpan LineSpan)

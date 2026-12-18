@@ -125,6 +125,7 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | otherwise `IServiceCollection` + `ServiceCollectionDescriptorExtensions` + `HttpClientJsonExtensions` | proxies, `RemoteHttp`, `AddRemoteClients` |
 | neither | nothing |
 | a `[ClientOnly]` class, in any project | its `Js` helpers and an `[assembly: ClientScript]` attribute holding its script (`ClientOnly.g.cs`); a server project also serves every script it sees |
+| a public data type with property initializers, in any project | an `[assembly: ClientDefault("Ns.Type", "Property", "<JavaScript>")]` attribute per translatable initializer (`ClientDefaults.g.cs`): compiled code doesn't keep initializers, so a project reading the type from JSON in a `[ClientOnly]` method gives a missing property this value, as System.Text.Json does |
 | the client case, in a library project (`OutputType` `Library`) that never calls `AddRemoteClients()` | nothing: the proxies are internal, so only that call could use them; the apps that reference the library generate their own |
 | any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only) |
 | any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121). Unless it declares `[Remote]` interfaces of its own: then it generates, so they get code, and reports BAG022 at each of them |

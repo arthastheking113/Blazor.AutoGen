@@ -21,7 +21,10 @@ All notable changes to this project are documented here. The format follows
   its methods use (a class that only toggles a menu gets a 674-byte script), and is served Brotli-
   or gzip-compressed. The JavaScript does what .NET 10 does where the two languages differ (integer and
   float arithmetic, casts, text and culture, nulls, struct copies, exceptions and their messages), and
-  what it can't do faithfully is a build error. Apps that don't use it see no change.
+  what it can't do faithfully is a build error. JSON read in the browser is what System.Text.Json
+  makes (initializers for missing properties, required members, lists), for types compiled in other
+  projects too, whose initializers the generator records as `[assembly: ClientDefault]`. Apps that
+  don't use it see no change.
 
 ## [1.1.0] - 2026-12-17
 

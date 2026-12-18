@@ -185,6 +185,36 @@ namespace Blazor.AutoGen.Generator
             return sb.ToString();
         }
 
+        /// <summary>
+        /// A property initializer of a public data type, as JavaScript, for its assembly to record: null when the type isn't
+        /// one other assemblies can read as JSON, or the initializer can't be translated.
+        /// </summary>
+        public static ClientDefaultModel? ReadDefault(PropertyDeclarationSyntax syntax, SemanticModel model, CancellationToken ct)
+        {
+            if (model.Compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return null;
+            if (model.GetDeclaredSymbol(syntax, ct) is not IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } p
+                || p.DeclaredAccessibility != Accessibility.Public) return null;
+            var type = p.ContainingType;
+            for (var t = type; t is not null; t = t.ContainingType)
+                if (t.DeclaredAccessibility != Accessibility.Public || t.IsGenericType) return null;
+            if (type.IsStatic || type.TypeKind is not (TypeKind.Class or TypeKind.Struct) || JsTranslator.IsClientOnly(type) || JsTranslator.IsBrowserType(type))
+                return null;
+            // Data derives from object or from the app's own types: not a component, a controller, an exception, a DbContext.
+            for (var b = type.BaseType; b is not null && b.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); b = b.BaseType)
+                if (!JsTranslator.IsAppCode(b)) return null;
+            return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new ClientDefaultModel(JsTranslator.MetadataName(type), p.Name, script) : null;
+        }
+
+        /// <summary>The C# that records this project's data types' initializers: [assembly: ClientDefault(type, property, script)].</summary>
+        public static string EmitDefaults(IReadOnlyList<ClientDefaultModel> defaults)
+        {
+            var sb = new StringBuilder(Shared.Header);
+            foreach (var d in defaults)
+                sb.Append("[assembly: global::Blazor.AutoGen.ClientDefaultAttribute(").Append(SymbolDisplay.FormatLiteral(d.Type, quote: true)).Append(", ")
+                    .Append(SymbolDisplay.FormatLiteral(d.Property, quote: true)).Append(", ").Append(SymbolDisplay.FormatLiteral(d.Script, quote: true)).Append(")]\n");
+            return sb.ToString();
+        }
+
         /// <summary>The script served to the browser: every class's script, in one function that shares <c>$B</c>.</summary>
         public static string Bundle(IReadOnlyList<ClientScriptModel> scripts)
         {
@@ -319,8 +349,10 @@ namespace Blazor.AutoGen.Generator
             "const $removeAt = (l, i) => { $range(i, l.length, 1); $bump(l).splice(i, 1); };\n" +
             "const $wi = (l, i, k) => { $range(i, l.length, k); if ($versioned(l, k)) $bump(l); return i; };\n" +
             "const $newList = a => { if (!($ver in a)) a[$ver] = 0; return a; };\n" +
-            // JSON read: the value once shape has given its lists their version.
-            "const $json = (p, shape) => p.then(v => { shape(v); return v; });\n" +
+            // JSON read: the value once shape has made it what System.Text.Json makes (see JsTranslator.JsonShape).
+            "const $json = (p, shape) => p.then(v => { shape(v, \"$\"); return v; });\n" +
+            "const $jsonNull = (type, path) => new Error(\"The JSON value could not be converted to \" + type + \". Path: \" + path + \".\");\n" +
+            "const $required = (v, type, keys) => { const missing = keys.filter(k => v[k] === undefined); if (missing.length) throw new Error(\"JSON deserialization for type '\" + type + \"' was missing required properties including: \" + missing.map(k => \"'\" + k + \"'\").join(\", \") + \".\"); };\n" +
             "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +

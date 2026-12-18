@@ -585,7 +585,7 @@ namespace Blazor.AutoGen.Generator
             HasRemote(m) || m.ContainingType.TypeKind == TypeKind.Interface && IsRemoteInterface(m.ContainingType)
             || m.ContainingType.AllInterfaces.Any(IsRemoteInterface);
 
-        private static bool IsAppCode(INamedTypeSymbol t)
+        internal static bool IsAppCode(INamedTypeSymbol t)
         {
             var ns = t.ContainingNamespace?.ToDisplayString() ?? "";
             return !(ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal));
@@ -656,42 +656,86 @@ namespace Blazor.AutoGen.Generator
             m.TypeArguments.Length == 1 && m.ContainingType.ToDisplayString() is "Blazor.AutoGen.Browser.Http" or "Blazor.AutoGen.Browser.Response"
             && m.Name is "GetJson" or "PostJson" or "Json" ? m.TypeArguments[0] : null;
 
-        // A function that gives the lists in a JSON value of this type their version (see $newList), or null when it has
-        // none. System.Text.Json makes a List<T> for List<T> and for the collection interfaces, and an array for T[]. Each
-        // data type is a named function, so a type inside itself (a tree) is followed all the way down.
+        // A function (value, path) that makes a JSON value of this type what System.Text.Json makes of it, or null when
+        // nothing is to be done: a property the JSON lacks gets the value the object was made with (its initializer), a
+        // missing required one throws, a null where .NET has a non-nullable value throws, and the arrays .NET makes lists
+        // of (List<T> and the collection interfaces, not T[]) get a list's version (see $newList). Each data type is a named
+        // function, so a type inside itself (a tree) is followed all the way down. The path is .NET's: $.items[0].count.
         private string? JsonShape(ITypeSymbol root)
         {
             var functions = new Dictionary<ITypeSymbol, (string Name, string? Body)>(SymbolEqualityComparer.Default);
             var any = false;
+            // A null where the type can't hold one: throws System.Text.Json's message (without its line and byte position).
+            string? NullCheck(ITypeSymbol type, string value, string path)
+            {
+                if (!type.IsValueType || IsNullable(type)) return null;
+                any = true;
+                return "if (" + value + " === null) throw $jsonNull(" + Str(type is INamedTypeSymbol named ? MetadataName(named) : type.ToDisplayString()) + ", " + path + ");";
+            }
+            string? Items(ITypeSymbol element)
+            {
+                var check = NullCheck(element, "$x", "$q");
+                var inner = Of(element);
+                if (check is null && inner is null) return null;
+                return "$v.forEach(($x, $i) => { const $q = $p + \"[\" + $i + \"]\"; " + check + (inner is null ? "" : " (" + inner + ")($x, $q);") + " });";
+            }
             string? Of(ITypeSymbol type)
             {
                 var t = Underlying(type);
                 if (t is IArrayTypeSymbol array)
-                    return Of(array.ElementType) is { } item ? "$v => { if (Array.isArray($v)) $v.forEach(" + item + "); }" : null;
+                    return Items(array.ElementType) is { } each ? "($v, $p) => { if (Array.isArray($v)) { " + each + " } }" : null;
                 if (t is INamedTypeSymbol { TypeArguments.Length: 1 } list && list.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>"
                         or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IEnumerable<T>"
                         or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.IReadOnlyCollection<T>")
                 {
                     any = true;
-                    return "$v => { if (Array.isArray($v)) { $newList($v);" + (Of(list.TypeArguments[0]) is { } each ? " $v.forEach(" + each + ");" : "") + " } }";
+                    return "($v, $p) => { if (Array.isArray($v)) { $newList($v); " + Items(list.TypeArguments[0]) + " } }";
                 }
                 if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
                 if (functions.TryGetValue(dto, out var known)) return known.Name; // being written, or written: called by name
                 var name = "$s" + functions.Count;
                 functions[dto] = (name, null);
                 var parts = new List<string>();
-                foreach (var p in Properties(dto).Where(IsData))
-                    if (Of(p.Type) is { } inner)
+                var properties = Properties(dto).Where(IsData).ToList();
+                // A required property missing throws, as System.Text.Json's JsonException does.
+                var required = properties.Where(p => p.IsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute")).ToList();
+                if (required.Count > 0)
+                {
+                    any = true;
+                    parts.Add("$required($v, " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(JsonName(p)))) + "]);");
+                }
+                foreach (var p in properties)
+                {
+                    var access = Access(p);
+                    var path = "$p + " + Str("." + JsonName(p));
+                    if (NullCheck(p.Type, access, path) is { } check) parts.Add(check);
+                    // Missing from the JSON (not null in it): the value the object was made with, as System.Text.Json leaves it.
+                    if (!required.Contains(p, SymbolEqualityComparer.Default) && Quietly(() => Default(p)) is { } made && made != "null")
                     {
-                        var key = PropertyKey(p);
-                        parts.Add("(" + inner + ")($v" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key) + ");");
+                        any = true;
+                        parts.Add("if (" + access + " === undefined) " + access + " = " + made + ";");
+                    }
+                    if (Of(p.Type) is { } inner) parts.Add("(" + inner + ")(" + access + ", " + path + ");");
+                }
+                // [JsonIgnore]d properties are never in the JSON: they keep what the object was made with.
+                foreach (var p in dto.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && p.DeclaredAccessibility == Accessibility.Public && IsData(p)
+                             && p.GetAttributes().Any(a => a.AttributeClass?.Name == "JsonIgnoreAttribute")))
+                    if (Quietly(() => Default(p)) is { } made && made != "null")
+                    {
+                        any = true;
+                        parts.Add("if (" + Access(p) + " === undefined) " + Access(p) + " = " + made + ";");
                     }
                 functions[dto] = (name, parts.Count == 0 ? null : string.Join(" ", parts));
                 return name;
             }
+            static string Access(IPropertySymbol p)
+            {
+                var key = PropertyKey(p);
+                return "$v" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key);
+            }
             var shape = Of(root);
             if (!any || shape is null) return null;
-            var defined = functions.Values.Select(f => "const " + f.Name + " = $v => { " + (f.Body is null ? "" : "if ($v != null) { " + f.Body + " } ") + "};");
+            var defined = functions.Values.Select(f => "const " + f.Name + " = ($v, $p) => { " + (f.Body is null ? "" : "if ($v != null) { " + f.Body + " } ") + "};");
             return "(() => { " + string.Join(" ", defined) + " return " + shape + "; })()";
         }
 
@@ -1891,6 +1935,11 @@ namespace Blazor.AutoGen.Generator
                         yield return p;
         }
 
+        // A property's name in JSON: its [JsonPropertyName], or its name in camelCase.
+        private static string JsonName(IPropertySymbol p) =>
+            p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute")
+                ?.ConstructorArguments.FirstOrDefault().Value as string ?? Camel(p.Name);
+
         private static string PropertyKey(IPropertySymbol p)
         {
             var named = p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute");
@@ -1900,18 +1949,77 @@ namespace Blazor.AutoGen.Generator
         private static string Key(string name) => Regex.IsMatch(name, "^[A-Za-z_$][A-Za-z0-9_$]*$") ? name : Str(name);
 
         // A property's value when the code doesn't set it: its initializer, or the type's default.
+        // A property's value when nothing sets it: its initializer (from source, or for a type compiled elsewhere the one its
+        // assembly recorded, see ClientDefaultAttribute), a record's constructor parameter default, or the type's default.
         private string Default(IPropertySymbol p)
         {
-            foreach (var r in p.DeclaringSyntaxReferences)
-                if (r.GetSyntax(_ct) is PropertyDeclarationSyntax { Initializer: { } init })
-                {
-                    var saved = _model;
-                    Use(init.SyntaxTree);
-                    var code = Expr(init.Value);
-                    _model = saved;
-                    return code;
-                }
+            if (Initializer(p) is { } init)
+            {
+                var saved = _model;
+                Use(init.SyntaxTree);
+                var code = Expr(init.Value);
+                _model = saved;
+                return code;
+            }
+            if (Recorded(p) is { } script) return script;
+            if (p.ContainingType.IsRecord && p.ContainingType.InstanceConstructors.SelectMany(c => c.Parameters)
+                    .FirstOrDefault(x => x.Name == p.Name && x.HasExplicitDefaultValue) is { } parameter)
+                return DefaultArgument(parameter, null);
             return Default(p.Type, null);
+        }
+
+        private EqualsValueClauseSyntax? Initializer(IPropertySymbol p) =>
+            p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>().Select(d => d.Initializer).FirstOrDefault(i => i is not null);
+
+        // The initializers an assembly recorded for its types (ClientDefaultAttribute), by "type|property".
+        private readonly Dictionary<IAssemblySymbol, Dictionary<string, string>> _recorded = new(SymbolEqualityComparer.Default);
+
+        private string? Recorded(IPropertySymbol p)
+        {
+            var assembly = p.ContainingAssembly;
+            if (assembly is null || p.DeclaringSyntaxReferences.Length > 0) return null;
+            if (!_recorded.TryGetValue(assembly, out var scripts))
+                _recorded[assembly] = scripts = assembly.GetAttributes()
+                    .Where(a => a.AttributeClass?.ToDisplayString() == ClientDefaultAttributeName && a.ConstructorArguments.Length == 3)
+                    .Select(a => (Key: a.ConstructorArguments[0].Value + "|" + a.ConstructorArguments[1].Value, Script: a.ConstructorArguments[2].Value as string))
+                    .Where(x => x.Script is not null)
+                    .GroupBy(x => x.Key).ToDictionary(g => g.Key, g => g.First().Script!, StringComparer.Ordinal);
+            return scripts.TryGetValue(MetadataName(p.ContainingType) + "|" + p.Name, out var script) ? script : null;
+        }
+
+        internal const string ClientDefaultAttributeName = "Blazor.AutoGen.ClientDefaultAttribute";
+
+        // A type's name as .NET's Type.FullName writes it: Namespace.Outer+Inner.
+        internal static string MetadataName(INamedTypeSymbol t)
+        {
+            var name = t.MetadataName;
+            for (var outer = t.ContainingType; outer is not null; outer = outer.ContainingType) name = outer.MetadataName + "+" + name;
+            return t.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() + "." + name : name;
+        }
+
+        // Translates without reporting: null when the code can't be translated (its problems are then nobody's: a value
+        // only filled in when JSON lacks it).
+        private string? Quietly(Func<string> translate)
+        {
+            var (count, reported) = (_diagnostics.Count, new HashSet<(string, Microsoft.CodeAnalysis.Text.TextSpan, string)>(_reported));
+            var code = translate();
+            if (_diagnostics.Count == count) return code;
+            _diagnostics.RemoveRange(count, _diagnostics.Count - count);
+            _reported.Clear();
+            _reported.UnionWith(reported);
+            return null;
+        }
+
+        /// <summary>
+        /// A property initializer of a data type, as JavaScript, for its assembly to record (ClientDefaultAttribute); null
+        /// when it has none, or one that can't be translated.
+        /// </summary>
+        public static string? RecordedDefault(IPropertySymbol p, Compilation compilation, CancellationToken ct)
+        {
+            var t = new JsTranslator(compilation, ct);
+            if (t.Initializer(p) is not { } init) return null;
+            t.Use(init.SyntaxTree);
+            return t.Quietly(() => t.Expr(init.Value)) is { } code ? JsMinifier.Minify(code) : null;
         }
 
         private string Default(ITypeSymbol? t, SyntaxNode? node)

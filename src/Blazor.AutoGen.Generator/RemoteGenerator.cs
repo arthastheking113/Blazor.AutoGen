@@ -269,6 +269,21 @@ namespace Blazor.AutoGen.Generator
                 })
                 .WithTrackingName("EmitInput");
 
+            // Property initializers of this project's data types, as JavaScript: compiled code doesn't keep them, so a
+            // project that references this one reads them here to give a property missing from JSON its initializer.
+            var clientDefaults = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => node is PropertyDeclarationSyntax { Initializer: not null } p && p.Parent is TypeDeclarationSyntax,
+                    static (ctx, ct) => ClientOnly.ReadDefault((PropertyDeclarationSyntax)ctx.Node, ctx.SemanticModel, ct))
+                .Where(static d => d is not null)
+                .Collect()
+                .Select(static (x, _) => new EquatableArray<ClientDefaultModel>(x.Select(d => d!).OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)))
+                .WithTrackingName("ClientDefaults");
+            context.RegisterSourceOutput(clientDefaults, static (spc, defaults) =>
+            {
+                if (defaults.Count > 0) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.ToList()));
+            });
+
             context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default }))),
                 static (spc, models) =>
                 {

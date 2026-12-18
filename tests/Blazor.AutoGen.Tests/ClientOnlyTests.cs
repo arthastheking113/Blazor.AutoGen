@@ -1397,6 +1397,80 @@ public sealed class ClientOnlyTests
         Assert.Equal($"{modified}|2|{modified}", Call(js, "BlazorAutoGen['Orders'].Run()").AsString());
     }
 
+    // JSON that lacks properties: each gets what System.Text.Json leaves it (its initializer, a record parameter's default)
+    // and a required one throws. With the types in the same project, and compiled in another (an assembly, whose
+    // initializers its own generator recorded as ClientDefault attributes): the results are .NET 10's.
+    private const string Shop = """
+        namespace Shop
+        {
+            public class Addr { public string Street { get; set; } = "main"; }
+            public class C
+            {
+                public int Count { get; set; } = 10;
+                public string Name { get; set; } = "n";
+                public string? Nick { get; set; } = "x";
+                public List<int> Items { get; set; } = new() { 1 };
+                public Addr Home { get; set; } = new();
+                public bool Flag { get; init; } = true;
+                public int Explicit { get; set; }
+                [System.Text.Json.Serialization.JsonIgnore] public int Hidden { get; set; } = 7;
+            }
+            public record R(int A, string B = "b", int C = 3) { public int D { get; init; } = 4; }
+            public class Req { public required string Name { get; set; } public int Other { get; set; } }
+        }
+        """;
+
+    private const string ShopReader = """
+        [ClientOnly]
+        public static partial class Reader
+        {
+            public static async Task<string> Read()
+            {
+                var c = await Http.GetJson<Shop.C>("c");
+                var r = await Http.GetJson<Shop.R>("r");
+                string req;
+                try { req = (await Http.GetJson<Shop.Req>("req")).Name; }
+                catch (Exception e) { req = e.Message; }
+                string nulls = "";
+                foreach (var url in new[] { "count-null", "item-null" })
+                {
+                    try { await Http.GetJson<Shop.C>(url); nulls += "no throw|"; }
+                    catch (Exception e) { nulls += e.Message + "|"; }
+                }
+                return nulls + c.Count + "|" + c.Name + "|" + (c.Nick == null) + "|" + c.Items.Count + "|" + c.Home.Street + "|" + c.Flag + "|" + c.Explicit + "|" + c.Hidden
+                    + "|" + r.A + "|" + r.B + "|" + r.C + "|" + r.D + "|" + req;
+            }
+        }
+        """;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Properties_missing_from_json_get_what_dotnet_gives_them(bool compiledElsewhere)
+    {
+        Engine js;
+        if (!compiledElsewhere) js = Run(Shop + "\n" + ShopReader).Engine;
+        else
+        {
+            // The types' project, with Blazor.AutoGen: compiled, so the reader sees only metadata (and the attributes).
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + Shop, ProjectKind.PlainClient, name: "Shop"), out var shop, out _);
+            Assert.Contains(shop.SyntaxTrees, t => t.FilePath.EndsWith("ClientDefaults.g.cs"));
+            using var image = new MemoryStream();
+            var emitted = shop.Emit(image);
+            Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+            var reference = MetadataReference.CreateFromImage(image.ToArray());
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + ShopReader, ProjectKind.Server, extra: [reference]), out var output, out var diagnostics);
+            Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+            js = new Engine();
+            js.Execute(FakeBrowser);
+            js.Execute(Bundle(output));
+        }
+        js.Execute("responses['c'] = { nick: null }; responses['r'] = { a: 5 }; responses['req'] = { other: 1 }; responses['count-null'] = { count: null }; responses['item-null'] = { items: [1, null] };");
+        Assert.Equal("The JSON value could not be converted to System.Int32. Path: $.count.|The JSON value could not be converted to System.Int32. Path: $.items[1].|10|n|True|1|main|True|0|7|5|b|3|4|JSON deserialization for type 'Shop.Req' was missing required properties including: 'name'.",
+            Call(js, "BlazorAutoGen['Reader'].Read()").AsString());
+    }
+
     [Fact]
     public void Lambdas_in_loops_capture_the_variables_csharp_gives_them()
     {
