@@ -982,6 +982,31 @@ public sealed class ClientOnlyTests
         Assert.Equal("8|2|5|4|6|3|7|9|8|8|1|2|3", Call(js, "BlazorAutoGen['Structs'].Run()").AsString());
     }
 
+    [Fact]
+    public void Lambdas_in_loops_capture_the_variables_csharp_gives_them()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Loops
+            {
+                public static string Run()
+                {
+                    var fs = new List<Func<int>>();
+                    for (var i = 0; i < 3; i++) fs.Add(() => i);            // one i for the loop: 3, 3, 3
+                    foreach (var n in new[] { 1, 2 }) fs.Add(() => n);      // one n per iteration: 1, 2
+                    var k = 0;
+                    while (k < 2) { var copy = k; fs.Add(() => copy); k++; } // one copy per iteration: 0, 1
+                    for (var j = 0; j < 2; j++) { int Get() => j * 10; fs.Add(Get); } // a local function: 20, 20
+                    var parts = new List<string>();
+                    foreach (var f in fs) parts.Add(f().ToString());
+                    for (var m = 0; m < 2; m++) parts.Add(m.ToString());      // not captured: as it was
+                    return string.Join(",", parts);
+                }
+            }
+            """);
+        Assert.Equal("3,3,3,1,2,0,1,20,20,0,1", Call(js, "BlazorAutoGen['Loops'].Run()").AsString());
+    }
+
     [Theory]
     [InlineData("public struct P { public int X { get; set; } } [ClientOnly] public static partial class Ui { private static bool M(List<P> l, P p) => l.Contains(p); }")]
     [InlineData("public record R(int X); [ClientOnly] public static partial class Ui { private static int M(List<R> l, R r) => l.IndexOf(r); }")]

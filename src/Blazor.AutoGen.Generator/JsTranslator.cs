@@ -152,12 +152,28 @@ namespace Blazor.AutoGen.Generator
                     break;
                 case ForStatementSyntax f:
                 {
+                    // JavaScript's for (let i...) gives each iteration its own i; C# has one i for the whole loop. When a
+                    // lambda or local function captures it, it's declared before the loop, so they all see the one variable.
+                    var shared = f.Declaration is not null && _model.AnalyzeDataFlow(f) is { Succeeded: true } flow
+                        && f.Declaration.Variables.Any(v => _model.GetDeclaredSymbol(v, _ct) is ILocalSymbol local && flow.Captured.Contains(local, SymbolEqualityComparer.Default));
                     var init = f.Declaration is not null ? Declaration(f.Declaration, "let") : string.Join(", ", f.Initializers.Select(x => Expr(x, statement: true)));
+                    if (shared)
+                    {
+                        w.Line("{");
+                        w.Indent++;
+                        w.Line(init + ";");
+                        init = "";
+                    }
                     var condition = f.Condition is null ? "" : Expr(f.Condition);
                     var next = string.Join(", ", f.Incrementors.Select(x => Expr(x, statement: true)));
                     w.Line($"for ({init}; {condition}; {next}) {{");
                     Embedded(f.Statement, w);
                     w.Line("}");
+                    if (shared)
+                    {
+                        w.Indent--;
+                        w.Line("}");
+                    }
                     break;
                 }
                 case ForEachStatementSyntax fe:
