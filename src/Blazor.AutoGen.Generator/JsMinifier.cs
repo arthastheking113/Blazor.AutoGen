@@ -97,21 +97,36 @@ namespace Blazor.AutoGen.Generator
             return i + 1;
         }
 
-        // From after "${" to after its "}", over nested braces, strings and templates.
+        // From after "${" to after its "}", over nested braces, strings, templates and regular expressions (whose
+        // quotes and braces, /"/ or /\{/, aren't the expression's).
         private static int SkipExpression(string js, int i)
         {
             var depth = 1;
+            char last = '{';
+            var word = "";
             while (i < js.Length && depth > 0)
             {
                 var c = js[i];
+                if (char.IsWhiteSpace(c)) { i++; continue; }
+                var start = i;
                 if (c == '"' || c == '\'') i = SkipString(js, i);
                 else if (c == '`') i = SkipTemplate(js, i);
+                else if (c == '/' && RegexMayStart(last, word)) i = SkipRegex(js, i);
+                else if (IsWord(c))
+                {
+                    while (i < js.Length && IsWord(js[i])) i++;
+                    word = js.Substring(start, i - start);
+                    last = js[i - 1];
+                    continue;
+                }
                 else
                 {
                     if (c == '{') depth++;
                     else if (c == '}') depth--;
                     i++;
                 }
+                last = js[i - 1];
+                word = "";
             }
             return i;
         }

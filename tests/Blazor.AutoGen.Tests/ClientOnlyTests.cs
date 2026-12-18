@@ -306,6 +306,24 @@ public sealed class ClientOnlyTests
     }
 
     [Fact]
+    public void Minifying_keeps_quotes_and_braces_of_a_regex_inside_an_interpolation()
+    {
+        var (js, _) = Run("""
+            public static class Clean
+            {
+                [JsTemplate("{0}.replace(/[\"{}`]/g, \"\")")]
+                public static string Strip(string s) => throw null!;
+            }
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static string Show(string s) => $"<{Clean.Strip(s)}> {s.Length}";
+            }
+            """);
+        Assert.Equal("<a b> 7", Call(js, "BlazorAutoGen['Ui'].Show('a\"{} b`')").AsString());
+    }
+
+    [Fact]
     public void Dtos_are_plain_objects_with_json_names_and_fetch_reads_them()
     {
         var (js, _) = Run("""
@@ -645,6 +663,13 @@ public sealed class ClientOnlyTests
             var answer = await http.SendAsync(compressed);
             Assert.Contains("Accept-Encoding", answer.Headers.Vary);
             Assert.Equal(expected, answer.Content.Headers.ContentEncoding.SingleOrDefault());
+            // Each representation has its own strong ETag, and revalidating it answers 304.
+            var tag = answer.Headers.ETag!.Tag;
+            Assert.Equal("\"" + BlazorAutoGenScripts.Version + (expected is null ? "" : "-" + expected) + "\"", tag);
+            var again = new HttpRequestMessage(HttpMethod.Get, "/" + BlazorAutoGenScripts.Src);
+            again.Headers.TryAddWithoutValidation("Accept-Encoding", accept);
+            again.Headers.TryAddWithoutValidation("If-None-Match", tag);
+            Assert.Equal(HttpStatusCode.NotModified, (await http.SendAsync(again)).StatusCode);
             var raw = await answer.Content.ReadAsByteArrayAsync();
             Stream body = expected switch
             {

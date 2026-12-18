@@ -1214,10 +1214,14 @@ namespace Blazor.AutoGen.Generator
                                 var plain = global::System.Text.Encoding.UTF8.GetBytes(global::BlazorAutoGenScripts.Script);
                                 var brotli = Compressed(plain, static s => new global::System.IO.Compression.BrotliStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true));
                                 var gzip = Compressed(plain, static s => new global::System.IO.Compression.GZipStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true));
-                                const string etag = "\"" + global::BlazorAutoGenScripts.Version + "\"";
                                 var endpoint = global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.MapMethods(endpoints, "{{ClientOnly.Route}}", new[] { "GET", "HEAD" }, (global::Microsoft.AspNetCore.Http.RequestDelegate)(context =>
                                 {
                                     var response = context.Response;
+                                    var encoding = ChooseEncoding(context.Request.Headers.AcceptEncoding);
+                                    // A strong ETag per representation: the Brotli, gzip and plain bytes differ.
+                                    var etag = encoding == "br" ? "\"" + global::BlazorAutoGenScripts.Version + "-br\""
+                                        : encoding == "gzip" ? "\"" + global::BlazorAutoGenScripts.Version + "-gzip\""
+                                        : "\"" + global::BlazorAutoGenScripts.Version + "\"";
                                     response.Headers.ETag = etag;
                                     // The versioned URL (BlazorAutoGenScripts.Src) never changes content: browsers keep it. Any other is revalidated.
                                     response.Headers.CacheControl = context.Request.Query["v"] == global::BlazorAutoGenScripts.Version ? "public, max-age=31536000, immutable" : "no-cache";
@@ -1231,7 +1235,6 @@ namespace Blazor.AutoGen.Generator
                                         return global::System.Threading.Tasks.Task.CompletedTask;
                                     }
                                     response.ContentType = "text/javascript; charset=utf-8";
-                                    var encoding = ChooseEncoding(context.Request.Headers.AcceptEncoding);
                                     var bytes = encoding == "br" ? brotli : encoding == "gzip" ? gzip : plain;
                                     if (encoding is not null) response.Headers.ContentEncoding = encoding;
                                     response.ContentLength = bytes.Length;

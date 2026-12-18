@@ -1204,7 +1204,6 @@ namespace Blazor.AutoGen.Generator
             t.AllInterfaces.Concat(t is INamedTypeSymbol self ? new[] { self } : Array.Empty<INamedTypeSymbol>())
                 .Any(i => i.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IDictionary<TKey, TValue>" or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>");
 
-        // A type the app sends as JSON: its own classes, records and structs (and anonymous types).
         // A property JSON carries as a value: settable, init-only, a record's positional one, or an auto-property. A getter
         // with a body computes its value in .NET. Compiled types don't show the difference, so their get-only properties count.
         private bool IsData(IPropertySymbol p)
@@ -1228,6 +1227,7 @@ namespace Blazor.AutoGen.Generator
             return null;
         }
 
+        // A type the app sends as JSON: its own classes, records and structs (and anonymous types).
         private bool IsDto(INamedTypeSymbol t)
         {
             if (t.IsAnonymousType) return true;
