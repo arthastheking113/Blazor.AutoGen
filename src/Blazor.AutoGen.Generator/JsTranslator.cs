@@ -97,7 +97,7 @@ namespace Blazor.AutoGen.Generator
             }
             if (expression is null) return;
             var returns = !m.ReturnsVoid && !(m.IsAsync && IsTask(m.ReturnType) && m.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 });
-            w.Line((returns ? "return " : "") + Expr(expression) + ";");
+            w.Line((returns ? "return " + Value(expression) : Expr(expression)) + ";");
         }
 
         private void Statement(StatementSyntax s, Writer w)
@@ -174,7 +174,7 @@ namespace Blazor.AutoGen.Generator
                     break;
                 }
                 case ReturnStatementSyntax r:
-                    w.Line(r.Expression is null ? "return;" : "return " + Expr(r.Expression) + ";");
+                    w.Line(r.Expression is null ? "return;" : "return " + Value(r.Expression) + ";");
                     break;
                 case BreakStatementSyntax:
                     w.Line("break;");
@@ -243,7 +243,7 @@ namespace Blazor.AutoGen.Generator
             {
                 if (_model.GetDeclaredSymbol(v, _ct) is ILocalSymbol local) CheckType(local.Type, v, $"local '{local.Name}'");
                 var name = Name(v.Identifier.ValueText);
-                parts.Add(v.Initializer is null ? name : name + " = " + Expr(v.Initializer.Value));
+                parts.Add(v.Initializer is null ? name : name + " = " + Value(v.Initializer.Value));
             }
             return keyword + " " + string.Join(", ", parts);
         }
@@ -369,9 +369,9 @@ namespace Blazor.AutoGen.Generator
                 case ArrayCreationExpressionSyntax ac:
                     return NewArray(ac);
                 case ImplicitArrayCreationExpressionSyntax ia:
-                    return "[" + string.Join(", ", ia.Initializer.Expressions.Select(x => Expr(x))) + "]";
+                    return "[" + string.Join(", ", ia.Initializer.Expressions.Select(x => Value(x))) + "]";
                 case InitializerExpressionSyntax init when init.IsKind(SyntaxKind.ArrayInitializerExpression):
-                    return "[" + string.Join(", ", init.Expressions.Select(x => Expr(x))) + "]";
+                    return "[" + string.Join(", ", init.Expressions.Select(x => Value(x))) + "]";
                 case CollectionExpressionSyntax ce:
                     return Collection(ce, info.ConvertedType);
                 case LambdaExpressionSyntax lambda:
@@ -402,6 +402,49 @@ namespace Blazor.AutoGen.Generator
                 default:
                     return Error(e, "this expression isn't supported in a [ClientOnly] method");
             }
+        }
+
+        // ---------------------------------------------------------------- struct copies
+
+        // An expression where C# copies its value (assigned, passed, returned, stored in a list...). A struct is a
+        // JavaScript object, shared by reference: one read from a variable, a property or an element is copied here, so
+        // changing the copy leaves the original alone, as in .NET. Receivers (points[0].X = 5) aren't values: they stay.
+        private string Value(ExpressionSyntax e)
+        {
+            var code = Expr(e);
+            var type = _model.GetTypeInfo(e, _ct).Type;
+            return IsStructDto(type) && !Fresh(e) ? Copy(type!, code) : code;
+        }
+
+        // A value nothing else holds yet: made here, or returned by a call (which copies what it returns).
+        private static bool Fresh(ExpressionSyntax e)
+        {
+            while (e is ParenthesizedExpressionSyntax p) e = p.Expression;
+            return e is BaseObjectCreationExpressionSyntax or DefaultExpressionSyntax or WithExpressionSyntax or InvocationExpressionSyntax
+                or AwaitExpressionSyntax or LiteralExpressionSyntax;
+        }
+
+        private bool IsStructDto(ITypeSymbol? t) => Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && IsDto(n);
+
+        // A copy of a data object, null as it is: its properties, and copies of the structs among them.
+        private string Copy(ITypeSymbol type, string code)
+        {
+            var nested = Underlying(type) is INamedTypeSymbol t ? Properties(t).Where(p => IsData(p) && IsStructDto(p.Type)).ToList() : new List<IPropertySymbol>();
+            if (nested.Count == 0) return "$copy(" + code + ")";
+            static string Read(string key) => key.StartsWith("\"", StringComparison.Ordinal) ? "$s[" + key + "]" : "$s." + key;
+            return "(($s) => $s == null ? $s : { ...$s, " + string.Join(", ", nested.Select(p => PropertyKey(p) + ": " + Copy(p.Type, Read(PropertyKey(p))))) + " })(" + code + ")";
+        }
+
+        // A list's or array's items, each copied when they are structs: what C# copies when it copies a collection.
+        private string Items(ITypeSymbol? collection, string code)
+        {
+            var element = collection switch
+            {
+                IArrayTypeSymbol a => a.ElementType,
+                INamedTypeSymbol { TypeArguments.Length: 1 } n => n.TypeArguments[0],
+                _ => null,
+            };
+            return IsStructDto(element) ? Wrap(code) + ".map($v => " + Copy(element!, "$v") + ")" : code;
         }
 
         private string Identifier(IdentifierNameSyntax id)
@@ -533,6 +576,25 @@ namespace Blazor.AutoGen.Generator
                     if (operation is not null && operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == index) is { } arg
                         && arg.ArgumentKind != ArgumentKind.DefaultValue && !(arg.Value.ConstantValue is { HasValue: true, Value: 0 }))
                         Error(arg.Syntax, "only the default value is supported for this argument");
+                switch (Key((symbol.ReducedFrom ?? symbol).OriginalDefinition))
+                {
+                    // Structs are copied into and out of a list, as .NET does.
+                    case "System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)" when args.Count == 1:
+                        args[0] = Items(symbol.ContainingType, args[0]);
+                        break;
+                    case "System.Collections.Generic.List<T>.ToArray()":
+                        if (IsStructDto(symbol.ContainingType.TypeArguments[0]))
+                            template = "{this}.map($v => " + Copy(symbol.ContainingType.TypeArguments[0], "$v") + ")";
+                        break;
+                    // .NET finds structs and records by value; JavaScript's includes and indexOf, by reference.
+                    case "System.Collections.Generic.List<T>.Contains(T)":
+                    case "System.Collections.Generic.List<T>.IndexOf(T)":
+                    case "System.Array.IndexOf(T[], T)":
+                        var item = symbol.Parameters[symbol.Parameters.Length - 1].Type;
+                        if (IsStructDto(item) || IsRecord(item))
+                            return Error(inv, "structs and records are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
+                        break;
+                }
                 return Substitute(template, self, args, inv);
             }
             if (symbol.IsStatic && IsClientOnly(symbol.ContainingType))
@@ -601,7 +663,7 @@ namespace Blazor.AutoGen.Generator
 
         // Arguments in parameter order, with omitted optional ones written as their default and a params list as an array.
         private List<string> Arguments(IInvocationOperation? operation, InvocationExpressionSyntax inv) =>
-            operation is null ? inv.ArgumentList.Arguments.Select(a => Expr(a.Expression)).ToList() : Arguments(operation.Arguments, inv.ArgumentList);
+            operation is null ? inv.ArgumentList.Arguments.Select(a => Value(a.Expression)).ToList() : Arguments(operation.Arguments, inv.ArgumentList);
 
         private List<string> Arguments(IEnumerable<IArgumentOperation> arguments, ArgumentListSyntax? list)
         {
@@ -613,7 +675,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     var syntax = (a.Syntax as ArgumentSyntax)?.Expression ?? a.Syntax as ExpressionSyntax;
                     if (a.Syntax is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } refArg) Error(refArg, "ref and out arguments don't exist in JavaScript");
-                    result.Add(syntax is null ? Error(a.Syntax, "unsupported argument") : Expr(syntax));
+                    result.Add(syntax is null ? Error(a.Syntax, "unsupported argument") : Value(syntax));
                 }
                 else if (a.ArgumentKind == ArgumentKind.DefaultValue)
                     result.Add(p.HasExplicitDefaultValue ? Literal(p.ExplicitDefaultValue, a.Syntax) : "undefined");
@@ -623,7 +685,7 @@ namespace Blazor.AutoGen.Generator
                     IEnumerable<SyntaxNode> items = a.Value is IArrayCreationOperation { Initializer: { } init }
                         ? init.ElementValues.Select(v => v.Syntax)
                         : list?.Arguments.Skip(p.Ordinal).Where(x => x.NameColon is null).Select(x => (SyntaxNode)x.Expression) ?? Enumerable.Empty<SyntaxNode>();
-                    result.Add("[" + string.Join(", ", items.Select(x => x is ArgumentSyntax arg ? Expr(arg.Expression) : x is ExpressionSyntax ex ? Expr(ex) : Error(x, "unsupported argument"))) + "]");
+                    result.Add("[" + string.Join(", ", items.Select(x => x is ArgumentSyntax arg ? Value(arg.Expression) : x is ExpressionSyntax ex ? Value(ex) : Error(x, "unsupported argument"))) + "]");
                 }
             }
             return result;
@@ -812,7 +874,7 @@ namespace Blazor.AutoGen.Generator
                     ? target + " = (" + target + " ?? \"\") + " + text
                     : target + " += " + text;
             }
-            var value = Expr(a.Right);
+            var value = Value(a.Right);
             if (Compound.TryGetValue(a.Kind(), out var binary) && (IsIntegral(leftType) || IsNullable(leftType) && !IsBool(leftType)))
                 return ReadsTwice(target)
                     ? target + " = " + Arithmetic(binary, leftType, target, value)
@@ -1014,10 +1076,10 @@ namespace Blazor.AutoGen.Generator
             if (IsList(type))
             {
                 var items = new List<string>();
-                if (ctor?.Parameters.FirstOrDefault() is { } p && p.Type.SpecialType != SpecialType.System_Int32) items.Add("..." + Wrap(args[0]));
+                if (ctor?.Parameters.FirstOrDefault() is { } p && p.Type.SpecialType != SpecialType.System_Int32) items.Add("..." + Wrap(Items(type, args[0])));
                 if (oc.Initializer is { } init)
                     foreach (var x in init.Expressions)
-                        items.Add(x is InitializerExpressionSyntax ? Error(x, "unsupported list initializer") : Expr(x));
+                        items.Add(x is InitializerExpressionSyntax ? Error(x, "unsupported list initializer") : Value(x));
                 return "[" + string.Join(", ", items) + "]";
             }
             if (IsDto(type) && Behaviour(type) is { } behaviour)
@@ -1042,7 +1104,7 @@ namespace Blazor.AutoGen.Generator
                 foreach (var x in initializer.Expressions)
                 {
                     if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression))
-                        values[name.Identifier.ValueText] = Expr(a.Right);
+                        values[name.Identifier.ValueText] = Value(a.Right);
                     else Error(x, "only 'Property = value' is supported in an object initializer");
                 }
             var parts = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Default(p)));
@@ -1053,18 +1115,21 @@ namespace Blazor.AutoGen.Generator
             "{ " + string.Join(", ", ao.Initializers.Select(i =>
             {
                 var name = i.NameEquals?.Name.Identifier.ValueText ?? (_model.GetDeclaredSymbol(i, _ct) as IPropertySymbol)?.Name ?? "value";
-                return Key(Camel(name)) + ": " + Expr(i.Expression);
+                return Key(Camel(name)) + ": " + Value(i.Expression);
             })) + " }";
 
         private string With(WithExpressionSyntax we)
         {
             var type = _model.GetTypeInfo(we, _ct).Type;
-            var parts = new List<string> { "..." + Wrap(Expr(we.Expression)) };
+            // The structs it holds are copied too, as .NET copies their fields.
+            var source = Expr(we.Expression);
+            if (Underlying(type) is INamedTypeSymbol copied && Properties(copied).Any(p => IsData(p) && IsStructDto(p.Type))) source = Copy(copied, source);
+            var parts = new List<string> { "..." + Wrap(source) };
             foreach (var x in we.Initializer.Expressions)
             {
                 if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && type is INamedTypeSymbol t
                     && Properties(t).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
-                    parts.Add(PropertyKey(prop) + ": " + Expr(a.Right));
+                    parts.Add(PropertyKey(prop) + ": " + Value(a.Right));
                 else Error(x, "only 'Property = value' is supported in 'with'");
             }
             return "{ " + string.Join(", ", parts) + " }";
@@ -1072,7 +1137,7 @@ namespace Blazor.AutoGen.Generator
 
         private string NewArray(ArrayCreationExpressionSyntax ac)
         {
-            if (ac.Initializer is not null) return "[" + string.Join(", ", ac.Initializer.Expressions.Select(x => Expr(x))) + "]";
+            if (ac.Initializer is not null) return "[" + string.Join(", ", ac.Initializer.Expressions.Select(x => Value(x))) + "]";
             var ranks = ac.Type.RankSpecifiers;
             if (ranks.Count != 1 || ranks[0].Sizes.Count != 1) return Error(ac, "only one-dimensional arrays are supported");
             var element = (_model.GetTypeInfo(ac, _ct).Type as IArrayTypeSymbol)?.ElementType;
@@ -1089,8 +1154,8 @@ namespace Blazor.AutoGen.Generator
                 return Error(ce, "collection expressions work for arrays and lists only");
             return "[" + string.Join(", ", ce.Elements.Select(x => x switch
             {
-                ExpressionElementSyntax ee => Expr(ee.Expression),
-                SpreadElementSyntax se => "..." + Wrap(Expr(se.Expression)),
+                ExpressionElementSyntax ee => Value(ee.Expression),
+                SpreadElementSyntax se => "..." + Wrap(Items(_model.GetTypeInfo(se.Expression, _ct).Type, Expr(se.Expression))),
                 _ => Error(x, "unsupported element"),
             })) + "]";
         }
@@ -1107,7 +1172,7 @@ namespace Blazor.AutoGen.Generator
             var head = (fn.IsAsync ? "async " : "") + "(" + parameters + ") => ";
             if (lambda.ExpressionBody is { } body)
             {
-                var code = Expr(body, statement: fn.ReturnsVoid || fn.IsAsync && fn.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 });
+                var code = fn.ReturnsVoid || fn.IsAsync && fn.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 } ? Expr(body, statement: true) : Value(body);
                 return head + (code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code);
             }
             var w = new Writer(0);

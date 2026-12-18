@@ -1458,7 +1458,9 @@ methods (also across classes), constants and enums. Integers behave as in unchec
 on overflow and in narrowing casts, division truncates, and `/` or `%` by zero throws; a null
 `int?` makes arithmetic null and comparisons false. `int.Parse`/`double.Parse` throw on bad input,
 `Replace` throws on an empty search string, and text reads as .NET writes it (`null` is `""`,
-`true` is `"True"`, `1E+17`, `-0`).
+`true` is `"True"`, `1E+17`, `-0`). Structs are copied where C# copies them (assigned, passed,
+returned, put in a list), so changing a copy leaves the original alone; `Contains`/`IndexOf` on
+structs and records, which compare by value, are build errors.
 
 Numbers follow the current culture, as in .NET: here that is the browser's language, as it is in
 Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5"` as `1234.5`.

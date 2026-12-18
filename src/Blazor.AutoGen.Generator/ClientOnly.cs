@@ -219,9 +219,10 @@ namespace Blazor.AutoGen.Generator
 
         // What the translated code calls where an operator alone can't do what .NET does: integer division and remainder
         // (which throw on zero and on int.MinValue / -1), string arguments that .NET refuses when null or empty, and
-        // throw as an expression.
+        // throw as an expression, and the copy C# makes of a struct.
         private const string Runtime =
             "const $throw = e => { throw e; };\n" +
+            "const $copy = s => s == null ? s : { ...s };\n" +
             "const $int = (a, b) => { if (b === 0) throw new Error(\"Attempted to divide by zero.\"); if (a === -2147483648 && b === -1) throw new Error(\"Arithmetic operation resulted in an overflow.\"); };\n" +
             "const $div = (a, b) => { $int(a, b); return Math.trunc(a / b) + 0; };\n" +
             "const $mod = (a, b) => { $int(a, b); return a % b + 0; };\n" +

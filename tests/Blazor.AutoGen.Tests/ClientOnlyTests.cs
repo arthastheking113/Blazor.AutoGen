@@ -928,7 +928,63 @@ public sealed class ClientOnlyTests
         Assert.Equal("a", Call(js, "BlazorAutoGen['Audit'].ThrowAwaited('a')").AsString());
     }
 
+    [Fact]
+    public void Structs_are_copied_where_dotnet_copies_them()
+    {
+        var (js, _) = Run("""
+            public struct Point { public int X { get; set; } public int Y { get; set; } }
+            public struct Box { public Point Corner { get; set; } public List<int> Tags { get; set; } }
+            public record struct Size(int W, int H);
+            public class Shape { public Point At { get; set; } }
+            [ClientOnly]
+            public static partial class Structs
+            {
+                public static string Run()
+                {
+                    var a = new Point { X = 1 };
+                    var b = a;                      // local
+                    b.X = 2;
+                    var points = new Point[] { a }; // array initializer
+                    a.X = 3;
+                    var c = points[0];              // element
+                    c.X = 4;
+                    points[0].X = 5;                // in place
+                    var list = new List<Point> { a };
+                    list.Add(a);                    // argument
+                    a.X = 6;
+                    var copy = new List<Point>(list);
+                    copy.AddRange(list);
+                    var array = list.ToArray();
+                    Point[] spread = [.. copy];
+                    list[0] = a;
+                    a.X = 7;
+                    Change(a);                      // parameter
+                    var shape = new Shape { At = a };
+                    a.X = 8;
+                    var at = shape.At;              // property
+                    at.X = 9;
+                    var box = new Box { Corner = a, Tags = new List<int>() };
+                    var box2 = box;                 // nested struct, shared list
+                    var corner = box2.Corner;
+                    corner.X = 10;
+                    box2.Tags.Add(1);
+                    var s1 = new Size(1, 2);
+                    var s2 = s1 with { H = 3 };
+                    Func<Point> get = () => a;
+                    var got = get();
+                    got.X = 11;
+                    array[1].X = 12; spread[1].X = 12;
+                    return $"{a.X}|{b.X}|{points[0].X}|{c.X}|{list[0].X}|{list[1].X}|{shape.At.X}|{at.X}|{box.Corner.X}|{box2.Corner.X}|{box.Tags.Count}|{s1.H}|{s2.H}";
+                }
+                private static void Change(Point p) => p.X = 100;
+            }
+            """);
+        Assert.Equal("8|2|5|4|6|3|7|9|8|8|1|2|3", Call(js, "BlazorAutoGen['Structs'].Run()").AsString());
+    }
+
     [Theory]
+    [InlineData("public struct P { public int X { get; set; } } [ClientOnly] public static partial class Ui { private static bool M(List<P> l, P p) => l.Contains(p); }")]
+    [InlineData("public record R(int X); [ClientOnly] public static partial class Ui { private static int M(List<R> l, R r) => l.IndexOf(r); }")]
     [InlineData("public class Money { public int Cents { get; set; } public static Money operator +(Money a, Money b) => new Money(); } [ClientOnly] public static partial class Ui { private static Money M(Money a, Money b) => a + b; }")]
     [InlineData("public class Money { public int Cents { get; set; } public static implicit operator int(Money m) => m.Cents; } [ClientOnly] public static partial class Ui { private static int M(Money a) => a; }")]
     [InlineData("public class Money { public int Cents { get; set; } public static explicit operator int(Money m) => m.Cents; } [ClientOnly] public static partial class Ui { private static int M(Money a) => (int)a; }")]
