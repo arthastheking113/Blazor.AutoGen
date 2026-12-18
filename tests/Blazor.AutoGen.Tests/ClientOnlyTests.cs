@@ -1192,8 +1192,11 @@ public sealed class ClientOnlyTests
     [InlineData("a`b")]
     public void Text_edges_behave_as_in_dotnet(string s) =>
         Same(() => TestClient.Parity.TextEdges(s), $"TextEdges({JsLiteral.String(s)})");
-    // The case tables the script carries are .NET's own mappings. On a newer .NET whose Unicode data changed, this fails
-    // with the new runs: paste them into ClientOnly.UpperRuns / LowerRuns.
+    // The case tables the script carries are .NET's mappings. .NET cases through the system's ICU, whose Unicode version
+    // differs between machines (Windows' icu.dll and a Linux libicu can be versions apart), so the tables can't equal every
+    // machine's: no letter may map to a different letter here, and only a few letters cased by a newer Unicode (ƛ, U+019B,
+    // to U+A7DC in Unicode 16) may be in one and not the other. CaseRuns(upper) prints this machine's runs, to paste into
+    // ClientOnly.UpperRuns / LowerRuns.
     [Theory]
     [InlineData(true, "UpperRuns")]
     [InlineData(false, "LowerRuns")]
@@ -1201,8 +1204,26 @@ public sealed class ClientOnlyTests
     {
         if (Environment.Version.Major < 10) return; // .NET 10's tables
         var runtime = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.ClientOnly", throwOnError: true)!;
-        var embedded = (string)runtime.GetField(field, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
-        Assert.Equal(CaseRuns(upper), embedded);
+        var embedded = Mappings((string)runtime.GetField(field, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!);
+        var here = Mappings(CaseRuns(upper));
+        var conflicting = embedded.Keys.Where(here.ContainsKey).Where(c => embedded[c] != here[c]).Select(c => c.ToString("X4")).ToList();
+        Assert.True(conflicting.Count == 0, "mapped differently: " + string.Join(" ", conflicting));
+        var unshared = embedded.Keys.Except(here.Keys).Concat(here.Keys.Except(embedded.Keys)).Select(c => c.ToString("X4")).ToList();
+        Assert.True(unshared.Count <= 40, $"{unshared.Count} letters cased on one side only, more than Unicode versions explain: {string.Join(" ", unshared)}");
+    }
+
+    // Code point to delta, from runs written as CaseRuns writes them: "start count step delta;" in base 36.
+    private static Dictionary<int, int> Mappings(string runs)
+    {
+        static int B36(string s) => s.StartsWith('-') ? -B36(s[1..]) : s.Aggregate(0, (v, c) => v * 36 + (char.IsDigit(c) ? c - '0' : c - 'a' + 10));
+        var map = new Dictionary<int, int>();
+        foreach (var run in runs.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var p = run.Split(' ');
+            int start = B36(p[0]), count = p[1].Length == 0 ? 1 : B36(p[1]), step = p[2].Length == 0 ? 1 : B36(p[2]), delta = B36(p[3]);
+            for (var k = 0; k < count; k++) map[start + k * step] = delta;
+        }
+        return map;
     }
 
     private static string CaseRuns(bool upper)
