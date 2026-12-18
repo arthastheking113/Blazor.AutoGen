@@ -103,7 +103,7 @@ namespace Blazor.AutoGen.Generator
             var hasErrors = diagnostics.Any(d => d.Id != Diagnostics.NoClientOnlyHelper.Id);
             return new ClientOnlyModel(
                 type.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() : "",
-                type.Name, JsTranslator.ScriptName(type), hasErrors ? null : script, canEmit,
+                type.Name, JsTranslator.ScriptName(type), hasErrors ? null : JsMinifier.Minify(script), canEmit,
                 new EquatableArray<HelperModel>(helpers), new EquatableArray<DiagnosticInfo>(diagnostics));
         }
 
@@ -169,11 +169,11 @@ namespace Blazor.AutoGen.Generator
                 {
                     var parameters = string.Join(", ", h.Parameters.Where(p => p.Special is null)
                         .Select(p => p.Type + " " + p.Name + (p.Default is null ? "" : " = " + p.Default)));
-                    var call = SymbolDisplay.FormatLiteral("BlazorAutoGen[" + JsTranslator.Str(m.ScriptName) + "]." + h.Name + "(", quote: true);
+                    var call = SymbolDisplay.FormatLiteral(Entry(m.ScriptName, h.Name), quote: true);
                     var args = h.Parameters.Select(p => p.Special is not null ? SymbolDisplay.FormatLiteral(p.Special, quote: true) : p.Encoder!.Replace("{v}", p.Name)).ToList();
                     var body = args.Count == 0
-                        ? SymbolDisplay.FormatLiteral("BlazorAutoGen[" + JsTranslator.Str(m.ScriptName) + "]." + h.Name + "()", quote: true)
-                        : call + " + " + string.Join(" + \", \" + ", args) + " + \")\"";
+                        ? SymbolDisplay.FormatLiteral(Entry(m.ScriptName, h.Name) + ")", quote: true)
+                        : call + " + \",\" + " + string.Join(" + \",\" + ", args) + " + \")\"";
                     sb.Append(indent).Append("        public static string ").Append(Identifier(h.Name)).Append('(').Append(parameters).Append(") => ").Append(body).Append(";\n");
                 }
                 sb.Append(indent).Append("    }\n").Append(indent).Append("}\n");
@@ -185,10 +185,37 @@ namespace Blazor.AutoGen.Generator
         /// <summary>The script served to the browser: every class's script, in one function that shares <c>$B</c>.</summary>
         public static string Bundle(IReadOnlyList<ClientScriptModel> scripts)
         {
-            var sb = new StringBuilder("// Blazor.AutoGen: [ClientOnly] methods, translated to JavaScript.\n\"use strict\";\n(($B) => {\n").Append(Runtime);
+            var sb = new StringBuilder("\"use strict\";\n(($B) => {\n").Append(Runtime).Append(EntryRuntime);
             foreach (var s in scripts) sb.Append(s.Script);
-            return sb.Append("})(globalThis.BlazorAutoGen ??= {});\n").ToString();
+            return JsMinifier.Minify(sb.Append("})(globalThis.BlazorAutoGen ??= {});\n").ToString());
         }
+
+        /// <summary>
+        /// The start of what a Js helper returns, up to the method's arguments:
+        /// <c>(globalThis.BlazorAutoGen??{...}).$run("Ns.Class","Method"</c>. It goes through <c>$run</c>, which reports
+        /// an error instead of leaving it uncaught; and when the script isn't on the page, it says what to add.
+        /// </summary>
+        public static string Entry(string scriptName, string method) =>
+            "(globalThis.BlazorAutoGen??{$run:()=>console.error(" + JsTranslator.Str(MissingScript) + ")}).$run("
+            + JsTranslator.Str(scriptName) + "," + JsTranslator.Str(method);
+
+        internal const string MissingScript = "[ClientOnly] The script isn't on this page: add <script src=\"@BlazorAutoGenScripts.Src\"></script> to App.razor.";
+
+        // Where HTML attributes call in. A method that throws, or whose promise fails, goes to BlazorAutoGen.onError(error,
+        // "Ns.Class.Method") when the app sets one, and to console.error otherwise: never an uncaught error or an unhandled
+        // rejection. Calls between [ClientOnly] methods don't come through here, so their try/catch works as in .NET.
+        private const string EntryRuntime =
+            "const $report = (e, c, m) => {\n" +
+            "  const h = $B.onError;\n" +
+            "  if (typeof h === \"function\") { try { h(e, c + \".\" + m); return; } catch (x) { console.error(x); } }\n" +
+            "  console.error(\"[ClientOnly] \" + c + \".\" + m + \" failed:\", e);\n" +
+            "};\n" +
+            "$B.$run = (c, m, ...a) => {\n" +
+            "  const f = $B[c]?.[m];\n" +
+            "  if (typeof f !== \"function\") { $report(new Error(c + \".\" + m + \" isn't in the loaded script: reload the page, or check that the server project references the project that declares \" + c + \".\"), c, m); return; }\n" +
+            "  try { const r = f(...a); return r != null && typeof r.then === \"function\" ? r.then(undefined, e => $report(e, c, m)) : r; }\n" +
+            "  catch (e) { $report(e, c, m); }\n" +
+            "};\n";
 
         // What the translated code calls where an operator alone can't do what .NET does: integer division and remainder
         // (which throw on zero and on int.MinValue / -1) and string arguments that .NET refuses when null or empty.

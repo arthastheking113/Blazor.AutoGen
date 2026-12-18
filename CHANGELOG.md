@@ -15,7 +15,10 @@ All notable changes to this project are documented here. The format follows
   every `[ClientOnly]` class the server can see at `_blazor-autogen/client.js`; add
   `<script src="@BlazorAutoGenScripts.Src"></script>` to `App.razor`. New rules BAG031-BAG034 report
   classes and code that can't run in the browser, including calls to `[Remote]` methods and other
-  .NET code, which fail the build rather than the page. Apps that don't use it see no change.
+  .NET code, which fail the build rather than the page. At runtime, an error in a method an attribute
+  runs is reported (to `BlazorAutoGen.onError`, or the console) instead of left uncaught, and a
+  missing script tag says what to add. The script is minified and served Brotli- or
+  gzip-compressed. Apps that don't use it see no change.
 
 ## [1.1.0] - 2026-12-17
 

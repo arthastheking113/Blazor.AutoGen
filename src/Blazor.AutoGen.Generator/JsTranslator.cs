@@ -855,7 +855,7 @@ namespace Blazor.AutoGen.Generator
             foreach (var part in s.Contents)
             {
                 if (part is InterpolatedStringTextSyntax text)
-                    sb.Append(text.TextToken.ValueText.Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${").Replace("\r", "\\r"));
+                    sb.Append(text.TextToken.ValueText.Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${").Replace("\r", "\\r").Replace("\n", "\\n"));
                 else if (part is InterpolationSyntax hole)
                 {
                     if (hole.AlignmentClause is not null || hole.FormatClause is not null)

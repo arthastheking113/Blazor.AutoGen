@@ -57,7 +57,7 @@ public sealed class ClientOnlyTests
     private const string FakeBrowser = """
         globalThis.window = globalThis;
         globalThis.logged = [];
-        globalThis.console = { log: x => logged.push(x), warn: x => logged.push(x), error: x => logged.push(x) };
+        globalThis.console = { log: x => logged.push(x), warn: x => logged.push(x), error: (...a) => logged.push(a.map(String).join(' ')) };
         globalThis.setTimeout = (f, ms) => { Promise.resolve().then(f); return 1; };
         class FakeElement {
           constructor(id) {
@@ -421,13 +421,9 @@ public sealed class ClientOnlyTests
         Assert.Contains("public static string Show(string id, int count, double ratio, bool on, char c, global::App.Size size, string[] tags, int? maybe = default, string label = \"a\\\"b\")", generated);
         Assert.DoesNotContain("string Hidden(", generated); // private: translated, but no helper
 
-        // Built the way the helper builds it, with the runtime's encoder.
-        string Helper(params string[] args) => "BlazorAutoGen[\"App.Ui\"].Show(" + string.Join(", ", args) + ")";
-        var expected = Helper("this", "event", JsLiteral.String("x</script>"), JsLiteral.Number(-2), JsLiteral.Number(0.5), JsLiteral.Bool(true),
-            JsLiteral.Char('q'), "(3)", "[\"t1\",\"t2\"]", "null", JsLiteral.String("a\"b"));
+        // The call goes through BlazorAutoGen.$run, which reports errors; this and event are passed as they are.
         Assert.Equal("\"x\\u003c/script\\u003e\"", JsLiteral.String("x</script>"));
-        Assert.Contains("BlazorAutoGen[\\\"App.Ui\\\"].Show(\" + \"this\" + \", \" + \"event\"", generated);
-        Assert.NotNull(expected);
+        Assert.Contains(".$run(\\\"App.Ui\\\",\\\"Show\\\"\" + \",\" + \"this\" + \",\" + \"event\"", generated);
     }
 
     [Theory]
@@ -640,6 +636,104 @@ public sealed class ClientOnlyTests
         engine.Execute("add('menu')");
         engine.Execute(TestClient.Ui.Js.ToggleMenu("menu"));
         Assert.True(engine.Evaluate("elements.menu.classes.has('open')").AsBoolean());
+
+        // Compressed once, Brotli first, gzip when Brotli is refused, and the same script either way.
+        foreach (var (accept, expected) in new[] { ("gzip, br", "br"), ("gzip, br;q=0", "gzip"), ("identity", (string?)null) })
+        {
+            var compressed = new HttpRequestMessage(HttpMethod.Get, "/" + BlazorAutoGenScripts.Src);
+            compressed.Headers.TryAddWithoutValidation("Accept-Encoding", accept);
+            var answer = await http.SendAsync(compressed);
+            Assert.Contains("Accept-Encoding", answer.Headers.Vary);
+            Assert.Equal(expected, answer.Content.Headers.ContentEncoding.SingleOrDefault());
+            var raw = await answer.Content.ReadAsByteArrayAsync();
+            Stream body = expected switch
+            {
+                "br" => new System.IO.Compression.BrotliStream(new MemoryStream(raw), System.IO.Compression.CompressionMode.Decompress),
+                "gzip" => new System.IO.Compression.GZipStream(new MemoryStream(raw), System.IO.Compression.CompressionMode.Decompress),
+                _ => new MemoryStream(raw),
+            };
+            Assert.Equal(BlazorAutoGenScripts.Script, new StreamReader(body).ReadToEnd());
+            if (expected is not null) Assert.True(raw.Length < System.Text.Encoding.UTF8.GetByteCount(BlazorAutoGenScripts.Script), $"{expected}: {raw.Length} bytes");
+        }
+    }
+
+    // ---- Errors at runtime ----
+
+    private static Engine Served()
+    {
+        var engine = new Engine();
+        engine.Execute(FakeBrowser);
+        engine.Execute(BlazorAutoGenScripts.Script);
+        return engine;
+    }
+
+    [Fact]
+    public void An_error_in_a_method_an_attribute_runs_is_reported_not_thrown()
+    {
+        var js = Served();
+        // Throws: there's no element "missing" (Dom.GetById(id)!).
+        Call(js, TestClient.Ui.Js.ToggleMenu("missing"));
+        Assert.StartsWith("[ClientOnly] TestClient.Ui.ToggleMenu failed", js.Evaluate("logged[0]").AsString());
+
+        // A failed promise: reported, not an unhandled rejection.
+        js.Execute("add('code'); navigator.clipboard.writeText = () => Promise.reject(new Error('denied'));");
+        Call(js, TestClient.Ui.Js.CopyText("code"));
+        Assert.StartsWith("[ClientOnly] TestClient.Ui.CopyText failed", js.Evaluate("logged[1]").AsString());
+
+        // A method the loaded script doesn't have (an old cached script, say).
+        Call(js, "BlazorAutoGen.$run('TestClient.Ui', 'Gone')");
+        Assert.Contains("TestClient.Ui.Gone isn't in the loaded script", js.Evaluate("logged[2]").AsString());
+    }
+
+    [Fact]
+    public void The_app_can_handle_errors_itself_with_onError()
+    {
+        var js = Served();
+        js.Execute("BlazorAutoGen.onError = (e, method) => { globalThis.caught = method + ': ' + e.constructor.name; };");
+        Call(js, TestClient.Ui.Js.ToggleMenu("missing"));
+        Assert.Equal("TestClient.Ui.ToggleMenu: TypeError", js.Evaluate("caught").AsString());
+        Assert.Equal(0, js.Evaluate("logged.length").AsNumber());
+
+        // A handler that throws doesn't hide the error: both go to the console.
+        js.Execute("BlazorAutoGen.onError = () => { throw new Error('handler'); };");
+        Call(js, TestClient.Ui.Js.ToggleMenu("missing"));
+        Assert.Equal(2, js.Evaluate("logged.length").AsNumber());
+    }
+
+    [Fact]
+    public void Without_the_script_on_the_page_a_click_says_what_to_add()
+    {
+        var js = new Engine();
+        js.Execute(FakeBrowser);
+        js.Execute(TestClient.Ui.Js.ToggleMenu("menu")); // no ReferenceError
+        Assert.Contains("BlazorAutoGenScripts.Src", js.Evaluate("logged[0]").AsString());
+    }
+
+    // ---- Size ----
+
+    [Fact]
+    public void The_minified_script_keeps_strings_templates_regexes_and_operators()
+    {
+        var (js, output) = Run("""
+            [ClientOnly]
+            public static partial class Min
+            {
+                public static string M(int a, int b)
+                {
+                    var s = "two  spaces // not a comment /* nor this */";
+                    var t = $"a  {a}  b\n{b}";
+                    var d = a - -b;
+                    var p = a + +b;
+                    var q = (double)a / b / 2;
+                    return s + "|" + t + "|" + d + "|" + p + "|" + q + "|" + int.Parse(" 7 ") + "|" + double.Parse("1.5");
+                }
+            }
+            """);
+        Assert.Equal("two  spaces // not a comment /* nor this */|a  3  b\n4|7|7|0.375|7|1.5", Call(js, "BlazorAutoGen['Min'].M(3, 4)").AsString());
+        var bundle = Bundle(output);
+        Assert.DoesNotContain("\n ", bundle);   // no indentation
+        Assert.DoesNotContain(" = ", bundle);    // no spaces around operators
+        Assert.DoesNotContain("$run = (", bundle);
     }
 
     [Fact]

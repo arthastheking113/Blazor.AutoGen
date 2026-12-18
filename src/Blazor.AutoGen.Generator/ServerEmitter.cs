@@ -1210,7 +1210,10 @@ namespace Blazor.AutoGen.Generator
                 sb.AppendLine($$"""
                             private static void MapClientScript(global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints)
                             {
-                                var bytes = global::System.Text.Encoding.UTF8.GetBytes(global::BlazorAutoGenScripts.Script);
+                                // The script is minified by the generator, and compressed here once, as small as Brotli and gzip make it.
+                                var plain = global::System.Text.Encoding.UTF8.GetBytes(global::BlazorAutoGenScripts.Script);
+                                var brotli = Compressed(plain, static s => new global::System.IO.Compression.BrotliStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true));
+                                var gzip = Compressed(plain, static s => new global::System.IO.Compression.GZipStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true));
                                 const string etag = "\"" + global::BlazorAutoGenScripts.Version + "\"";
                                 var endpoint = global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.MapMethods(endpoints, "{{ClientOnly.Route}}", new[] { "GET", "HEAD" }, (global::Microsoft.AspNetCore.Http.RequestDelegate)(context =>
                                 {
@@ -1219,6 +1222,7 @@ namespace Blazor.AutoGen.Generator
                                     // The versioned URL (BlazorAutoGenScripts.Src) never changes content: browsers keep it. Any other is revalidated.
                                     response.Headers.CacheControl = context.Request.Query["v"] == global::BlazorAutoGenScripts.Version ? "public, max-age=31536000, immutable" : "no-cache";
                                     response.Headers["X-Content-Type-Options"] = "nosniff";
+                                    global::Microsoft.AspNetCore.Http.HeaderDictionaryExtensions.Append(response.Headers, "Vary", "Accept-Encoding");
                                     // One or a list of ETags, weak ones (W/"...", after a compressing proxy) included, or *.
                                     var ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
                                     if (ifNoneMatch.Contains(etag, global::System.StringComparison.Ordinal) || ifNoneMatch.Trim() == "*")
@@ -1227,6 +1231,9 @@ namespace Blazor.AutoGen.Generator
                                         return global::System.Threading.Tasks.Task.CompletedTask;
                                     }
                                     response.ContentType = "text/javascript; charset=utf-8";
+                                    var encoding = ChooseEncoding(context.Request.Headers.AcceptEncoding);
+                                    var bytes = encoding == "br" ? brotli : encoding == "gzip" ? gzip : plain;
+                                    if (encoding is not null) response.Headers.ContentEncoding = encoding;
                                     response.ContentLength = bytes.Length;
                                     return global::Microsoft.AspNetCore.Http.HttpMethods.IsHead(context.Request.Method)
                                         ? global::System.Threading.Tasks.Task.CompletedTask
@@ -1234,6 +1241,13 @@ namespace Blazor.AutoGen.Generator
                                 }));
                                 global::Microsoft.AspNetCore.Builder.AuthorizationEndpointConventionBuilderExtensions.AllowAnonymous(endpoint);
                                 global::Microsoft.AspNetCore.Http.OpenApiRouteHandlerBuilderExtensions.ExcludeFromDescription(endpoint);
+                            }
+
+                            private static byte[] Compressed(byte[] data, global::System.Func<global::System.IO.Stream, global::System.IO.Stream> compressor)
+                            {
+                                using var buffer = new global::System.IO.MemoryStream();
+                                using (var stream = compressor(buffer)) stream.Write(data, 0, data.Length);
+                                return buffer.ToArray();
                             }
                     """);
 

@@ -1502,7 +1502,7 @@ time, in four steps:
  BUILD                                                      BROWSER
  ──────────────────────────────────────────────────────     ──────────────────────────────────────
  .Client project: [ClientOnly] class Ui                     <script src="_blazor-autogen/client.js?v=…">
-   ├─ each method translated to JavaScript                  <button onclick='BlazorAutoGen["Ns.Ui"].ToggleMenu("menu")'>
+   ├─ each method translated to JavaScript, minified        <button onclick='BlazorAutoGen.$run("Ns.Ui","ToggleMenu","menu")'>
    ├─ Ui.Js.ToggleMenu("menu") → that onclick text                │ click
    └─ [assembly: ClientScript("Ns.Ui", "<the JavaScript>")]       ▼
  server project:                                            the browser runs it: no SignalR, no circuit,
@@ -1518,19 +1518,44 @@ time, in four steps:
    `[ClientOnly]` method is called through the shared `BlazorAutoGen` object; a DTO is an object with
    its JSON names; constants and enum members are written as their values. Anything else is BAG032.
 2. **Helpers.** The generated `Ui.Js` class has one method per public method, which returns the
-   call as text with the arguments written as JavaScript literals. `Element` and `Event` parameters
-   aren't on the helper: the attribute passes `this` (the element) and `event`.
+   call as text with the arguments written as JavaScript literals:
+   `BlazorAutoGen.$run("Ns.Ui","ToggleMenu","menu")`, plus a guard that says what to add when the
+   script isn't on the page. `Element` and `Event` parameters aren't on the helper: the attribute
+   passes `this` (the element) and `event`.
 3. **Carry the script to the server.** A generator can only add C#, and the class usually lives in
    the `.Client` project while the server serves the page, so each script is stored in the compiled
    assembly as `[assembly: ClientScript("Ns.Ui", "...")]`. The server project's generator reads
    those attributes from its references (and its own `[ClientOnly]` classes), joins them into one
    script and emits `BlazorAutoGenScripts`.
-4. **Serve and run.** `MapRemoteServices()` serves the script with an ETag; `Src` carries a hash of
-   it, so the versioned URL is cached for good and a new build gets a new URL. Blazor renders
+4. **Serve and run.** The script is minified when it's generated. `MapRemoteServices()` compresses
+   it once at startup (Brotli, or gzip for clients without it) and serves it with an ETag; `Src`
+   carries a hash of it, so the versioned URL is cached for good and a new build gets a new URL. Blazor renders
    `onclick="..."` (without `@`) as a plain HTML attribute, so the click never reaches Blazor at all.
    The circuit doesn't re-render what the script changes unless that part of the component
    re-renders for its own reasons: keep client-only changes to elements and attributes the
    component doesn't bind.
+
+**When something fails in the browser.** A method an attribute runs can still fail at runtime: an
+element that isn't on the page, a `fetch` that fails, a clipboard the browser refuses. The click
+goes through `BlazorAutoGen.$run`, which catches the error, or the failed promise of an `async`
+method, and logs `[ClientOnly] Ns.Ui.Copy failed: ...` to the console: never an uncaught error or
+an unhandled rejection. To handle errors yourself (show a message, send them to your logging), set
+a handler after the script tag; it gets the error and the method's name:
+
+```razor
+<script src="@BlazorAutoGenScripts.Src"></script>
+<script>BlazorAutoGen.onError = (error, method) => console.warn(`${method}: ${error.message}`);</script>
+```
+
+Calls between `[ClientOnly]` methods don't go through it, so a `try`/`catch` in your C# catches
+what the methods it calls throw, as in .NET. If the script tag is missing, a click logs what to
+add instead of throwing `BlazorAutoGen is not defined`; if the loaded script doesn't have the
+method (an old cached copy), `$run` says so.
+
+**Size.** The served script is one minified line: whitespace and comments go, strings, templates and
+regular expressions stay as they are. Names aren't shortened, since Brotli takes care of repetition.
+The sample's script is 2,807 bytes, about half of it the runtime helpers every app gets, and
+1,121 bytes on the wire. To read it, use the browser's pretty-print (`{}` in the Sources panel).
 
 **Content Security Policy.** The attributes are inline event handlers, which a strict CSP blocks
 unless it allows them (`'unsafe-hashes'` with their hashes, or `'unsafe-inline'`). The script

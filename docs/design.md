@@ -305,9 +305,21 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   (not the group, so `RequireAuthorization()` on the group doesn't hide it), with `AllowAnonymous`,
   an ETag, and `immutable` caching for the versioned URL.
 - **The helpers.** A nested `public static class Js` in the user's class returns, per public or
-  internal method, `BlazorAutoGen["Ns.Class"].M(...)` with the arguments as JavaScript literals
+  internal method, `(globalThis.BlazorAutoGen??{$run:...}).$run("Ns.Class","M",...)` with the arguments as JavaScript literals
   (`JsLiteral` in the runtime library: escaped so the text is safe in an attribute or a script,
   invariant culture), `this` for an `Element` parameter and `event` for an `Event` one.
+- **Errors.** Attributes enter through `$run`, never a method directly: it reports an error, or a
+  failed promise, to `BlazorAutoGen.onError` when the app sets one and to `console.error`
+  otherwise, so nothing is left uncaught. Calls between `[ClientOnly]` methods use `$B[...]`
+  directly, so `try`/`catch` across them behaves as in .NET. When the script isn't on the page, the
+  `??` guard in the attribute logs what to add.
+- **Size.** `JsMinifier` drops whitespace and comments as the script is generated (the attribute
+  carried by the `.Client` assembly is already small, which also matters since WebAssembly
+  downloads that assembly). It copies strings, template literals and regular expressions as they
+  are, keeps a space only between two words or `+ +`/`- -`, and keeps a line break only where one
+  could end a statement. Names aren't shortened: Brotli removes the repetition, and a JavaScript
+  parser to rename safely wasn't worth it. The endpoint compresses the script once at startup,
+  Brotli and gzip at their smallest size, and picks one by `Accept-Encoding`, with `Vary`.
 
 ## 6. Decisions and why
 
