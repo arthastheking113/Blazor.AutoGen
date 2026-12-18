@@ -1486,7 +1486,8 @@ arrays and `Math` have their common members, and `JsonSerializer.Serialize`/`Des
 **What you can't.** Anything else in .NET: LINQ, `DateTime`, dictionaries, reflection, `long` and
 `decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), fields and
 properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
-generic methods. Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
+generic methods, operators and conversions your types define (`operator +`, `implicit operator`),
+combining delegates. Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
 what compiles runs.
 
 That includes reaching for the server. A client-only method can't call a `[Remote]` method or the

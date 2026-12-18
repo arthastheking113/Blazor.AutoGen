@@ -82,7 +82,8 @@ namespace Blazor.AutoGen.Generator
             string.Join(", ", parameters.Select(p =>
             {
                 if (p.RefKind != RefKind.None && list is not null) Error(list.Parameters[p.Ordinal], "ref, out and in parameters don't exist in JavaScript");
-                var name = Name(p.Name);
+                // Discards, (_, _) =>, would be a duplicate parameter name, which JavaScript refuses.
+                var name = p.IsDiscard ? "$_" + p.Ordinal : Name(p.Name);
                 return p.HasExplicitDefaultValue ? name + " = " + Literal(p.ExplicitDefaultValue, list?.Parameters[p.Ordinal] ?? (SyntaxNode?)null) : name;
             }));
 
@@ -311,6 +312,11 @@ namespace Blazor.AutoGen.Generator
             var info = _model.GetTypeInfo(e, _ct);
             if (info.Type is { } type && e is not LambdaExpressionSyntax) CheckType(type, e, null);
 
+            // An implicit conversion the app's code defines (implicit operator) is .NET code too.
+            if (_model.GetConversion(e, _ct) is { IsUserDefined: true, MethodSymbol: { } conversion } && IsAppCode(conversion.ContainingType)
+                && UserOperator(e, conversion) is { } refused)
+                return refused;
+
             // Constants (literals, const fields and locals, enum members, nameof...) are written as their value.
             if (e is not InterpolatedStringExpressionSyntax && _model.GetConstantValue(e, _ct) is { HasValue: true } constant)
                 return Literal(constant.Value, e);
@@ -371,7 +377,7 @@ namespace Blazor.AutoGen.Generator
                 case LambdaExpressionSyntax lambda:
                     return Lambda(lambda);
                 case ThrowExpressionSyntax t:
-                    return "(() => { throw " + Expr(t.Expression) + "; })()";
+                    return "$throw(" + Expr(t.Expression) + ")"; // not an arrow function: the value may await
                 case WithExpressionSyntax we:
                     return With(we);
                 case SwitchExpressionSyntax se:
@@ -444,8 +450,18 @@ namespace Blazor.AutoGen.Generator
             return !(ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal));
         }
 
+        // An operator or conversion a type defines in C# (operator +, implicit operator...) is a .NET method: JavaScript's
+        // operator would do something else. Null (go on) for a built-in operator.
+        private string? UserOperator(SyntaxNode node, ISymbol? symbol) =>
+            symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m
+                ? Error(node, $"'{m.ContainingType.ToDisplayString()}' defines this {(m.MethodKind == MethodKind.Conversion ? "conversion" : "operator")} in .NET code, which isn't in the browser; write what it does in this method")
+                : null;
+
+        private bool IsDelegateCombination(ExpressionSyntax left) => _model.GetTypeInfo(left, _ct).Type?.TypeKind == TypeKind.Delegate;
+
         private string MethodGroup(IMethodSymbol method, SyntaxNode node) =>
-            IsClientOnly(method.ContainingType) && method.IsStatic
+            method.MethodKind == MethodKind.LocalFunction ? Name(method.Name)
+            : IsClientOnly(method.ContainingType) && method.IsStatic
                 ? Ref(method)
                 : Error(node, $"'{method.Name}' can only be called, not passed around: only [ClientOnly] methods can be");
 
@@ -494,6 +510,10 @@ namespace Blazor.AutoGen.Generator
                 var target = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } ma ? ma.Expression : inv.Expression;
                 return Wrap(Expr(target)) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
             }
+
+            // A local function is a JavaScript function in the same scope, static or not.
+            if (symbol.MethodKind == MethodKind.LocalFunction)
+                return symbol.IsGenericMethod ? Error(inv, "generic local functions aren't supported") : Name(symbol.Name) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
 
             if (Culture(symbol, operation, inv) is { } cultured) return cultured;
 
@@ -643,6 +663,9 @@ namespace Blazor.AutoGen.Generator
                     ? Expr(b.Left)
                     : Error(b, "'as' to a derived type is a type test, which isn't supported: JavaScript values don't carry .NET types");
             if (kind == SyntaxKind.IsExpression) return Error(b, "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types");
+            if (UserOperator(b, _model.GetSymbolInfo(b, _ct).Symbol) is { } refused) return refused;
+            if (kind is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression && IsDelegateCombination(b.Left))
+                return Error(b, "combining delegates isn't supported: a JavaScript function holds one");
             var left = _model.GetTypeInfo(b.Left, _ct).Type;
             var right = _model.GetTypeInfo(b.Right, _ct).Type;
             var result = _model.GetTypeInfo(b, _ct).Type;
@@ -752,6 +775,7 @@ namespace Blazor.AutoGen.Generator
         {
             var type = _model.GetTypeInfo(operand, _ct).Type;
             if (IsChar(type)) return Error(node, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
+            if (UserOperator(node, _model.GetSymbolInfo(node, _ct).Symbol) is { } refused) return refused;
             var target = Target(operand);
             var op = increment ? "++" : "--";
             if (!IsIntegral(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
@@ -771,6 +795,9 @@ namespace Blazor.AutoGen.Generator
         {
             if (a.Left is TupleExpressionSyntax || a.Left is DeclarationExpressionSyntax) return Error(a, "deconstruction isn't supported");
             if (_model.GetSymbolInfo(a.Left, _ct).Symbol is IEventSymbol) return Error(a, "events aren't supported; use Element.AddEventListener");
+            if (UserOperator(a, _model.GetSymbolInfo(a, _ct).Symbol) is { } refused) return refused;
+            if (a.Kind() is SyntaxKind.AddAssignmentExpression or SyntaxKind.SubtractAssignmentExpression && IsDelegateCombination(a.Left))
+                return Error(a, "combining delegates isn't supported: a JavaScript function holds one");
             var leftType = _model.GetTypeInfo(a.Left, _ct).Type;
             if (a.Kind() is SyntaxKind.AndAssignmentExpression or SyntaxKind.OrAssignmentExpression or SyntaxKind.ExclusiveOrAssignmentExpression && IsBool(leftType))
                 return Error(a, "&= |= ^= on bools give numbers in JavaScript; write x = x && y");
@@ -778,7 +805,13 @@ namespace Blazor.AutoGen.Generator
                 return Error(a, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
             var target = Target(a.Left);
             if (a.IsKind(SyntaxKind.AddAssignmentExpression) && IsString(leftType))
-                return target + " += " + Wrap(Text(a.Right));
+            {
+                // null + "x" is "x" in .NET and "nullx" in JavaScript.
+                var text = Wrap(Text(a.Right));
+                return CanBeNull(a.Left, _model.GetTypeInfo(a.Left, _ct)) && ReadsTwice(target)
+                    ? target + " = (" + target + " ?? \"\") + " + text
+                    : target + " += " + text;
+            }
             var value = Expr(a.Right);
             if (Compound.TryGetValue(a.Kind(), out var binary) && (IsIntegral(leftType) || IsNullable(leftType) && !IsBool(leftType)))
                 return ReadsTwice(target)
@@ -812,6 +845,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     if (IsChar(_model.GetTypeInfo(u.Operand, _ct).Type) && !u.IsKind(SyntaxKind.LogicalNotExpression))
                         return Error(u, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
+                    if (UserOperator(u, _model.GetSymbolInfo(u, _ct).Symbol) is { } refused) return refused;
                     var type = _model.GetTypeInfo(u, _ct).Type;
                     // -int.MinValue and ~ on a uint wrap; a null operand gives null (JavaScript has -null === -0, !null === true).
                     string Core(string x) => u.IsKind(SyntaxKind.UnaryPlusExpression) ? x
@@ -829,6 +863,9 @@ namespace Blazor.AutoGen.Generator
         {
             var to = _model.GetTypeInfo(c.Type, _ct).Type;
             var from = _model.GetTypeInfo(c.Expression, _ct).Type;
+            if (_model.GetOperation(c, _ct) is IConversionOperation { OperatorMethod: { } conversion } && IsAppCode(conversion.ContainingType)
+                && UserOperator(c, conversion) is { } refused)
+                return refused;
             var value = Expr(c.Expression);
             if (IsChar(to) != IsChar(from) && (IsNumeric(to) || IsNumeric(from)))
                 return Error(c, "casts between char and numbers aren't supported: a char is a one-letter string in JavaScript");
@@ -902,7 +939,7 @@ namespace Blazor.AutoGen.Generator
             if (!IsSimple(subject)) return Error(se.GoverningExpression, "assign it to a local first: the switch reads it once per arm");
             var nullable = IsNullable(_model.GetTypeInfo(se.GoverningExpression, _ct).Type);
             var arms = new List<(string Test, string Value)>();
-            var fallback = "(() => { throw new Error(\"No switch arm matched.\"); })()";
+            var fallback = "$throw(new Error(\"No switch arm matched.\"))";
             foreach (var arm in se.Arms)
             {
                 if (arm.WhenClause is not null) { Error(arm.WhenClause, "'when' isn't supported in a switch expression"); continue; }
@@ -939,14 +976,19 @@ namespace Blazor.AutoGen.Generator
         {
             var info = _model.GetTypeInfo(e, _ct);
             var type = info.Type;
+            if (IsNullLiteral(e)) return "\"\"";
+            // A constant enum value is written as its member's name, as .NET does; any other enum value is only a number here.
+            if (Underlying(type) is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType)
+                return _model.GetConstantValue(e, _ct) is { HasValue: true, Value: { } enumValue }
+                       && enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue && Equals(f.ConstantValue, enumValue)).ToList() is { Count: 1 } named
+                    ? Str(named[0].Name)
+                    : Error(e, "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch");
             var code = Expr(e);
             var number = "$num(" + code + (invariant ? ", true" : "") + ")"; // the culture's decimal separator and minus sign
             if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool } constant)
                 return IsNumeric(type) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
             if (IsNumeric(type)) return number;
             if (IsBool(type)) return Wrap(code) + " ? \"True\" : \"False\"";
-            if (Underlying(type)?.TypeKind == TypeKind.Enum)
-                return Error(e, "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch");
             if (IsString(type) || IsChar(type) || IsNumeric(type) || type is null) return CanBeNull(e, info) ? Wrap(code) + " ?? \"\"" : code;
             if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return Wrap(code) + " ?? \"\"";
             return Error(e, $"'{type.ToDisplayString()}' has no text form in JavaScript");
@@ -1034,7 +1076,11 @@ namespace Blazor.AutoGen.Generator
             var ranks = ac.Type.RankSpecifiers;
             if (ranks.Count != 1 || ranks[0].Sizes.Count != 1) return Error(ac, "only one-dimensional arrays are supported");
             var element = (_model.GetTypeInfo(ac, _ct).Type as IArrayTypeSymbol)?.ElementType;
-            return "Array(" + Expr(ranks[0].Sizes[0]) + ").fill(" + Default(element, ac) + ")";
+            var value = Default(element, ac);
+            // A struct's default is an object: each element gets its own, as each .NET element is its own copy.
+            return value.StartsWith("{", StringComparison.Ordinal)
+                ? "Array.from({ length: " + Expr(ranks[0].Sizes[0]) + " }, () => (" + value + "))"
+                : "Array(" + Expr(ranks[0].Sizes[0]) + ").fill(" + value + ")";
         }
 
         private string Collection(CollectionExpressionSyntax ce, ITypeSymbol? target)
@@ -1054,7 +1100,7 @@ namespace Blazor.AutoGen.Generator
             if (_model.GetSymbolInfo(lambda, _ct).Symbol is not IMethodSymbol fn) return Error(lambda, "the lambda can't be resolved");
             var parameters = lambda switch
             {
-                SimpleLambdaExpressionSyntax s => Name(s.Parameter.Identifier.ValueText),
+                SimpleLambdaExpressionSyntax => Parameters(fn.Parameters, null),
                 ParenthesizedLambdaExpressionSyntax p => Parameters(fn.Parameters, p.ParameterList),
                 _ => "",
             };

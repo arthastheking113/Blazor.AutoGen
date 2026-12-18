@@ -877,6 +877,68 @@ public sealed class ClientOnlyTests
         Assert.Contains("BlazorAutoGenScripts.Src", js.Evaluate("logged[0]").AsString());
     }
 
+    [Fact]
+    public void Local_functions_discards_enum_constants_and_null_strings()
+    {
+        var (js, _) = Run("""
+            public enum Level { Low = 1, High = 5 }
+            public struct Point { public int X { get; set; } }
+            [ClientOnly]
+            public static partial class Audit
+            {
+                public static int Local(int a)
+                {
+                    int Twice(int x) => x * 2;
+                    static int Thrice(int x) => x * 3;
+                    Func<int, int> f = Twice;
+                    return Twice(a) + Thrice(a) + f(1);
+                }
+                public static int Discards()
+                {
+                    Func<int, int, int> f = (_, _) => 7;
+                    return f(1, 2);
+                }
+                public static string EnumText() => $"{Level.High}|" + Level.Low;
+                public static string Append(string? s)
+                {
+                    s += "x";
+                    return s;
+                }
+                public static string Concat(string s) => s + null;
+                public static async Task<string> ThrowAwaited(string? s)
+                {
+                    try { return s ?? throw new Exception(await Task.FromResult("none")); }
+                    catch (Exception e) { return e.Message; }
+                }
+                public static int Points()
+                {
+                    var points = new Point[2];
+                    points[0].X = 5;
+                    return points[1].X;
+                }
+            }
+            """);
+        Assert.Equal(10 + 15 + 2, Call(js, "BlazorAutoGen['Audit'].Local(5)").AsNumber());
+        Assert.Equal(7, Call(js, "BlazorAutoGen['Audit'].Discards()").AsNumber());
+        Assert.Equal("High|Low", Call(js, "BlazorAutoGen['Audit'].EnumText()").AsString());
+        Assert.Equal("x", Call(js, "BlazorAutoGen['Audit'].Append(null)").AsString());
+        Assert.Equal("a", Call(js, "BlazorAutoGen['Audit'].Concat('a')").AsString());
+        Assert.Equal(0, Call(js, "BlazorAutoGen['Audit'].Points()").AsNumber());
+        Assert.Equal("none", Call(js, "BlazorAutoGen['Audit'].ThrowAwaited(null)").AsString());
+        Assert.Equal("a", Call(js, "BlazorAutoGen['Audit'].ThrowAwaited('a')").AsString());
+    }
+
+    [Theory]
+    [InlineData("public class Money { public int Cents { get; set; } public static Money operator +(Money a, Money b) => new Money(); } [ClientOnly] public static partial class Ui { private static Money M(Money a, Money b) => a + b; }")]
+    [InlineData("public class Money { public int Cents { get; set; } public static implicit operator int(Money m) => m.Cents; } [ClientOnly] public static partial class Ui { private static int M(Money a) => a; }")]
+    [InlineData("public class Money { public int Cents { get; set; } public static explicit operator int(Money m) => m.Cents; } [ClientOnly] public static partial class Ui { private static int M(Money a) => (int)a; }")]
+    [InlineData("[ClientOnly] public static partial class Ui { private static void M(Action a, Action b) { a += b; } }")]
+    public void Dotnet_operators_fail_the_build(string source)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032");
+    }
+
     // ---- Size ----
 
     [Fact]
