@@ -638,7 +638,10 @@ namespace Blazor.AutoGen.Generator
         private string Binary(BinaryExpressionSyntax b)
         {
             var kind = b.Kind();
-            if (kind == SyntaxKind.AsExpression) return Expr(b.Left);
+            if (kind == SyntaxKind.AsExpression)
+                return _model.GetTypeInfo(b.Right, _ct).Type is { } asType && _model.ClassifyConversion(b.Left, asType).IsImplicit
+                    ? Expr(b.Left)
+                    : Error(b, "'as' to a derived type is a type test, which isn't supported: JavaScript values don't carry .NET types");
             if (kind == SyntaxKind.IsExpression) return Error(b, "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types");
             var left = _model.GetTypeInfo(b.Left, _ct).Type;
             var right = _model.GetTypeInfo(b.Right, _ct).Type;
@@ -857,13 +860,18 @@ namespace Blazor.AutoGen.Generator
         private string Pattern(ExpressionSyntax subject, PatternSyntax pattern)
         {
             var code = Wrap(Expr(subject));
-            if (Repeats(pattern) && !IsSimple(code)) return Error(subject, "assign it to a local first: the pattern reads it more than once");
-            return Test(code, pattern);
+            var nullable = IsNullable(_model.GetTypeInfo(subject, _ct).Type);
+            if ((Repeats(pattern) || nullable && Relational(pattern)) && !IsSimple(code))
+                return Error(subject, "assign it to a local first: the pattern reads it more than once");
+            return Test(code, pattern, nullable);
         }
 
         private static bool Repeats(PatternSyntax p) => p is BinaryPatternSyntax || p is ParenthesizedPatternSyntax pp && Repeats(pp.Pattern) || p is UnaryPatternSyntax u && Repeats(u.Pattern);
 
-        private string Test(string subject, PatternSyntax pattern)
+        private static bool Relational(PatternSyntax p) => p.DescendantNodesAndSelf().OfType<RelationalPatternSyntax>().Any();
+
+        // nullable: the subject is a Nullable<T>, whose relational patterns are false for null (JavaScript has null < 5).
+        private string Test(string subject, PatternSyntax pattern, bool nullable = false)
         {
             switch (pattern)
             {
@@ -874,13 +882,13 @@ namespace Blazor.AutoGen.Generator
                 case UnaryPatternSyntax { Pattern: ConstantPatternSyntax c } when IsNullLiteral(c.Expression):
                     return subject + " != null";
                 case UnaryPatternSyntax u:
-                    return "!(" + Test(subject, u.Pattern) + ")";
+                    return "!(" + Test(subject, u.Pattern, nullable) + ")";
                 case RelationalPatternSyntax r:
-                    return subject + " " + r.OperatorToken.Text + " " + Wrap(Expr(r.Expression));
+                    return (nullable ? "(" + subject + " != null && " : "") + subject + " " + r.OperatorToken.Text + " " + Wrap(Expr(r.Expression)) + (nullable ? ")" : "");
                 case BinaryPatternSyntax b:
-                    return "(" + Test(subject, b.Left) + (b.IsKind(SyntaxKind.AndPattern) ? " && " : " || ") + Test(subject, b.Right) + ")";
+                    return "(" + Test(subject, b.Left, nullable) + (b.IsKind(SyntaxKind.AndPattern) ? " && " : " || ") + Test(subject, b.Right, nullable) + ")";
                 case ParenthesizedPatternSyntax p:
-                    return "(" + Test(subject, p.Pattern) + ")";
+                    return "(" + Test(subject, p.Pattern, nullable) + ")";
                 case DiscardPatternSyntax:
                     return "true";
                 default:
@@ -892,6 +900,7 @@ namespace Blazor.AutoGen.Generator
         {
             var subject = Wrap(Expr(se.GoverningExpression));
             if (!IsSimple(subject)) return Error(se.GoverningExpression, "assign it to a local first: the switch reads it once per arm");
+            var nullable = IsNullable(_model.GetTypeInfo(se.GoverningExpression, _ct).Type);
             var arms = new List<(string Test, string Value)>();
             var fallback = "(() => { throw new Error(\"No switch arm matched.\"); })()";
             foreach (var arm in se.Arms)
@@ -899,7 +908,7 @@ namespace Blazor.AutoGen.Generator
                 if (arm.WhenClause is not null) { Error(arm.WhenClause, "'when' isn't supported in a switch expression"); continue; }
                 var value = Wrap(Expr(arm.Expression));
                 if (arm.Pattern is DiscardPatternSyntax) { fallback = value; break; }
-                arms.Add((Test(subject, arm.Pattern), value));
+                arms.Add((Test(subject, arm.Pattern, nullable), value));
             }
             var result = fallback;
             for (var i = arms.Count - 1; i >= 0; i--) result = "(" + arms[i].Test + " ? " + arms[i].Value + " : " + result + ")";
@@ -1052,7 +1061,7 @@ namespace Blazor.AutoGen.Generator
             var head = (fn.IsAsync ? "async " : "") + "(" + parameters + ") => ";
             if (lambda.ExpressionBody is { } body)
             {
-                var code = Expr(body, statement: true);
+                var code = Expr(body, statement: fn.ReturnsVoid || fn.IsAsync && fn.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 });
                 return head + (code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code);
             }
             var w = new Writer(0);
@@ -1176,7 +1185,8 @@ namespace Blazor.AutoGen.Generator
             ["string.Replace(string, string)"] = "{this}.split($nonEmpty({0})).join({1} ?? \"\")",
             ["string.Replace(char, char)"] = "{this}.split({0}).join({1})",
             ["string.Split(char, System.StringSplitOptions)"] = "{this}.split({0})",
-            ["string.Split(string, System.StringSplitOptions)"] = "{this}.split({0})",
+            // A null or empty separator splits nothing in .NET, and into chars in JavaScript: /(?!)/ never matches.
+            ["string.Split(string, System.StringSplitOptions)"] = "{this}.split({0} || /(?!)/)",
             ["string.PadLeft(int)"] = "{this}.padStart({0})",
             ["string.PadLeft(int, char)"] = "{this}.padStart({0}, {1})",
             ["string.PadRight(int)"] = "{this}.padEnd({0})",
@@ -1445,7 +1455,7 @@ namespace Blazor.AutoGen.Generator
             "else", "enum", "eval", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in",
             "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static",
             "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "undefined",
-            "NaN", "Infinity",
+            "NaN", "Infinity", "of", "async",
             // globals the templates use
             "document", "window", "navigator", "location", "history", "localStorage", "sessionStorage", "console", "fetch",
             "JSON", "Math", "Number", "String", "Error", "Array", "Object", "Promise", "setTimeout", "clearTimeout",

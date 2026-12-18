@@ -81,10 +81,10 @@ namespace Blazor.AutoGen.Generator
                 IParameterSymbol? unsupported = null;
                 foreach (var p in m.Parameters)
                 {
-                    var special = p.Type.ToDisplayString() switch
+                    var special = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) switch // Element? too
                     {
-                        "Blazor.AutoGen.Browser.Element" => "this",
-                        "Blazor.AutoGen.Browser.Event" => "event",
+                        "global::Blazor.AutoGen.Browser.Element" => "this",
+                        "global::Blazor.AutoGen.Browser.Event" => "event",
                         _ => null,
                     };
                     var encoder = special is null ? Encoder(p.Type) : null;

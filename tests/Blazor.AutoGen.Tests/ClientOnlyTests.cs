@@ -549,6 +549,83 @@ public sealed class ClientOnlyTests
         Assert.Equal("it's <ok>-4", js.Evaluate("elements.b.textContent").AsString());
     }
 
+    [Fact]
+    public void Patterns_on_null_split_and_lambdas_keep_dotnet_semantics()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Sem
+            {
+                // A relational pattern is false for null, as C#'s lifted comparisons are (JavaScript has null < 5).
+                public static string Patterns(int? x)
+                {
+                    var below = x is < 5;
+                    var notAbove = x is not > 5;
+                    var range = x is >= 0 and < 10;
+                    var arm = x switch { < 0 => "neg", null => "null", _ => "other" };
+                    return below + "," + notAbove + "," + range + "," + arm;
+                }
+
+                // An empty separator doesn't split a string into chars, as it does in JavaScript.
+                public static string Split(string s, string separator) => string.Join("|", s.Split(separator));
+
+                // x => x++ returns x, not x + 1: the lambda's value is the expression's.
+                public static int Lambda(int n)
+                {
+                    System.Func<int, int> f = x => x++;
+                    return f(n);
+                }
+
+                // 'of' is a name in C#; the minifier must not take "of / 2" for the start of a regular expression.
+                public static string Of(double of) => of / 2 + "  /  ";
+            }
+            """);
+        Assert.Equal("False,True,False,null", Call(js, "BlazorAutoGen['Sem'].Patterns(null)").AsString());
+        Assert.Equal("True,True,True,other", Call(js, "BlazorAutoGen['Sem'].Patterns(3)").AsString());
+        Assert.Equal("True,True,False,neg", Call(js, "BlazorAutoGen['Sem'].Patterns(-1)").AsString());
+        Assert.Equal("abc", Call(js, "BlazorAutoGen['Sem'].Split('abc', '')").AsString());
+        Assert.Equal("abc", Call(js, "BlazorAutoGen['Sem'].Split('abc', null)").AsString());
+        Assert.Equal("a|c", Call(js, "BlazorAutoGen['Sem'].Split('abc', 'b')").AsString());
+        Assert.Equal(3, Call(js, "BlazorAutoGen['Sem'].Lambda(3)").AsNumber());
+        Assert.Equal("4  /  ", Call(js, "BlazorAutoGen['Sem'].Of(8)").AsString());
+    }
+
+    [Fact]
+    public void A_nullable_element_or_event_parameter_still_gets_a_helper()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + """
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static void Mark(Element? self, Event? e, string text) { if (self is not null) self.TextContent = text; }
+            }
+            """, ProjectKind.BlazorWasm), out var output, out var diagnostics);
+        Assert.Empty(diagnostics);
+        var generated = Generated(output);
+        Assert.Contains("public static string Mark(string text)", generated);
+        Assert.Contains("\"this\" + \",\" + \"event\"", generated);
+    }
+
+    [Fact]
+    public void A_broken_template_doesnt_crash_the_generator()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + """
+            public static class Broken
+            {
+                [JsTemplate("alert('unterminated)")] public static void Quote() => throw null!;
+                [JsTemplate("({0} / 2 /")] public static void Slash(int x) => throw null!;
+            }
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static void A() => Broken.Quote();
+                public static void B() => Broken.Slash(1);
+            }
+            """, ProjectKind.BlazorWasm), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Id is "CS8784" or "CS8785");
+        Assert.Contains("ClientScriptAttribute", Generated(output));
+    }
+
     // ---- Diagnostics ----
 
     [Theory]
@@ -570,6 +647,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(double d) => $\"{d:F2}\"; }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static bool M(bool a, bool b) { a &= b; return a; } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static char M(char c) { c += (char)1; return c; } }")]
+    [InlineData("BAG032", "public class A { } public class B : A { } [ClientOnly] public static partial class Ui { private static B? M(A a) => a as B; }")]
     [InlineData("BAG033", "public class Dto { } [ClientOnly] public static partial class Ui { public static void M(Dto d) { } }")]
     public void Reports_what_cant_run_in_the_browser(string id, string source)
     {

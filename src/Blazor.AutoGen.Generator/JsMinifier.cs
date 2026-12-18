@@ -53,8 +53,8 @@ namespace Blazor.AutoGen.Generator
                 else if (IsWord(c))
                 {
                     while (i < js.Length && IsWord(js[i])) i++;
-                    word = js.Substring(start, i - start);
-                    sb.Append(word);
+                    word = last == '.' ? "" : js.Substring(start, i - start); // obj.return is a name, not a keyword
+                    sb.Append(js, start, i - start);
                     last = js[i - 1];
                     continue;
                 }
@@ -82,7 +82,7 @@ namespace Blazor.AutoGen.Generator
             var quote = js[i++];
             while (i < js.Length && js[i] != quote)
                 i += js[i] == '\\' ? 2 : 1;
-            return i + 1;
+            return System.Math.Min(i + 1, js.Length);
         }
 
         private static int SkipTemplate(string js, int i)
@@ -94,7 +94,7 @@ namespace Blazor.AutoGen.Generator
                 else if (js[i] == '$' && i + 1 < js.Length && js[i + 1] == '{') i = SkipExpression(js, i + 2);
                 else i++;
             }
-            return i + 1;
+            return System.Math.Min(i + 1, js.Length);
         }
 
         // From after "${" to after its "}", over nested braces, strings, templates and regular expressions (whose
@@ -115,7 +115,7 @@ namespace Blazor.AutoGen.Generator
                 else if (IsWord(c))
                 {
                     while (i < js.Length && IsWord(js[i])) i++;
-                    word = js.Substring(start, i - start);
+                    word = last == '.' ? "" : js.Substring(start, i - start);
                     last = js[i - 1];
                     continue;
                 }
@@ -128,7 +128,7 @@ namespace Blazor.AutoGen.Generator
                 last = js[i - 1];
                 word = "";
             }
-            return i;
+            return System.Math.Min(i, js.Length);
         }
 
         private static int SkipRegex(string js, int i)
@@ -143,7 +143,7 @@ namespace Blazor.AutoGen.Generator
                 else if (js[i] == '\n') return i; // not a regular expression after all
                 i++;
             }
-            i++;
+            i = System.Math.Min(i + 1, js.Length);
             while (i < js.Length && char.IsLetter(js[i])) i++; // flags
             return i;
         }
