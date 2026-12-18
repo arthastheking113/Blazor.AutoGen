@@ -1463,8 +1463,8 @@ would differ the generated code does what .NET does:
   `int?` makes arithmetic null and comparisons false; a `char` used as a number is its code
   (`c - '0'`, `counts[c]`, `(char)(c + 1)`).
 * **Text.** Text reads as .NET writes it (`null` is `""`, `true` is `"True"`, `1E+17`, `-0`,
-  `1.1f` is `"1.1"`); `ToUpper`/`ToLower` use the browser's culture and change one char for one
-  (`ß` stays); `Trim` uses .NET's white space; `string.Join` writes each item as .NET does.
+  `1.1f` is `"1.1"`); `ToUpper`/`ToLower` use .NET's own case tables (not the browser's Unicode version),
+  one char for one (`ß` stays), with the browser's language deciding Turkish `i`; `Trim` uses .NET's white space; `string.Join` writes each item as .NET does.
 * **Exceptions.** They throw where .NET throws, with .NET's messages: `int.Parse`/`double.Parse` on
   bad input, `Replace` on an empty search string, an index outside a string, array or list (and
   `Substring`, `RemoveAt`, `Insert` out of range), a list changed during its `foreach`, `.Value`
@@ -1475,11 +1475,9 @@ would differ the generated code does what .NET does:
   missing from JSON reads as its default (`0`, `false`), as .NET deserializes it (a missing reference
   property reads as `null`, where .NET would keep the property's initializer).
 
-Known differences that remain, all at the edges: the casing tables follow the browser's Unicode
-version, which can differ from .NET's for a few recent letters; `string.Join` over an `object[]`
-variable writes a boxed `float` with a double's digits and an enum as its number; a list that came
-from JSON and is written through an `IList<T>` alias doesn't stop a `foreach` over it; a missing
-value-type property of a DTO compiled in another assembly reads as 0, not as its initializer.
+One difference remains: a value-type property missing from JSON, on a DTO compiled in another
+assembly (a package, not a project of the solution), reads as its type's default, not as its
+initializer, which compiled code doesn't carry.
 
 Numbers follow the current culture, as in .NET: here that is the browser's language, as it is in
 Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5"` as `1234.5`.
@@ -1511,6 +1509,7 @@ arrays and `Math` have their common members. Your own browser APIs can be added 
 properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
 generic methods, operators and conversions your types define (`operator +`, `implicit operator`),
 combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, aren't JavaScript's `JSON`),
+`string.Join` over `object` items held in a variable (a boxed `float` or enum is only a number there),
 `Contains`/`IndexOf` on structs and records (which compare by value), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
 rules). Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
@@ -1596,8 +1595,8 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
 | One method that toggles a class | 674 bytes | 416 | 347 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`) | 3,452 bytes | 1,677 | 1,433 |
-| Methods using nearly every helper (the tests' `Parity` class) | 22,561 bytes | 6,823 | 6,120 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`) | 3,384 bytes | 1,667 | 1,422 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 26,357 bytes | 8,765 | 7,724 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's

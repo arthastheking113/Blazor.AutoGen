@@ -1081,6 +1081,7 @@ public sealed class ClientOnlyTests
     [InlineData("runs .NET code", "public class E : Exception { public E(int code) : base(\"x\") { Code = code; } public int Code { get; } } [ClientOnly] public static partial class Ui { private static void M() => throw new E(1); }")]
     [InlineData("computes the message", "public class E : Exception { public E(int code) : base($\"Code {code}\") { } } [ClientOnly] public static partial class Ui { private static void M() => throw new E(1); }")]
     [InlineData("has no JavaScript equivalent", "public class P { public int A { get; set; } } [ClientOnly] public static partial class Ui { private static string M(P p) => System.Text.Json.JsonSerializer.Serialize(p); }")]
+    [InlineData("joining object items isn't supported", "[ClientOnly] public static partial class Ui { private static string M(object[] items) => string.Join(\",\", items); }")]
     [InlineData("case NaN never matches", "[ClientOnly] public static partial class Ui { private static int M(double d) { switch (d) { case double.NaN: return 1; default: return 0; } } }")]
     [InlineData("travels as its enum's names", "[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))] public enum Color { Red } public class P { public Color C { get; set; } } [ClientOnly] public static partial class Ui { private static bool M(P p) => p.C == Color.Red; }")]
     [InlineData("default message this translator doesn't know", "[ClientOnly] public static partial class Ui { private static void M() => throw new System.Net.Http.HttpRequestException(); }")]
@@ -1191,6 +1192,49 @@ public sealed class ClientOnlyTests
     [InlineData("a`b")]
     public void Text_edges_behave_as_in_dotnet(string s) =>
         Same(() => TestClient.Parity.TextEdges(s), $"TextEdges({JsLiteral.String(s)})");
+    // The case tables the script carries are .NET's own mappings. On a newer .NET whose Unicode data changed, this fails
+    // with the new runs: paste them into ClientOnly.UpperRuns / LowerRuns.
+    [Theory]
+    [InlineData(true, "UpperRuns")]
+    [InlineData(false, "LowerRuns")]
+    public void The_case_tables_are_dotnets(bool upper, string field)
+    {
+        if (Environment.Version.Major < 10) return; // .NET 10's tables
+        var runtime = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.ClientOnly", throwOnError: true)!;
+        var embedded = (string)runtime.GetField(field, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        Assert.Equal(CaseRuns(upper), embedded);
+    }
+
+    private static string CaseRuns(bool upper)
+    {
+        static string B36(long v)
+        {
+            const string digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+            if (v == 0) return "0";
+            var s = "";
+            for (; v > 0; v /= 36) s = digits[(int)(v % 36)] + s;
+            return s;
+        }
+        var runs = new List<(int Start, int Count, int Step, int Delta)>();
+        for (var cp = 0; cp <= 0x10FFFF; cp++)
+        {
+            if (cp is >= 0xD800 and <= 0xDFFF) continue;
+            var s = char.ConvertFromUtf32(cp);
+            var t = upper ? s.ToUpperInvariant() : s.ToLowerInvariant();
+            if (t == s || t.Length != s.Length) continue;
+            var delta = char.ConvertToUtf32(t, 0) - cp;
+            if (runs.Count > 0)
+            {
+                var r = runs[^1];
+                if (r.Delta == delta && cp == r.Start + r.Count * r.Step) { runs[^1] = (r.Start, r.Count + 1, r.Step, r.Delta); continue; }
+                if (r.Count == 1 && r.Delta == delta && cp - r.Start == 2) { runs[^1] = (r.Start, 2, 2, r.Delta); continue; }
+            }
+            runs.Add((cp, 1, 1, delta));
+        }
+        return string.Concat(runs.Select(r => B36(r.Start) + " " + (r.Count == 1 ? "" : B36(r.Count)) + " " + (r.Step == 2 ? "2" : "") + " "
+                                              + (r.Delta < 0 ? "-" : "") + B36(Math.Abs(r.Delta)) + ";"));
+    }
+
     // sinceNet10: the translation does what .NET 10 does where .NET versions differ (casts from double, some default
     // exception messages); on an older runtime the test has nothing to compare with.
     private static void Same(Func<string> dotnet, string call, bool sinceNet10 = false)
@@ -1282,6 +1326,39 @@ public sealed class ClientOnlyTests
             "8",
         ];
         Assert.Equal(string.Join("\n", expected), Call(js, "BlazorAutoGen['Ranges'].Run(3, null)").AsString());
+    }
+
+    [Fact]
+    public void Lists_read_from_json_have_a_version_and_arrays_dont()
+    {
+        var (js, _) = Run("""
+            public class Order
+            {
+                public List<int> Lines { get; set; } = new();
+                public int[] Codes { get; set; } = [];
+                public List<Order> Parts { get; set; } = new();
+            }
+            [ClientOnly]
+            public static partial class Orders
+            {
+                private static string Try(Func<string> f)
+                {
+                    try { return f(); }
+                    catch (Exception e) { return e.Message; }
+                }
+                public static async Task<string> Run()
+                {
+                    var order = await Http.GetJson<Order>("order");
+                    IList<int> lines = order.Lines, codes = order.Codes, nested = order.Parts[0].Lines;
+                    return Try(() => { foreach (var x in order.Lines) lines[0] = 5; return "no throw"; }) + "|"
+                         + Try(() => { var n = 0; foreach (var x in codes) { codes[0] = 9; n++; } return n.ToString(); }) + "|"
+                         + Try(() => { foreach (var x in order.Parts[0].Lines) nested[0] = 5; return "no throw"; });
+                }
+            }
+            """);
+        js.Execute("responses['order'] = { lines: [1, 2], codes: [1, 2], parts: [{ lines: [3, 4], codes: [], parts: [] }] };");
+        const string modified = "Collection was modified; enumeration operation may not execute.";
+        Assert.Equal($"{modified}|2|{modified}", Call(js, "BlazorAutoGen['Orders'].Run()").AsString());
     }
 
     [Fact]

@@ -651,6 +651,50 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
+        // The type a browser call reads JSON as: Http.GetJson<T>, Http.PostJson<T>, Response.Json<T>; null for the others.
+        private static ITypeSymbol? JsonRead(IMethodSymbol m) =>
+            m.TypeArguments.Length == 1 && m.ContainingType.ToDisplayString() is "Blazor.AutoGen.Browser.Http" or "Blazor.AutoGen.Browser.Response"
+            && m.Name is "GetJson" or "PostJson" or "Json" ? m.TypeArguments[0] : null;
+
+        // A function that gives the lists in a JSON value of this type their version (see $newList), or null when it has
+        // none. System.Text.Json makes a List<T> for List<T> and for the collection interfaces, and an array for T[]. Each
+        // data type is a named function, so a type inside itself (a tree) is followed all the way down.
+        private string? JsonShape(ITypeSymbol root)
+        {
+            var functions = new Dictionary<ITypeSymbol, (string Name, string? Body)>(SymbolEqualityComparer.Default);
+            var any = false;
+            string? Of(ITypeSymbol type)
+            {
+                var t = Underlying(type);
+                if (t is IArrayTypeSymbol array)
+                    return Of(array.ElementType) is { } item ? "$v => { if (Array.isArray($v)) $v.forEach(" + item + "); }" : null;
+                if (t is INamedTypeSymbol { TypeArguments.Length: 1 } list && list.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>"
+                        or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IEnumerable<T>"
+                        or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.IReadOnlyCollection<T>")
+                {
+                    any = true;
+                    return "$v => { if (Array.isArray($v)) { $newList($v);" + (Of(list.TypeArguments[0]) is { } each ? " $v.forEach(" + each + ");" : "") + " } }";
+                }
+                if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
+                if (functions.TryGetValue(dto, out var known)) return known.Name; // being written, or written: called by name
+                var name = "$s" + functions.Count;
+                functions[dto] = (name, null);
+                var parts = new List<string>();
+                foreach (var p in Properties(dto).Where(IsData))
+                    if (Of(p.Type) is { } inner)
+                    {
+                        var key = PropertyKey(p);
+                        parts.Add("(" + inner + ")($v" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key) + ");");
+                    }
+                functions[dto] = (name, parts.Count == 0 ? null : string.Join(" ", parts));
+                return name;
+            }
+            var shape = Of(root);
+            if (!any || shape is null) return null;
+            var defined = functions.Values.Select(f => "const " + f.Name + " = $v => { " + (f.Body is null ? "" : "if ($v != null) { " + f.Body + " } ") + "};");
+            return "(() => { " + string.Join(" ", defined) + " return " + shape + "; })()";
+        }
+
         // The converter that makes an enum property JSON text ("Blue", not 2), on the property or on its enum type; null if none.
         private static string? StringEnum(IPropertySymbol p)
         {
@@ -742,6 +786,10 @@ namespace Blazor.AutoGen.Generator
                             return Error(inv, Underlying(joined)?.TypeKind == TypeKind.Enum
                                 ? "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch"
                                 : $"'{joined.ToDisplayString()}' has no text form in JavaScript");
+                        // object items held elsewhere: a boxed float or enum is only a number here, so it couldn't be written as
+                        // .NET writes it (1.1f as "1.1", Color.Red as "Red").
+                        if (joined.SpecialType == SpecialType.System_Object)
+                            return Error(inv, "joining object items isn't supported: a float or an enum in them is only a number in JavaScript; join typed items, or write the items in the call");
                         args[1] = "[..." + Wrap(args[1]) + "].map($v => " + (IsFloat(joined) ? "$numF" : "$text") + "($v))";
                         break;
                     // .NET finds structs and records by value; JavaScript's includes and indexOf, by reference.
@@ -753,7 +801,10 @@ namespace Blazor.AutoGen.Generator
                             return Error(inv, "structs and records are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
                         break;
                 }
-                return Substitute(template, self, args, inv);
+                var call = Substitute(template, self, args, inv);
+                // JSON read as T: the arrays .NET makes lists of (List<T>, IList<T>...) get a list's version, as a
+                // List<T> made here has (see $versioned), and arrays (T[]) don't.
+                return JsonRead(symbol) is { } read && JsonShape(read) is { } shape ? "$json(" + call + ", " + shape + ")" : call;
             }
             if (symbol.IsStatic && IsClientOnly(symbol.ContainingType))
             {
