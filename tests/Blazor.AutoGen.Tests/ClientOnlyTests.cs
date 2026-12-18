@@ -1162,6 +1162,17 @@ public sealed class ClientOnlyTests
     public void Value_properties_missing_from_json_read_as_their_default() =>
         Same(() => TestClient.Parity.Missing(System.Text.Json.JsonSerializer.Deserialize<TestClient.Crate>("""{"items":[1]}""", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!),
             """Missing({ items: [1] })""");
+    [Theory]
+    [InlineData(1)]
+    public void Initializers_run_in_the_order_written(int k) => Same(() => TestClient.Parity.InitOrder(k), $"InitOrder({k})");
+
+    [Fact]
+    public void Only_a_list_change_during_foreach_throws() => Same(TestClient.Parity.Lists, "Lists()");
+
+    [Theory]
+    [InlineData(0.1f)]
+    public void Unmatched_switch_values_read_as_in_dotnet(float f) =>
+        Same(() => TestClient.Parity.NoMatch(f), $"NoMatch({JsLiteral.Number(f)})");
     [Fact]
     public void Null_strings_read_as_empty() => Same(() => TestClient.Parity.NullStrings(1), "NullStrings(1)");
 

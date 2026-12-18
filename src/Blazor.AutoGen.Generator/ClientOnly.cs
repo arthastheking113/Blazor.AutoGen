@@ -231,7 +231,7 @@ namespace Blazor.AutoGen.Generator
             // Indexes and lengths, checked with .NET's exceptions (list: a List<T>'s message, else an array's or a string's).
             "const $range = (i, n, list) => { if (i >= 0 && i < n) return i; throw new Error(list ? \"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\" : \"Index was outside the bounds of the array.\"); };\n" +
             "const $at = (a, i, list) => a[$range(i, a.length, list)];\n" +
-            "const $ref = (a, i, list) => { $range(i, a.length, list); if (list) $bump(a); return { get v() { return a[i]; }, set v(x) { a[i] = x; } }; };\n" +
+            "const $ref = (a, i, list, versioned) => { $range(i, a.length, list); if (versioned) $bump(a); return { get v() { return a[i]; }, set v(x) { a[i] = x; } }; };\n" +
             "const $sub = (s, i, n) => {\n" +
             "  if (i < 0) throw new Error(\"startIndex ('\" + i + \"') must be a non-negative value. (Parameter 'startIndex')\\nActual value was \" + i + \".\");\n" +
             "  if (i > s.length) throw new Error(\"startIndex cannot be larger than length of string. (Parameter 'startIndex')\");\n" +
@@ -244,7 +244,9 @@ namespace Blazor.AutoGen.Generator
             // leave it out).
             "const $ver = Symbol(\"version\");\n" +
             "const $bump = l => { l[$ver] = (l[$ver] | 0) + 1; return l; };\n" +
-            "const $removeAt = (l, i) => { $bump(l).splice($range(i, l.length, 1), 1); };\n" +
+            // The index is checked first: a call that throws hasn't changed the list.
+            "const $removeAt = (l, i) => { $range(i, l.length, 1); $bump(l).splice(i, 1); };\n" +
+            "const $wi = (l, i) => { $range(i, l.length, 1); $bump(l); return i; };\n" +
             "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +
@@ -297,7 +299,8 @@ namespace Blazor.AutoGen.Generator
             "const $value = v => { if (v == null) throw new Error(\"Nullable object must have a value.\"); return v; };\n" +
             "const $fround = x => x == null ? x : Math.fround(x);\n" +
             "const $code = c => c == null ? c : c.charCodeAt(0);\n" +
-            "const $noMatch = v => new Error(\"Non-exhaustive switch expression failed to match its input.\" + (v == null ? \"\" : \"\\nUnmatched value was \" + $text(v) + \".\"));\n" +
+            // t: the value as .NET writes it when $text can't tell (an enum's name, a float's digits).
+            "const $noMatch = (v, t) => new Error(\"Non-exhaustive switch expression failed to match its input.\" + (v == null ? \"\" : \"\\nUnmatched value was \" + (t ?? $text(v)) + \".\"));\n" +
             // Task.Delay(-1) waits for ever; Task.WhenAll lets every task finish, then throws the failure that came first.
             "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return new Promise(r => { if (ms !== -1) setTimeout(r, ms); }); };\n" +
             "const $whenAll = ps => new Promise((ok, fail) => {\n" +
@@ -365,8 +368,9 @@ namespace Blazor.AutoGen.Generator
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
               const c = $culture(inv), t = $sign(String(s).replace($ws, ""), c), k = t.indexOf(c.d);
               if ((k < 0 ? t : t.slice(0, k)).replace(/^[+-]/, "").startsWith(c.g)) throw $bad(s); // a group separator comes after a digit
+              if (c.d !== "." && c.g !== "." && t.includes(".")) throw $bad(s); // "1.5" isn't a number in French
               let i = (k < 0 ? t : t.slice(0, k)).split(c.g).join("");
-              if (/^[ \u00a0\u202f]$/.test(c.g)) i = i.replace(/[ \u00a0\u202f]/g, "");
+              if (c.g === "\u00a0" || c.g === "\u202f") i = i.replace(/ /g, ""); // .NET takes a typed space for either no-break space
               const n = i + (k < 0 ? "" : "." + t.slice(k + c.d.length));
               if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(n)) return Number(n);
               const u = t.replace(/^[+-]/, "").toLowerCase();

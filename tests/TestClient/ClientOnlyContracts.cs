@@ -177,7 +177,13 @@ public static partial class Parity
 
     // A Crate made by JSON that lacks properties: in .NET, deserialized; here, the object JSON.parse makes.
 #pragma warning disable BAG033 // called by the tests, not by an HTML attribute
-    public static string Missing(Crate crate) => (crate.MyProp + 1) + "|" + (crate.Größe == 0) + "|" + crate.Items.Count;
+    public static string Missing(Crate crate)
+    {
+        var read = (crate.MyProp + 1) + "|" + (crate.Größe == 0) + "|" + crate.Items.Count + "|" + crate.Count;
+        crate.MyProp += 5;
+        crate.Count++;
+        return read + "|" + crate.MyProp + "|" + crate.Count + "|" + (crate.MyProp switch { 5 => "five", _ => "other" }) + "|" + (crate.Count is > 10 and < 20);
+    }
 #pragma warning restore BAG033
     public static string NullStrings(int k)
     {
@@ -245,6 +251,64 @@ public static partial class Parity
         catch (Exception e) { return e.Message; }
         return "no throw";
     }
+    public static string InitOrder(int k)
+    {
+        var log = new List<string>();
+        string Log(string s)
+        {
+            log.Add(s);
+            return s;
+        }
+        var crate = new Crate { MyProp = Log("prop").Length + k, Name = Log("name") };
+        return string.Join(",", log) + "|" + crate.MyProp + crate.Name;
+    }
+
+    public static string Lists()
+    {
+        var list = new List<int> { 1, 2 };
+        IList<int> array = new int[] { 1, 2 };
+        return string.Join("\n", new List<string>
+        {
+            Try(() =>
+            {
+                var n = 0;
+                foreach (var x in list)
+                {
+                    try { list[5] = 1; }
+                    catch (Exception) { }
+                    try { list.RemoveAt(5); }
+                    catch (Exception) { }
+                    n++;
+                }
+                return n.ToString();
+            }),
+            Try(() =>
+            {
+                var n = 0;
+                foreach (var x in array)
+                {
+                    array[0] = 9;
+                    n++;
+                }
+                return n + "|" + array[0];
+            }),
+        });
+    }
+
+#pragma warning disable CS8509 // meant to miss
+    public static string NoMatch(float f)
+    {
+        var small = Small.Zero;
+        var odd = (Small)7;
+        return string.Join("\n", new List<string>
+        {
+            Try(() => small switch { Small.Max => "max" }), Try(() => odd switch { Small.Max => "max" }), Try(() => f switch { 1f => "one" }),
+        });
+    }
+#pragma warning restore CS8509
+    // In the current culture (the browser's language), as text the invariant culture writes.
+    public static string ParseHere(string s) => Try(() => double.Parse(s).ToString(CultureInfo.InvariantCulture) + "|" + 1.5);
+
     public static string Nulls(string? a, int? n, bool hasCrate)
     {
         Crate? box = hasCrate ? new Crate { Items = new List<int> { 7 }, Name = "xy" } : null;
@@ -291,6 +355,7 @@ public class Crate
     public string Name { get; set; } = "";
     [JsonPropertyName("my-prop")] public int MyProp { get; set; }
     public int Größe { get; set; }
+    public int Count { get; set; } = 10;
 }
 
 /// <summary>An app's exceptions, whose constructors only pass their parameters on.</summary>

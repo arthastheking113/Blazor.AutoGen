@@ -636,9 +636,9 @@ namespace Blazor.AutoGen.Generator
                         var key = PropertyKey(p);
                         var access = Substitute("{this}" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key), self, new List<string>(), node);
                         if (write) return access;
-                        // A value type missing from the JSON (an older server, WhenWritingDefault) reads as its default, as
-                        // .NET deserializes it: 0, not undefined.
-                        if (p.Type.IsValueType && !IsNullable(p.Type)) access = "(" + access + " ?? " + Default(p.Type, node) + ")";
+                        // A value type missing from the JSON (an older server, WhenWritingDefault) reads as .NET deserializes it:
+                        // its initializer, or 0, not undefined.
+                        if (p.Type.IsValueType && !IsNullable(p.Type)) access = "(" + access + " ?? " + Default(p) + ")"; // its initializer, or 0
                         return IsFloat(p.Type) ? "Math.fround(" + access + ")" : access;
                     }
                     if (IsDto(p.ContainingType))
@@ -885,9 +885,12 @@ namespace Blazor.AutoGen.Generator
             var i = Expr(index);
             var kind = RangeKind(type);
             if (!write) return "$at(" + receiver + ", " + i + kind + ")";
-            return IsSimple(receiver)
-                ? receiver + "[$range(" + i + ", " + (kind.Length > 0 ? "$bump(" + receiver + ")" : receiver) + ".length" + kind + ")]" // a list's write moves its version
-                : "$ref(" + receiver + ", " + i + kind + ").v";
+            // A List<T>'s write moves its version (after the check: a write that throws changes nothing). Only List<T>:
+            // an IList<T> may be an array, which has none.
+            var versioned = IsList(type);
+            if (IsSimple(receiver))
+                return versioned ? receiver + "[$wi(" + receiver + ", " + i + ")]" : receiver + "[$range(" + i + ", " + receiver + ".length" + kind + ")]";
+            return "$ref(" + receiver + ", " + i + (kind.Length > 0 ? ", 1" : ", 0") + (versioned ? ", 1" : "") + ").v";
         }
 
         // The exception's message: a list's (", 1"), or an array's and a string's ("").
@@ -1055,8 +1058,9 @@ namespace Blazor.AutoGen.Generator
             if (IntRange(type) is null && !IsFloat(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
             if (!ReadsTwice(target)) return Error(node, "assign it to a local first: ++ and -- on integers read it twice");
             var kind = increment ? SyntaxKind.AddExpression : SyntaxKind.SubtractExpression;
-            if (!postfix) return "(" + target + " = " + Arithmetic(kind, type, target, "1") + ")";
-            return "(($o) => (" + target + " = " + Arithmetic(kind, type, "$o", "1") + ", $o))(" + target + ")";
+            var read = ReadOf(operand, target);
+            if (!postfix) return "(" + target + " = " + Arithmetic(kind, type, read, "1") + ")";
+            return "(($o) => (" + target + " = " + Arithmetic(kind, type, "$o", "1") + ", $o))(" + read + ")";
         }
 
         private static bool IsNullable(ITypeSymbol? t) => t?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
@@ -1064,7 +1068,7 @@ namespace Blazor.AutoGen.Generator
         // A target that can be read again without side effects: a name, a member chain, or one indexed (and checked, see
         // ElementAccess) by a name or number.
         private static bool ReadsTwice(string code) =>
-            IsSimple(code) || Regex.IsMatch(code, @"^(?<r>[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*)\[\$range\(([A-Za-z_$][\w$]*|\d+), (\k<r>|\$bump\(\k<r>\))\.length(, 1)?\)\]$");
+            IsSimple(code) || Regex.IsMatch(code, @"^(?<r>[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*)(\[\$range\(([A-Za-z_$][\w$]*|\d+), \k<r>\.length(, 1)?\)\]|\[\$wi\(\k<r>, ([A-Za-z_$][\w$]*|\d+)\)\])$");
 
         private string Assignment(AssignmentExpressionSyntax a)
         {
@@ -1090,11 +1094,16 @@ namespace Blazor.AutoGen.Generator
             var value = Value(a.Right);
             if (Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType)))
                 return ReadsTwice(target)
-                    ? target + " = " + Arithmetic(binary, leftType, target, value)
+                    ? target + " = " + Arithmetic(binary, leftType, ReadOf(a.Left, target), value)
                     : Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
             return target + " " + a.OperatorToken.Text + " " + value;
         }
 
+        // What a compound assignment or ++ reads from its target: the target itself, or for a DTO's value-type property
+        // the read that gives a missing one its default (the receiver is a name: ReadsTwice checked).
+        private string ReadOf(ExpressionSyntax left, string target) =>
+            _model.GetSymbolInfo(left, _ct).Symbol is IPropertySymbol { IsStatic: false } p && IsDto(p.ContainingType) && p.Type.IsValueType && !IsNullable(p.Type)
+                ? Expr(left) : target;
         // What an assignment writes to: a local, a parameter, a property or an element.
         private string Target(ExpressionSyntax left) => left switch
         {
@@ -1239,7 +1248,14 @@ namespace Blazor.AutoGen.Generator
             if (!IsSimple(subject)) return Error(se.GoverningExpression, "assign it to a local first: the switch reads it once per arm");
             var nullable = IsNullable(_model.GetTypeInfo(se.GoverningExpression, _ct).Type);
             var arms = new List<(string Test, string Value)>();
-            var fallback = "$throw($noMatch(" + subject + "))"; // .NET's SwitchExpressionException message
+            // .NET's SwitchExpressionException message, with the value as .NET writes it: an enum by its member's name (a
+            // value no member has, by its number), a float by its own digits.
+            var governing = _model.GetTypeInfo(se.GoverningExpression, _ct).Type;
+            var shown = Underlying(governing) is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType
+                ? "({ " + string.Join(", ", enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
+                    .GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Select(g => Str(g.Key!) + ": " + Str(g.First().Name))) + " })[" + subject + "]"
+                : IsFloat(governing) ? "$numF(" + subject + ")" : "undefined";
+            var fallback = "$throw($noMatch(" + subject + ", " + shown + "))";
             foreach (var arm in se.Arms)
             {
                 if (arm.WhenClause is not null) { Error(arm.WhenClause, "'when' isn't supported in a switch expression"); continue; }
@@ -1426,21 +1442,42 @@ namespace Blazor.AutoGen.Generator
         private string ObjectLiteral(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, InitializerExpressionSyntax? initializer, SyntaxNode node)
         {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            var evaluated = new List<(string Name, string Code)>(); // the values given, in the order C# evaluates them
             var properties = Properties(type).Where(IsData).ToList();
             if (ctor is not null && ctor.Parameters.Length > 0)
             {
                 // A record's primary constructor: its parameters are its properties.
                 if (!type.IsRecord) Error(node, "only parameterless constructors and records' primary constructors are supported; set properties in an initializer");
                 foreach (var p in ctor.Parameters)
-                    if (p.Ordinal < args.Count && properties.FirstOrDefault(x => x.Name == p.Name) is { } prop) values[prop.Name] = args[p.Ordinal];
+                    if (p.Ordinal < args.Count && properties.FirstOrDefault(x => x.Name == p.Name) is { } prop)
+                    {
+                        values[prop.Name] = args[p.Ordinal];
+                        evaluated.Add((prop.Name, args[p.Ordinal]));
+                    }
             }
             if (initializer is not null)
                 foreach (var x in initializer.Expressions)
                 {
                     if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression))
+                    {
                         values[name.Identifier.ValueText] = Value(a.Right);
+                        evaluated.Add((name.Identifier.ValueText, values[name.Identifier.ValueText]));
+                    }
                     else Error(x, "only 'Property = value' is supported in an object initializer");
                 }
+
+            // The literal lists the properties in their declared order (as JSON does), which is the order JavaScript
+            // evaluates them in. C# evaluates them as written: when the two differ and a value can tell (a call), the
+            // values are evaluated first, in C#'s order, as a function's arguments.
+            var order = evaluated.Select(e => properties.FindIndex(p => p.Name == e.Name)).ToList();
+            if (order.Zip(order.Skip(1), (x, y) => x > y).Any(b => b) && !evaluated.All(e => IsSimple(e.Code) || IsLiteralCode(e.Code)))
+            {
+                var parameters = evaluated.Select((_, k) => "$v" + k).ToList();
+                // Every value is evaluated (one given twice, to the constructor and in the initializer, too); the last wins.
+                for (var k = 0; k < evaluated.Count; k++) values[evaluated[k].Name] = parameters[k];
+                var body = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Default(p)));
+                return "((" + string.Join(", ", parameters) + ") => ({ " + string.Join(", ", body) + " }))(" + string.Join(", ", evaluated.Select(e => e.Code)) + ")";
+            }
             var parts = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Default(p)));
             return "{ " + string.Join(", ", parts) + " }";
         }
@@ -2023,8 +2060,17 @@ namespace Blazor.AutoGen.Generator
             return true;
         }
 
-        // Code that reads the same value twice: a name or a chain of members, without calls.
-        private static bool IsSimple(string code) => Regex.IsMatch(code, @"^[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*$"); // a.b, a?.b, a["my-prop"]
+        // Code that reads the same value twice: a name or a chain of members, without calls (a.b, a?.b, a["my-prop"]), or
+        // one with a constant default, as a DTO's value-type property reads ((a.b ?? 0)).
+        private static bool IsSimple(string code) => SimpleCode.IsMatch(code);
+
+        // A literal the translator writes: a number, a string, true, false, null.
+        private static bool IsLiteralCode(string code) => Regex.IsMatch(code, @"^(-?[\d.]+(E[+-]?\d+)?|NaN|-?Infinity|true|false|null|""(?:[^""\\]|\\.)*"")$");
+
+        private const string Chain = @"[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*";
+
+        private static readonly Regex SimpleCode = new(
+            "^(" + Chain + @"|\(" + Chain + @" \?\? (-?[\d.]+(E[+-]?\d+)?|NaN|-?Infinity|true|false|null|""(?:[^""\\]|\\.)*"")\))$", RegexOptions.CultureInvariant);
 
         private sealed class Writer
         {
