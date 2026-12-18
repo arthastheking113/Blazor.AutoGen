@@ -1161,8 +1161,8 @@ public sealed class ClientOnlyTests
 
     [Fact]
     public void Value_properties_missing_from_json_read_as_their_default() =>
-        Same(() => TestClient.Parity.Missing(System.Text.Json.JsonSerializer.Deserialize<TestClient.Crate>("""{"items":[1],"fs":[0.1]}""", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!),
-            """Missing({ items: [1], fs: [0.1] })""");
+        Same(() => TestClient.Parity.Missing(System.Text.Json.JsonSerializer.Deserialize<TestClient.Crate>("""{"items":[1],"fs":[0.1],"opt":null,"opts":[null,0.1]}""", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!),
+            """Missing({ items: [1], fs: [0.1], opt: null, opts: [null, 0.1] })""");
     [Theory]
     [InlineData(1)]
     public void Initializers_run_in_the_order_written(int k) => Same(() => TestClient.Parity.InitOrder(k), $"InitOrder({k})");
@@ -1226,6 +1226,21 @@ public sealed class ClientOnlyTests
         return map;
     }
 
+    // The three case pairs Unicode 13 added, which .NET 10 in the browser maps (its ICU 68) though this machine's .NET may
+    // not (Windows' ICU 64): the script maps them as the browser's .NET does.
+    [Fact]
+    public void Cases_as_dotnet_in_the_browser_does()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Cases
+            {
+                public static string Run(string s) => s.ToUpperInvariant() + "|" + s.ToLowerInvariant() + "|" + s.ToUpper();
+            }
+            """);
+        Assert.Equal("\uA7C7\uA7C7\uA7C9\uA7F5|\uA7C8\uA7C8\uA7CA\uA7F6|\uA7C7\uA7C7\uA7C9\uA7F5",
+            Call(js, $"BlazorAutoGen['Cases'].Run({JsLiteral.String("\uA7C7\uA7C8\uA7CA\uA7F6")})").AsString());
+    }
     private static string CaseRuns(bool upper)
     {
         static string B36(long v)

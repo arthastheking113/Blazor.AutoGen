@@ -640,7 +640,7 @@ namespace Blazor.AutoGen.Generator
                         // A value type missing from the JSON (an older server, WhenWritingDefault) reads as .NET deserializes it:
                         // its initializer, or 0, not undefined.
                         if (p.Type.IsValueType && !IsNullable(p.Type)) access = "(" + access + " ?? " + Default(p) + ")"; // its initializer, or 0
-                        return IsFloat(p.Type) ? "Math.fround(" + access + ")" : access;
+                        return IsFloat(p.Type) ? (IsNullable(p.Type) ? "$fround(" : "Math.fround(") + access + ")" : access; // a null float? stays null
                     }
                     if (IsDto(p.ContainingType))
                         return Error(node, $"'{p.ContainingType.Name}.{p.Name}' is computed by .NET code, which isn't in the browser (an object made here wouldn't have it); compute it in this method from the properties it reads");
@@ -938,7 +938,7 @@ namespace Blazor.AutoGen.Generator
             var kind = RangeKind(type);
             // A float read from JSON (a List<float> a server sent) is rounded to a float, as .NET reads it.
             if (!write)
-                return IsFloat(ElementType(type)) ? "Math.fround($at(" + receiver + ", " + i + kind + "))" : "$at(" + receiver + ", " + i + kind + ")";
+                return IsFloat(ElementType(type)) ? (IsNullable(ElementType(type)) ? "$fround" : "Math.fround") + "($at(" + receiver + ", " + i + kind + "))" : "$at(" + receiver + ", " + i + kind + ")";
             // A list's write moves its version (after the check: a write that throws changes nothing); an array has none.
             if (IsSimple(receiver))
                 return kind.Length == 0 ? receiver + "[$range(" + i + ", " + receiver + ".length)]" : receiver + "[$wi(" + receiver + ", " + i + kind + ")]";

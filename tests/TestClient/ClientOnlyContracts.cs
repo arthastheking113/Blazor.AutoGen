@@ -42,6 +42,7 @@ public static partial class Parity
         Try(() => string.IsNullOrWhiteSpace(s) ? "blank" : "text"),
         Try(() => s.PadLeft(6, '*') + "|" + s.PadRight(6) + "|"),
         Try(() => s.PadLeft(-1)),
+        Try(() => string.Equals(s, s.ToUpperInvariant(), StringComparison.OrdinalIgnoreCase) + "|" + s.ToUpperInvariant().Equals(s, StringComparison.OrdinalIgnoreCase)),
         Try(() => string.Join(",", 1.1f, true, (byte)7, -2.5, s, null, 'c')),
         Try(() => s.StartsWith("AB", StringComparison.OrdinalIgnoreCase) + "|" + s.StartsWith("ab", StringComparison.Ordinal) + "|"
                   + s.IndexOf("B", StringComparison.OrdinalIgnoreCase) + "|" + s.LastIndexOf("b", StringComparison.Ordinal) + "|"
@@ -185,7 +186,8 @@ public static partial class Parity
         var floats = "";
         foreach (var f in crate.Fs) floats += f == 0.1f ? "same" : "other";
         return read + "|" + crate.MyProp + "|" + crate.Count + "|" + (crate.MyProp switch { 5 => "five", _ => "other" }) + "|" + (crate.Count is > 10 and < 20)
-            + "|" + (crate.Fs[0] == 0.1f) + floats;
+            + "|" + (crate.Fs[0] == 0.1f) + floats + "|" + (crate.Opt == null) + crate.Opt.HasValue + crate.Opt + "|" + (crate.Opts[0] == null) + (crate.Opts[1] == 0.1f)
+            + "|" + (new Crate { Opt = null }.Opt == null);
     }
 #pragma warning restore BAG033
     public static string NullStrings(int k)
@@ -396,6 +398,8 @@ public class Crate
     public int Größe { get; set; }
     public int Count { get; set; } = 10;
     public List<float> Fs { get; set; } = new();
+    public float? Opt { get; set; }
+    public List<float?> Opts { get; set; } = new();
 }
 
 /// <summary>An app's exceptions, whose constructors only pass their parameters on.</summary>
