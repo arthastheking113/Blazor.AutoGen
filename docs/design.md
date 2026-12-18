@@ -89,6 +89,10 @@ everything else is generated code. Inside the repo, projects reference the gener
 
 The component code is identical on both paths; only DI differs.
 
+A `[ClientOnly]` method never takes either path: its `onclick="..."` attribute is plain HTML, so the
+browser runs the translated JavaScript itself, served once by `MapRemoteServices()`
+(see [Client-only](#client-only-blazorautogenclientonlygcs)).
+
 ## 4. The generator pipeline
 
 One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name:
@@ -596,6 +600,21 @@ What changed for 0.1.0-preview.4:
   section 7) and checked again in the sample: POST to a GET endpoint, GET to a POST endpoint and
   DELETE to the PATCH route all answer 405 with the right `Allow` header and no body.
 
+- **`[ClientOnly]` end to end in the sample (unreleased),** in the built-in browser pane, with an
+  error collector on `error`, `unhandledrejection` and `console.error`:
+  - The static Client-only page, reached by enhanced navigation: the panel (with `aria-expanded`),
+    the click counter, the theme in `localStorage` and back, print, copy ("Copied!", then "Copy")
+    and the `fetch` of `api/products/CountAsync`, the only request the buttons made. A failing
+    fetch showed "Failed: HTTP 500" and `finally` enabled the button again. Print and the clipboard
+    were stubbed for the check, since the pane allows neither.
+  - Counter in Interactive Server (forced by clearing `blazor-resource-hash`) and in WebAssembly:
+    three browser-only clicks sent no WebSocket message, against two for one `@onclick`, and the
+    circuit's re-renders left the browser's change in place.
+  - The endpoint: `immutable` for the versioned URL, `no-cache` otherwise, 304 for the ETag, HEAD
+    without a body, `nosniff`, and the served script parses. A POST gets the template's antiforgery
+    400, as other unmapped methods did before the 405 fallbacks (above).
+  - Products (compressed GET, POST with a DTO) and Weather still worked; no errors on any page or in
+    the server log, apart from the SDK's own `hot-reload-settings.json` 404.
 - **Tests:** 652 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean

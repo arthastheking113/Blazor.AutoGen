@@ -51,8 +51,8 @@ app would compile it:
 | Project | Plays the role of | Generator emits |
 | --- | --- | --- |
 | `tests/TestContracts` | a shared contracts library (with `[assembly: RemoteConvention(... KebabCase)]`) | nothing |
-| `tests/TestClient` | the `.Client` project | proxies + `AddRemoteClients` |
-| `tests/Blazor.AutoGen.Tests` | the server project | endpoints + `AddRemoteServices` |
+| `tests/TestClient` | the `.Client` project | proxies + `AddRemoteClients`; the `Js` helpers and script of its `[ClientOnly]` class `Ui` |
+| `tests/Blazor.AutoGen.Tests` | the server project | endpoints + `AddRemoteServices`; serves `TestClient`'s script at `_blazor-autogen/client.js` |
 
 Round-trip tests start a real ASP.NET Core app on `TestServer` (`TestApp.StartAsync`). They call it
 through the generated proxy from a separate client-side `ServiceProvider` (`TestApp.Client<T>`,
@@ -84,7 +84,13 @@ the native binary against a canned `HttpListener` server: a GET with a route val
 POST body, an `IAsyncEnumerable<T>` and a `Task<Stream>`, all with reflection off. `tests/TestClient`
 is built with `IsAotCompatible`, so any trim or AOT warning in the generated client fails the build.
 
-## What's covered: 677 tests
+`[ClientOnly]` tests run the JavaScript the generator wrote, with [Jint](https://github.com/sebastienros/jint)
+(a JavaScript engine in .NET, a test-only package), against a small fake of `document`,
+`navigator.clipboard`, `localStorage`, `setTimeout` and `fetch` (`ClientOnlyTests.FakeBrowser`).
+They read the script from the generated source (`BlazorAutoGenScripts.Script`, or a class's
+`[assembly: ClientScript]`), so what they run is exactly what the server serves.
+
+## What's covered: 711 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |
@@ -111,6 +117,7 @@ is built with `IsAotCompatible`, so any trim or AOT warning in the generated cli
 | `ValidationAndDescriptionTests` | 16 | A value a DTO's constructor refuses is a 400; the items of an `IAsyncEnumerable<T>` parameter are validated and still reach the service; `ValidateRequests`: on by default, and can be turned off; valid requests pass; computed properties that return new objects aren't walked; nullable structs are; members filled through the constructor or `[JsonInclude]` fields are validated, while `[JsonIgnore]` and computed members aren't, and `[Display]` names a member; a request past the 100,000-object budget fails (400 under `$`) instead of passing unchecked, and `MaxValidatedObjects` raises it; `[Required]` on a file parameter doesn't count the file as missing; DataAnnotations on parameters and nested DTOs (collection items, `[JsonPropertyName]` names) answer 400 with `errors` by JSON path and the list in the client's exception message; `IValidatableObject` once the attributes pass; query, route and dictionary values. `DescribeEndpoints`: endpoints left out of ApiExplorer by default; when on, route, query, body and multipart parameters as they travel, request and response formats, 204 for methods without a result and for nullable downloads, lenient query values not required, a tag per interface, and no entries for the 405 fallbacks |
 | `HandWrittenTests` | 1 | Over HTTP: a `[RemoteClient]` class with a generated and a hand-written method, the hand-written one calling an endpoint the app maps itself; the excluded method has no generated endpoint |
 | `MethodNotAllowedTests` | 10 | With an error-page middleware (like the template's `UseStatusCodePagesWithReExecute`) and an endpoint of the app's own on a remote route: the wrong method gets 405, the right `Allow` list (four methods on one route, case-insensitive routes) and no error page, for POST, HEAD, PUT, DELETE and OPTIONS; the right method still reaches the endpoint; the app's own GET wins on its path; 400 and 415 still skip the error page; other paths still get it |
+| `ClientOnlyTests` | 34 | `[ClientOnly]`, run with Jint: toggling a class; `async`/`await` on the clipboard and `Window.Delay`, writing to the element (`this`) the attribute is on, `?.` stopping at a missing element; statements (`for`, `foreach`, `while`/`break`, `switch` on constants, switch expressions, relational and `and` patterns), integer division truncating, casts, constants and enums, text as .NET writes it (`null` is `""`, `True`/`False`); strings, lists, `Math`, lambdas, `try`/`catch (Exception)`/`finally`, `throw` expressions, private methods; DTOs with JSON names (`[JsonPropertyName]`, defaults and initializers for unset properties), records and `with`, `Http.GetJson`/`PostJson` with the `X-Blazor-AutoGen` header; `localStorage`, calls between classes, parameters named like JavaScript keywords and globals (`new`, `document`); `Event`, and `JsObject` for any global. Helpers: signatures without `Element`/`Event`, optional parameters and their defaults, private methods left out, literals escaped (`</script>`, quotes, U+2028) and culture-independent (`de-DE`, `fr-FR`); a helper's text runs the method. Diagnostics BAG031-BAG034 at real locations, every problem in a method reported at once with no script but the helpers kept; a referenced project's script served by the server; the pipeline step stays cached on an unrelated edit. Over HTTP: the script with its content type, `immutable` for the versioned URL, `no-cache` otherwise, 304 for the ETag, and still served when the remote endpoints and the fallback policy require a user |
 | `RemoteExceptionTests` | 12 | `[RemoteException]` types thrown again by the client with their message (a GET and a stream before its first item too); one after the answer began (a later stream item, a result that fails while written) is left alone, not problem details after a partial body; the most derived marked type wins and an unmarked subclass arrives as its marked base; filters see the rebuilt exception; the wire answer is problem details with status, message and type name; a file whose stream throws before writing is problem details, not a download; a content type set by middleware changes neither; unmarked exceptions stay a 500 without details |
 
 Sample-app checks were done by hand in a browser; see [design.md §8](design.md#8-verification-that-was-done).

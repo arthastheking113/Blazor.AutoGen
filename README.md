@@ -1483,6 +1483,43 @@ A `Js` helper takes strings, chars, bools, numbers, enums and arrays of them, wr
 JavaScript literals (escaped, culture-independent). A public method with another parameter type
 gets no helper (BAG033) but other client-only methods can still call it.
 
+**How it works.** Nothing you write runs as .NET; the generator turns it into JavaScript at build
+time, in four steps:
+
+```
+ BUILD                                                      BROWSER
+ ──────────────────────────────────────────────────────     ──────────────────────────────────────
+ .Client project: [ClientOnly] class Ui                     <script src="_blazor-autogen/client.js?v=…">
+   ├─ each method translated to JavaScript                  <button onclick='BlazorAutoGen["Ns.Ui"].ToggleMenu("menu")'>
+   ├─ Ui.Js.ToggleMenu("menu") → that onclick text                │ click
+   └─ [assembly: ClientScript("Ns.Ui", "<the JavaScript>")]       ▼
+ server project:                                            the browser runs it: no SignalR, no circuit,
+   ├─ reads the ClientScript attributes of its references   no WebAssembly
+   ├─ BlazorAutoGenScripts.Src / .Script (one bundle)
+   └─ MapRemoteServices() maps GET _blazor-autogen/client.js
+```
+
+1. **Translate.** For each method, the generator reads your code with the compiler's semantic model,
+   so every call is resolved exactly. A browser type's member becomes its `[JsTemplate]`
+   (`Dom.GetById(id)` is `document.getElementById(id)`); a .NET member with a JavaScript equivalent
+   becomes it (`s.ToUpper()` is `s.toUpperCase()`, `list.Add(x)` is `list.push(x)`); another
+   `[ClientOnly]` method is called through the shared `BlazorAutoGen` object; a DTO is an object with
+   its JSON names; constants and enum members are written as their values. Anything else is BAG032.
+2. **Helpers.** The generated `Ui.Js` class has one method per public method, which returns the
+   call as text with the arguments written as JavaScript literals. `Element` and `Event` parameters
+   aren't on the helper: the attribute passes `this` (the element) and `event`.
+3. **Carry the script to the server.** A generator can only add C#, and the class usually lives in
+   the `.Client` project while the server serves the page, so each script is stored in the compiled
+   assembly as `[assembly: ClientScript("Ns.Ui", "...")]`. The server project's generator reads
+   those attributes from its references (and its own `[ClientOnly]` classes), joins them into one
+   script and emits `BlazorAutoGenScripts`.
+4. **Serve and run.** `MapRemoteServices()` serves the script with an ETag; `Src` carries a hash of
+   it, so the versioned URL is cached for good and a new build gets a new URL. Blazor renders
+   `onclick="..."` (without `@`) as a plain HTML attribute, so the click never reaches Blazor at all.
+   The circuit doesn't re-render what the script changes unless that part of the component
+   re-renders for its own reasons: keep client-only changes to elements and attributes the
+   component doesn't bind.
+
 **Content Security Policy.** The attributes are inline event handlers, which a strict CSP blocks
 unless it allows them (`'unsafe-hashes'` with their hashes, or `'unsafe-inline'`). The script
 itself is a normal same-origin file.
@@ -1499,6 +1536,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
 | A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
+| Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[assembly: ClientScript]` attributes; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 
