@@ -1475,6 +1475,12 @@ would differ the generated code does what .NET does:
   missing from JSON reads as its default (`0`, `false`), as .NET deserializes it (a missing reference
   property reads as `null`, where .NET would keep the property's initializer).
 
+Known differences that remain, all at the edges: the casing tables follow the browser's Unicode
+version, which can differ from .NET's for a few recent letters; `string.Join` over an `object[]`
+variable writes a boxed `float` with a double's digits and an enum as its number; a list that came
+from JSON and is written through an `IList<T>` alias doesn't stop a `foreach` over it; a missing
+value-type property of a DTO compiled in another assembly reads as 0, not as its initializer.
+
 Numbers follow the current culture, as in .NET: here that is the browser's language, as it is in
 Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5"` as `1234.5`.
 For text a machine reads, such as CSS values, data attributes or URLs, ask for the invariant

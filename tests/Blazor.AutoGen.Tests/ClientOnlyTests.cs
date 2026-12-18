@@ -1160,8 +1160,8 @@ public sealed class ClientOnlyTests
 
     [Fact]
     public void Value_properties_missing_from_json_read_as_their_default() =>
-        Same(() => TestClient.Parity.Missing(System.Text.Json.JsonSerializer.Deserialize<TestClient.Crate>("""{"items":[1]}""", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!),
-            """Missing({ items: [1] })""");
+        Same(() => TestClient.Parity.Missing(System.Text.Json.JsonSerializer.Deserialize<TestClient.Crate>("""{"items":[1],"fs":[0.1]}""", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!),
+            """Missing({ items: [1], fs: [0.1] })""");
     [Theory]
     [InlineData(1)]
     public void Initializers_run_in_the_order_written(int k) => Same(() => TestClient.Parity.InitOrder(k), $"InitOrder({k})");

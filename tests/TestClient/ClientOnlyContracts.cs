@@ -182,7 +182,10 @@ public static partial class Parity
         var read = (crate.MyProp + 1) + "|" + (crate.Größe == 0) + "|" + crate.Items.Count + "|" + crate.Count;
         crate.MyProp += 5;
         crate.Count++;
-        return read + "|" + crate.MyProp + "|" + crate.Count + "|" + (crate.MyProp switch { 5 => "five", _ => "other" }) + "|" + (crate.Count is > 10 and < 20);
+        var floats = "";
+        foreach (var f in crate.Fs) floats += f == 0.1f ? "same" : "other";
+        return read + "|" + crate.MyProp + "|" + crate.Count + "|" + (crate.MyProp switch { 5 => "five", _ => "other" }) + "|" + (crate.Count is > 10 and < 20)
+            + "|" + (crate.Fs[0] == 0.1f) + floats;
     }
 #pragma warning restore BAG033
     public static string NullStrings(int k)
@@ -392,6 +395,7 @@ public class Crate
     [JsonPropertyName("my-prop")] public int MyProp { get; set; }
     public int Größe { get; set; }
     public int Count { get; set; } = 10;
+    public List<float> Fs { get; set; } = new();
 }
 
 /// <summary>An app's exceptions, whose constructors only pass their parameters on.</summary>

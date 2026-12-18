@@ -205,13 +205,14 @@ namespace Blazor.AutoGen.Generator
                         : collection is IArrayTypeSymbol ? Wrap(Expr(fe.Expression))
                         : "$each(" + Expr(fe.Expression) + ")";
                     var variable = Name(local?.Name ?? fe.Identifier.ValueText);
-                    if (IsStructDto(local?.Type))
+                    if (IsStructDto(local?.Type) || IsFloat(local?.Type) && IsFloat(ElementType(collection)))
                     {
                         // The variable is a copy of the item: a struct, changed in the array meanwhile, isn't changed here.
+                        // A float from JSON (a List<float> a server sent) is rounded to a float, as .NET reads it.
                         var item = "$it" + _temp++;
                         w.Line($"for (const {item} of {items}) {{");
                         w.Indent++;
-                        w.Line($"const {variable} = {Copy(local!.Type, item)};");
+                        w.Line($"const {variable} = {(IsFloat(local!.Type) ? "$fround(" + item + ")" : Copy(local.Type, item))};");
                         w.Indent--;
                     }
                     else w.Line($"for (const {variable} of {items}) {{");
@@ -884,12 +885,21 @@ namespace Blazor.AutoGen.Generator
             var receiver = Wrap(Expr(ea.Expression));
             var i = Expr(index);
             var kind = RangeKind(type);
-            if (!write) return "$at(" + receiver + ", " + i + kind + ")";
+            // A float read from JSON (a List<float> a server sent) is rounded to a float, as .NET reads it.
+            if (!write)
+                return IsFloat(ElementType(type)) ? "Math.fround($at(" + receiver + ", " + i + kind + "))" : "$at(" + receiver + ", " + i + kind + ")";
             // A list's write moves its version (after the check: a write that throws changes nothing); an array has none.
             if (IsSimple(receiver))
                 return kind.Length == 0 ? receiver + "[$range(" + i + ", " + receiver + ".length)]" : receiver + "[$wi(" + receiver + ", " + i + kind + ")]";
             return "$ref(" + receiver + ", " + i + (kind.Length == 0 ? ", 0" : kind) + ").v";
         }
+
+        private static ITypeSymbol? ElementType(ITypeSymbol? t) => t switch
+        {
+            IArrayTypeSymbol a => a.ElementType,
+            INamedTypeSymbol { TypeArguments.Length: 1 } n when n.SpecialType != SpecialType.System_String => n.TypeArguments[0],
+            _ => null,
+        };
 
         // What the runtime is told about a collection (see $versioned): "" an array or a string, ", 1" a List<T>, ", 2" an
         // interface (IList<T>...), which may be either: only a list has a version. Both throw a list's message.
