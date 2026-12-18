@@ -501,6 +501,63 @@ public sealed class ClientOnlyTests
         Assert.All(diagnostics, d => Assert.Equal(id, d.Id));
     }
 
+    // Client-only code that reaches for the server or for ordinary .NET code fails the build, at the call, never at runtime.
+    // The methods are private so the only diagnostics are about the call (a public one could also get BAG033).
+    [Theory]
+    [InlineData("runs on the server", "[Remote] public interface IProducts { Task<int> CountAsync(); } [ClientOnly] public static partial class Ui { private static async Task<int> M(IProducts p) => await p.CountAsync(); }")]
+    [InlineData("runs on the server", "public interface IProducts { [Remote] Task<int> CountAsync(); } [ClientOnly] public static partial class Ui { private static Task<int> M(IProducts p) => p.CountAsync(); }")]
+    [InlineData("runs on the server", "[Remote] public interface IProducts { Task<int> CountAsync(); } public class Products : IProducts { public Task<int> CountAsync() => Task.FromResult(1); } [ClientOnly] public static partial class Ui { private static Task<int> M(Products p) => p.CountAsync(); }")]
+    [InlineData("isn't plain data", "[Remote] public interface IProducts { Task<int> CountAsync(); } public class Products : IProducts { public Task<int> CountAsync() => Task.FromResult(1); } [ClientOnly] public static partial class Ui { private static void M() { var p = new Products(); } }")]
+    [InlineData("is .NET code", "public static class Helpers { public static string Format(int x) => x.ToString(); } [ClientOnly] public static partial class Ui { private static string M() => Helpers.Format(1); }")]
+    [InlineData("is .NET code", "public static class Ext { public static string Twice(this string s) => s + s; } [ClientOnly] public static partial class Ui { private static string M(string s) => s.Twice(); }")]
+    [InlineData("is .NET code", "public class ProductService { public int Count() => 1; } [ClientOnly] public static partial class Ui { private static int M(ProductService s) => s.Count(); }")]
+    [InlineData("isn't plain data", "public class ProductService { public int Count() => 1; public string Name { get; set; } = \"\"; } [ClientOnly] public static partial class Ui { private static string M() { var s = new ProductService(); return s.Name; } }")]
+    [InlineData("is .NET code", "public class P { public string Name { get; set; } = \"\"; public string Upper() => Name.ToUpper(); } [ClientOnly] public static partial class Ui { private static string M(P p) => p.Upper(); }")]
+    [InlineData("is .NET code", "public record P(string Name) { public string Hi() => Name; } [ClientOnly] public static partial class Ui { private static string M(P p) => p.Hi(); }")]
+    [InlineData("is computed by .NET code", "public class P { public string First { get; set; } = \"\"; public string Last { get; set; } = \"\"; public string Full => First + Last; } [ClientOnly] public static partial class Ui { private static string M(P p) => p.Full; }")]
+    [InlineData("is computed by .NET code", "public class P { private int n; public int Twice { get { return n * 2; } } } [ClientOnly] public static partial class Ui { private static int M(P p) => p.Twice; }")]
+    [InlineData("is .NET code", "public static class Server { public static void Save() { } } [ClientOnly] public static partial class Ui { private static void M() => Window.SetTimeout(() => Server.Save(), 10); }")]
+    [InlineData("can only be called, not passed around", "public static class Server { public static void Save() { } } [ClientOnly] public static partial class Ui { private static void M() => Window.SetTimeout(Server.Save, 10); }")]
+    [InlineData("has no JavaScript equivalent", "public static class Config { public static string Url { get; set; } = \"\"; } [ClientOnly] public static partial class Ui { private static string M() => Config.Url; }")]
+    [InlineData("only constants and properties", "public static class Config { public static string Url = \"\"; } [ClientOnly] public static partial class Ui { private static string M() => Config.Url; }")]
+    [InlineData("has no JavaScript equivalent", "public class Db { public static Db Instance { get; } = new(); public List<string> Items { get; } = new(); } [ClientOnly] public static partial class Ui { private static int M() => Db.Instance.Items.Count; }")]
+    [InlineData("has no JavaScript equivalent", "[ClientOnly] public static partial class Ui { private static Task<string> M(System.Net.Http.HttpClient h) => h.GetStringAsync(\"x\"); }")]
+    [InlineData("has no JavaScript equivalent", "[ClientOnly] public static partial class Ui { private static ValueTask<object> M(Microsoft.JSInterop.IJSRuntime js) => js.InvokeAsync<object>(\"alert\", new object[0]); }")]
+    [InlineData("has no JavaScript equivalent", "[ClientOnly] public static partial class Ui { private static void M() => System.IO.File.WriteAllText(\"a\", \"b\"); }")]
+    public void Server_and_dotnet_code_fail_the_build_not_the_browser(string reason, string source)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out var output, out var diagnostics);
+        var errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        Assert.True(errors.Count > 0, "no build error");
+        Assert.All(errors, d => Assert.Equal("BAG032", d.Id));
+        Assert.Contains(errors, d => d.GetMessage().Contains(reason));
+        Assert.All(errors, d => Assert.Equal("Source.cs", d.Location.GetLineSpan().Path));
+        Assert.DoesNotContain("ClientScriptAttribute", Generated(output)); // nothing is served while it stands
+    }
+
+    [Fact]
+    public void Plain_data_is_still_created_and_read()
+    {
+        var (js, _) = Run("""
+            public class Item
+            {
+                public int Id { get; set; }
+                public string Name { get; init; } = "";
+                public List<string> Tags { get; } = new();          // get-only auto-property: data
+                public override string ToString() => Name;        // an override isn't behaviour
+            }
+            public record Line(string Text, int Count) { public string Label() => Text; } // read, never created here
+            [ClientOnly]
+            public static partial class Data
+            {
+                public static string Make() { var i = new Item { Id = 2, Name = "a" }; i.Tags.Add("t"); return i.Name + i.Id + i.Tags.Count; }
+                public static string Read(Line l) => l.Text + l.Count;
+            }
+            """);
+        Assert.Equal("a21", Call(js, "BlazorAutoGen['Data'].Make()").AsString());
+        Assert.Equal("x3", Call(js, "BlazorAutoGen['Data'].Read({ text: 'x', count: 3 })").AsString());
+    }
+
     [Fact]
     public void Every_problem_in_a_method_is_reported_at_its_own_place()
     {

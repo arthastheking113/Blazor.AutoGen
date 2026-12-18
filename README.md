@@ -1479,7 +1479,16 @@ arrays and `Math` have their common members, and `JsonSerializer.Serialize`/`Des
 `decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), fields and
 properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
 generic methods. Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
-what compiles runs. Calling a `[ClientOnly]` method or a browser type from .NET throws
+what compiles runs.
+
+That includes reaching for the server. A client-only method can't call a `[Remote]` method or the
+class that implements one (the error says to call its endpoint with `Http.GetJson`/`Http.PostJson`),
+your own .NET methods, extension methods or static members outside `[ClientOnly]` classes (mark
+their class `[ClientOnly]` too), `HttpClient`, `IJSRuntime`, files or any other framework API, in
+its body or in a lambda it passes on. It can read your DTOs' properties, but not a computed one
+(`Full => First + Last`: compute it in the method), and it can't `new` a class that has methods or
+implements a `[Remote]` interface, only plain data. Two things the build can't look into: the URL
+you give `Http`, and the names you pass to `JsObject`. Calling a `[ClientOnly]` method or a browser type from .NET throws
 `NotSupportedException`.
 
 A `Js` helper takes strings, chars, bools, numbers, enums and arrays of them, written as

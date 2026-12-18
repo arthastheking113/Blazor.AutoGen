@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format follows
   no circuit, no WebAssembly, static pages included. `MapRemoteServices()` serves the script of
   every `[ClientOnly]` class the server can see at `_blazor-autogen/client.js`; add
   `<script src="@BlazorAutoGenScripts.Src"></script>` to `App.razor`. New rules BAG031-BAG034 report
-  classes and code that can't run in the browser. Apps that don't use it see no change.
+  classes and code that can't run in the browser, including calls to `[Remote]` methods and other
+  .NET code, which fail the build rather than the page. Apps that don't use it see no change.
 
 ## [1.1.0] - 2026-12-17
 

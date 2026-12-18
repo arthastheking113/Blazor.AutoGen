@@ -417,6 +417,32 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
+        // Why a method can't be called from the browser: the server's, the app's own .NET code, or a framework member.
+        private static string NotInBrowser(IMethodSymbol m)
+        {
+            var name = $"'{m.ContainingType.ToDisplayString()}.{m.Name}'";
+            if (IsRemote(m))
+                return name + " runs on the server: from the browser, call its endpoint with Http.GetJson<T>(url) or Http.PostJson(url, body)";
+            if (IsAppCode(m.ContainingType))
+                return name + " is .NET code, which isn't in the browser: mark its class [ClientOnly] to translate it too, or reach the server through Http";
+            return name + " has no JavaScript equivalent";
+        }
+
+        private static bool HasRemote(ISymbol s) => s.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "Blazor.AutoGen.RemoteAttribute");
+
+        private static bool IsRemoteInterface(INamedTypeSymbol i) => HasRemote(i) || i.GetMembers().OfType<IMethodSymbol>().Any(HasRemote);
+
+        // A member of a [Remote] interface, or of a class that implements one (the server's implementation).
+        private static bool IsRemote(IMethodSymbol m) =>
+            HasRemote(m) || m.ContainingType.TypeKind == TypeKind.Interface && IsRemoteInterface(m.ContainingType)
+            || m.ContainingType.AllInterfaces.Any(IsRemoteInterface);
+
+        private static bool IsAppCode(INamedTypeSymbol t)
+        {
+            var ns = t.ContainingNamespace?.ToDisplayString() ?? "";
+            return !(ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal));
+        }
+
         private string MethodGroup(IMethodSymbol method, SyntaxNode node) =>
             IsClientOnly(method.ContainingType) && method.IsStatic
                 ? Ref(method)
@@ -444,7 +470,10 @@ namespace Blazor.AutoGen.Generator
                     if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
                     if (self is null) return Error(node, $"'{p.Name}' has no receiver");
                     if (IsBrowserType(p.ContainingType)) return Substitute("{this}." + Camel(p.Name), self, new List<string>(), node);
-                    if (IsDto(p.ContainingType)) return Substitute("{this}." + PropertyKey(p), self, new List<string>(), node);
+                    if (IsDto(p.ContainingType))
+                        return IsData(p)
+                            ? Substitute("{this}." + PropertyKey(p), self, new List<string>(), node)
+                            : Error(node, $"'{p.ContainingType.Name}.{p.Name}' is computed by .NET code, which isn't in the browser (an object made here wouldn't have it); compute it in this method from the properties it reads");
                     return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
                 }
                 default:
@@ -490,7 +519,7 @@ namespace Blazor.AutoGen.Generator
             }
             if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
                 return Substitute("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv);
-            return Error(inv, $"'{symbol.ContainingType.ToDisplayString()}.{symbol.Name}' has no JavaScript equivalent");
+            return Error(inv, NotInBrowser(symbol));
         }
 
         // Arguments in parameter order, with omitted optional ones written as their default and a params list as an array.
@@ -878,6 +907,8 @@ namespace Blazor.AutoGen.Generator
                         items.Add(x is InitializerExpressionSyntax ? Error(x, "unsupported list initializer") : Expr(x));
                 return "[" + string.Join(", ", items) + "]";
             }
+            if (IsDto(type) && Behaviour(type) is { } behaviour)
+                return Error(oc, $"'{type.Name}' isn't plain data: {behaviour}, which can't run in the browser; create a class or record with only properties");
             if (IsDto(type)) return ObjectLiteral(type, ctor, args, oc.Initializer, oc);
             return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript");
         }
@@ -886,7 +917,7 @@ namespace Blazor.AutoGen.Generator
         private string ObjectLiteral(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, InitializerExpressionSyntax? initializer, SyntaxNode node)
         {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
-            var properties = Properties(type).ToList();
+            var properties = Properties(type).Where(IsData).ToList();
             if (ctor is not null && ctor.Parameters.Length > 0)
             {
                 // A record's primary constructor: its parameters are its properties.
@@ -1174,6 +1205,29 @@ namespace Blazor.AutoGen.Generator
                 .Any(i => i.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IDictionary<TKey, TValue>" or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>");
 
         // A type the app sends as JSON: its own classes, records and structs (and anonymous types).
+        // A property JSON carries as a value: settable, init-only, a record's positional one, or an auto-property. A getter
+        // with a body computes its value in .NET. Compiled types don't show the difference, so their get-only properties count.
+        private bool IsData(IPropertySymbol p)
+        {
+            if (p.SetMethod is not null || p.ContainingType.IsAnonymousType) return true;
+            if (p.ContainingType.IsRecord && p.ContainingType.InstanceConstructors.Any(c => c.Parameters.Any(x => x.Name == p.Name))) return true;
+            var declarations = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>().ToList();
+            return declarations.Count == 0
+                   || declarations.All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
+        }
+
+        // What a type has besides data (a [Remote] interface, or methods), or null for plain data.
+        private static string? Behaviour(INamedTypeSymbol type)
+        {
+            if (type.AllInterfaces.Any(IsRemoteInterface)) return "it implements a [Remote] interface";
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                foreach (var m in t.GetMembers().OfType<IMethodSymbol>())
+                    if (m.MethodKind == MethodKind.Ordinary && !m.IsStatic && !m.IsImplicitlyDeclared && !m.IsOverride
+                        && m.DeclaredAccessibility == Accessibility.Public && m.Name != "Deconstruct")
+                        return $"it has methods ({m.Name})";
+            return null;
+        }
+
         private bool IsDto(INamedTypeSymbol t)
         {
             if (t.IsAnonymousType) return true;
