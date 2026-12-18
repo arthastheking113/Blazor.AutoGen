@@ -350,7 +350,34 @@ namespace Blazor.AutoGen.Generator
             "const $wi = (l, i, k) => { $range(i, l.length, k); if ($versioned(l, k)) $bump(l); return i; };\n" +
             "const $newList = a => { if (!($ver in a)) a[$ver] = 0; return a; };\n" +
             // JSON read: the value once shape has made it what System.Text.Json makes (see JsTranslator.JsonShape).
-            "const $json = (p, shape) => p.then(v => { shape(v, \"$\"); return v; });\n" +
+            "const $json = (p, shape) => p.then(v => shape(v, \"$\"));\n" +
+            // A JSON value checked against its .NET type, as System.Text.Json reads it: k is i(nteger, with its range),
+            // e(num, a number in its underlying range), d(ouble), f(loat), b(ool), s(tring), c(har), o(bject), l(ist or
+            // array). A number may come as a string ("5", "+5", "1e3", "NaN"), not with spaces. Null and undefined pass.
+            // (Three helpers, by kind, so a script carries only the ones its types need.)
+            "const $jvInt = (v, k, type, path, min, max) => {\n" +
+            "  if (v == null) return v;\n" +
+            "  if (typeof v === \"string\" && k === \"i\") { if (!/^[+-]?\\d+$/.test(v)) throw $jsonNull(type, path); v = Number(v); }\n" +
+            "  if (typeof v !== \"number\" || !Number.isInteger(v) || v < min || v > max) throw $jsonNull(type, path);\n" +
+            "  return v + 0;\n" +
+            "};\n" +
+            "const $jvReal = (v, k, type, path) => {\n" +
+            "  if (v == null) return v;\n" +
+            "  if (typeof v === \"string\") { if (!/^([+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?|NaN|-?Infinity)$/.test(v)) throw $jsonNull(type, path); v = Number(v); }\n" +
+            "  if (typeof v !== \"number\") throw $jsonNull(type, path);\n" +
+            "  return k === \"f\" ? Math.fround(v) : v;\n" +
+            "};\n" +
+            "const $jv = (v, k, type, path) => {\n" +
+            "  if (v == null) return v;\n" +
+            "  const ok = k === \"b\" ? typeof v === \"boolean\" : k === \"s\" ? typeof v === \"string\" : k === \"c\" ? typeof v === \"string\" && v.length === 1\n" +
+            "    : k === \"l\" ? Array.isArray(v) : typeof v === \"object\" && !Array.isArray(v);\n" +
+            "  if (!ok) throw $jsonNull(type, path);\n" +
+            "  return v;\n" +
+            "};\n" +
+            // Names that match ignoring case are read as the property's: ASCII ones as .NET's OrdinalIgnoreCase compares
+            // them ($keys); others with the invariant upper case ($keysCi).
+            "const $keys = (v, names) => { for (const n of names) if (!(n in v)) { const u = n.toUpperCase(); for (const k of Object.keys(v)) if (/^[\\x00-\\x7f]*$/.test(k) && k.toUpperCase() === u) { v[n] = v[k]; break; } } };\n" +
+            "const $keysCi = (v, names) => { for (const n of names) if (!(n in v)) { const u = $ci(n); for (const k of Object.keys(v)) if ($ci(k) === u) { v[n] = v[k]; break; } } };\n" +
             "const $jsonNull = (type, path) => new Error(\"The JSON value could not be converted to \" + type + \". Path: \" + path + \".\");\n" +
             "const $required = (v, type, keys) => { const missing = keys.filter(k => v[k] === undefined); if (missing.length) throw new Error(\"JSON deserialization for type '\" + type + \"' was missing required properties including: \" + missing.map(k => \"'\" + k + \"'\").join(\", \") + \".\"); };\n" +
             "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +

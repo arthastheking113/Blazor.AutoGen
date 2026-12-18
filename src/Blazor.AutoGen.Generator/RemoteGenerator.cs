@@ -279,9 +279,10 @@ namespace Blazor.AutoGen.Generator
                 .Collect()
                 .Select(static (x, _) => new EquatableArray<ClientDefaultModel>(x.Select(d => d!).OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientDefaults");
-            context.RegisterSourceOutput(clientDefaults, static (spc, defaults) =>
+            context.RegisterSourceOutput(clientDefaults.Combine(enabled), static (spc, input) =>
             {
-                if (defaults.Count > 0) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.ToList()));
+                var (defaults, on) = input;
+                if (on && defaults.Count > 0) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.ToList()));
             });
 
             context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default }))),

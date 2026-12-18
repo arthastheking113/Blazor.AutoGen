@@ -1417,6 +1417,28 @@ public sealed class ClientOnlyTests
             }
             public record R(int A, string B = "b", int C = 3) { public int D { get; init; } = 4; }
             public class Req { public required string Name { get; set; } public int Other { get; set; } }
+            public enum Color { Red, Green }
+            public class Sub { public int X { get; set; } }
+            public class K
+            {
+                public int N { get; set; }
+                public bool B { get; set; }
+                public byte By { get; set; }
+                public double D { get; set; }
+                public string? S { get; set; }
+                public char C { get; set; }
+                public Color E { get; set; }
+                public Sub? Sub { get; set; }
+                public List<int>? L { get; set; }
+            }
+            public class Ctor { public Ctor(int count = 5) { Count = count; } public int Count { get; } = 1; public int Other { get; set; } = 2; }
+            public class Two { public Two() { } public Two(int count) { Count = count; } public int Count { get; set; } = 3; }
+            public class IgnBase { [System.Text.Json.Serialization.JsonIgnore] public List<int> Cache { get; set; } = new(); }
+            public class Igns : IgnBase
+            {
+                [System.Text.Json.Serialization.JsonIgnore] public int Ign { get; set; } = 11;
+                [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public int? Cond { get; set; }
+            }
         }
         """;
 
@@ -1424,6 +1446,24 @@ public sealed class ClientOnlyTests
         [ClientOnly]
         public static partial class Reader
         {
+            public static async Task<string> Kinds()
+            {
+                var outs = new List<string>();
+                for (var i = 0; i < 22; i++)
+                {
+                    try
+                    {
+                        var k = await Http.GetJson<Shop.K>("k" + i);
+                        outs.Add(k.N + "," + k.B + "," + k.By + "," + k.D + "," + k.S + "," + (int)k.C + "," + (int)k.E + "," + (k.Sub == null ? "null" : k.Sub.X.ToString()) + "," + (k.L == null ? "null" : k.L.Count.ToString()));
+                    }
+                    catch (Exception e) { outs.Add(e.Message); }
+                }
+                var made = await Http.GetJson<Shop.Ctor>("ctor");
+                var two = await Http.GetJson<Shop.Two>("two");
+                var ignored = await Http.GetJson<Shop.Igns>("ign");
+                return string.Join("\n", outs) + "\n" + made.Count + "|" + made.Other + "|" + two.Count + "|" + ignored.Ign + "|" + ignored.Cache.Count + "|" + ignored.Cond;
+            }
+
             public static async Task<string> Read()
             {
                 var c = await Http.GetJson<Shop.C>("c");
@@ -1469,6 +1509,28 @@ public sealed class ClientOnlyTests
         js.Execute("responses['c'] = { nick: null }; responses['r'] = { a: 5 }; responses['req'] = { other: 1 }; responses['count-null'] = { count: null }; responses['item-null'] = { items: [1, null] };");
         Assert.Equal("The JSON value could not be converted to System.Int32. Path: $.count.|The JSON value could not be converted to System.Int32. Path: $.items[1].|10|n|True|1|main|True|0|7|5|b|3|4|JSON deserialization for type 'Shop.Req' was missing required properties including: 'name'.",
             Call(js, "BlazorAutoGen['Reader'].Read()").AsString());
+
+        // Kinds of values, names in another case, constructors, [JsonIgnore]: what .NET 10 gives (its messages end at the path).
+        string[] kinds =
+        [
+            """{ "n": "5" }""", """{ "n": " 5" }""", """{ "n": "+5" }""", """{ "n": 1.5 }""", """{ "n": 2147483648 }""", """{ "n": true }""",
+            """{ "by": 256 }""", """{ "by": "255" }""", """{ "d": "1.5" }""", """{ "d": "NaN" }""", """{ "d": " 1" }""", """{ "b": "true" }""",
+            """{ "s": 5 }""", """{ "c": "ab" }""", """{ "c": 65 }""", """{ "e": "Red" }""", """{ "e": 7 }""", """{ "e": "1" }""",
+            """{ "sub": [] }""", """{ "l": {} }""", """{ "l": ["x"] }""", """{ "N": 3, "SUB": { "x": 4 } }""",
+        ];
+        for (var i = 0; i < kinds.Length; i++) js.Execute($"responses['k{i}'] = {kinds[i]};");
+        js.Execute("""responses['ctor'] = {}; responses['two'] = {}; responses['ign'] = { ign: 99, cache: [1, 2], cond: 5 };""");
+        static string Bad(string type, string path) => $"The JSON value could not be converted to {type}. Path: {path}.";
+        string[] expected =
+        [
+            "5,False,0,0,,0,0,null,null", Bad("System.Int32", "$.n"), "5,False,0,0,,0,0,null,null", Bad("System.Int32", "$.n"), Bad("System.Int32", "$.n"),
+            Bad("System.Int32", "$.n"), Bad("System.Byte", "$.by"), "0,False,255,0,,0,0,null,null", "0,False,0,1.5,,0,0,null,null",
+            "0,False,0,NaN,,0,0,null,null", Bad("System.Double", "$.d"), Bad("System.Boolean", "$.b"), Bad("System.String", "$.s"),
+            Bad("System.Char", "$.c"), Bad("System.Char", "$.c"), Bad("Shop.Color", "$.e"), "0,False,0,0,,0,7,null,null", Bad("Shop.Color", "$.e"),
+            Bad("Shop.Sub", "$.sub"), Bad("System.Collections.Generic.List`1[System.Int32]", "$.l"), Bad("System.Int32", "$.l[0]"),
+            "3,False,0,0,,0,0,4,null", "5|2|3|11|0|5",
+        ];
+        Assert.Equal(string.Join("\n", expected), Call(js, "BlazorAutoGen['Reader'].Kinds()").AsString());
     }
 
     [Fact]

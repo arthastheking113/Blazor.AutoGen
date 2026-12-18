@@ -656,28 +656,60 @@ namespace Blazor.AutoGen.Generator
             m.TypeArguments.Length == 1 && m.ContainingType.ToDisplayString() is "Blazor.AutoGen.Browser.Http" or "Blazor.AutoGen.Browser.Response"
             && m.Name is "GetJson" or "PostJson" or "Json" ? m.TypeArguments[0] : null;
 
-        // A function (value, path) that makes a JSON value of this type what System.Text.Json makes of it, or null when
-        // nothing is to be done: a property the JSON lacks gets the value the object was made with (its initializer), a
-        // missing required one throws, a null where .NET has a non-nullable value throws, and the arrays .NET makes lists
-        // of (List<T> and the collection interfaces, not T[]) get a list's version (see $newList). Each data type is a named
-        // function, so a type inside itself (a tree) is followed all the way down. The path is .NET's: $.items[0].count.
+        // A function (value, path) that makes a JSON value of type T what System.Text.Json (web defaults) makes of it, or
+        // null when nothing is to be done:
+        // - names match ignoring case ({"Count": 1} is Count);
+        // - a value of the wrong JSON kind throws its "could not be converted" message, and a number in a string is read
+        //   for a number ({"n": "5"});
+        // - a null where .NET has a non-nullable value throws;
+        // - a property the JSON lacks gets what the object was made with: its constructor parameter's default when .NET
+        //   builds it with a parameterized constructor, else its initializer; a missing required one throws;
+        // - a [JsonIgnore]d property always has what the object was made with, whatever the JSON says;
+        // - the arrays .NET makes lists of (List<T> and the collection interfaces, not T[]) get a list's version.
+        // Each data type is a named function, so a type inside itself (a tree) is followed all the way down. The path is
+        // .NET's: $.items[0].count. Messages end at the path: the line and byte position .NET adds aren't in a parsed value.
         private string? JsonShape(ITypeSymbol root)
         {
             var functions = new Dictionary<ITypeSymbol, (string Name, string? Body)>(SymbolEqualityComparer.Default);
             var any = false;
-            // A null where the type can't hold one: throws System.Text.Json's message (without its line and byte position).
+            // A null where the type can't hold one throws.
             string? NullCheck(ITypeSymbol type, string value, string path)
             {
                 if (!type.IsValueType || IsNullable(type)) return null;
                 any = true;
-                return "if (" + value + " === null) throw $jsonNull(" + Str(type is INamedTypeSymbol named ? MetadataName(named) : type.ToDisplayString()) + ", " + path + ");";
+                return "if (" + value + " === null) throw $jsonNull(" + Str(ClrTypeName(type)) + ", " + path + ");";
             }
+            // A value of the wrong kind throws; a number in a string becomes the number ($jv). Null passes (NullCheck's).
+            string? KindCheck(ITypeSymbol type, string value, string path)
+            {
+                var t = Underlying(type);
+                var (kind, range) = t switch
+                {
+                    INamedTypeSymbol { TypeKind: TypeKind.Enum } e => (StringEnumType(e) ? null : "e", IntRange(e)),
+                    _ when IntRange(t) is { } r => ("i", r),
+                    { SpecialType: SpecialType.System_Double } => ("d", ((long, long)?)null),
+                    { SpecialType: SpecialType.System_Single } => ("f", null),
+                    { SpecialType: SpecialType.System_Boolean } => ("b", null),
+                    { SpecialType: SpecialType.System_String } => ("s", null),
+                    { SpecialType: SpecialType.System_Char } => ("c", null),
+                    IArrayTypeSymbol => ("l", null),
+                    INamedTypeSymbol n when IsListLike(n) && n.SpecialType != SpecialType.System_String => ("l", null),
+                    INamedTypeSymbol n when IsDto(n) => ("o", null),
+                    _ => (null, null),
+                };
+                if (kind is null) return null;
+                any = true;
+                var bounds = range is { } b ? ", " + b.Item1.ToString(CultureInfo.InvariantCulture) + ", " + b.Item2.ToString(CultureInfo.InvariantCulture) : "";
+                var helper = kind is "i" or "e" ? "$jvInt" : kind is "d" or "f" ? "$jvReal" : "$jv";
+                return value + " = " + helper + "(" + value + ", \"" + kind + "\", " + Str(ClrTypeName(type)) + ", " + path + bounds + ");";
+            }
+            string Checks(ITypeSymbol type, string value, string path) => NullCheck(type, value, path) + " " + KindCheck(type, value, path);
             string? Items(ITypeSymbol element)
             {
-                var check = NullCheck(element, "$x", "$q");
+                var checks = Checks(element, "$v[$i]", "$q").Trim();
                 var inner = Of(element);
-                if (check is null && inner is null) return null;
-                return "$v.forEach(($x, $i) => { const $q = $p + \"[\" + $i + \"]\"; " + check + (inner is null ? "" : " (" + inner + ")($x, $q);") + " });";
+                if (checks.Length == 0 && inner is null) return null;
+                return "$v.forEach(($x, $i) => { const $q = $p + \"[\" + $i + \"]\"; " + checks + (inner is null ? "" : " (" + inner + ")($v[$i], $q);") + " });";
             }
             string? Of(ITypeSymbol type)
             {
@@ -697,35 +729,44 @@ namespace Blazor.AutoGen.Generator
                 functions[dto] = (name, null);
                 var parts = new List<string>();
                 var properties = Properties(dto).Where(IsData).ToList();
-                // A required property missing throws, as System.Text.Json's JsonException does.
+                if (properties.Count > 0)
+                {
+                    // Names in the JSON that match ignoring case are read as the property's (ASCII names compare as .NET's
+                    // OrdinalIgnoreCase does without the case tables).
+                    any = true;
+                    var names = properties.Select(JsonName).ToList();
+                    parts.Add((names.All(n => n.All(c => c < 128)) ? "$keys" : "$keysCi") + "($v, [" + string.Join(", ", names.Select(Str)) + "]);");
+                }
                 var required = properties.Where(p => p.IsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute")).ToList();
                 if (required.Count > 0)
                 {
                     any = true;
                     parts.Add("$required($v, " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(JsonName(p)))) + "]);");
                 }
+                var constructor = JsonConstructor(dto);
                 foreach (var p in properties)
                 {
                     var access = Access(p);
                     var path = "$p + " + Str("." + JsonName(p));
-                    if (NullCheck(p.Type, access, path) is { } check) parts.Add(check);
-                    // Missing from the JSON (not null in it): the value the object was made with, as System.Text.Json leaves it.
-                    if (!required.Contains(p, SymbolEqualityComparer.Default) && Quietly(() => Default(p)) is { } made && made != "null")
+                    parts.Add(Checks(p.Type, access, path).Trim());
+                    // Missing from the JSON (not null in it): what the object was made with.
+                    if (!required.Contains(p, SymbolEqualityComparer.Default) && Quietly(() => MadeWith(constructor, p)) is { } made && made != "null")
                     {
                         any = true;
                         parts.Add("if (" + access + " === undefined) " + access + " = " + made + ";");
                     }
                     if (Of(p.Type) is { } inner) parts.Add("(" + inner + ")(" + access + ", " + path + ");");
                 }
-                // [JsonIgnore]d properties are never in the JSON: they keep what the object was made with.
-                foreach (var p in dto.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && p.DeclaredAccessibility == Accessibility.Public && IsData(p)
-                             && p.GetAttributes().Any(a => a.AttributeClass?.Name == "JsonIgnoreAttribute")))
-                    if (Quietly(() => Default(p)) is { } made && made != "null")
-                    {
-                        any = true;
-                        parts.Add("if (" + Access(p) + " === undefined) " + Access(p) + " = " + made + ";");
-                    }
-                functions[dto] = (name, parts.Count == 0 ? null : string.Join(" ", parts));
+                // [JsonIgnore]d properties (Condition Always, base types' too) are never read: they keep what the object
+                // was made with, whatever the JSON says.
+                for (var t2 = dto; t2 is not null && t2.SpecialType != SpecialType.System_Object; t2 = t2.BaseType)
+                    foreach (var p in t2.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && p.DeclaredAccessibility == Accessibility.Public && IsData(p) && IgnoredAlways(p)))
+                        if (Quietly(() => MadeWith(constructor, p)) is { } made)
+                        {
+                            any = true;
+                            parts.Add(Access(p) + " = " + made + ";");
+                        }
+                functions[dto] = (name, string.Join(" ", parts.Where(x => x.Length > 0)) is { Length: > 0 } body ? body : null);
                 return name;
             }
             static string Access(IPropertySymbol p)
@@ -733,11 +774,50 @@ namespace Blazor.AutoGen.Generator
                 var key = PropertyKey(p);
                 return "$v" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key);
             }
+            var rootChecks = Checks(root, "$v", "$p").Trim();
             var shape = Of(root);
-            if (!any || shape is null) return null;
+            if (!any) return null;
             var defined = functions.Values.Select(f => "const " + f.Name + " = ($v, $p) => { " + (f.Body is null ? "" : "if ($v != null) { " + f.Body + " } ") + "};");
-            return "(() => { " + string.Join(" ", defined) + " return " + shape + "; })()";
+            return "(() => { " + string.Join(" ", defined) + " return ($v, $p) => { " + rootChecks + (shape is null ? "" : " (" + shape + ")($v, $p);") + " return $v; }; })()";
         }
+
+        // The constructor System.Text.Json builds a type with, when it takes parameters: the [JsonConstructor] one, or a
+        // class's only public constructor when it has no parameterless one (a record's primary constructor). Null for a
+        // parameterless one (a struct's, unless [JsonConstructor]).
+        private static IMethodSymbol? JsonConstructor(INamedTypeSymbol type)
+        {
+            var marked = type.InstanceConstructors.FirstOrDefault(c => c.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConstructorAttribute"));
+            if (marked is not null) return marked.Parameters.Length > 0 ? marked : null;
+            if (type.IsValueType) return null;
+            var visible = type.InstanceConstructors.Where(c => c.DeclaredAccessibility == Accessibility.Public).ToList();
+            return visible.Count == 1 && visible[0].Parameters.Length > 0 ? visible[0] : null;
+        }
+
+        // What a property holds when the JSON lacks it: its constructor parameter's default (or its type's) when .NET
+        // builds the object with that constructor, else what the object is made with (Default).
+        private string MadeWith(IMethodSymbol? constructor, IPropertySymbol p) =>
+            constructor?.Parameters.FirstOrDefault(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase)) is { } parameter
+                ? parameter.HasExplicitDefaultValue ? DefaultArgument(parameter, null) : Default(parameter.Type, null)
+                : Default(p);
+
+        // [JsonIgnore] with Condition Always (its default): never read nor written. WhenWritingNull/Default only skip writing.
+        private static bool IgnoredAlways(IPropertySymbol p) =>
+            p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute") is { } ignore
+            && !(ignore.NamedArguments.FirstOrDefault(n => n.Key == "Condition").Value.Value is int condition && condition != 1);
+
+        // A type's name as .NET's Type.ToString() writes it, in System.Text.Json's messages: System.Int32,
+        // System.Collections.Generic.List`1[System.Int32], System.Nullable`1[System.Int32], System.Int32[].
+        private static string ClrTypeName(ITypeSymbol t) => t switch
+        {
+            IArrayTypeSymbol a => ClrTypeName(a.ElementType) + "[]",
+            INamedTypeSymbol { IsGenericType: true } g => MetadataName(g) + "[" + string.Join(",", g.TypeArguments.Select(ClrTypeName)) + "]",
+            INamedTypeSymbol n => MetadataName(n),
+            _ => t.ToDisplayString(),
+        };
+
+        // An enum JSON carries as names (JsonStringEnumConverter on the type).
+        private static bool StringEnumType(INamedTypeSymbol e) => e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute"
+            && (a.ConstructorArguments.FirstOrDefault().Value as ITypeSymbol)?.OriginalDefinition.Name is "JsonStringEnumConverter" or "JsonStringEnumMemberConverter");
 
         // The converter that makes an enum property JSON text ("Blue", not 2), on the property or on its enum type; null if none.
         private static string? StringEnum(IPropertySymbol p)
@@ -1931,7 +2011,7 @@ namespace Blazor.AutoGen.Generator
             foreach (var t in chain)
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
                     if (!p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod is not null
-                        && p.Name != "EqualityContract" && !p.GetAttributes().Any(a => a.AttributeClass?.Name == "JsonIgnoreAttribute") && seen.Add(p.Name))
+                        && p.Name != "EqualityContract" && !IgnoredAlways(p) && seen.Add(p.Name))
                         yield return p;
         }
 

@@ -1473,19 +1473,31 @@ would differ the generated code does what .NET does:
 * **Values.** Structs are copied where C# copies them (assigned, passed, returned, put in a list,
   a `foreach` variable), so changing a copy leaves the original alone.
 * **JSON.** What `Http.GetJson<T>`, `Http.PostJson<T>` and `Response.Json<T>` read is `T` as
-  System.Text.Json makes it: a property the JSON lacks keeps its initializer (`= 10`, `= new()`,
-  `= ""`) or a record parameter's default, a `[JsonIgnore]` one always does, an explicit `null`
-  stays `null`, a missing `required` or `[JsonRequired]` property and a `null` where `T` has a
-  non-nullable number, `bool`, enum or struct throw System.Text.Json's message (with its path,
-  `$.items[1]`), and its lists are lists (a change during their `foreach` throws) while its arrays are
-  arrays. This holds for types compiled in another project too: the generator records the
-  initializers of each project's public data types (as `[assembly: ClientDefault]`, since compiled
-  code doesn't keep them), and the project that reads them uses those.
+  System.Text.Json (web defaults) makes it:
+  * Names match ignoring case, and a number may come as a string (`"5"`).
+  * A value of the wrong kind throws System.Text.Json's message with its path:
+    `The JSON value could not be converted to System.Int32. Path: $.items[1].` This covers
+    `1.5` for an `int`, `5` for a `string`, `"Red"` for an enum without a string converter, an
+    object for a list, and a `null` for a non-nullable value.
+  * A property the JSON lacks keeps what the object is made with: its initializer (`= 10`,
+    `= new()`, `= ""`), or its constructor parameter's default when .NET builds the object
+    with a parameterized constructor (a record's, or a class's only one).
+  * A missing `required` or `[JsonRequired]` property throws.
+  * A `[JsonIgnore]`d property always keeps its initializer.
+  * An explicit `null` stays `null`.
+  * Lists are lists (a change during their `foreach` throws) and arrays are arrays.
 
-Where that can't reach: a data type from a package that doesn't use Blazor.AutoGen gives a missing
-property its type's default (`0`, `null`), not its initializer (nothing recorded it); and the
-message for a `null` where a value can't be ends at its path, without the line and byte position
-System.Text.Json adds, which a parsed object no longer has.
+  This holds for types compiled in another project too. The generator records the
+  initializers of each project's public data types (as `[assembly: ClientDefault]`, since
+  compiled code doesn't keep them), and the project that reads them uses those.
+
+Where that can't reach:
+* **Packages without Blazor.AutoGen.** A data type from a package that doesn't use it gives a
+  missing property its type's default (`0`, `null`), not its initializer: nothing recorded it.
+* **Numbers JSON writes another way.** `5.0` and `1e2` for an `int` read as 5 and 100, where
+  System.Text.Json throws. The browser's `JSON.parse` makes the same number of `5` and `5.0`.
+* **The end of the messages.** They stop at the path, without the line and byte position
+  System.Text.Json adds, which a parsed object no longer has.
 
 Numbers follow the current culture, as in .NET: here that is the browser's language, as it is in
 Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5"` as `1234.5`.
@@ -1603,8 +1615,8 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
 | One method that toggles a class | 674 bytes | 416 | 347 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`) | 3,384 bytes | 1,667 | 1,422 |
-| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 26,357 bytes | 8,765 | 7,724 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 3,949 bytes | 1,892 | 1,637 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 27,152 bytes | 8,879 | 7,813 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's
