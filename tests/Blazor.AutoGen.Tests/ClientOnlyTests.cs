@@ -1558,6 +1558,13 @@ public sealed class ClientOnlyTests
             public class D0 : B0 { public override int V { get; set; } = 2; }
             public class Page<TT> { public List<TT> Items { get; set; } = new(); public int Size { get; set; } = 10; }
             public class G1<TT> { public G1(TT v) { Val = v; Count = 1; } public TT Val { get; set; } public int Count { get; set; } }
+            public class VA { public VA() { SeenA = V; } public virtual int V { get; set; } = 1; public int SeenA { get; set; } }
+            public class VB2 : VA { public VB2() { SeenB = V; } public override int V { get; set; } = 2; public int SeenB { get; set; } }
+            public class VC : VB2 { public int Z { get; set; } = 5; }
+            public abstract class LP { protected LP() { Mk = "lp"; } public string Mk { get; set; } = ""; }
+            public class LPub : LP { }
+            public record struct Rs(int A) { public Rs() : this(5) { B = 1; } public int B { get; set; } = 2; }
+            public class Gd<TT> { public TT? First { get; set; } = default; public TT K { get; set; } = default!; }
         }
         """;
 
@@ -1567,6 +1574,7 @@ public sealed class ClientOnlyTests
     public void Constructors_run_as_in_dotnet(bool compiledElsewhere)
     {
         const string maker = """
+            public class SP : Made.LP { public SP() { Mk += "+sp"; } }
             [ClientOnly]
             public static partial class Maker
             {
@@ -1584,6 +1592,18 @@ public sealed class ClientOnlyTests
                     var t1 = new Made.T1(); var s2 = new Made.S2(5); var s1 = new Made.S1(5); var rn = new Made.Rn("abc"); var rw = rn with { A = 1 };
                     var d0 = new Made.D0(); var page = new Made.Page<int>(); var g1 = new Made.G1<string>("s");
                     return t1.Log + "|" + s2.X + "," + s2.Y + "|" + s1.X + "," + s1.Y + "|" + rn.A + rn.Note + rw.A + rw.Note + "|" + d0.Seen + "," + d0.V + "|" + page.Items.Count + "," + page.Size + "|" + g1.Val + g1.Count;
+                }
+
+                public static string Overrides()
+                {
+                    var b = new Made.VB2(); var c = new Made.VC(); var lp = new Made.LPub(); var sp = new SP(); var rs = new Made.Rs(); var rs1 = new Made.Rs(1); var rd = default(Made.Rs); var g = new Made.Gd<int>();
+                    return b.SeenA + "," + b.SeenB + "," + b.V + "|" + c.SeenA + "," + c.V + "," + c.Z + "|" + lp.Mk + "|" + sp.Mk + "|" + rs.A + "," + rs.B + "|" + rs1.A + "," + rs1.B + "|" + rd.A + "," + rd.B + "|" + g.First + "," + g.K;
+                }
+
+                public static async Task<string> ReadOverrides()
+                {
+                    var j1 = await Http.GetJson<Made.VB2>("obj"); var j2 = await Http.GetJson<Made.VB2>("v9"); var j3 = await Http.GetJson<Made.LPub>("obj"); var j4 = await Http.GetJson<Made.Gd<int>>("obj");
+                    return j1.SeenA + "," + j1.SeenB + "," + j1.V + "|" + j2.SeenA + "," + j2.SeenB + "," + j2.V + "|" + j3.Mk + "|" + j4.First + "," + j4.K;
                 }
 
                 public static async Task<string> Read()
@@ -1604,6 +1624,11 @@ public sealed class ClientOnlyTests
         Assert.Equal("ix3T|5,4|5,9|3s1s|2,2|0,10|s1", Call(js, "BlazorAutoGen['Maker'].Chained()").AsString());
         js.Execute("responses.obj = {}; responses.page = { items: [1] };");
         Assert.Equal("ix3T|2,2|0,10|1,10", Call(js, "BlazorAutoGen['Maker'].Read()").AsString());
+        // Overrides at several levels (another project's too, whose scripts skip only what is overridden below them),
+        // a protected constructor of an abstract base, a record struct, '= default' for a T.
+        Assert.Equal("2,2,2|2,2,5|lp|lp+sp|5,1|1,2|0,0|0,0", Call(js, "BlazorAutoGen['Maker'].Overrides()").AsString());
+        js.Execute("responses.v9 = { v: 9 };");
+        Assert.Equal("2,2,2|2,2,9|lp|0,0", Call(js, "BlazorAutoGen['Maker'].ReadOverrides()").AsString());
     }
 
     // The types compiled in a project of their own, with Blazor.AutoGen (which records what the reader can't see in
@@ -1627,6 +1652,8 @@ public sealed class ClientOnlyTests
     [InlineData("public class D { public D() { X = System.Environment.ProcessorCount; } public int X { get; set; } }", "has no JavaScript equivalent")]
     [InlineData("public class D { public D() { if (X == 0) return; } public int X { get; set; } }", "'return' in a data type's constructor")]
     [InlineData("public class D { public D() { Next = new D(); } public D? Next { get; set; } }", "endlessly")]
+    [InlineData("public class A0 { public virtual int V { get; set; } = 1; } public class D : A0 { public override int V { get => base.V * 10; set => base.V = value; } }", "overrides an auto-property with code")]
+    [InlineData("public class A0 { public int V { get; set; } = 1; } public class D : A0 { public new int V { get; set; } = 7; }", "hides 'A0.V'")]
     public void Constructors_that_cant_run_in_the_browser_fail_the_build(string type, string reason)
     {
         var source = type + "\n[ClientOnly] public static partial class Ui { public static int M() => new D() == null ? 0 : 1; public static async Task<int> R() => (await Http.GetJson<D>(\"d\")) == null ? 0 : 1; }";

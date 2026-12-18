@@ -204,12 +204,15 @@ namespace Blazor.AutoGen.Generator
                 // A non-public one only when System.Text.Json reads the type with it ([JsonConstructor]): other projects
                 // can't see it in metadata, so its parameters are recorded too (".json").
                 var json = ctor.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConstructorAttribute");
-                if (ctor.DeclaredAccessibility != Accessibility.Public && !(json && ctor.Parameters.Length > 0)) return none;
+                // Public ones, protected ones (a derived type calls them, an abstract base's included), and a
+                // [JsonConstructor] of any access.
+                var visible = ctor.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal;
+                if (!visible && !(json && ctor.Parameters.Length > 0)) return none;
                 if (JsTranslator.RecordedConstructorScript(ctor, model.Compilation, ct) is not { } body) return none;
                 var type = JsTranslator.MetadataName(ctor.ContainingType);
                 var key = JsTranslator.ConstructorKey(ctor);
                 var made = new ClientDefaultModel(type, key, body);
-                if (ctor.DeclaredAccessibility == Accessibility.Public) return new[] { made };
+                if (visible) return new[] { made };
                 var parameters = ctor.Parameters.Select(x => x.Name + "\u0002" + (x.HasExplicitDefaultValue ? JsTranslator.RecordedArgument(x, model.Compilation, ct) : ""));
                 return new[] { made, new ClientDefaultModel(type, JsTranslator.JsonConstructorKey, string.Join("\u0001", new[] { key }.Concat(parameters))) };
             }

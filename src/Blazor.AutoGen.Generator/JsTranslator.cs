@@ -729,6 +729,7 @@ namespace Blazor.AutoGen.Generator
 
             string ObjectShape(INamedTypeSymbol dto)
             {
+                if (Layout(dto) is { } layout) return Error(node, $"'{dto.Name}' can't be read in the browser: {layout}");
                 var properties = Properties(dto).Where(p => IsData(p) && !IgnoredAlways(p)).ToList();
                 // The constructor's parameters (name, type, default) and how it's called: a private [JsonConstructor]
                 // of a type compiled elsewhere isn't in its metadata, only in what its project recorded.
@@ -866,6 +867,7 @@ namespace Blazor.AutoGen.Generator
                 if (types.TryGetValue(dto, out var known)) return known;
                 var fn = "$w" + types.Count;
                 types[dto] = fn;
+                if (Layout(dto) is { } layout) Error(node, $"'{dto.Name}' can't be sent from the browser: {layout}");
                 var entries = new List<(int Order, string Code)>();
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 for (var x = dto; x is not null && x.SpecialType != SpecialType.System_Object && x.ToDisplayString() != "System.ValueType"; x = x.BaseType)
@@ -1644,6 +1646,7 @@ namespace Blazor.AutoGen.Generator
             }
             if (IsDto(type) && Behaviour(type) is { } behaviour)
                 return Error(oc, $"'{type.Name}' isn't plain data: {behaviour}, which can't run in the browser; create a class or record with only properties");
+            if (IsDto(type) && Layout(type) is { } layout) return Error(oc, $"'{type.Name}' can't be made in the browser: {layout}");
             if (IsDto(type) && Plain(type, ctor)) return ObjectLiteral(type, ctor, args, oc.Initializer, oc);
             if (IsDto(type))
             {
@@ -1887,7 +1890,7 @@ namespace Blazor.AutoGen.Generator
             var syntax = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault();
             if (syntax is null && !ctor.IsImplicitlyDeclared && ctor.Parameters.Length > 0 && !type.IsRecord)
             {
-                Error(node, $"'{type.ToDisplayString()}' is compiled .NET code whose constructor wasn't recorded (its project doesn't use Blazor.AutoGen): what it does can't be read");
+                Error(node, $"'{type.ToDisplayString()}' is compiled .NET code whose constructor wasn't recorded (its project doesn't use Blazor.AutoGen, or the constructor is internal): what it does can't be read");
                 return false;
             }
             if (syntax is not null) Use(syntax.SyntaxTree);
@@ -1935,12 +1938,12 @@ namespace Blazor.AutoGen.Generator
                     if (Initializer(p) is { } init)
                     {
                         Use(init.SyntaxTree);
-                        value = Value(init.Value);
+                        value = InitialValue(p, init);
                     }
                     else if (Recorded(p) is { } recorded) value = recorded;
                     if (value is null) continue;
                     var set = Self(p) + " = " + value + ";";
-                    w.Line(_recording && Overridable(p) ? "if (!$skip || !$skip.has(" + Str(JsonName(p)) + ")) " + set : set);
+                    w.Line(_recording && Overridable(p) ? "if (!$skip || !$skip.has(" + Str(SkipKey(p)) + ")) " + set : set);
                 }
                 if (syntax is null && type.IsRecord)
                     foreach (var p in ctor.Parameters)
@@ -1996,8 +1999,34 @@ namespace Blazor.AutoGen.Generator
             for (var t = _concrete; t is not null && !SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, owner); t = t.BaseType)
                 foreach (var q in t.GetMembers(p.Name).OfType<IPropertySymbol>())
                     for (var o = q.OverriddenProperty; o is not null; o = o.OverriddenProperty)
-                        if (SymbolEqualityComparer.Default.Equals(o.OriginalDefinition, p.OriginalDefinition) && IsData(q)) return true;
+                        if (SymbolEqualityComparer.Default.Equals(o.OriginalDefinition, p.OriginalDefinition) && IsAuto(q)) return true;
             return false;
+        }
+
+        // An auto-property: no accessor with a body (one compiled elsewhere can't tell, and counts).
+        private bool IsAuto(IPropertySymbol p) =>
+            p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>()
+                .All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
+
+        // A property in $skip: by its declaring type, as an override's own initializer must still run.
+        private static string SkipKey(IPropertySymbol p) => MetadataName(p.ContainingType) + "." + p.Name;
+
+        // What .NET does with a data type's properties that one JavaScript property per name can't: an override with
+        // code over an auto-property (.NET runs the code wherever the property is read, the base's constructor too), or
+        // a property that hides another ('new': two values of one name). Null when there's none.
+        private string? Layout(INamedTypeSymbol type)
+        {
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer && p.Name != "EqualityContract"))
+                {
+                    if (p.IsOverride && !IsAuto(p) && p.OverriddenProperty is { } o && IsAuto(o))
+                        return $"'{t.Name}.{p.Name}' overrides an auto-property with code, which .NET runs wherever the property is read";
+                    if (p.IsOverride) continue;
+                    for (var b = t.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
+                        if (b.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => !x.IsStatic) is { } hidden)
+                            return $"'{t.Name}.{p.Name}' hides '{hidden.ContainingType.Name}.{p.Name}' ('new'): .NET keeps two values, and a JavaScript object has one property of a name";
+                }
+            return null;
         }
 
         private static bool Overridable(IPropertySymbol p) => (p.IsVirtual || p.IsAbstract || p.IsOverride) && !p.IsSealed && !p.ContainingType.IsSealed;
@@ -2009,7 +2038,7 @@ namespace Blazor.AutoGen.Generator
             var names = new List<string>();
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
-                    if (!p.IsStatic && OverriddenBelow(p)) names.Add(Str(JsonName(p)));
+                    if (!p.IsStatic && OverriddenBelow(p)) names.Add(Str(SkipKey(p)));
             if (names.Count == 0) return _recording ? "$skip" : "0";
             return "new Set([" + string.Join(", ", names) + (_recording ? ", ...($skip || [])" : "") + "])";
         }
@@ -2354,7 +2383,9 @@ namespace Blazor.AutoGen.Generator
                     // (A record compiled elsewhere shows the members the compiler wrote for it: Equals(R), <Clone>$.)
                     if (m.MethodKind == MethodKind.Ordinary && !m.IsStatic && !m.IsImplicitlyDeclared && !m.IsOverride && m.CanBeReferencedByName
                         && m.DeclaredAccessibility == Accessibility.Public && m.Name != "Deconstruct"
-                        && !(t.IsRecord && m.Name == "Equals" && m.DeclaringSyntaxReferences.Length == 0))
+                        // (A record struct compiled elsewhere doesn't even show it's a record: Equals(Rs) is its IEquatable.)
+                        && !(m.Name == "Equals" && m.DeclaringSyntaxReferences.Length == 0
+                             && (t.IsRecord || m.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, t))))
                         return $"it has methods ({m.Name})";
             return null;
         }
@@ -2414,15 +2445,29 @@ namespace Blazor.AutoGen.Generator
             {
                 var saved = _model;
                 Use(init.SyntaxTree);
-                var code = Expr(init.Value);
+                var code = InitialValue(p, init);
                 _model = saved;
-                return code;
+                if (code is not null) return code;
             }
             if (Recorded(p) is { } script) return script;
             if (p.ContainingType.IsRecord && p.ContainingType.InstanceConstructors.SelectMany(c => c.Parameters)
                     .FirstOrDefault(x => x.Name == p.Name && x.HasExplicitDefaultValue) is { } parameter)
                 return DefaultArgument(parameter, null);
             return Default(p.Type, null);
+        }
+
+        // An initializer's value. '= default' (or 'default!') is the property's own type's default, which for a generic
+        // type's T is what T is where the type is used (Page<int>: 0).
+        // Null for a T not known here (a generic type's script recorded for other projects): the object's zeros, made
+        // where T is known, already hold it.
+        private string? InitialValue(IPropertySymbol p, EqualsValueClauseSyntax init)
+        {
+            var value = init.Value;
+            while (value is PostfixUnaryExpressionSyntax u && u.IsKind(SyntaxKind.SuppressNullableWarningExpression) || value is ParenthesizedExpressionSyntax)
+                value = value is PostfixUnaryExpressionSyntax s ? s.Operand : ((ParenthesizedExpressionSyntax)value).Expression;
+            if (value is DefaultExpressionSyntax || value.IsKind(SyntaxKind.DefaultLiteralExpression))
+                return Underlying(p.Type) is ITypeParameterSymbol ? null : Default(p.Type, null);
+            return Value(init.Value);
         }
 
         private EqualsValueClauseSyntax? Initializer(IPropertySymbol p) =>
@@ -2494,7 +2539,9 @@ namespace Blazor.AutoGen.Generator
             var t = new JsTranslator(compilation, ct) { _recording = true };
             var type = ctor.ContainingType;
             var node = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).FirstOrDefault();
-            if (node is null || t.Plain(type, ctor)) return null;
+            // (A record struct's primary constructor even when plain: compiled, it doesn't show it's a record, whose
+            // parameters are its properties.)
+            if (node is null || t.Plain(type, ctor) && !(type.IsRecord && type.IsValueType && node is TypeDeclarationSyntax)) return null;
             t.Use(node.SyntaxTree);
             var w = new Writer(1);
             var ok = t.Constructor(type, ctor, w, node);
