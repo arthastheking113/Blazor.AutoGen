@@ -231,29 +231,38 @@ namespace Blazor.AutoGen.Generator
             // Indexes and lengths, checked with .NET's exceptions (list: a List<T>'s message, else an array's or a string's).
             "const $range = (i, n, list) => { if (i >= 0 && i < n) return i; throw new Error(list ? \"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\" : \"Index was outside the bounds of the array.\"); };\n" +
             "const $at = (a, i, list) => a[$range(i, a.length, list)];\n" +
-            "const $ref = (a, i, list) => { $range(i, a.length, list); return { get v() { return a[i]; }, set v(x) { a[i] = x; } }; };\n" +
+            "const $ref = (a, i, list) => { $range(i, a.length, list); if (list) $bump(a); return { get v() { return a[i]; }, set v(x) { a[i] = x; } }; };\n" +
             "const $sub = (s, i, n) => {\n" +
             "  if (i < 0) throw new Error(\"startIndex ('\" + i + \"') must be a non-negative value. (Parameter 'startIndex')\\nActual value was \" + i + \".\");\n" +
-            "  if (n === undefined) { if (i > s.length) throw new Error(\"startIndex cannot be larger than length of string. (Parameter 'startIndex')\"); return s.substring(i); }\n" +
+            "  if (i > s.length) throw new Error(\"startIndex cannot be larger than length of string. (Parameter 'startIndex')\");\n" +
+            "  if (n === undefined) return s.substring(i);\n" +
             "  if (n < 0) throw new Error(\"length ('\" + n + \"') must be a non-negative value. (Parameter 'length')\\nActual value was \" + n + \".\");\n" +
             "  if (i + n > s.length) throw new Error(\"Index and length must refer to a location within the string. (Parameter 'length')\");\n" +
             "  return s.substr(i, n);\n" +
             "};\n" +
-            "const $removeAt = (l, i) => { l.splice($range(i, l.length, 1), 1); };\n" +
-            "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); l.splice(i, 0, x); };\n" +
+            // A list's version, which every change to it moves, as .NET's List<T> keeps one (a symbol: JSON and spreads
+            // leave it out).
+            "const $ver = Symbol(\"version\");\n" +
+            "const $bump = l => { l[$ver] = (l[$ver] | 0) + 1; return l; };\n" +
+            "const $removeAt = (l, i) => { $bump(l).splice($range(i, l.length, 1), 1); };\n" +
+            "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
+            "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +
-            // A list's items, throwing as .NET's enumerator does when the list is changed meanwhile (its length, here).
+            // A list's items, throwing as .NET's enumerator does when the list is changed meanwhile (its version or length).
             "const $each = l => !Array.isArray(l) ? l : { [Symbol.iterator]() {\n" +
-            "  let i = 0; const n = l.length;\n" +
+            "  let i = 0; const n = l.length, v = l[$ver];\n" +
             "  return { next() {\n" +
-            "    if (l.length !== n) throw new Error(\"Collection was modified; enumeration operation may not execute.\");\n" +
+            "    if (l.length !== n || l[$ver] !== v) throw new Error(\"Collection was modified; enumeration operation may not execute.\");\n" +
             "    return i < n ? { value: l[i++], done: false } : { value: undefined, done: true };\n" +
             "  } };\n" +
             "} };\n" +
             // Math where .NET throws, or gives another value.
             "const $abs = (x, min) => { if (x === min) throw new Error(\"Negating the minimum value of a twos complement number is invalid.\"); return Math.abs(x); };\n" +
             "const $mathSign = x => { if (Number.isNaN(x)) throw new Error(\"Function does not accept floating point Not-a-Number values.\"); return Math.sign(x) + 0; };\n" +
-            "const $clamp = (x, min, max) => { if (min > max) throw new Error(\"'\" + $num(min) + \"' cannot be greater than \" + $num(max) + \".\"); return Math.min(Math.max(x, min), max); };\n" +
+            "const $clamp = (x, min, max) => { if (min > max) throw new Error(\"'\" + $num(min) + \"' cannot be greater than \" + $num(max) + \".\"); return x < min ? min : x > max ? max : x; };\n" +
+            "const $pow = (x, y) => x === 1 || x === -1 && (y === Infinity || y === -Infinity) ? 1 : Math.pow(x, y);\n" +
+            // IndexOf finds as Equals does: NaN finds NaN.
+            "const $indexOf = (a, x) => a.findIndex(v => v === x || v !== v && x !== x);\n" +
             // Strings as .NET treats them: its white space (U+0085 is, U+FEFF isn't), padding that refuses a negative
             // width, null equal to undefined, and case changed one char for one (ß stays, final sigma is σ), in the
             // current culture (the browser's language) or the invariant one. Greek letters with iota subscript become
@@ -281,7 +290,22 @@ namespace Blazor.AutoGen.Generator
             // An exception's Message as .NET makes it (see JsTranslator.ExceptionMessage), and as code reads it.
             "const $exMsg = (m, d, p, a, o) => { let s = m ?? d; if (o) s += \"\\nObject name: '\" + o + \"'.\"; if (p) s += \" (Parameter '\" + p + \"')\"; if (a != null) s += \"\\nActual value was \" + $text(a) + \".\"; return s; };\n" +
             "const $message = e => e instanceof Error ? e.message : String(e);\n" +
-            "const $nonEmpty = s => { if (s == null) throw new Error(\"Value cannot be null.\"); if (s === \"\") throw new Error(\"The value cannot be an empty string.\"); return s; };\n" +
+            // Arguments .NET refuses, and reads that throw, with its messages.
+            "const $notNull = (v, p) => { if (v == null) throw new Error(\"Value cannot be null. (Parameter '\" + p + \"')\"); return v; };\n" +
+            "const $nonEmpty = (s, p) => { if ($notNull(s, p) === \"\") throw new Error(\"The value cannot be an empty string. (Parameter '\" + p + \"')\"); return s; };\n" +
+            "const $self = s => { if (s == null) throw new Error(\"Object reference not set to an instance of an object.\"); return s; };\n" +
+            "const $value = v => { if (v == null) throw new Error(\"Nullable object must have a value.\"); return v; };\n" +
+            "const $fround = x => x == null ? x : Math.fround(x);\n" +
+            "const $code = c => c == null ? c : c.charCodeAt(0);\n" +
+            "const $noMatch = v => new Error(\"Non-exhaustive switch expression failed to match its input.\" + (v == null ? \"\" : \"\\nUnmatched value was \" + $text(v) + \".\"));\n" +
+            // Task.Delay(-1) waits for ever; Task.WhenAll lets every task finish, then throws the failure that came first.
+            "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return new Promise(r => { if (ms !== -1) setTimeout(r, ms); }); };\n" +
+            "const $whenAll = ps => new Promise((ok, fail) => {\n" +
+            "  const a = [...ps], out = new Array(a.length); let left = a.length, failed = false, first;\n" +
+            "  if (left === 0) { ok(out); return; }\n" +
+            "  a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (!failed) { failed = true; first = e; } })\n" +
+            "    .then(() => { if (--left === 0) failed ? fail(first) : ok(out); }));\n" +
+            "});\n" +
             Numbers;
 
         // Numbers as text, and text as numbers, the way .NET does it in the browser: in the current culture, which is the
@@ -330,7 +354,7 @@ namespace Blazor.AutoGen.Generator
             const $bad = s => new Error("The input string '" + s + "' was not in a correct format.");
             const $sign = (t, c) => c.m !== "-" && t.startsWith(c.m) ? "-" + t.slice(c.m.length) : t;
             const $parseInt = (s, inv) => {
-              if (s == null) throw new Error("Value cannot be null.");
+              if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
               const t = $sign(String(s).replace($ws, ""), $culture(inv));
               if (!/^[+-]?\d+$/.test(t)) throw $bad(s);
               const n = Number(t) + 0;
@@ -338,15 +362,17 @@ namespace Blazor.AutoGen.Generator
               return n;
             };
             const $parseDouble = (s, inv) => {
-              if (s == null) throw new Error("Value cannot be null.");
+              if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
               const c = $culture(inv), t = $sign(String(s).replace($ws, ""), c), k = t.indexOf(c.d);
+              if ((k < 0 ? t : t.slice(0, k)).replace(/^[+-]/, "").startsWith(c.g)) throw $bad(s); // a group separator comes after a digit
               let i = (k < 0 ? t : t.slice(0, k)).split(c.g).join("");
               if (/^[ \u00a0\u202f]$/.test(c.g)) i = i.replace(/[ \u00a0\u202f]/g, "");
               const n = i + (k < 0 ? "" : "." + t.slice(k + c.d.length));
               if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(n)) return Number(n);
               const u = t.replace(/^[+-]/, "").toLowerCase();
-              if (u === c.inf.toLowerCase() || u === "infinity" || u === "\u221e") return t[0] === "-" ? -Infinity : Infinity;
-              if (u === c.nan.toLowerCase() || u === "nan") return NaN;
+              // Only the culture's own symbols: "Infinity" invariantly, "\u221e" in most languages.
+              if (u === c.inf.toLowerCase()) return t[0] === "-" ? -Infinity : Infinity;
+              if (u === c.nan.toLowerCase()) return NaN;
               throw $bad(s);
             };
 

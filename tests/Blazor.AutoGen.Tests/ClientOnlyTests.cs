@@ -301,8 +301,8 @@ public sealed class ClientOnlyTests
         Assert.Equal("3|-1|True|True|True|3", Call(js, "BlazorAutoGen['Ints'].Lifted(1, 2, 1.5)").AsString());
         Assert.True(Call(js, "BlazorAutoGen['Ints'].Bump(null)").IsNull());
         Assert.Equal(3, Call(js, "BlazorAutoGen['Ints'].Bump(1)").AsNumber());
-        Assert.Equal("The value cannot be an empty string.", Call(js, "BlazorAutoGen['Ints'].Replace('abc', '')").AsString());
-        Assert.Equal("Value cannot be null.", Call(js, "BlazorAutoGen['Ints'].Replace('abc', null)").AsString());
+        Assert.Equal("The value cannot be an empty string. (Parameter 'oldValue')", Call(js, "BlazorAutoGen['Ints'].Replace('abc', '')").AsString());
+        Assert.Equal("Value cannot be null. (Parameter 'oldValue')", Call(js, "BlazorAutoGen['Ints'].Replace('abc', null)").AsString());
     }
 
     [Fact]
@@ -640,7 +640,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.Count(a); }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M() => System.DateTime.Now.ToString(); }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(object o) { if (o is string s) { } } }")]
-    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(char c) => (c + 1).ToString(); }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static char M(char c) { c++; return c; } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { using var x = new System.IO.MemoryStream(); } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { try { } catch (InvalidOperationException) { } } }")]
     [InlineData("BAG032", "public enum E { A } [ClientOnly] public static partial class Ui { public static string M(E e) => $\"{e}\"; }")]
@@ -983,13 +983,12 @@ public sealed class ClientOnlyTests
     }
 
     [Fact]
-    public void Casts_from_double_saturate_and_joins_write_values_as_dotnet_does()
+    public void Nullable_casts_floats_and_joins_write_values_as_dotnet_does()
     {
         var (js, _) = Run("""
             [ClientOnly]
             public static partial class Conv
             {
-                public static string Casts(double d) => $"{(int)d} {(byte)d} {(uint)d} {(short)d}";
                 public static string NullableCast(double? d) => ((int?)d).ToString() + "|";
                 public static string Floats(int big, double d)
                 {
@@ -1008,11 +1007,6 @@ public sealed class ClientOnlyTests
                     string.Join(",", new[] { b, !b }) + "|" + string.Join(",", new List<double> { d, 1.5 }) + "|" + string.Join(",", n, "x", 2.5, true);
             }
             """);
-        Assert.Equal("2147483647 255 4294967295 32767", Call(js, "BlazorAutoGen['Conv'].Casts(1e10)").AsString());
-        Assert.Equal("0 0 0 0", Call(js, "BlazorAutoGen['Conv'].Casts(NaN)").AsString());
-        Assert.Equal("-2147483648 0 0 -32768", Call(js, "BlazorAutoGen['Conv'].Casts(-1e10)").AsString());
-        Assert.Equal("300 255 300 300", Call(js, "BlazorAutoGen['Conv'].Casts(300.7)").AsString());
-        Assert.Equal("-5 0 0 -5", Call(js, "BlazorAutoGen['Conv'].Casts(-5.5)").AsString());
         Assert.Equal("|", Call(js, "BlazorAutoGen['Conv'].NullableCast(null)").AsString());
         Assert.Equal("3|", Call(js, "BlazorAutoGen['Conv'].NullableCast(3.9)").AsString());
         Assert.Equal("True,False|1E+20,1.5|,x,2.5,True", Call(js, "BlazorAutoGen['Conv'].Joins(true, 1e20, null)").AsString());
@@ -1081,11 +1075,13 @@ public sealed class ClientOnlyTests
     [InlineData("Broken.", "id")]
     [InlineData("", "")]
     public void Exception_messages_are_dotnets(string? message, string? param) =>
-        Same(() => TestClient.Parity.Exceptions(message, param), $"Exceptions({JsLiteral.String(message)}, {JsLiteral.String(param)})");
+        Same(() => TestClient.Parity.Exceptions(message, param), $"Exceptions({JsLiteral.String(message)}, {JsLiteral.String(param)})", sinceNet10: true);
 
     [Theory]
     [InlineData("runs .NET code", "public class E : Exception { public E(int code) : base(\"x\") { Code = code; } public int Code { get; } } [ClientOnly] public static partial class Ui { private static void M() => throw new E(1); }")]
     [InlineData("computes the message", "public class E : Exception { public E(int code) : base($\"Code {code}\") { } } [ClientOnly] public static partial class Ui { private static void M() => throw new E(1); }")]
+    [InlineData("has no JavaScript equivalent", "public class P { public int A { get; set; } } [ClientOnly] public static partial class Ui { private static string M(P p) => System.Text.Json.JsonSerializer.Serialize(p); }")]
+    [InlineData("case NaN never matches", "[ClientOnly] public static partial class Ui { private static int M(double d) { switch (d) { case double.NaN: return 1; default: return 0; } } }")]
     [InlineData("travels as its enum's names", "[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))] public enum Color { Red } public class P { public Color C { get; set; } } [ClientOnly] public static partial class Ui { private static bool M(P p) => p.C == Color.Red; }")]
     [InlineData("default message this translator doesn't know", "[ClientOnly] public static partial class Ui { private static void M() => throw new System.Net.Http.HttpRequestException(); }")]
     public void Exceptions_dotnet_code_makes_fail_the_build(string reason, string source)
@@ -1128,8 +1124,67 @@ public sealed class ClientOnlyTests
         js.Execute("globalThis.thrower = () => { throw 'plain text'; };");
         Assert.Equal("plain text", Call(js, "BlazorAutoGen['Lib'].Call()").AsString());
     }
-    private static void Same(Func<string> dotnet, string call)
+    [Theory]
+    [InlineData("a5Z", 66)]
+    [InlineData("z0A", 70000)]
+    public void Chars_are_numbers_where_csharp_converts_them(string s, int big) =>
+        Same(() => TestClient.Parity.Chars(s, big), $"Chars({JsLiteral.String(s)}, {big})");
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public void Enums_wrap_as_their_underlying_type(int k) => Same(() => TestClient.Parity.Enums(k), $"Enums({k})");
+
+    // As .NET 10 does (the tests' runtime): saturating to int and uint, through int (then wrapping) to smaller types.
+    [Theory]
+    [InlineData(1e10)]
+    [InlineData(-1e10)]
+    [InlineData(double.NaN)]
+    [InlineData(300.7)]
+    [InlineData(-5.5)]
+    [InlineData(-66.0)]
+    [InlineData(70000.5)]
+    [InlineData(4294967296.0 + 65)]
+    public void Casts_from_double_behave_as_in_dotnet(double d) =>
+        Same(() => TestClient.Parity.Casts(d), $"Casts({JsLiteral.Number(d)})", sinceNet10: true);
+    [Fact]
+    public void Structs_are_copied_by_foreach_and_await() =>
+        Same(() => TestClient.Parity.Structs(7).GetAwaiter().GetResult(), "Structs(7)");
+
+    [Theory]
+    [InlineData(null, null, false, "null, null, false")]
+    [InlineData(null, null, false, "undefined, undefined, false")]
+    [InlineData(3, 2.5, true, "3, 2.5, true")]
+    public void Nullables_throw_and_pass_null_as_in_dotnet(int? n, double? d, bool crate, string js) =>
+        Same(() => TestClient.Parity.Nullables(n, d, crate), $"Nullables({js})");
+
+    [Fact]
+    public void Value_properties_missing_from_json_read_as_their_default() =>
+        Same(() => TestClient.Parity.Missing(System.Text.Json.JsonSerializer.Deserialize<TestClient.Crate>("""{"items":[1]}""", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!),
+            """Missing({ items: [1] })""");
+    [Fact]
+    public void Null_strings_read_as_empty() => Same(() => TestClient.Parity.NullStrings(1), "NullStrings(1)");
+
+    [Fact]
+    public void Errors_carry_dotnets_messages() =>
+        Same(() => TestClient.Parity.Errors(null, 5).GetAwaiter().GetResult(), "Errors(null, 5)");
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(2)]
+    public void NaN_and_math_edges_behave_as_in_dotnet(double d) =>
+        Same(() => TestClient.Parity.NaNs(d), $"NaNs({JsLiteral.Number(d)})");
+
+    [Theory]
+    [InlineData("\uD800x")]
+    [InlineData("a`b")]
+    public void Text_edges_behave_as_in_dotnet(string s) =>
+        Same(() => TestClient.Parity.TextEdges(s), $"TextEdges({JsLiteral.String(s)})");
+    // sinceNet10: the translation does what .NET 10 does where .NET versions differ (casts from double, some default
+    // exception messages); on an older runtime the test has nothing to compare with.
+    private static void Same(Func<string> dotnet, string call, bool sinceNet10 = false)
     {
+        if (sinceNet10 && Environment.Version.Major < 10) return;
         var culture = CultureInfo.CurrentCulture;
         CultureInfo.CurrentCulture = new CultureInfo("en-US"); // the fake browser's language
         try

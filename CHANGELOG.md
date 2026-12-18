@@ -18,7 +18,9 @@ All notable changes to this project are documented here. The format follows
   .NET code, which fail the build rather than the page. At runtime, an error in a method an attribute
   runs is reported (to `BlazorAutoGen.onError`, or the console) instead of left uncaught, and a
   missing script tag says what to add. The script is minified and served Brotli- or
-  gzip-compressed. Apps that don't use it see no change.
+  gzip-compressed. The JavaScript does what .NET 10 does where the two languages differ (integer and
+  float arithmetic, casts, text and culture, nulls, struct copies, exceptions and their messages), and
+  what it can't do faithfully is a build error. Apps that don't use it see no change.
 
 ## [1.1.0] - 2026-12-17
 

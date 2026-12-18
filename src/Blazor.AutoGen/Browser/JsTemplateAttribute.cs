@@ -60,7 +60,7 @@ namespace Blazor.AutoGen.Browser
                     case (char)0x2028: case (char)0x2029:
                         sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture)); break;
                     default:
-                        if (c < ' ' || c == '\u007f') sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                        if (c < ' ' || c == '\u007f' || char.IsSurrogate(c)) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
                         else sb.Append(c);
                         break;
                 }

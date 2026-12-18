@@ -1454,15 +1454,26 @@ user (`MapRemoteServices().RequireAuthorization()`), since public pages need it 
 **What you can write.** Locals, `if`, `switch` on constants, `for`, `foreach`, `while`, `try`/`catch
 (Exception)`/`finally`, `throw`, `async`/`await`, lambdas, local functions, string interpolation,
 `?.`, `??`, `is null` and relational patterns, switch expressions, calls between `[ClientOnly]`
-methods (also across classes), constants and enums. Integers behave as in unchecked C#: they wrap
-on overflow and in narrowing casts, division truncates, and `/` or `%` by zero throws; casts from
-`double` saturate (`(byte)300.7` is 255, NaN is 0); `float` math rounds to single precision; a null
-`int?` makes arithmetic null and comparisons false. `int.Parse`/`double.Parse` throw on bad input,
-`Replace` throws on an empty search string, an index outside a string, array or list throws (as do
-`Substring`, `RemoveAt` and `Insert` out of range), with .NET's messages, and text reads as .NET writes it (`null` is `""`,
-`true` is `"True"`, `1E+17`, `-0`). Structs are copied where C# copies them (assigned, passed,
-returned, put in a list), so changing a copy leaves the original alone; `Contains`/`IndexOf` on
-structs and records, which compare by value, are build errors.
+methods (also across classes), constants and enums. It behaves as .NET 10 does, and where JavaScript
+would differ the generated code does what .NET does:
+
+* **Numbers.** Integers and enums wrap as in unchecked C# (by their own size), division truncates,
+  `/` or `%` by zero throws; casts from `double` saturate to `int` (`(int)1e10` is `int.MaxValue`,
+  NaN is 0) and wrap below it, as .NET 10 does; `float` math rounds to single precision; a null
+  `int?` makes arithmetic null and comparisons false; a `char` used as a number is its code
+  (`c - '0'`, `counts[c]`, `(char)(c + 1)`).
+* **Text.** Text reads as .NET writes it (`null` is `""`, `true` is `"True"`, `1E+17`, `-0`,
+  `1.1f` is `"1.1"`); `ToUpper`/`ToLower` use the browser's culture and change one char for one
+  (`ß` stays); `Trim` uses .NET's white space; `string.Join` writes each item as .NET does.
+* **Exceptions.** They throw where .NET throws, with .NET's messages: `int.Parse`/`double.Parse` on
+  bad input, `Replace` on an empty search string, an index outside a string, array or list (and
+  `Substring`, `RemoveAt`, `Insert` out of range), a list changed during its `foreach`, `.Value`
+  of a null `int?`, a switch expression no arm matches; `new ArgumentNullException("id")` says
+  `"Value cannot be null. (Parameter 'id')"`.
+* **Values.** Structs are copied where C# copies them (assigned, passed, returned, put in a list,
+  a `foreach` variable), so changing a copy leaves the original alone; a value-type property
+  missing from JSON reads as its default (`0`, `false`), as .NET deserializes it (a missing reference
+  property reads as `null`, where .NET would keep the property's initializer).
 
 Numbers follow the current culture, as in .NET: here that is the browser's language, as it is in
 Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5"` as `1234.5`.
@@ -1486,15 +1497,15 @@ names (or `[JsonPropertyName]`), `new Product { Name = "x" }`, records and `with
 numbers, as JSON carries them by default: an app that adds `JsonStringEnumConverter` to its JSON
 options gets names (`"Blue"`) instead, which these methods would compare as numbers, so read such
 values as strings (a converter on the enum or the property is a build error at the read). Strings, lists,
-arrays and `Math` have their common members, and `JsonSerializer.Serialize`/`Deserialize` become
-`JSON.stringify`/`JSON.parse`. Your own browser APIs can be added with `[BrowserType]` and
+arrays and `Math` have their common members. Your own browser APIs can be added with `[BrowserType]` and
 `[JsTemplate("...")]`, the way the types above are written.
 
 **What you can't.** Anything else in .NET: LINQ, `DateTime`, dictionaries, reflection, `long` and
 `decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), fields and
 properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
 generic methods, operators and conversions your types define (`operator +`, `implicit operator`),
-combining delegates, and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
+combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, aren't JavaScript's `JSON`),
+`Contains`/`IndexOf` on structs and records (which compare by value), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
 rules). Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
 what compiles runs.

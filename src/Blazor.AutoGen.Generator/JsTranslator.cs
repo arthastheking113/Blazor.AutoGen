@@ -199,12 +199,22 @@ namespace Blazor.AutoGen.Generator
                     if (collection is not null && IsDictionary(collection)) Error(fe.Expression, "dictionaries aren't supported; use a list or an array");
                     var local = (ILocalSymbol?)_model.GetDeclaredSymbol(fe, _ct);
                     // A string's for...of yields code points; C# yields UTF-16 chars, as Length and the indexer count them.
-                    // A list changed while it's enumerated (Add, Remove...) throws in .NET; $each checks its length. An array's
-                    // length never changes, so the check is only for the other collections.
+                    // A list changed while it's enumerated (Add, Remove, a set...) throws in .NET; $each checks its version.
+                    // An array can be written to meanwhile, so the check is only for the other collections.
                     var items = IsString(collection) ? Wrap(Expr(fe.Expression)) + ".split(\"\")"
                         : collection is IArrayTypeSymbol ? Wrap(Expr(fe.Expression))
                         : "$each(" + Expr(fe.Expression) + ")";
-                    w.Line($"for (const {Name(local?.Name ?? fe.Identifier.ValueText)} of {items}) {{");
+                    var variable = Name(local?.Name ?? fe.Identifier.ValueText);
+                    if (IsStructDto(local?.Type))
+                    {
+                        // The variable is a copy of the item: a struct, changed in the array meanwhile, isn't changed here.
+                        var item = "$it" + _temp++;
+                        w.Line($"for (const {item} of {items}) {{");
+                        w.Indent++;
+                        w.Line($"const {variable} = {Copy(local!.Type, item)};");
+                        w.Indent--;
+                    }
+                    else w.Line($"for (const {variable} of {items}) {{");
                     Embedded(fe.Statement, w);
                     w.Line("}");
                     break;
@@ -318,7 +328,7 @@ namespace Blazor.AutoGen.Generator
         {
             // case null matches undefined too (switch compares with ===).
             var governing = Expr(sw.Expression);
-            if (CanBeNull(sw.Expression, _model.GetTypeInfo(sw.Expression, _ct))) governing = Wrap(governing) + " ?? null";
+            if (MayBeNull(sw.Expression)) governing = Wrap(governing) + " ?? null";
             // A local declared in one section can be assigned and read in another in C#; a JavaScript let there would be
             // in its dead zone. So the switch's locals are declared before it, in a block of their own.
             var locals = sw.Sections.SelectMany(x => x.Statements).OfType<LocalDeclarationStatementSyntax>().Where(d => !d.IsConst)
@@ -338,6 +348,10 @@ namespace Blazor.AutoGen.Generator
                 {
                     switch (label)
                     {
+                        case CaseSwitchLabelSyntax c when IsNaN(c.Value):
+                        case CasePatternSwitchLabelSyntax { Pattern: ConstantPatternSyntax nan } when IsNaN(nan.Expression):
+                            Error(label, "case NaN never matches in JavaScript's switch, which compares with ===; test double.IsNaN in an if");
+                            break;
                         case CaseSwitchLabelSyntax c:
                             w.Line("case " + Expr(c.Value) + ":");
                             break;
@@ -369,13 +383,20 @@ namespace Blazor.AutoGen.Generator
 
         private string Expr(ExpressionSyntax e, bool statement = false)
         {
-            var code = ExprCore(e, statement);
-            // An int, say, used as a float is rounded to one (16777217 is 16777216f), as .NET converts it.
             var info = _model.GetTypeInfo(e, _ct);
+            // A char used as a number (int code = s[0]; c >= 48; counts[c]) is its UTF-16 code, as C# converts it.
+            if (IsChar(info.Type) && !IsChar(info.ConvertedType) && IsNumeric(info.ConvertedType))
+            {
+                if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: char constantChar }) return ((int)constantChar).ToString(CultureInfo.InvariantCulture);
+                var code0 = ExprCore(e, statement);
+                return IsNullable(info.Type) ? "$code(" + code0 + ")" : Wrap(code0) + ".charCodeAt(0)";
+            }
+            var code = ExprCore(e, statement);
+            // An int, say, used as a float is rounded to one (16777217 is 16777216f), as .NET converts it; null stays null.
             if (!IsFloat(info.ConvertedType) || IsFloat(info.Type) || !IsNumeric(info.Type)) return code;
-            return _model.GetConstantValue(e, _ct) is { HasValue: true, Value: { } constant }
-                ? Literal((float)Convert.ToDouble(constant, CultureInfo.InvariantCulture), e)
-                : "Math.fround(" + code + ")";
+            if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: { } constant })
+                return Literal((float)Convert.ToDouble(constant, CultureInfo.InvariantCulture), e);
+            return (IsNullable(info.Type) ? "$fround(" : "Math.fround(") + code + ")";
         }
 
         private string ExprCore(ExpressionSyntax e, bool statement)
@@ -491,12 +512,13 @@ namespace Blazor.AutoGen.Generator
             return IsStructDto(type) && !Fresh(e) ? Copy(type!, code) : code;
         }
 
-        // A value nothing else holds yet: made here, or returned by a call (which copies what it returns).
+        // A value nothing else holds yet: made here, or returned by a call (which copies what it returns). Not an await: a
+        // task gives the same result to every await of it.
         private static bool Fresh(ExpressionSyntax e)
         {
             while (e is ParenthesizedExpressionSyntax p) e = p.Expression;
             return e is BaseObjectCreationExpressionSyntax or DefaultExpressionSyntax or WithExpressionSyntax or InvocationExpressionSyntax
-                or AwaitExpressionSyntax or LiteralExpressionSyntax;
+                or LiteralExpressionSyntax;
         }
 
         private bool IsStructDto(ITypeSymbol? t) => Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && IsDto(n);
@@ -607,10 +629,20 @@ namespace Blazor.AutoGen.Generator
                     if (IsBrowserType(p.ContainingType)) return Substitute("{this}." + Camel(p.Name), self, new List<string>(), node);
                     if (IsDto(p.ContainingType) && IsData(p) && StringEnum(p) is { } named)
                         return Error(node, $"'{p.Name}' travels as its enum's names ({named}), and an enum here is its number; read it as a string, or drop the converter");
+                    if (IsDto(p.ContainingType) && IsData(p))
+                    {
+                        // A JSON name that isn't an identifier ("my-prop", "größe") is read with brackets. A float read from
+                        // JSON is rounded to a float, as .NET reads it.
+                        var key = PropertyKey(p);
+                        var access = Substitute("{this}" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key), self, new List<string>(), node);
+                        if (write) return access;
+                        // A value type missing from the JSON (an older server, WhenWritingDefault) reads as its default, as
+                        // .NET deserializes it: 0, not undefined.
+                        if (p.Type.IsValueType && !IsNullable(p.Type)) access = "(" + access + " ?? " + Default(p.Type, node) + ")";
+                        return IsFloat(p.Type) ? "Math.fround(" + access + ")" : access;
+                    }
                     if (IsDto(p.ContainingType))
-                        return IsData(p)
-                            ? Substitute("{this}." + PropertyKey(p), self, new List<string>(), node)
-                            : Error(node, $"'{p.ContainingType.Name}.{p.Name}' is computed by .NET code, which isn't in the browser (an object made here wouldn't have it); compute it in this method from the properties it reads");
+                        return Error(node, $"'{p.ContainingType.Name}.{p.Name}' is computed by .NET code, which isn't in the browser (an object made here wouldn't have it); compute it in this method from the properties it reads");
                     return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
                 }
                 default:
@@ -810,7 +842,11 @@ namespace Blazor.AutoGen.Generator
                 {
                     var syntax = (a.Syntax as ArgumentSyntax)?.Expression ?? a.Syntax as ExpressionSyntax;
                     if (a.Syntax is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } refArg) Error(refArg, "ref and out arguments don't exist in JavaScript");
-                    result.Add(syntax is null ? Error(a.Syntax, "unsupported argument") : Value(syntax));
+                    var value = syntax is null ? Error(a.Syntax, "unsupported argument") : Value(syntax);
+                    // JavaScript gives a parameter its default for undefined too (a ?. that stopped, a missing JSON
+                    // property), where C# passes null.
+                    if (p.HasExplicitDefaultValue && syntax is not null && MayBeNull(syntax)) value = "(" + Wrap(value) + " ?? null)";
+                    result.Add(value);
                 }
                 else if (a.ArgumentKind == ArgumentKind.DefaultValue)
                     result.Add(p.HasExplicitDefaultValue ? DefaultArgument(p, a.Syntax) : "undefined");
@@ -850,7 +886,7 @@ namespace Blazor.AutoGen.Generator
             var kind = RangeKind(type);
             if (!write) return "$at(" + receiver + ", " + i + kind + ")";
             return IsSimple(receiver)
-                ? receiver + "[$range(" + i + ", " + receiver + ".length" + kind + ")]"
+                ? receiver + "[$range(" + i + ", " + (kind.Length > 0 ? "$bump(" + receiver + ")" : receiver) + ".length" + kind + ")]" // a list's write moves its version
                 : "$ref(" + receiver + ", " + i + kind + ").v";
         }
 
@@ -865,7 +901,9 @@ namespace Blazor.AutoGen.Generator
             var (savedBinding, savedType, savedGuard) = (_binding, _bindingType, _guard);
             // A receiver read twice must be a name; another is held by a parameter, named so it can be told apart.
             var simple = IsSimple(receiver);
-            var name = simple ? receiver : "$c" + _temp++ + "$"; // the closing $: replacing $c3$ leaves $c30$ alone
+            // It ends in 𝑥 (U+1D465, a letter, so a valid name): replacing $c3𝑥 leaves $c30𝑥 alone, and no string literal holds
+            // it, since Str writes every surrogate as \uXXXX.
+            var name = simple ? receiver : "$c" + _temp++ + "\U0001D465";
             _binding = name;
             _bindingType = _model.GetTypeInfo(ca.Expression, _ct).Type;
             _guard = false;
@@ -915,7 +953,7 @@ namespace Blazor.AutoGen.Generator
                     op = kind == SyntaxKind.EqualsExpression ? (loose ? "==" : "===") : (loose ? "!=" : "!==");
                     // Both may be null: one may be undefined instead (a missing data-* value, a ?. that stopped), which ===
                     // tells apart from null. ?? null makes them the same, as .NET's one null.
-                    if (!loose && CanBeNull(b.Left, _model.GetTypeInfo(b.Left, _ct)) && CanBeNull(b.Right, _model.GetTypeInfo(b.Right, _ct)))
+                    if (!loose && MayBeNull(b.Left) && MayBeNull(b.Right))
                         return "(" + Wrap(Expr(b.Left)) + " ?? null) " + op + " (" + Wrap(Expr(b.Right)) + " ?? null)"; // Wrap: ?? can't mix with || unparenthesized
                     break;
                 case SyntaxKind.AddExpression:
@@ -923,7 +961,6 @@ namespace Blazor.AutoGen.Generator
                 case SyntaxKind.MultiplyExpression:
                 case SyntaxKind.ModuloExpression:
                 case SyntaxKind.DivideExpression:
-                    if (IsChar(left) || IsChar(right)) return Error(b, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
                     return Arithmetic(kind, result, Expr(b.Left), Expr(b.Right));
                 case SyntaxKind.BitwiseAndExpression:
                 case SyntaxKind.BitwiseOrExpression:
@@ -972,8 +1009,8 @@ namespace Blazor.AutoGen.Generator
             {
                 var op = Operators[kind];
                 if (IsFloat(type)) return "Math.fround(" + Wrap(x) + " " + op + " " + Wrap(y) + ")"; // computed as a double, then rounded: as exact as .NET's float
-                if (!IsIntegral(type)) return Wrap(x) + " " + op + " " + Wrap(y);
-                var unsigned = Underlying(type)!.SpecialType == SpecialType.System_UInt32;
+                if (IntRange(type) is null) return Wrap(x) + " " + op + " " + Wrap(y); // integers and enums (by their underlying type) wrap
+                var unsigned = IntRange(type) == (uint.MinValue, uint.MaxValue);
                 switch (kind)
                 {
                     case SyntaxKind.DivideExpression: return "$div(" + x + ", " + y + ")";
@@ -1011,11 +1048,11 @@ namespace Blazor.AutoGen.Generator
         private string Step(ExpressionSyntax node, ExpressionSyntax operand, bool increment, bool postfix)
         {
             var type = _model.GetTypeInfo(operand, _ct).Type;
-            if (IsChar(type)) return Error(node, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
+            if (IsChar(type)) return Error(node, "++ and -- on a char aren't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
             if (UserOperator(node, _model.GetSymbolInfo(node, _ct).Symbol) is { } refused) return refused;
             var target = Target(operand);
             var op = increment ? "++" : "--";
-            if (!IsIntegral(type) && !IsFloat(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
+            if (IntRange(type) is null && !IsFloat(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
             if (!ReadsTwice(target)) return Error(node, "assign it to a local first: ++ and -- on integers read it twice");
             var kind = increment ? SyntaxKind.AddExpression : SyntaxKind.SubtractExpression;
             if (!postfix) return "(" + target + " = " + Arithmetic(kind, type, target, "1") + ")";
@@ -1027,7 +1064,7 @@ namespace Blazor.AutoGen.Generator
         // A target that can be read again without side effects: a name, a member chain, or one indexed (and checked, see
         // ElementAccess) by a name or number.
         private static bool ReadsTwice(string code) =>
-            IsSimple(code) || Regex.IsMatch(code, @"^(?<r>[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*)*)\[\$range\(([A-Za-z_$][\w$]*|\d+), \k<r>\.length(, 1)?\)\]$");
+            IsSimple(code) || Regex.IsMatch(code, @"^(?<r>[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*)\[\$range\(([A-Za-z_$][\w$]*|\d+), (\k<r>|\$bump\(\k<r>\))\.length(, 1)?\)\]$");
 
         private string Assignment(AssignmentExpressionSyntax a)
         {
@@ -1040,18 +1077,18 @@ namespace Blazor.AutoGen.Generator
             if (a.Kind() is SyntaxKind.AndAssignmentExpression or SyntaxKind.OrAssignmentExpression or SyntaxKind.ExclusiveOrAssignmentExpression && IsBool(leftType))
                 return Error(a, "&= |= ^= on bools give numbers in JavaScript; write x = x && y");
             if (a.Kind() is not (SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression) && IsChar(leftType))
-                return Error(a, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
+                return Error(a, "compound assignment on a char isn't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
             var target = Target(a.Left);
             if (a.IsKind(SyntaxKind.AddAssignmentExpression) && IsString(leftType))
             {
                 // null + "x" is "x" in .NET and "nullx" in JavaScript.
                 var text = Wrap(Text(a.Right));
-                return CanBeNull(a.Left, _model.GetTypeInfo(a.Left, _ct)) && ReadsTwice(target)
+                return MayBeNull(a.Left) && ReadsTwice(target)
                     ? target + " = (" + target + " ?? \"\") + " + text
                     : target + " += " + text;
             }
             var value = Value(a.Right);
-            if (Compound.TryGetValue(a.Kind(), out var binary) && (IsIntegral(leftType) || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType)))
+            if (Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType)))
                 return ReadsTwice(target)
                     ? target + " = " + Arithmetic(binary, leftType, target, value)
                     : Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
@@ -1081,8 +1118,6 @@ namespace Blazor.AutoGen.Generator
                 case SyntaxKind.UnaryPlusExpression:
                 case SyntaxKind.BitwiseNotExpression:
                 {
-                    if (IsChar(_model.GetTypeInfo(u.Operand, _ct).Type) && !u.IsKind(SyntaxKind.LogicalNotExpression))
-                        return Error(u, "char arithmetic isn't supported: a char is a one-letter string in JavaScript");
                     if (UserOperator(u, _model.GetSymbolInfo(u, _ct).Symbol) is { } refused) return refused;
                     var type = _model.GetTypeInfo(u, _ct).Type;
                     // -int.MinValue and ~ on a uint wrap; a null operand gives null (JavaScript has -null === -0, !null === true).
@@ -1105,16 +1140,39 @@ namespace Blazor.AutoGen.Generator
                 && UserOperator(c, conversion) is { } refused)
                 return refused;
             var value = Expr(c.Expression);
-            if (IsFloat(to) && !IsFloat(from) && IsNumeric(from)) return "Math.fround(" + value + ")";
-            if (IsChar(to) != IsChar(from) && (IsNumeric(to) || IsNumeric(from)))
-                return Error(c, "casts between char and numbers aren't supported: a char is a one-letter string in JavaScript");
-            // .NET (9 and later, on every platform) saturates: (byte)300.7 is 255, (int)1e10 is int.MaxValue, NaN is 0.
+            // (int)x of a null int? throws, as reading .Value does; to a nullable type, null stays null.
+            if (IsNullable(from) && !IsNullable(to) && to?.IsValueType == true) value = "$value(" + value + ")";
+            var nullSafe = IsNullable(to);
+            if (IsFloat(to) && !IsFloat(from) && IsNumeric(from)) return (nullSafe ? "$fround(" : "Math.fround(") + value + ")";
+            // A char is a one-letter string: (int)c is its UTF-16 code, (char)n the letter of that code (cut to 16 bits).
+            if (IsChar(from) && IsNumeric(to))
+            {
+                var code = nullSafe ? "$code(" + value + ")" : Wrap(value) + ".charCodeAt(0)";
+                return IntRange(to) is { } narrow && (narrow.Min > 0 || narrow.Max < 65535) ? Fit(to, code) : code;
+            }
+            if (IsChar(to) && IsNumeric(from))
+            {
+                var fromDouble = Underlying(from)?.SpecialType is SpecialType.System_Double or SpecialType.System_Single;
+                string Letter(string x) => "String.fromCharCode(" + Wrap(fromDouble ? DoubleToInt(x) : x) + " & 65535)"; // through int, as .NET 10
+                return nullSafe ? "(($a) => $a == null ? $a : " + Letter("$a") + ")(" + value + ")" : Letter(value);
+            }
+            if (from is not null && IsChar(to) != IsChar(from) && (Underlying(to)?.TypeKind == TypeKind.Enum || Underlying(from)?.TypeKind == TypeKind.Enum))
+                return Error(c, "casts between char and this type aren't supported: a char is a one-letter string in JavaScript; cast through int");
+            // As .NET 10 does: to int and uint it saturates ((int)1e10 is int.MaxValue, NaN is 0); to a smaller type it
+            // saturates to int, then wraps ((byte)300.7 is 44, (short)1e10 is -1).
             if (IntRange(to) is { } range && Underlying(from)?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
-                return "$toInt(" + value + ", " + range.Min.ToString(CultureInfo.InvariantCulture) + ", " + range.Max.ToString(CultureInfo.InvariantCulture) + ")";
+            {
+                if (range == (int.MinValue, int.MaxValue)) return DoubleToInt(value);
+                if (range == (uint.MinValue, uint.MaxValue)) return "$toInt(" + value + ", 0, 4294967295)";
+                return nullSafe ? "(($a) => $a == null ? $a : " + Fit(to, DoubleToInt("$a")) + ")(" + value + ")" : Fit(to, DoubleToInt(value)); // Fit would make null 0
+            }
             if (IntRange(to) is { } target && IntRange(from) is { } source && (source.Min < target.Min || source.Max > target.Max))
-                return Fit(to, value);
+                return nullSafe ? "(($a) => $a == null ? $a : " + Fit(to, "$a") + ")(" + value + ")" : Fit(to, value);
             return value;
         }
+
+        // A double as .NET 10 makes it an int: truncated, saturated to int's range, NaN as 0.
+        private static string DoubleToInt(string value) => "$toInt(" + value + ", -2147483648, 2147483647)";
 
         // The values an integral type (or an enum, by its underlying type) holds; null for the others.
         private static (long Min, long Max)? IntRange(ITypeSymbol? t)
@@ -1154,6 +1212,8 @@ namespace Blazor.AutoGen.Generator
             {
                 case ConstantPatternSyntax c when IsNullLiteral(c.Expression):
                     return subject + " == null";
+                case ConstantPatternSyntax c when IsNaN(c.Expression):
+                    return "Number.isNaN(" + subject + ")"; // NaN matches NaN in a pattern, never with ===
                 case ConstantPatternSyntax c:
                     return subject + " === " + Wrap(Expr(c.Expression));
                 case UnaryPatternSyntax { Pattern: ConstantPatternSyntax c } when IsNullLiteral(c.Expression):
@@ -1179,7 +1239,7 @@ namespace Blazor.AutoGen.Generator
             if (!IsSimple(subject)) return Error(se.GoverningExpression, "assign it to a local first: the switch reads it once per arm");
             var nullable = IsNullable(_model.GetTypeInfo(se.GoverningExpression, _ct).Type);
             var arms = new List<(string Test, string Value)>();
-            var fallback = "$throw(new Error(\"No switch arm matched.\"))";
+            var fallback = "$throw($noMatch(" + subject + "))"; // .NET's SwitchExpressionException message
             foreach (var arm in se.Arms)
             {
                 if (arm.WhenClause is not null) { Error(arm.WhenClause, "'when' isn't supported in a switch expression"); continue; }
@@ -1200,7 +1260,7 @@ namespace Blazor.AutoGen.Generator
             foreach (var part in s.Contents)
             {
                 if (part is InterpolatedStringTextSyntax text)
-                    sb.Append(text.TextToken.ValueText.Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${").Replace("\r", "\\r").Replace("\n", "\\n"));
+                    sb.Append(Surrogates(text.TextToken.ValueText.Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${").Replace("\r", "\\r").Replace("\n", "\\n")));
                 else if (part is InterpolationSyntax hole)
                 {
                     if (hole.AlignmentClause is not null || hole.FormatClause is not null)
@@ -1229,14 +1289,25 @@ namespace Blazor.AutoGen.Generator
                 return IsNumeric(type) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
             if (IsNumeric(type)) return number;
             if (IsBool(type)) return Wrap(code) + " ? \"True\" : \"False\"";
-            if (IsString(type) || IsChar(type) || IsNumeric(type) || type is null) return CanBeNull(e, info) ? Wrap(code) + " ?? \"\"" : code;
+            if (IsString(type) || IsChar(type) || IsNumeric(type) || type is null) return MayBeNull(e) ? Wrap(code) + " ?? \"\"" : code;
             if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return Wrap(code) + " ?? \"\"";
             return Error(e, $"'{type.ToDisplayString()}' has no text form in JavaScript");
         }
 
-        private static bool CanBeNull(ExpressionSyntax e, TypeInfo info) =>
-            info.Type is { IsReferenceType: true } && info.Nullability.FlowState != NullableFlowState.NotNull
-            || info.Type?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+        // Whether a value may be null (or undefined) when the code runs. Nullable annotations don't tell: new string[n],
+        // JSON and null! make nulls the compiler doesn't flag. Constants, and objects and text the code makes, aren't.
+        private bool MayBeNull(ExpressionSyntax e)
+        {
+            var t = _model.GetTypeInfo(e, _ct).Type;
+            if (t is null) return IsNullLiteral(e);
+            if (!t.IsReferenceType && !IsNullable(t)) return false;
+            while (e is ParenthesizedExpressionSyntax p) e = p.Expression;
+            if (_model.GetConstantValue(e, _ct) is { HasValue: true } constant) return constant.Value is null;
+            return e is not (InterpolatedStringExpressionSyntax or BaseObjectCreationExpressionSyntax or ArrayCreationExpressionSyntax
+                       or ImplicitArrayCreationExpressionSyntax or CollectionExpressionSyntax or LambdaExpressionSyntax
+                       or AnonymousObjectCreationExpressionSyntax or WithExpressionSyntax)
+                   && !(e is BinaryExpressionSyntax b && b.IsKind(SyntaxKind.AddExpression) && IsString(t));
+        }
 
         private string Create(BaseObjectCreationExpressionSyntax oc)
         {
@@ -1254,11 +1325,13 @@ namespace Blazor.AutoGen.Generator
             if (IsList(type))
             {
                 var items = new List<string>();
-                if (ctor?.Parameters.FirstOrDefault() is { } p && p.Type.SpecialType != SpecialType.System_Int32) items.Add("..." + Wrap(Items(type, args[0])));
+                var capacity = ctor?.Parameters.FirstOrDefault() is { Type.SpecialType: SpecialType.System_Int32 };
+                if (ctor?.Parameters.Length > 0 && !capacity) items.Add("..." + Wrap(Items(type, "$notNull(" + args[0] + ", \"collection\")")));
                 if (oc.Initializer is { } init)
                     foreach (var x in init.Expressions)
                         items.Add(x is InitializerExpressionSyntax ? Error(x, "unsupported list initializer") : Value(x));
-                return "[" + string.Join(", ", items) + "]";
+                var list = "[" + string.Join(", ", items) + "]";
+                return capacity ? "($cap(" + args[0] + "), " + list + ")" : list; // a negative capacity throws
             }
             if (IsDto(type) && Behaviour(type) is { } behaviour)
                 return Error(oc, $"'{type.Name}' isn't plain data: {behaviour}, which can't run in the browser; create a class or record with only properties");
@@ -1483,7 +1556,7 @@ namespace Blazor.AutoGen.Generator
             }
             var type = p.ContainingType.OriginalDefinition;
             if (type.SpecialType == SpecialType.System_Nullable_T)
-                return p.Name switch { "HasValue" => "{this} != null", "Value" => "{this}", _ => null };
+                return p.Name switch { "HasValue" => "{this} != null", "Value" => "$value({this})", _ => null }; // .Value of null throws
             if (p.Name == "Message" && IsException(p.ContainingType)) return "$message({this})"; // a library may throw a string, which has no .message
             if (p.Name is "Length" && (type.SpecialType == SpecialType.System_String || type.SpecialType == SpecialType.System_Array)) return "{this}.length";
             if (p.Name == "Count" && IsListLike(p.ContainingType)) return "{this}.length";
@@ -1532,7 +1605,7 @@ namespace Blazor.AutoGen.Generator
         private static readonly Dictionary<string, string> MathNames = new()
         {
             ["Abs"] = "Math.abs", ["Min"] = "Math.min", ["Max"] = "Math.max", ["Floor"] = "Math.floor", ["Ceiling"] = "Math.ceil",
-            ["Sqrt"] = "Math.sqrt", ["Cbrt"] = "Math.cbrt", ["Pow"] = "Math.pow", ["Sin"] = "Math.sin", ["Cos"] = "Math.cos",
+            ["Sqrt"] = "Math.sqrt", ["Cbrt"] = "Math.cbrt", ["Pow"] = "$pow" /* Pow(1, NaN) is 1 */, ["Sin"] = "Math.sin", ["Cos"] = "Math.cos",
             ["Tan"] = "Math.tan", ["Asin"] = "Math.asin", ["Acos"] = "Math.acos", ["Atan"] = "Math.atan", ["Atan2"] = "Math.atan2",
             ["Exp"] = "Math.exp", ["Log10"] = "Math.log10", ["Log2"] = "Math.log2", ["Sign"] = "Math.sign", ["Truncate"] = "Math.trunc",
         };
@@ -1548,7 +1621,7 @@ namespace Blazor.AutoGen.Generator
             ["string.Trim()"] = "$trim({this}, 3)", // .NET's white space, which isn't JavaScript's
             ["string.TrimStart()"] = "$trim({this}, 1)",
             ["string.TrimEnd()"] = "$trim({this}, 2)",
-            ["string.Contains(string)"] = "{this}.includes({0})",
+            ["string.Contains(string)"] = "{this}.includes($notNull({0}, \"value\"))",
             ["string.Contains(char)"] = "{this}.includes({0})",
            ["string.StartsWith(char)"] = "{this}.startsWith({0})",
            ["string.EndsWith(char)"] = "{this}.endsWith({0})",
@@ -1557,7 +1630,7 @@ namespace Blazor.AutoGen.Generator
             ["string.Substring(int)"] = "$sub({this}, {0})", // throws out of range, as .NET does
             ["string.Substring(int, int)"] = "$sub({this}, {0}, {1})",
             // split/join: replaceAll would read $&, $1... in the new value as patterns.
-            ["string.Replace(string, string)"] = "{this}.split($nonEmpty({0})).join({1} ?? \"\")",
+            ["string.Replace(string, string)"] = "{this}.split($nonEmpty({0}, \"oldValue\")).join({1} ?? \"\")",
             ["string.Replace(char, char)"] = "{this}.split({0}).join({1})",
             ["string.Split(char, System.StringSplitOptions)"] = "{this}.split({0})",
             // A null or empty separator splits nothing in .NET, and into chars in JavaScript: /(?!)/ never matches.
@@ -1566,7 +1639,7 @@ namespace Blazor.AutoGen.Generator
             ["string.PadLeft(int, char)"] = "$pad({this}, {0}, {1}, true)",
             ["string.PadRight(int)"] = "$pad({this}, {0}, \" \", false)",
             ["string.PadRight(int, char)"] = "$pad({this}, {0}, {1}, false)",
-            ["string.Equals(string)"] = "$eq({this}, {0})",
+            ["string.Equals(string)"] = "$eq($self({this}), {0})", // null.Equals(x) throws
             ["string.Equals(string, string)"] = "$eq({0}, {1})",
             ["string.IsNullOrEmpty(string)"] = "!{0}",
             ["string.IsNullOrWhiteSpace(string)"] = "$blank({0})",
@@ -1582,30 +1655,29 @@ namespace Blazor.AutoGen.Generator
             ["int.Parse(string)"] = "$parseInt({0})",
             ["double.Parse(string)"] = "$parseDouble({0})",
             ["double.IsNaN(double)"] = "Number.isNaN({0})",
-            ["System.Threading.Tasks.Task.Delay(int)"] = "new Promise($r => setTimeout($r, {0}))",
-            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task[])"] = "Promise.all({0})",
-            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task>)"] = "Promise.all({0})",
-            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task>)"] = "Promise.all({0})",
-            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task<TResult>[])"] = "Promise.all({0})",
-            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task<TResult>>)"] = "Promise.all({0})",
-            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task<TResult>>)"] = "Promise.all({0})",
+            ["System.Threading.Tasks.Task.Delay(int)"] = "$delay({0})", // a function: {0} may await, which an arrow function can't
+            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task[])"] = "$whenAll({0})", // every task finishes, then the first failure
+            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task>)"] = "$whenAll({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task>)"] = "$whenAll({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task<TResult>[])"] = "$whenAll({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task<TResult>>)"] = "$whenAll({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task<TResult>>)"] = "$whenAll({0})",
             ["System.Threading.Tasks.Task.FromResult(TResult)"] = "Promise.resolve({0})",
             ["System.Threading.Tasks.Task.ConfigureAwait(bool)"] = "{this}",
             ["System.Threading.Tasks.Task<TResult>.ConfigureAwait(bool)"] = "{this}",
             ["System.Threading.Tasks.Task.CompletedTask"] = "Promise.resolve()",
-            ["System.Collections.Generic.List<T>.Add(T)"] = "{this}.push({0})",
-            ["System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)"] = "{this}.push(...{0})",
-            ["System.Collections.Generic.List<T>.Clear()"] = "{this}.splice(0)",
+            // A change moves the list's version, which a foreach over it checks ($each).
+            ["System.Collections.Generic.List<T>.Add(T)"] = "$bump({this}).push({0})",
+            ["System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)"] = "$bump({this}).push(...$notNull({0}, \"collection\"))",
+            ["System.Collections.Generic.List<T>.Clear()"] = "$bump({this}).splice(0)",
             ["System.Collections.Generic.List<T>.Contains(T)"] = "{this}.includes({0})",
-            ["System.Collections.Generic.List<T>.IndexOf(T)"] = "{this}.indexOf({0})",
+            ["System.Collections.Generic.List<T>.IndexOf(T)"] = "$indexOf({this}, {0})", // finds NaN, as Equals does
             ["System.Collections.Generic.List<T>.Insert(int, T)"] = "$insert({this}, {0}, {1})",
             ["System.Collections.Generic.List<T>.RemoveAt(int)"] = "$removeAt({this}, {0})",
             ["System.Collections.Generic.List<T>.ToArray()"] = "[...{this}]",
-            ["System.Collections.Generic.List<T>.Reverse()"] = "{this}.reverse()",
-            ["System.Array.IndexOf(T[], T)"] = "{0}.indexOf({1})",
+            ["System.Collections.Generic.List<T>.Reverse()"] = "$bump({this}).reverse()",
+            ["System.Array.IndexOf(T[], T)"] = "$indexOf($notNull({0}, \"array\"), {1})",
             ["System.Array.Empty()"] = "[]",
-            ["System.Text.Json.JsonSerializer.Serialize(TValue, System.Text.Json.JsonSerializerOptions)"] = "JSON.stringify({0})",
-            ["System.Text.Json.JsonSerializer.Deserialize(string, System.Text.Json.JsonSerializerOptions)"] = "JSON.parse({0})",
         };
 
         // .NET's culture-sensitive searches: they follow ICU's collation (ignorable characters, canonical equivalence),
@@ -1619,14 +1691,15 @@ namespace Blazor.AutoGen.Generator
         // OrdinalIgnoreCase. Ignoring case is comparing the invariant upper case, one char for one, as .NET does.
         private static readonly Dictionary<string, (string Ordinal, string IgnoreCase)> Comparisons = new(StringComparer.Ordinal)
         {
-            ["string.StartsWith(string, System.StringComparison)"] = ("{this}.startsWith({0})", "$ci({this}).startsWith($ci({0}))"),
-            ["string.EndsWith(string, System.StringComparison)"] = ("{this}.endsWith({0})", "$ci({this}).endsWith($ci({0}))"),
-            ["string.IndexOf(string, System.StringComparison)"] = ("{this}.indexOf({0})", "$ci({this}).indexOf($ci({0}))"),
+            // A null string to find throws (ArgumentNullException), as does Equals on a null string.
+            ["string.StartsWith(string, System.StringComparison)"] = ("{this}.startsWith($notNull({0}, \"value\"))", "$ci({this}).startsWith($ci($notNull({0}, \"value\")))"),
+            ["string.EndsWith(string, System.StringComparison)"] = ("{this}.endsWith($notNull({0}, \"value\"))", "$ci({this}).endsWith($ci($notNull({0}, \"value\")))"),
+            ["string.IndexOf(string, System.StringComparison)"] = ("{this}.indexOf($notNull({0}, \"value\"))", "$ci({this}).indexOf($ci($notNull({0}, \"value\")))"),
             ["string.IndexOf(char, System.StringComparison)"] = ("{this}.indexOf({0})", "$ci({this}).indexOf($ci({0}))"),
-            ["string.LastIndexOf(string, System.StringComparison)"] = ("{this}.lastIndexOf({0})", "$ci({this}).lastIndexOf($ci({0}))"),
-            ["string.Contains(string, System.StringComparison)"] = ("{this}.includes({0})", "$ci({this}).includes($ci({0}))"),
+            ["string.LastIndexOf(string, System.StringComparison)"] = ("{this}.lastIndexOf($notNull({0}, \"value\"))", "$ci({this}).lastIndexOf($ci($notNull({0}, \"value\")))"),
+            ["string.Contains(string, System.StringComparison)"] = ("{this}.includes($notNull({0}, \"value\"))", "$ci({this}).includes($ci($notNull({0}, \"value\")))"),
             ["string.Contains(char, System.StringComparison)"] = ("{this}.includes({0})", "$ci({this}).includes($ci({0}))"),
-            ["string.Equals(string, System.StringComparison)"] = ("$eq({this}, {0})", "$eq({this}, {0}, true)"),
+            ["string.Equals(string, System.StringComparison)"] = ("$eq($self({this}), {0})", "$eq($self({this}), {0}, true)"),
             ["string.Equals(string, string, System.StringComparison)"] = ("$eq({0}, {1})", "$eq({0}, {1}, true)"),
         };
 
@@ -1635,8 +1708,6 @@ namespace Blazor.AutoGen.Generator
         {
             ["string.Split(char, System.StringSplitOptions)"] = new[] { 1 },
             ["string.Split(string, System.StringSplitOptions)"] = new[] { 1 },
-            ["System.Text.Json.JsonSerializer.Serialize(TValue, System.Text.Json.JsonSerializerOptions)"] = new[] { 1 },
-            ["System.Text.Json.JsonSerializer.Deserialize(string, System.Text.Json.JsonSerializerOptions)"] = new[] { 1 },
         };
 
         private static string Key(IMethodSymbol m) =>
@@ -1788,6 +1859,8 @@ namespace Blazor.AutoGen.Generator
         private static ITypeSymbol? Underlying(ITypeSymbol? t) =>
             t is INamedTypeSymbol n && n.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? n.TypeArguments[0] : t;
 
+        private bool IsNaN(ExpressionSyntax e) => _model.GetConstantValue(e, _ct).Value is double d && double.IsNaN(d) || _model.GetConstantValue(e, _ct).Value is float f && float.IsNaN(f);
+
         private bool IsNullLiteral(ExpressionSyntax e) => e.IsKind(SyntaxKind.NullLiteralExpression)
                                                           || _model.GetConstantValue(e, _ct) is { HasValue: true, Value: null };
 
@@ -1831,6 +1904,16 @@ namespace Blazor.AutoGen.Generator
         private static string Number(double d) =>
             double.IsNaN(d) ? "NaN" : double.IsPositiveInfinity(d) ? "Infinity" : double.IsNegativeInfinity(d) ? "-Infinity" : d.ToString("R", CultureInfo.InvariantCulture);
 
+        // Surrogates as \uXXXX: the script is served as UTF-8, where a lone one would become U+FFFD.
+        private static string Surrogates(string s)
+        {
+            if (!s.Any(char.IsSurrogate)) return s;
+            var sb = new StringBuilder(s.Length + 16);
+            foreach (var c in s)
+                if (char.IsSurrogate(c)) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                else sb.Append(c);
+            return sb.ToString();
+        }
         public static string Str(string s)
         {
             var sb = new StringBuilder(s.Length + 2).Append('"');
@@ -1844,7 +1927,7 @@ namespace Blazor.AutoGen.Generator
                     case '\r': sb.Append("\\r"); break;
                     case '\t': sb.Append("\\t"); break;
                     default:
-                        if (c < ' ' || c == (char)0x7f || c == (char)0x2028 || c == (char)0x2029 || c == '<')
+                        if (c < ' ' || c == (char)0x7f || c == (char)0x2028 || c == (char)0x2029 || c == '<' || char.IsSurrogate(c)) // a lone surrogate survives no UTF-8
                             sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
                         else sb.Append(c);
                         break;
@@ -1895,9 +1978,23 @@ namespace Blazor.AutoGen.Generator
             if (code.Length == 0 || char.IsDigit(code[0]) || code[0] == '{' || code[0] == Binding) return code.Length > 0 && code[0] == Binding;
             var depth = 0;
             char quote = '\0';
+            var holes = new Stack<int>(); // the depth each open ${ of a template literal started at
             for (var i = 0; i < code.Length; i++)
             {
                 var c = code[i];
+                if (quote == '`')
+                {
+                    // In a template literal: ${ opens code (with its own strings, braces, templates) until its }.
+                    if (c == '\\') i++;
+                    else if (c == '`') quote = '\0';
+                    else if (c == '$' && i + 1 < code.Length && code[i + 1] == '{')
+                    {
+                        holes.Push(depth++);
+                        quote = '\0';
+                        i++;
+                    }
+                    continue;
+                }
                 if (quote != '\0')
                 {
                     if (c == '\\') i++;
@@ -1908,7 +2005,15 @@ namespace Blazor.AutoGen.Generator
                 {
                     case '"': case '\'': case '`': quote = c; break;
                     case '(': case '[': case '{': depth++; break;
-                    case ')': case ']': case '}': depth--; break;
+                    case ')': case ']': depth--; break;
+                    case '}':
+                        depth--;
+                        if (holes.Count > 0 && holes.Peek() == depth)
+                        {
+                            holes.Pop();
+                            quote = '`'; // back in the template literal
+                        }
+                        break;
                     case '?' when i + 1 < code.Length && code[i + 1] == '.' && depth == 0: i++; break;
                     default:
                         if (depth == 0 && (char.IsWhiteSpace(c) || "+-*/%<>=!&|^?:,~".IndexOf(c) >= 0)) return false;
@@ -1919,7 +2024,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         // Code that reads the same value twice: a name or a chain of members, without calls.
-        private static bool IsSimple(string code) => Regex.IsMatch(code, @"^[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*)*$");
+        private static bool IsSimple(string code) => Regex.IsMatch(code, @"^[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*$"); // a.b, a?.b, a["my-prop"]
 
         private sealed class Writer
         {

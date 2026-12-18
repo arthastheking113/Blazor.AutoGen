@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json.Serialization;
 using Blazor.AutoGen;
 using Blazor.AutoGen.Browser;
 
@@ -84,6 +86,165 @@ public static partial class Parity
     }
 
     private static int SpotX(Spot spot = default) => spot.X;
+    public static string Chars(string s, int big)
+    {
+        var counts = new int[128];
+        return string.Join("\n", new List<string>
+        {
+            Try(() =>
+            {
+                int code = s[0];
+                return (code + 1).ToString();
+            }),
+            Try(() => (s[1] >= 48 && s[1] <= 57) + "|" + (s[2] == 90)),
+            Try(() =>
+            {
+                int x = 'a';
+                double half = s[1];
+                return x + "|" + half / 2;
+            }),
+            Try(() =>
+            {
+                counts[s[0]] = 1;
+                return counts[97].ToString();
+            }),
+            Try(() => (s[0] - 'a' + 1) + "|" + (char)(s[0] + 1) + "|" + (int)'Z' + "|" + (byte)s[2]),
+            Try(() => (char)65.7 + "" + (char)big + (char)(big * -1.0) + "|" + (char)(big + 0.5)),
+        });
+    }
+
+    public static string Enums(int k)
+    {
+        var e = Small.Max;
+        e++;
+        var max = Small.Max;
+        var f = max + 1;
+        var w = Wide.Hi;
+        var g = (Small)(k + 255);
+        return (int)e + "|" + (int)f + "|" + (uint)(w | Wide.A) + "|" + ((w | Wide.A) == (Wide.Hi | Wide.A)) + "|" + (int)g;
+    }
+
+    public static async Task<string> Structs(int k)
+    {
+        var array = new[] { new Spot { X = 1 }, new Spot { X = 50 } };
+        var sum = 0;
+        foreach (var p in array)
+        {
+            array[0].X = 100;
+            array[1] = new Spot { X = k };
+            sum += p.X;
+        }
+        var t = Task.FromResult(new Spot { X = 1 });
+        var a = await t;
+        var b = await t;
+        a.X = 5;
+        var list = new List<int> { 1, 2 };
+        var r = new List<string> { sum + "|" + b.X };
+        r.Add(Try(() =>
+        {
+            foreach (var x in list) list[0] = 5;
+            return "no throw";
+        }));
+        r.Add(Try(() =>
+        {
+            foreach (var x in list) list.Reverse();
+            return "no throw";
+        }));
+        return string.Join("\n", r);
+    }
+
+#pragma warning disable CS8629 // .Value of null is what's tested
+    public static string Nullables(int? n, double? d, bool hasCrate)
+    {
+        Crate? crate = hasCrate ? new Crate { Name = "n" } : null;
+        return string.Join("\n", new List<string>
+        {
+            Try(() => (n.Value + 1).ToString()),
+            Try(() => ((int)n!).ToString()),
+            Try(() => ((int)d!).ToString()),
+            Try(() =>
+            {
+                float? f = n;
+                return f + "|" + (float?)d;
+            }),
+            Try(() => Def(crate?.Name) + "|" + Def()),
+        });
+    }
+
+#pragma warning restore CS8629
+
+    private static string Def(string? s = "d") => s ?? "null";
+
+    // A Crate made by JSON that lacks properties: in .NET, deserialized; here, the object JSON.parse makes.
+#pragma warning disable BAG033 // called by the tests, not by an HTML attribute
+    public static string Missing(Crate crate) => (crate.MyProp + 1) + "|" + (crate.Größe == 0) + "|" + crate.Items.Count;
+#pragma warning restore BAG033
+    public static string NullStrings(int k)
+    {
+        var parts = new string[2];
+        parts[0] += "a";
+        var list = new List<string> { null! };
+        var crate = new Crate { Name = null! };
+        return parts[0] + "|" + parts[1] + "!" + $"[{parts[1]}]" + list[0] + "x" + crate.Name + "y" + (parts[1] == list[0]) + k;
+    }
+
+#pragma warning disable CS8509 // the switch expressions below are meant to miss
+    public static async Task<string> Errors(string? s, int n)
+    {
+        var r = new List<string>
+        {
+            Try(() => "abc".Replace("", "x")), Try(() => "abc".Replace(s!, "x")), Try(() => int.Parse(s!).ToString()),
+            Try(() => double.Parse(s!).ToString()), Try(() => "abc".Substring(5, 0)), Try(() => "abc".Substring(4, -1)),
+            Try(() => n switch { 1 => "one" }), Try(() => s switch { "a" => "A" }),
+            Try(() => new List<int>(-n).Count.ToString()), Try(() => "abc".Contains(s!).ToString()),
+            Try(() => "abc".StartsWith(s!, StringComparison.Ordinal).ToString()), Try(() => s!.Equals("x").ToString()),
+        };
+        try { await Task.WhenAll(Fail("fast", 1), Fail("slow", 30)); }
+        catch (Exception e) { r.Add(e.Message); }
+        try { await Task.Delay(-2); }
+        catch (Exception e) { r.Add(e.Message); }
+        await Task.Delay(await Task.FromResult(1));
+        return string.Join("\n", r);
+    }
+#pragma warning restore CS8509
+
+    private static async Task Fail(string message, int ms)
+    {
+        await Task.Delay(ms);
+        throw new InvalidOperationException(message);
+    }
+
+    public static string NaNs(double d) =>
+        (d is double.NaN) + "|" + (d switch { double.NaN => "nan", _ => "num" }) + "|" + Math.Pow(1, d) + "|" + Math.Pow(-1, double.PositiveInfinity)
+        + "|" + Math.Clamp(5, d, 10) + "|" + (1 / Math.Clamp(-0.0, 0.0, 1.0)).ToString(CultureInfo.InvariantCulture) + "|" + new List<double> { 1, d }.IndexOf(d) + "|" + Array.IndexOf(new[] { 1, d }, d);
+
+    public static string TextEdges(string s) => string.Join("\n", new List<string>
+    {
+        Try(() => (s[0] >= '\uD800' && s[0] <= '\uDBFF') + "|" + s.StartsWith("\uD800", StringComparison.Ordinal) + "|" + "\uD800".Length),
+        Try(() => double.Parse(",5", CultureInfo.InvariantCulture).ToString()), Try(() => double.Parse("∞", CultureInfo.InvariantCulture).ToString()),
+        Try(() => double.Parse("infinity", CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)), Try(() => double.Parse("1,,2", CultureInfo.InvariantCulture).ToString()),
+        Try(() => string.IsNullOrEmpty($"{s.Replace("`", "")}" + "b").ToString()),
+        Try(() =>
+        {
+            var crate = new Crate { MyProp = 2, Größe = 3 };
+            crate.MyProp += 1;
+            return (crate.MyProp + crate.Größe).ToString();
+        }),
+    });
+    public static string Casts(double d)
+    {
+        double? none = null;
+        int? noInt = null;
+        return $"{(int)d} {(byte)d} {(uint)d} {(short)d} {(sbyte)d} {(ushort)d} {(int)(char)d} {(int)(float)d}|{(int?)none}|{(byte?)none}|{(byte?)noInt}";
+    }
+
+    // Run in V8 only (the tests' Jint resolves timers in call order): the failure that comes first is thrown.
+    public static async Task<string> WhenAllSlowFirst()
+    {
+        try { await Task.WhenAll(Fail("slow", 50), Fail("fast", 1)); }
+        catch (Exception e) { return e.Message; }
+        return "no throw";
+    }
     public static string Nulls(string? a, int? n, bool hasCrate)
     {
         Crate? box = hasCrate ? new Crate { Items = new List<int> { 7 }, Name = "xy" } : null;
@@ -128,6 +289,8 @@ public class Crate
 {
     public List<int> Items { get; set; } = new();
     public string Name { get; set; } = "";
+    [JsonPropertyName("my-prop")] public int MyProp { get; set; }
+    public int Größe { get; set; }
 }
 
 /// <summary>An app's exceptions, whose constructors only pass their parameters on.</summary>
@@ -147,3 +310,9 @@ public struct Spot
 {
     public int X { get; set; }
 }
+/// <summary>A byte enum for <see cref="Parity"/>.</summary>
+public enum Small : byte { Zero = 0, Max = 255 }
+
+/// <summary>A uint flags enum for <see cref="Parity"/>.</summary>
+[Flags]
+public enum Wide : uint { A = 1, Hi = 0x80000000 }

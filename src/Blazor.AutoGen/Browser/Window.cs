@@ -30,8 +30,8 @@ namespace Blazor.AutoGen.Browser
         [JsTemplate("window.scrollTo({ left: {0}, top: {1}, behavior: \"smooth\" })")]
         public static void ScrollTo(double x, double y) => throw Browser.Only();
 
-        /// <summary>Waits, without blocking the page.</summary>
-        [JsTemplate("new Promise($r => setTimeout($r, {0}))")]
+        /// <summary>Waits, without blocking the page, as Task.Delay does (-1 waits for ever, below that throws).</summary>
+        [JsTemplate("$delay({0})")]
         public static Task Delay(int milliseconds) => throw Browser.Only();
 
         /// <summary>Runs <paramref name="action"/> once, later; returns an id for <see cref="ClearTimeout"/>.</summary>
