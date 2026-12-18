@@ -1458,7 +1458,8 @@ methods (also across classes), constants and enums. Integers behave as in unchec
 on overflow and in narrowing casts, division truncates, and `/` or `%` by zero throws; casts from
 `double` saturate (`(byte)300.7` is 255, NaN is 0); `float` math rounds to single precision; a null
 `int?` makes arithmetic null and comparisons false. `int.Parse`/`double.Parse` throw on bad input,
-`Replace` throws on an empty search string, and text reads as .NET writes it (`null` is `""`,
+`Replace` throws on an empty search string, an index outside a string, array or list throws (as do
+`Substring`, `RemoveAt` and `Insert` out of range), with .NET's messages, and text reads as .NET writes it (`null` is `""`,
 `true` is `"True"`, `1E+17`, `-0`). Structs are copied where C# copies them (assigned, passed,
 returned, put in a list), so changing a copy leaves the original alone; `Contains`/`IndexOf` on
 structs and records, which compare by value, are build errors.

@@ -1047,6 +1047,70 @@ public sealed class ClientOnlyTests
     }
 
     [Fact]
+    public void Indexes_and_substrings_out_of_range_throw_as_in_dotnet()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Ranges
+            {
+                private static string Try(Func<string> f)
+                {
+                    try { return f(); }
+                    catch (Exception e) { return e.Message; }
+                }
+                private static int[] Make() => new[] { 1, 2 };
+                private static string? Echo(string? s) => s;
+                public static string Run(int i, string? none)
+                {
+                    var s = "abc";
+                    var a = new[] { 1, 2 };
+                    var l = new List<int> { 1, 2 };
+                    var r = new List<string>
+                    {
+                        Try(() => s[i].ToString()), Try(() => a[i].ToString()), Try(() => l[i].ToString()),
+                        Try(() => { a[i] = 0; return "set"; }), Try(() => { l[i] = 0; return "set"; }), Try(() => { Make()[i] = 0; return "set"; }),
+                        Try(() => { l[1] += 5; a[1]++; Make()[0] = 9; return l[1] + "," + a[1] + "," + s[2] + "," + l.Count; }),
+                        Try(() => s.Substring(4)), Try(() => s.Substring(-1)), Try(() => s.Substring(1, 3)), Try(() => s.Substring(1, -1)), Try(() => s.Substring(3) + "|" + s.Substring(1, 2)),
+                        Try(() => { l.RemoveAt(i); return "removed"; }), Try(() => { l.Insert(i + 1, 0); return "inserted"; }), Try(() => { l.Insert(l.Count, 7); return "end"; }),
+                        Try(() => new int[i - 10].Length.ToString()),
+                        Try(() => none?.Substring(1) ?? "null"), Try(() => (none?.Substring(1).Length).ToString() + "|"), Try(() => Echo("xyz")?.Substring(1) ?? "null"),
+                        Try(() => Echo(none)?.Substring(5) ?? "null"), Try(() => Echo("xyz")?.Substring(5) ?? "null"),
+                        Try(() => (none?[0]).ToString() + "|" + s?[1]), Try(() => (Echo("q")?[3]).ToString()),
+                    };
+                    Action<string>? log = null;
+                    log?.Invoke("never");
+                    Func<int, int>? twice = x => x * 2;
+                    r.Add(twice?.Invoke(4).ToString() ?? "");
+                    return string.Join("\n", r);
+                }
+            }
+            """);
+        string[] expected =
+        [
+            "Index was outside the bounds of the array.", "Index was outside the bounds of the array.",
+            "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')",
+            "Index was outside the bounds of the array.",
+            "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')",
+            "Index was outside the bounds of the array.",
+            "7,3,c,2",
+            "startIndex cannot be larger than length of string. (Parameter 'startIndex')",
+            "startIndex ('-1') must be a non-negative value. (Parameter 'startIndex')\nActual value was -1.",
+            "Index and length must refer to a location within the string. (Parameter 'length')",
+            "length ('-1') must be a non-negative value. (Parameter 'length')\nActual value was -1.",
+            "|bc",
+            "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')",
+            "Index must be within the bounds of the List. (Parameter 'index')",
+            "end",
+            "Arithmetic operation resulted in an overflow.",
+            "null", "|", "yz", "null",
+            "startIndex cannot be larger than length of string. (Parameter 'startIndex')",
+            "|b", "Index was outside the bounds of the array.",
+            "8",
+        ];
+        Assert.Equal(string.Join("\n", expected), Call(js, "BlazorAutoGen['Ranges'].Run(3, null)").AsString());
+    }
+
+    [Fact]
     public void Lambdas_in_loops_capture_the_variables_csharp_gives_them()
     {
         var (js, _) = Run("""

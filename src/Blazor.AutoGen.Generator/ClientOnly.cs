@@ -228,6 +228,20 @@ namespace Blazor.AutoGen.Generator
             "const $int = (a, b) => { if (b === 0) throw new Error(\"Attempted to divide by zero.\"); if (a === -2147483648 && b === -1) throw new Error(\"Arithmetic operation resulted in an overflow.\"); };\n" +
             "const $div = (a, b) => { $int(a, b); return Math.trunc(a / b) + 0; };\n" +
             "const $mod = (a, b) => { $int(a, b); return a % b + 0; };\n" +
+            // Indexes and lengths, checked with .NET's exceptions (list: a List<T>'s message, else an array's or a string's).
+            "const $range = (i, n, list) => { if (i >= 0 && i < n) return i; throw new Error(list ? \"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\" : \"Index was outside the bounds of the array.\"); };\n" +
+            "const $at = (a, i, list) => a[$range(i, a.length, list)];\n" +
+            "const $ref = (a, i, list) => { $range(i, a.length, list); return { get v() { return a[i]; }, set v(x) { a[i] = x; } }; };\n" +
+            "const $sub = (s, i, n) => {\n" +
+            "  if (i < 0) throw new Error(\"startIndex ('\" + i + \"') must be a non-negative value. (Parameter 'startIndex')\\nActual value was \" + i + \".\");\n" +
+            "  if (n === undefined) { if (i > s.length) throw new Error(\"startIndex cannot be larger than length of string. (Parameter 'startIndex')\"); return s.substring(i); }\n" +
+            "  if (n < 0) throw new Error(\"length ('\" + n + \"') must be a non-negative value. (Parameter 'length')\\nActual value was \" + n + \".\");\n" +
+            "  if (i + n > s.length) throw new Error(\"Index and length must refer to a location within the string. (Parameter 'length')\");\n" +
+            "  return s.substr(i, n);\n" +
+            "};\n" +
+            "const $removeAt = (l, i) => { l.splice($range(i, l.length, 1), 1); };\n" +
+            "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); l.splice(i, 0, x); };\n" +
+            "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +
             "const $nonEmpty = s => { if (s == null) throw new Error(\"Value cannot be null.\"); if (s === \"\") throw new Error(\"The value cannot be an empty string.\"); return s; };\n" +
             Numbers;
 

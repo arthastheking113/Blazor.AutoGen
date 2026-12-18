@@ -34,6 +34,8 @@ namespace Blazor.AutoGen.Generator
         private readonly Dictionary<SyntaxTree, SemanticModel> _models = new();
         private SemanticModel _model = null!;
         private string? _binding;               // the receiver of the ?. being translated
+        private ITypeSymbol? _bindingType;      // and its type
+        private bool _guard;                    // the ?. chain uses its receiver where JavaScript's ?. can't carry it
         private readonly Stack<string> _catches = new(); // the catch variable of each enclosing catch, for "throw;"
         private int _temp;
         private bool _invariantNext;            // the next interpolated string formats its holes in the invariant culture
@@ -363,7 +365,10 @@ namespace Blazor.AutoGen.Generator
                 case MemberBindingExpressionSyntax mb:
                     return Member(mb, null, write: false);
                 case ElementBindingExpressionSyntax eb:
-                    return _binding + "?.[" + Arguments(eb.ArgumentList.Arguments) + "]";
+                    if (eb.ArgumentList.Arguments.Count != 1 || _bindingType is null || !IsListLike(_bindingType))
+                        return Error(eb, "indexing works on strings, arrays and lists, with one index");
+                    _guard = true; // a?[i] is $at(a, i): checked, inside the guard
+                    return "$at(" + _binding + ", " + Expr(eb.ArgumentList.Arguments[0].Expression) + RangeKind(Underlying(_bindingType)!) + ")";
                 case InvocationExpressionSyntax inv:
                     return Invocation(inv);
                 case ElementAccessExpressionSyntax ea:
@@ -577,6 +582,8 @@ namespace Blazor.AutoGen.Generator
             // A delegate: action(x), action.Invoke(x).
             if (symbol.MethodKind == MethodKind.DelegateInvoke)
             {
+                if (inv.Expression is MemberBindingExpressionSyntax) // handler?.Invoke(x)
+                    return _binding + "?.(" + string.Join(", ", Arguments(operation, inv)) + ")";
                 var target = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } ma ? ma.Expression : inv.Expression;
                 return Wrap(Expr(target)) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
             }
@@ -735,7 +742,10 @@ namespace Blazor.AutoGen.Generator
 
         private string Arguments(SeparatedSyntaxList<ArgumentSyntax> arguments) => string.Join(", ", arguments.Select(a => Expr(a.Expression)));
 
-        private string ElementAccess(ElementAccessExpressionSyntax ea)
+        // a[i], checked as .NET checks it: an index outside the string, array or list throws (JavaScript would read
+        // undefined, or grow the array). A read is $at(a, i); a write is a[$range(i, a.length)] when a can be read
+        // twice, $ref(a, i).v otherwise.
+        private string ElementAccess(ElementAccessExpressionSyntax ea, bool write = false)
         {
             var type = _model.GetTypeInfo(ea.Expression, _ct).Type;
             if (ea.ArgumentList.Arguments.Count != 1) return Error(ea, "only one index is supported");
@@ -745,18 +755,39 @@ namespace Blazor.AutoGen.Generator
             if (_model.GetSymbolInfo(ea, _ct).Symbol is IPropertySymbol { IsIndexer: true } indexer && Attribute(indexer, TemplateAttributeName) is { } template)
                 return Substitute(template, Wrap(Expr(ea.Expression)), new List<string> { Expr(index) }, ea);
             if (type is null || !IsListLike(type)) return Error(ea, "indexing works on strings, arrays and lists");
-            return Wrap(Expr(ea.Expression)) + "[" + Expr(index) + "]";
+            var receiver = Wrap(Expr(ea.Expression));
+            var i = Expr(index);
+            var kind = RangeKind(type);
+            if (!write) return "$at(" + receiver + ", " + i + kind + ")";
+            return IsSimple(receiver)
+                ? receiver + "[$range(" + i + ", " + receiver + ".length" + kind + ")]"
+                : "$ref(" + receiver + ", " + i + kind + ").v";
         }
 
+        // The exception's message: a list's (", 1"), or an array's and a string's ("").
+        private static string RangeKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_String || t is IArrayTypeSymbol ? "" : ", 1";
+
+        // a?.B..., where JavaScript's ?. can carry the chain; else (a?.Substring(1), a?[i], which call a function with a)
+        // the whole chain is guarded: (a == null ? null : ...), as C# skips all of it.
         private string ConditionalAccess(ConditionalAccessExpressionSyntax ca)
         {
             var receiver = Wrap(Expr(ca.Expression));
-            var saved = _binding;
-            _binding = receiver;
+            var (savedBinding, savedType, savedGuard) = (_binding, _bindingType, _guard);
+            // A receiver read twice must be a name; another is held by a parameter, named so it can be told apart.
+            var simple = IsSimple(receiver);
+            var name = simple ? receiver : "$c" + _temp++ + "$"; // the closing $: replacing $c3$ leaves $c30$ alone
+            _binding = name;
+            _bindingType = _model.GetTypeInfo(ca.Expression, _ct).Type;
+            _guard = false;
             var result = Expr(ca.WhenNotNull);
-            _binding = saved;
+            var guarded = _guard;
+            (_binding, _bindingType, _guard) = (savedBinding, savedType, savedGuard);
             if (result.Length > 0 && result[0] == Binding) result = result.Substring(1); // never consumed: shouldn't happen
-            return result;
+            if (!guarded) return simple ? result : result.Replace(name, receiver);
+            if (simple) return "(" + receiver + " == null ? null : " + result + ")";
+            if (ca.WhenNotNull.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
+                return Error(ca, "assign it to a local first: this ?. awaits, and its receiver is read twice");
+            return "((" + name + ") => " + name + " == null ? null : " + result + ")(" + receiver + ")";
         }
 
         private string Binary(BinaryExpressionSyntax b)
@@ -896,9 +927,10 @@ namespace Blazor.AutoGen.Generator
 
         private static bool IsNullable(ITypeSymbol? t) => t?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
 
-        // A target that can be read again without side effects: a name, a member chain, or one indexed by a name or number.
+        // A target that can be read again without side effects: a name, a member chain, or one indexed (and checked, see
+        // ElementAccess) by a name or number.
         private static bool ReadsTwice(string code) =>
-            IsSimple(code) || Regex.IsMatch(code, @"^[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*)*\[([A-Za-z_$][\w$]*|\d+)\]$");
+            IsSimple(code) || Regex.IsMatch(code, @"^(?<r>[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*)*)\[\$range\(([A-Za-z_$][\w$]*|\d+), \k<r>\.length(, 1)?\)\]$");
 
         private string Assignment(AssignmentExpressionSyntax a)
         {
@@ -935,7 +967,7 @@ namespace Blazor.AutoGen.Generator
             IdentifierNameSyntax id when _model.GetSymbolInfo(id, _ct).Symbol is IPropertySymbol => Member(id, null, write: true),
             IdentifierNameSyntax id => Identifier(id),
             MemberAccessExpressionSyntax ma => Member(ma, ma.Expression, write: true),
-            ElementAccessExpressionSyntax ea => ElementAccess(ea),
+            ElementAccessExpressionSyntax ea => ElementAccess(ea, write: true),
             ParenthesizedExpressionSyntax p => Target(p.Expression),
             _ => Error(left, "this can't be assigned to"),
         };
@@ -1191,10 +1223,9 @@ namespace Blazor.AutoGen.Generator
             if (ranks.Count != 1 || ranks[0].Sizes.Count != 1) return Error(ac, "only one-dimensional arrays are supported");
             var element = (_model.GetTypeInfo(ac, _ct).Type as IArrayTypeSymbol)?.ElementType;
             var value = Default(element, ac);
-            // A struct's default is an object: each element gets its own, as each .NET element is its own copy.
-            return value.StartsWith("{", StringComparison.Ordinal)
-                ? "Array.from({ length: " + Expr(ranks[0].Sizes[0]) + " }, () => (" + value + "))"
-                : "Array(" + Expr(ranks[0].Sizes[0]) + ").fill(" + value + ")";
+            // A function, so a struct's default (an object) is made for each element, as each .NET element is its own copy.
+            // A negative size throws, as new T[-1] does.
+            return "$newArray(" + Expr(ranks[0].Sizes[0]) + ", () => (" + value + "))";
         }
 
         private string Collection(CollectionExpressionSyntax ce, ITypeSymbol? target)
@@ -1249,7 +1280,7 @@ namespace Blazor.AutoGen.Generator
                     var next = m.Index + m.Length < template.Length ? template[m.Index + m.Length] : '\0';
                     if (next == '.') return receiver + "?";
                     if (next is '[' or '(') return receiver + "?.";
-                    failed = true;
+                    _guard = true; // used as a value ($sub(s, 1)): ConditionalAccess tests it for null first
                     return receiver;
                 }
                 var i = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
@@ -1339,8 +1370,8 @@ namespace Blazor.AutoGen.Generator
             ["string.IndexOf(char)"] = "{this}.indexOf({0})",
             ["string.LastIndexOf(string)"] = "{this}.lastIndexOf({0})",
             ["string.LastIndexOf(char)"] = "{this}.lastIndexOf({0})",
-            ["string.Substring(int)"] = "{this}.substring({0})",
-            ["string.Substring(int, int)"] = "{this}.substr({0}, {1})",
+            ["string.Substring(int)"] = "$sub({this}, {0})", // throws out of range, as .NET does
+            ["string.Substring(int, int)"] = "$sub({this}, {0}, {1})",
             // split/join: replaceAll would read $&, $1... in the new value as patterns.
             ["string.Replace(string, string)"] = "{this}.split($nonEmpty({0})).join({1} ?? \"\")",
             ["string.Replace(char, char)"] = "{this}.split({0}).join({1})",
@@ -1383,8 +1414,8 @@ namespace Blazor.AutoGen.Generator
             ["System.Collections.Generic.List<T>.Clear()"] = "{this}.splice(0)",
             ["System.Collections.Generic.List<T>.Contains(T)"] = "{this}.includes({0})",
             ["System.Collections.Generic.List<T>.IndexOf(T)"] = "{this}.indexOf({0})",
-            ["System.Collections.Generic.List<T>.Insert(int, T)"] = "{this}.splice({0}, 0, {1})",
-            ["System.Collections.Generic.List<T>.RemoveAt(int)"] = "{this}.splice({0}, 1)",
+            ["System.Collections.Generic.List<T>.Insert(int, T)"] = "$insert({this}, {0}, {1})",
+            ["System.Collections.Generic.List<T>.RemoveAt(int)"] = "$removeAt({this}, {0})",
             ["System.Collections.Generic.List<T>.ToArray()"] = "[...{this}]",
             ["System.Collections.Generic.List<T>.Reverse()"] = "{this}.reverse()",
             ["System.Array.IndexOf(T[], T)"] = "{0}.indexOf({1})",
