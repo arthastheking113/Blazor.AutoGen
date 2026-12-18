@@ -1162,7 +1162,7 @@ public sealed class ClientOnlyTests
     [Fact]
     public void Value_properties_missing_from_json_read_as_their_default() =>
         Same(() => TestClient.Parity.Missing(System.Text.Json.JsonSerializer.Deserialize<TestClient.Crate>("""{"items":[1],"fs":[0.1],"opt":null,"opts":[null,0.1]}""", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!),
-            """Missing({ items: [1], fs: [0.1], opt: null, opts: [null, 0.1] })""");
+            """MissingRead((responses.crate = { items: [1], fs: [0.1], opt: null, opts: [null, 0.1] }, "crate"))""");
     [Theory]
     [InlineData(1)]
     public void Initializers_run_in_the_order_written(int k) => Same(() => TestClient.Parity.InitOrder(k), $"InitOrder({k})");
@@ -1531,6 +1531,263 @@ public sealed class ClientOnlyTests
             "3,False,0,0,,0,0,4,null", "5|2|3|11|0|5",
         ];
         Assert.Equal(string.Join("\n", expected), Call(js, "BlazorAutoGen['Reader'].Kinds()").AsString());
+    }
+
+    // Data types whose constructors run code, and structs, which .NET zero-fills unless a constructor of their own runs.
+    private const string Made = """
+        namespace Made
+        {
+            public class O1 { public O1() { Items = new List<int>(); Name = "def"; } public List<int> Items { get; set; } public string Name { get; set; } }
+            public class Xf { public Xf(int a = 4) { X = a * 2; } public int X { get; } public int A { get; set; } = 9; }
+            public class Chain { public Chain(int a) : this(a, 50) { } private Chain(int a, int b) { A = a; B = b; } public int A { get; } public int B { get; } }
+            public class Base0 { public Base0(int v) { V = v + 1; } public int V { get; set; } = 100; }
+            public class Der : Base0 { public Der() : base(5) { W = V * 2; } public int W { get; set; } = 7; }
+            public class Items0 { public Items0(List<int>? items = null) { Items = items ?? new List<int>(); } public List<int> Items { get; } }
+            public struct Pt { public Pt() { } public int X { get; set; } = 2; }
+            public struct PtNo { public PtNo(int y) { X = y; } public int X { get; set; } = 2; }
+            public class Holder { public Pt A { get; set; } public PtNo B { get; set; } }
+            public class Order0 { public Order0() { Log += "ctor;"; } public string Log { get; set; } = "init;"; }
+            public record Rec(int X) { public int Y { get; init; } = X * 10; }
+            public record BaseRec(int A);
+            public record Sub(int B) : BaseRec(B + 1);
+        }
+        """;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Constructors_run_as_in_dotnet(bool compiledElsewhere)
+    {
+        const string maker = """
+            [ClientOnly]
+            public static partial class Maker
+            {
+                public static string Run()
+                {
+                    var o = new Made.O1(); var x = new Made.Xf(); var x2 = new Made.Xf(3) { A = 1 }; var c = new Made.Chain(1); var d = new Made.Der(); var it = new Made.Items0();
+                    var pt = new Made.Pt(); var dpt = default(Made.Pt); var arr = new Made.Pt[1]; var pn = new Made.PtNo(); var pn2 = new Made.PtNo(7); var h = new Made.Holder(); var ord = new Made.Order0();
+                    var rec = new Made.Rec(3); var sub = new Made.Sub(4);
+                    return o.Items.Count + o.Name + "|" + x.X + "," + x.A + "|" + x2.X + "," + x2.A + "|" + c.A + "," + c.B + "|" + d.V + "," + d.W + "|" + it.Items.Count + "|"
+                        + pt.X + dpt.X + arr[0].X + pn.X + pn2.X + h.A.X + h.B.X + "|" + ord.Log + "|" + rec.X + "," + rec.Y + "|" + sub.A + "," + sub.B;
+                }
+            }
+            """;
+        var js = compiledElsewhere ? Elsewhere(Made, maker) : Run(Made + "\n" + maker).Engine;
+        // What .NET 10 prints.
+        Assert.Equal("0def|8,9|6,1|1,50|6,12|0|2000700|init;ctor;|3,30|5,4", Call(js, "BlazorAutoGen['Maker'].Run()").AsString());
+    }
+
+    // The types compiled in a project of their own, with Blazor.AutoGen (which records what the reader can't see in
+    // metadata), and the [ClientOnly] code in another that references it.
+    private static Engine Elsewhere(string types, string code)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+        using var image = new MemoryStream();
+        var emitted = compiled.Emit(image);
+        Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + code, ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        var js = new Engine();
+        js.Execute(FakeBrowser);
+        js.Execute(Bundle(output));
+        return js;
+    }
+
+    [Theory]
+    [InlineData("public class D { public D() { X = System.Environment.ProcessorCount; } public int X { get; set; } }", "has no JavaScript equivalent")]
+    [InlineData("public class D { public D() { if (X == 0) return; } public int X { get; set; } }", "'return' in a data type's constructor")]
+    [InlineData("public class D { public D() { Next = new D(); } public D? Next { get; set; } }", "endlessly")]
+    public void Constructors_that_cant_run_in_the_browser_fail_the_build(string type, string reason)
+    {
+        var source = type + "\n[ClientOnly] public static partial class Ui { public static int M() => new D() == null ? 0 : 1; public static async Task<int> R() => (await Http.GetJson<D>(\"d\")) == null ? 0 : 1; }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains(reason));
+    }
+
+    [Fact]
+    public void A_compiled_constructor_that_cant_be_translated_fails_the_build_where_its_used()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "namespace T { public class D { public D() { X = System.Environment.ProcessorCount; } public int X { get; set; } } }", ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+        using var image = new MemoryStream();
+        Assert.True(compiled.Emit(image).Success);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "[ClientOnly] public static partial class Ui { public static async Task<int> R() => (await Http.GetJson<T.D>(\"d\")).X; }",
+            ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("'T.D's constructor runs code that can't be translated"));
+    }
+
+    // What System.Text.Json 10 makes of these, its messages ending at the path.
+    private const string Read = """
+        namespace J
+        {
+            public class K { public int NI { get; set; } [System.Text.Json.Serialization.JsonPropertyName("a b")] public int AB { get; set; } [System.Text.Json.Serialization.JsonPropertyName("q'x")] public int Q { get; set; } }
+            public class Proto { public string? Constructor { get; set; } public int ValueOf { get; set; } public bool HasOwnProperty { get; set; } [System.Text.Json.Serialization.JsonPropertyName("toString")] public string? ToString_ { get; set; } }
+            public class U { [System.Text.Json.Serialization.JsonPropertyName("u")] public uint U_ { get; set; } public byte B { get; set; } public int I { get; set; } public double D { get; set; } public float F { get; set; } public char C { get; set; } public string? S { get; set; } }
+            public class NoProp { public NoProp(int x) { Y = x; } public int Y { get; set; } }
+            public class CtorVal { public CtorVal(int count) { Count = count; } public int Count { get; } }
+            public struct Pt { public int X { get; set; } }
+            public class HasPt { public Pt? P { get; set; } public Pt Q { get; set; } }
+            public class GetOnly { public int X { get; } = 1; public int Y { get; set; } }
+            public struct PtI { public PtI() { } public int X { get; set; } = 2; }
+            public struct PtNo { public PtNo(int y) { X = y; } public int X { get; set; } = 2; }
+            public class Holder { public PtI A { get; set; } public PtNo B { get; set; } }
+            public class Body { public Body() { Items = new List<int>(); Name = "def"; } public List<int> Items { get; set; } public string Name { get; set; } }
+            public class Xf { public Xf(int a = 4) { X = a * 2; } public int X { get; } public int A { get; set; } = 9; }
+            public class Chain { public Chain(int a) : this(a, 50) { } private Chain(int a, int b) { A = a; B = b; } public int A { get; } public int B { get; } }
+            public class Mixed { public Mixed(int a) { A = a * 10; } public int A { get; } public int B { get; set; } }
+            public class Priv { public int X { get; private set; } = 3; }
+            public class Two { public Two() { X = 1; } public Two(int x) { X = x; } public int X { get; set; } }
+            public struct Ps { public Ps(int x) { X = x + 1; } public int X { get; } }
+            public class Node { public int V { get; set; } public Node? Next { get; set; } public List<Node> Kids { get; set; } = new(); }
+        }
+        """;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Json_is_read_as_system_text_json_reads_it(bool compiledElsewhere)
+    {
+        const string reader = """
+            [ClientOnly]
+            public static partial class Reader
+            {
+                public static async Task<string> Run()
+                {
+                    var outs = new List<string>();
+                    async Task Try(Func<Task<string>> read) { try { outs.Add(await read()); } catch (Exception e) { outs.Add(e.Message); } }
+                    for (var i = 0; i < 6; i++) await Try(async () => { var k = await Http.GetJson<J.K>("k" + i); return k.NI + "," + k.AB + "," + k.Q; });
+                    for (var i = 0; i < 2; i++) await Try(async () => { var p = await Http.GetJson<J.Proto>("p" + i); return p.Constructor + "|" + p.ValueOf + "|" + p.HasOwnProperty + "|" + p.ToString_; });
+                    for (var i = 0; i < 14; i++) await Try(async () => { var u = await Http.GetJson<J.U>("u" + i); return u.U_ + "," + u.B + "," + u.I + "," + (u.D > 1e300 ? "inf" : u.D.ToString()) + "," + u.F + "," + (int)u.C + "," + (u.S == null ? 0 : u.S.Length); });
+                    for (var i = 0; i < 2; i++) await Try(async () => { var n = await Http.GetJson<J.NoProp>("n" + i); return n == null ? "null" : n.Y.ToString(); });
+                    for (var i = 0; i < 2; i++) await Try(async () => (await Http.GetJson<J.CtorVal>("cv" + i)).Count.ToString());
+                    await Try(async () => (await Http.GetJson<J.HasPt>("pt")).Q.X.ToString());
+                    await Try(async () => { var g = await Http.GetJson<J.GetOnly>("get"); return g.X + "|" + g.Y; });
+                    await Try(async () => (await Http.GetJson<J.PtI>("obj")).X.ToString());
+                    await Try(async () => (await Http.GetJson<J.PtNo>("obj")).X.ToString());
+                    await Try(async () => { var h = await Http.GetJson<J.Holder>("obj"); return h.A.X + "|" + h.B.X; });
+                    await Try(async () => { var b = await Http.GetJson<J.Body>("obj"); return b.Items.Count + "|" + b.Name; });
+                    await Try(async () => { var x = await Http.GetJson<J.Xf>("xf"); return x.X + "|" + x.A; });
+                    await Try(async () => { var x = await Http.GetJson<J.Xf>("obj"); return x.X + "|" + x.A; });
+                    await Try(async () => { var c = await Http.GetJson<J.Chain>("obj"); return c.A + "|" + c.B; });
+                    await Try(async () => { var c = await Http.GetJson<J.Chain>("chain"); return c.A + "|" + c.B; });
+                    for (var i = 0; i < 2; i++) await Try(async () => { var m = await Http.GetJson<J.Mixed>("m" + i); return m.A + "|" + m.B; });
+                    await Try(async () => (await Http.GetJson<J.Priv>("priv")).X.ToString());
+                    await Try(async () => (await Http.GetJson<J.Two>("obj")).X.ToString());
+                    await Try(async () => (await Http.GetJson<J.Ps>("priv")).X.ToString());
+                    await Try(async () => { var n = await Http.GetJson<J.Node>("node"); return n.V + "|" + n.Next!.V + "|" + n.Next.Kids[0].V + "|" + n.Kids.Count; });
+                    return string.Join("\n", outs);
+                }
+            }
+            """;
+        var js = compiledElsewhere ? Elsewhere(Read, reader) : Run(Read + "\n" + reader).Engine;
+        js.Execute("""
+            Object.assign(responses, {
+              k0: { nI: 1, NI: 2 }, k1: JSON.parse('{"nI":"x","NI":2}'), k2: { NI: "x" }, k3: { "a b": "x" }, k4: { "q'x": "x" }, k5: JSON.parse('{"ni":1,"nI":true}'),
+              p0: {}, p1: { constructor: "c", valueOf: 3 },
+              u0: { u: "-0" }, u1: { u: "+0" }, u2: { u: -0 }, u3: { b: -0 }, u4: { i: "-0" }, u5: { d: "1e400" }, u6: JSON.parse('{"d":1e400}'), u7: { f: "1e39" },
+              u8: { f: "3.4028235e38" }, u9: JSON.parse('{"c":"\\ud800"}'), u10: JSON.parse('{"s":"\\ud800"}'), u11: JSON.parse('{"s":"a\\udc00"}'), u12: JSON.parse('{"c":"\\ud83d\\ude00"}'), u13: { s: "😀" },
+              n0: { x: 1 }, n1: null, cv0: { count: null }, cv1: { count: "x" }, pt: { q: 5 }, get: { x: 5, y: 6 }, obj: {}, xf: { a: 3 }, chain: { a: 1 },
+              m0: { a: 1, b: 2 }, m1: { b: "x", a: "y" }, priv: { x: 5 }, node: { v: 1, next: { v: 2, kids: [{ v: 3 }] } },
+            });
+            """);
+        static string Bad(string type, string path) => $"The JSON value could not be converted to {type}. Path: {path}.";
+        string[] expected =
+        [
+            "2,0,0", Bad("System.Int32", "$.nI"), Bad("System.Int32", "$.NI"), Bad("System.Int32", "$['a b']"), Bad("System.Int32", "$['q'x']"), Bad("System.Int32", "$.nI"),
+            "|0|False|", "c|3|False|",
+            Bad("System.UInt32", "$.u"), Bad("System.UInt32", "$.u"), Bad("System.UInt32", "$.u"), Bad("System.Byte", "$.b"), "0,0,0,0,0,0,0", Bad("System.Double", "$.d"),
+            "0,0,0,inf,0,0,0", Bad("System.Single", "$.f"), "0,0,0,0,3.4028235E+38,0,0", Bad("System.Char", "$.c"), Bad("System.String", "$.s"), Bad("System.String", "$.s"),
+            Bad("System.Char", "$.c"), "0,0,0,0,0,0,2",
+            "Each parameter in the deserialization constructor on type 'J.NoProp' must bind to an object property or field on deserialization. Each parameter name and type must match with a property or field on the object. Fields are only considered when 'JsonSerializerOptions.IncludeFields' is enabled. The name match can be case-insensitive.",
+            "null", Bad("J.CtorVal", "$.count"), Bad("J.CtorVal", "$.count"), Bad("J.Pt", "$.q"), "1|6", "2", "0", "0|0", "0|def", "6|9", "8|9", "0|50", "1|50",
+            "10|2", Bad("J.Mixed", "$.a"), "3", "1", "0", "1|2|3|0",
+        ];
+        Assert.Equal(string.Join("\n", expected), Call(js, "BlazorAutoGen['Reader'].Run()").AsString());
+    }
+
+    // What System.Text.Json 10 writes: its order (the type's own properties, then its base's; [JsonPropertyOrder]), the
+    // conditionally ignored ones left out at their default, a float's fewest digits; a NaN can't be written.
+    [Fact]
+    public void Json_bodies_are_written_as_system_text_json_writes_them()
+    {
+        var (js, _) = Run("""
+            namespace W
+            {
+                public struct Pt2 { public double X { get; set; } }
+                public class Wr
+                {
+                    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? S { get; set; }
+                    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public int N { get; set; }
+                    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public double D { get; set; }
+                    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public Pt2 P { get; set; }
+                    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public int? Ni { get; set; }
+                    public int Plain { get; set; }
+                    [System.Text.Json.Serialization.JsonIgnore] public int Gone { get; set; } = 3;
+                }
+                public class Dbl { public double D { get; set; } }
+                public class BaseO { public int B1 { get; set; } [System.Text.Json.Serialization.JsonPropertyOrder(-5)] public int B2 { get; set; } }
+                public class Ord : BaseO { public int D1 { get; set; } [System.Text.Json.Serialization.JsonPropertyOrder(2)] public int D2 { get; set; } public int D3 { get; set; } }
+                public class FW { public float F { get; set; } public List<float> Fs { get; set; } = new(); }
+            }
+            [ClientOnly]
+            public static partial class Writer
+            {
+                public static async Task<string> Run()
+                {
+                    await Http.PostJson("a", new W.Wr());
+                    await Http.PostJson("a", new W.Wr { N = 1, S = "s", D = 2, P = new W.Pt2 { X = -0.0 } });
+                    await Http.PostJson("a", new W.Ord());
+                    await Http.PostJson("a", new W.FW { F = 0.1f, Fs = new List<float> { 0.1f, 1.1f } });
+                    try { await Http.PostJson("a", new W.Dbl { D = double.NaN }); return "no throw"; }
+                    catch (Exception e) { return e.Message; }
+                }
+            }
+            """);
+        js.Execute("responses.a = null;");
+        Assert.StartsWith(".NET number values such as positive and negative infinity cannot be written as valid JSON.", Call(js, "BlazorAutoGen['Writer'].Run()").AsString());
+        Assert.Equal("""{"plain":0}|{"s":"s","n":1,"d":2,"plain":0}|{"b2":0,"d1":0,"d3":0,"b1":0,"d2":0}|{"f":0.1,"fs":[0.1,1.1]}""",
+            js.Evaluate("requests.map(r => r.init.body).join('|')").AsString());
+    }
+
+    [Theory]
+    [InlineData("public class D { public int A { get; set; } public int Twice => A * 2; }", "is computed by .NET code", "Http.PostJson(\"d\", new D())")]
+    [InlineData("public class D { public D(int a) { } public D(string b) { } public int A { get; set; } }", "System.Text.Json can't make", "Http.GetJson<D>(\"d\")")]
+    public void Json_dotnet_cant_write_or_read_fails_the_build(string type, string reason, string call)
+    {
+        var source = type + "\n[ClientOnly] public static partial class Ui { public static async Task M() { await " + call + "; } }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains(reason));
+    }
+
+    [Fact]
+    public void Reading_many_objects_that_leave_out_properties_stays_fast()
+    {
+        var (js, _) = Run("""
+            public class Many { public int A { get; set; } public int B { get; set; } = 2; public string? C { get; set; } public int D { get; set; } public int E { get; set; } }
+            [ClientOnly]
+            public static partial class Reader
+            {
+                public static async Task<int> Run() { var all = await Http.GetJson<List<Many>>("many"); var sum = 0; foreach (var m in all) sum += m.B; return sum; }
+            }
+            """);
+        js.Execute("responses.many = Array.from({ length: 20000 }, (_, i) => ({ a: i, zz: 1, yy: 2, xx: 3 }));");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal(40000, Call(js, "BlazorAutoGen['Reader'].Run()").AsNumber());
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"{watch.Elapsed}");
+    }
+
+    [Fact]
+    public void A_null_nullable_bool_is_empty_text()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Texts
+            {
+                public static string Run(bool? b) => "[" + $"{b}" + "|" + ("x" + b) + "|" + b.ToString() + "]";
+            }
+            """);
+        Assert.Equal("[|x|]", Call(js, "BlazorAutoGen['Texts'].Run(null)").AsString());
+        Assert.Equal("[True|xTrue|True]", Call(js, "BlazorAutoGen['Texts'].Run(true)").AsString());
     }
 
     [Fact]

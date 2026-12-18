@@ -56,18 +56,19 @@ namespace Blazor.AutoGen
     }
 
     /// <summary>
-    /// A data type's property initializer, translated to JavaScript. Written by the generator into the assembly that
-    /// declares the type, because compiled code doesn't keep initializers: a <see cref="ClientOnlyAttribute"/> method in
-    /// a project that references it gives a property missing from JSON this value, as System.Text.Json does. Not for your
-    /// code.
+    /// A data type's property initializer, or a constructor that runs code, translated to JavaScript. Written by the
+    /// generator into the assembly that declares the type, because compiled code doesn't keep them: a
+    /// <see cref="ClientOnlyAttribute"/> method in a project that references it makes the type, and reads it from JSON,
+    /// as .NET does. Not for your code.
     /// </summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
     public sealed class ClientDefaultAttribute : Attribute
     {
         /// <param name="type">The type's metadata name (<c>Namespace.Outer+Inner</c>).</param>
-        /// <param name="property">The property's name.</param>
-        /// <param name="script">The JavaScript of its initializer.</param>
+        /// <param name="property">The property's name, or the constructor's (<c>.ctor(System.Int32)</c>).</param>
+        /// <param name="script">The JavaScript of its initializer, or the constructor as a function of the object and its
+        /// parameters (<c>!</c> and why, when it can't be translated).</param>
         public ClientDefaultAttribute(string type, string property, string script)
         {
             Type = type;
@@ -78,10 +79,10 @@ namespace Blazor.AutoGen
         /// <summary>The type's metadata name (<c>Namespace.Outer+Inner</c>).</summary>
         public string Type { get; }
 
-        /// <summary>The property's name.</summary>
+        /// <summary>The property's name, or the constructor's (<c>.ctor(System.Int32)</c>).</summary>
         public string Property { get; }
 
-        /// <summary>The JavaScript of its initializer.</summary>
+        /// <summary>The JavaScript of its initializer, or of the constructor.</summary>
         public string Script { get; }
     }
 }

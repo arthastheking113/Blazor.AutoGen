@@ -178,6 +178,7 @@ public static partial class Parity
 
     // A Crate made by JSON that lacks properties: in .NET, deserialized; here, the object JSON.parse makes.
 #pragma warning disable BAG033 // called by the tests, not by an HTML attribute
+    public static async Task<string> MissingRead(string url) => Missing(await Http.GetJson<Crate>(url));
     public static string Missing(Crate crate)
     {
         var read = (crate.MyProp + 1) + "|" + (crate.Größe == 0) + "|" + crate.Items.Count + "|" + crate.Count;

@@ -1471,29 +1471,52 @@ would differ the generated code does what .NET does:
   of a null `int?`, a switch expression no arm matches; `new ArgumentNullException("id")` says
   `"Value cannot be null. (Parameter 'id')"`.
 * **Values.** Structs are copied where C# copies them (assigned, passed, returned, put in a list,
-  a `foreach` variable), so changing a copy leaves the original alone.
+  a `foreach` variable), so changing a copy leaves the original alone. A struct is zeros unless a
+  constructor of its own runs: `default(Point)`, `new Point[3]` and a struct property nobody set
+  don't get its initializers.
+* **Constructors.** `new Order(5)` runs the constructor: its initializers, the base constructor
+  (`: base(...)`) or the one it calls (`: this(...)`), then its body, as .NET orders them.
+  A body that does anything JavaScript can't is a build error at that line.
 * **JSON.** What `Http.GetJson<T>`, `Http.PostJson<T>` and `Response.Json<T>` read is `T` as
   System.Text.Json (web defaults) makes it:
-  * Names match ignoring case, and a number may come as a string (`"5"`).
+  * The object is made with the constructor .NET uses (`[JsonConstructor]`, else a public
+    parameterless one, else a class's only public one), whose parameters take the JSON values
+    of the properties of the same names, or their defaults, and whose body runs. Then the JSON
+    sets the properties with a public setter. Others (get-only, private setters,
+    `[JsonIgnore]`) keep what the constructor made.
+  * Names match ignoring case. When a name appears twice, the last one wins, and both are
+    checked. A property may be named like a JavaScript built-in (`Constructor`, `ValueOf`).
+  * A number may come as a string (`"5"`), but not with a sign for an unsigned type, and not
+    one too large for its type (`"1e400"`).
   * A value of the wrong kind throws System.Text.Json's message with its path:
     `The JSON value could not be converted to System.Int32. Path: $.items[1].` This covers
     `1.5` for an `int`, `5` for a `string`, `"Red"` for an enum without a string converter, an
-    object for a list, and a `null` for a non-nullable value.
-  * A property the JSON lacks keeps what the object is made with: its initializer (`= 10`,
-    `= new()`, `= ""`), or its constructor parameter's default when .NET builds the object
-    with a parameterized constructor (a record's, or a class's only one).
+    object for a list, a `null` for a non-nullable value, and half a surrogate pair in a string.
   * A missing `required` or `[JsonRequired]` property throws.
-  * A `[JsonIgnore]`d property always keeps its initializer.
+  * A constructor parameter no property matches throws .NET's error.
   * An explicit `null` stays `null`.
   * Lists are lists (a change during their `foreach` throws) and arrays are arrays.
 
+  What `Http.PostJson` sends is what System.Text.Json writes:
+  * Properties come in its order: the type's own first, then its base's, then by
+    `[JsonPropertyOrder]`.
+  * `[JsonIgnore]`d properties are left out. So are `WhenWritingNull` and `WhenWritingDefault`
+    properties that hold their default.
+  * A `float` has its fewest digits (`0.1`).
+  * A NaN or infinite `double` throws, since .NET can't write it.
+  * A computed property in the body is a build error, since .NET would send it.
+
   This holds for types compiled in another project too. The generator records the
-  initializers of each project's public data types (as `[assembly: ClientDefault]`, since
-  compiled code doesn't keep them), and the project that reads them uses those.
+  initializers and constructors of each project's public data types (as
+  `[assembly: ClientDefault]`, since compiled code doesn't keep them), and the project that reads
+  them uses those.
 
 Where that can't reach:
 * **Packages without Blazor.AutoGen.** A data type from a package that doesn't use it gives a
-  missing property its type's default (`0`, `null`), not its initializer: nothing recorded it.
+  missing property its type's default (`0`, `null`), not its initializer, and its constructors'
+  bodies don't run: nothing recorded them.
+* **The JSON text itself.** `JSON.parse` keeps only the last of two identical names, so the
+  first isn't checked. A `-0.0` double is sent as `0`.
 * **Numbers JSON writes another way.** `5.0` and `1e2` for an `int` read as 5 and 100, where
   System.Text.Json throws. The browser's `JSON.parse` makes the same number of `5` and `5.0`.
 * **The end of the messages.** They stop at the path, without the line and byte position
@@ -1615,8 +1638,8 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
 | One method that toggles a class | 674 bytes | 416 | 347 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 3,949 bytes | 1,892 | 1,637 |
-| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 27,152 bytes | 8,879 | 7,813 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,088 bytes | 1,959 | 1,706 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 30,412 bytes | 10,052 | 8,922 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's
@@ -1639,7 +1662,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
 | Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[assembly: ClientScript]` attributes; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
-| Any project with public data types | their property initializers, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere read JSON as System.Text.Json does |
+| Any project with public data types | their property initializers and the constructors that run code, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 

@@ -186,23 +186,39 @@ namespace Blazor.AutoGen.Generator
         }
 
         /// <summary>
-        /// A property initializer of a public data type, as JavaScript, for its assembly to record: null when the type isn't
-        /// one other assemblies can read as JSON, or the initializer can't be translated.
+        /// A property initializer or a constructor of a public data type, as JavaScript, for its assembly to record: null
+        /// when the type isn't one other assemblies can read as JSON, the initializer can't be translated, or the
+        /// constructor only gives the properties their initial values.
         /// </summary>
-        public static ClientDefaultModel? ReadDefault(PropertyDeclarationSyntax syntax, SemanticModel model, CancellationToken ct)
+        public static ClientDefaultModel? ReadDefault(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
         {
             if (model.Compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return null;
-            if (model.GetDeclaredSymbol(syntax, ct) is not IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } p
-                || p.DeclaredAccessibility != Accessibility.Public) return null;
-            var type = p.ContainingType;
+            // A constructor that runs code (see JsTranslator.Plain): its body, as a function, or why it can't be one.
+            if (syntax is ConstructorDeclarationSyntax or TypeDeclarationSyntax)
+            {
+                var ctor = syntax is TypeDeclarationSyntax td
+                    ? (model.GetDeclaredSymbol(td, ct) as INamedTypeSymbol)?.InstanceConstructors.FirstOrDefault(c => c.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct) == td))
+                    : model.GetDeclaredSymbol(syntax, ct) as IMethodSymbol;
+                if (ctor is null || ctor.IsStatic || ctor.DeclaredAccessibility != Accessibility.Public || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsPlainData(ctor.ContainingType)) return null;
+                return JsTranslator.RecordedConstructorScript(ctor, model.Compilation, ct) is { } body
+                    ? new ClientDefaultModel(JsTranslator.MetadataName(ctor.ContainingType), JsTranslator.ConstructorKey(ctor), body) : null;
+            }
+            if (syntax is not PropertyDeclarationSyntax property || model.GetDeclaredSymbol(property, ct) is not IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } p
+                || p.DeclaredAccessibility != Accessibility.Public || !IsRecordedType(p.ContainingType)) return null;
+            return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), p.Name, script) : null;
+        }
+
+        // A public data type other assemblies can read as JSON.
+        private static bool IsRecordedType(INamedTypeSymbol type)
+        {
             for (var t = type; t is not null; t = t.ContainingType)
-                if (t.DeclaredAccessibility != Accessibility.Public || t.IsGenericType) return null;
+                if (t.DeclaredAccessibility != Accessibility.Public || t.IsGenericType) return false;
             if (type.IsStatic || type.TypeKind is not (TypeKind.Class or TypeKind.Struct) || JsTranslator.IsClientOnly(type) || JsTranslator.IsBrowserType(type))
-                return null;
+                return false;
             // Data derives from object or from the app's own types: not a component, a controller, an exception, a DbContext.
             for (var b = type.BaseType; b is not null && b.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); b = b.BaseType)
-                if (!JsTranslator.IsAppCode(b)) return null;
-            return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new ClientDefaultModel(JsTranslator.MetadataName(type), p.Name, script) : null;
+                if (!JsTranslator.IsAppCode(b)) return false;
+            return true;
         }
 
         /// <summary>The C# that records this project's data types' initializers: [assembly: ClientDefault(type, property, script)].</summary>
@@ -355,29 +371,57 @@ namespace Blazor.AutoGen.Generator
             // e(num, a number in its underlying range), d(ouble), f(loat), b(ool), s(tring), c(har), o(bject), l(ist or
             // array). A number may come as a string ("5", "+5", "1e3", "NaN"), not with spaces. Null and undefined pass.
             // (Three helpers, by kind, so a script carries only the ones its types need.)
-            "const $jvInt = (v, k, type, path, min, max) => {\n" +
+            // An unsigned integer (u) has no sign, not even "-0"; a number from a string must be finite ("1e400" isn't a
+            // double). A string (s, c) can't hold half a surrogate pair.
+            "const $jvInt = (v, k, type, path, min = -2147483648, max = 2147483647) => {\n" +
             "  if (v == null) return v;\n" +
-            "  if (typeof v === \"string\" && k === \"i\") { if (!/^[+-]?\\d+$/.test(v)) throw $jsonNull(type, path); v = Number(v); }\n" +
-            "  if (typeof v !== \"number\" || !Number.isInteger(v) || v < min || v > max) throw $jsonNull(type, path);\n" +
+            "  if (typeof v === \"string\" && k !== \"e\") { if (!(k === \"u\" ? /^\\d+$/ : /^[+-]?\\d+$/).test(v)) throw $jsonNull(type, path); v = Number(v); }\n" +
+            "  if (typeof v !== \"number\" || !Number.isInteger(v) || v < min || v > max || k === \"u\" && Object.is(v, -0)) throw $jsonNull(type, path);\n" +
             "  return v + 0;\n" +
             "};\n" +
             "const $jvReal = (v, k, type, path) => {\n" +
             "  if (v == null) return v;\n" +
-            "  if (typeof v === \"string\") { if (!/^([+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?|NaN|-?Infinity)$/.test(v)) throw $jsonNull(type, path); v = Number(v); }\n" +
-            "  if (typeof v !== \"number\") throw $jsonNull(type, path);\n" +
-            "  return k === \"f\" ? Math.fround(v) : v;\n" +
+            "  const s = typeof v === \"string\";\n" +
+            "  if (s) { if (!/^([+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?|NaN|-?Infinity)$/.test(v)) throw $jsonNull(type, path); }\n" +
+            "  else if (typeof v !== \"number\") throw $jsonNull(type, path);\n" +
+            "  const n = k === \"f\" ? Math.fround(Number(v)) : Number(v);\n" +
+            "  if (s && !Number.isFinite(n) && /\\d/.test(v)) throw $jsonNull(type, path);\n" +
+            "  return n;\n" +
             "};\n" +
             "const $jv = (v, k, type, path) => {\n" +
             "  if (v == null) return v;\n" +
-            "  const ok = k === \"b\" ? typeof v === \"boolean\" : k === \"s\" ? typeof v === \"string\" : k === \"c\" ? typeof v === \"string\" && v.length === 1\n" +
+            "  const ok = k === \"b\" ? typeof v === \"boolean\" : k === \"s\" || k === \"c\" ? typeof v === \"string\" && (k === \"s\" || v.length === 1)\n" +
+            "      && !/[\\ud800-\\udbff](?![\\udc00-\\udfff])|(^|[^\\ud800-\\udbff])[\\udc00-\\udfff]/.test(v)\n" +
             "    : k === \"l\" ? Array.isArray(v) : typeof v === \"object\" && !Array.isArray(v);\n" +
             "  if (!ok) throw $jsonNull(type, path);\n" +
             "  return v;\n" +
             "};\n" +
-            // Names that match ignoring case are read as the property's: ASCII ones as .NET's OrdinalIgnoreCase compares
-            // them ($keys); others with the invariant upper case ($keysCi).
-            "const $keys = (v, names) => { for (const n of names) if (!(n in v)) { const u = n.toUpperCase(); for (const k of Object.keys(v)) if (/^[\\x00-\\x7f]*$/.test(k) && k.toUpperCase() === u) { v[n] = v[k]; break; } } };\n" +
-            "const $keysCi = (v, names) => { for (const n of names) if (!(n in v)) { const u = $ci(n); for (const k of Object.keys(v)) if ($ci(k) === u) { v[n] = v[k]; break; } } };\n" +
+            // A JSON object as .NET reads a data type (see JsTranslator.JsonShape). props: [name, read, 1 for a constructor
+            // parameter]. Names match as fold folds them (ASCII ones as .NET's OrdinalIgnoreCase does, $fa; others with
+            // the invariant upper case, $ci); the last of a name wins, each one read. The constructor's parameters are read
+            // first, then the object is made (make), then the others are read and set; a missing required one throws.
+            "const $fa = k => /^[\\x00-\\x7f]*$/.test(k) ? k.toUpperCase() : k;\n" +
+            "const $pk = k => /[. '\\/\"\\[\\]()\\t\\n\\r\\f\\b\\\\\\u0085\\u2028\\u2029]/.test(k) ? \"['\" + k + \"']\" : \".\" + k;\n" +
+            "const $obj = (v, p, fold, props, make, type, req) => {\n" +
+            "  if (v == null) return v;\n" +
+            "  const at = new Map(props.map(x => [fold(x[0]), x])), keys = Object.keys(v), j = Object.create(null);\n" +
+            "  const read = ph => { for (const k of keys) { const x = at.get(fold(k)); if (x && (x[2] | 0) === ph) j[x[0]] = x[1] ? x[1](v[k], p + $pk(k)) : v[k]; } };\n" +
+            "  read(1);\n" +
+            "  const o = make(j);\n" +
+            "  read(0);\n" +
+            "  for (const x of props) if (!x[2] && x[0] in j) o[x[0]] = j[x[0]];\n" +
+            "  if (req) $required(j, type, req);\n" +
+            "  return o;\n" +
+            "};\n" +
+            // A read (value, path) of a JSON value as .NET reads a type: null, where it can't hold one, throws; check
+            // ($jvInt, $jvReal, $jv) checks its kind; inner reads what's inside.
+            "const $rd = (check, k, type, n, inner, min, max) => (x, q) => { if (x === null && !n) throw $jsonNull(type, q); if (check) x = check(x, k, type, q, min, max); return inner ? inner(x, q) : x; };\n" +
+            // A JSON array's items as .NET reads them (read), a list's with a version (l).
+            "const $items = (read, l) => (v, p) => { if (Array.isArray(v)) { if (l) $newList(v); if (read) v.forEach((x, i) => { v[i] = read(x, p + \"[\" + i + \"]\"); }); } return v; };\n" +
+            // What .NET writes (see JsTranslator.JsonWrite): props [name, write, skip (1: when null; or a test for the default)].
+            "const $out = (v, props) => { if (v == null) return v; const o = {}; for (const [k, w, c] of props) { const x = v[k]; if (c === 1 ? x == null : c && c(x)) continue; o[k] = w ? w(x) : x; } return o; };\n" +
+            "const $fin = x => { if (x != null && !Number.isFinite(x)) throw new Error(\".NET number values such as positive and negative infinity cannot be written as valid JSON. To make it work when using 'JsonSerializer', consider specifying 'JsonNumberHandling.AllowNamedFloatingPointLiterals' (see https://learn.microsoft.com/dotnet/api/system.text.json.serialization.jsonnumberhandling).\"); return x; };\n" +
+            "const $f32 = x => { if ($fin(x) == null) return x; const a = Math.fround(x); for (let n = 1; n <= 9; n++) { const t = Number(a.toPrecision(n)); if (Math.fround(t) === a) return t; } return a; };\n" +
             "const $jsonNull = (type, path) => new Error(\"The JSON value could not be converted to \" + type + \". Path: \" + path + \".\");\n" +
             "const $required = (v, type, keys) => { const missing = keys.filter(k => v[k] === undefined); if (missing.length) throw new Error(\"JSON deserialization for type '\" + type + \"' was missing required properties including: \" + missing.map(k => \"'\" + k + \"'\").join(\", \") + \".\"); };\n" +
             "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +

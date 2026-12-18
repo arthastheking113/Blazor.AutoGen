@@ -269,12 +269,14 @@ namespace Blazor.AutoGen.Generator
                 })
                 .WithTrackingName("EmitInput");
 
-            // Property initializers of this project's data types, as JavaScript: compiled code doesn't keep them, so a
-            // project that references this one reads them here to give a property missing from JSON its initializer.
+            // Property initializers and constructors (those that run code) of this project's data types, as JavaScript:
+            // compiled code doesn't keep them, so a project that references this one reads them here to make the types,
+            // and read them from JSON, as .NET does.
             var clientDefaults = context.SyntaxProvider
                 .CreateSyntaxProvider(
-                    static (node, _) => node is PropertyDeclarationSyntax { Initializer: not null } p && p.Parent is TypeDeclarationSyntax,
-                    static (ctx, ct) => ClientOnly.ReadDefault((PropertyDeclarationSyntax)ctx.Node, ctx.SemanticModel, ct))
+                    static (node, _) => node is PropertyDeclarationSyntax { Initializer: not null, Parent: TypeDeclarationSyntax }
+                        or ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null },
+                    static (ctx, ct) => ClientOnly.ReadDefault(ctx.Node, ctx.SemanticModel, ct))
                 .Where(static d => d is not null)
                 .Collect()
                 .Select(static (x, _) => new EquatableArray<ClientDefaultModel>(x.Select(d => d!).OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)))

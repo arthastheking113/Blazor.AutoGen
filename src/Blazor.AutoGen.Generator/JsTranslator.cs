@@ -42,6 +42,8 @@ namespace Blazor.AutoGen.Generator
         private readonly Stack<string> _catches = new(); // the catch variable of each enclosing catch, for "throw;"
         private int _temp;
         private bool _invariantNext;            // the next interpolated string formats its holes in the invariant culture
+        private string? _self;                  // in a data type's constructor (or getter): the object, which 'this' and its own properties name
+        private readonly HashSet<IMethodSymbol> _constructing = new(SymbolEqualityComparer.Default); // constructors being translated
 
         private JsTranslator(Compilation compilation, CancellationToken ct)
         {
@@ -485,7 +487,7 @@ namespace Blazor.AutoGen.Generator
                 case CheckedExpressionSyntax:
                     return Error(e, "'checked' isn't supported: integers wrap, as in unchecked C#");
                 case ThisExpressionSyntax or BaseExpressionSyntax:
-                    return Error(e, "'this' and 'base' don't exist in a static class");
+                    return _self ?? Error(e, "'this' and 'base' don't exist in a static class");
                 case TupleExpressionSyntax:
                     return Error(e, "tuples aren't supported");
                 case AnonymousMethodExpressionSyntax:
@@ -622,7 +624,7 @@ namespace Blazor.AutoGen.Generator
                     return Error(node, "events aren't supported; use Element.AddEventListener");
                 case IPropertySymbol p:
                 {
-                    var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiver is null ? null : Wrap(Expr(receiver));
+                    var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiver is null ? _self : Wrap(Expr(receiver));
                     if (PropertyTemplate(p, write) is { } template) return Substitute(template, self, new List<string>(), node);
                     if (p.IsStatic && IsClientOnly(p.ContainingType)) return Error(node, $"'{p.ContainingType.Name}.{p.Name}': a [ClientOnly] class keeps no state");
                     if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
@@ -637,9 +639,9 @@ namespace Blazor.AutoGen.Generator
                         var key = PropertyKey(p);
                         var access = Substitute("{this}" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key), self, new List<string>(), node);
                         if (write) return access;
-                        // A value type missing from the JSON (an older server, WhenWritingDefault) reads as .NET deserializes it:
-                        // its initializer, or 0, not undefined.
-                        if (p.Type.IsValueType && !IsNullable(p.Type)) access = "(" + access + " ?? " + Default(p) + ")"; // its initializer, or 0
+                        // A value type a JavaScript value (Window.CallAsync<T>) lacks reads as its type's default, not
+                        // undefined. (An object made here, or read from JSON, has every property.)
+                        if (p.Type.IsValueType && !IsNullable(p.Type) && self != _self) access = "(" + access + " ?? " + Default(p.Type, node) + ")";
                         return IsFloat(p.Type) ? (IsNullable(p.Type) ? "$fround(" : "Math.fround(") + access + ")" : access; // a null float? stays null
                     }
                     if (IsDto(p.ContainingType))
@@ -658,152 +660,220 @@ namespace Blazor.AutoGen.Generator
 
         // A function (value, path) that makes a JSON value of type T what System.Text.Json (web defaults) makes of it, or
         // null when nothing is to be done:
-        // - names match ignoring case ({"Count": 1} is Count);
+        // - a data object is made as .NET makes it (see $obj): with its constructor (the [JsonConstructor] one, or the
+        //   parameterless one, or a class's only one), whose parameters take the JSON values of the properties of the
+        //   same names (or their defaults); then the JSON sets the properties that have a public setter. Others, and
+        //   [JsonIgnore]d ones, keep what the constructor made. Names match ignoring case; the last of a name wins;
         // - a value of the wrong JSON kind throws its "could not be converted" message, and a number in a string is read
-        //   for a number ({"n": "5"});
-        // - a null where .NET has a non-nullable value throws;
-        // - a property the JSON lacks gets what the object was made with: its constructor parameter's default when .NET
-        //   builds it with a parameterized constructor, else its initializer; a missing required one throws;
-        // - a [JsonIgnore]d property always has what the object was made with, whatever the JSON says;
+        //   for a number ({"n": "5"}); a null where .NET has a non-nullable value throws; so does a missing required one;
         // - the arrays .NET makes lists of (List<T> and the collection interfaces, not T[]) get a list's version.
         // Each data type is a named function, so a type inside itself (a tree) is followed all the way down. The path is
-        // .NET's: $.items[0].count. Messages end at the path: the line and byte position .NET adds aren't in a parsed value.
-        private string? JsonShape(ITypeSymbol root)
+        // .NET's: $.items[0].count, with the names as the JSON writes them. Messages end at the path: the line and byte
+        // position .NET adds aren't in a parsed value.
+        private string? JsonShape(ITypeSymbol root, SyntaxNode node)
         {
-            var functions = new Dictionary<ITypeSymbol, (string Name, string? Body)>(SymbolEqualityComparer.Default);
-            var any = false;
-            // A null where the type can't hold one throws.
-            string? NullCheck(ITypeSymbol type, string value, string path)
+            var definitions = new List<string>();
+            var types = new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
+            var reads = new Dictionary<string, string>(StringComparer.Ordinal);
+            var done = new HashSet<string>(StringComparer.Ordinal);
+
+            // ($x, $q) => what .NET makes of the JSON value $x at path $q, as a function's name; null for the value as it
+            // is. owner: the object whose constructor takes the value, which .NET's message names for a simple one.
+            string? Read(ITypeSymbol type, INamedTypeSymbol? owner = null)
             {
-                if (!type.IsValueType || IsNullable(type)) return null;
-                any = true;
-                return "if (" + value + " === null) throw $jsonNull(" + Str(ClrTypeName(type)) + ", " + path + ");";
-            }
-            // A value of the wrong kind throws; a number in a string becomes the number ($jv). Null passes (NullCheck's).
-            string? KindCheck(ITypeSymbol type, string value, string path)
-            {
-                var t = Underlying(type);
-                var (kind, range) = t switch
+                var (kind, range) = Kind(type);
+                var name = owner is not null && kind is not ("o" or "l") ? ClrTypeName(owner)
+                    : kind is "o" ? ClrTypeName(Underlying(type)!) : ClrTypeName(type);
+                var nullable = !type.IsValueType || IsNullable(type);
+                var inner = Of(type);
+                if (kind is null && nullable && inner is null) return null;
+                // $rd(check, kind, type, null allowed, inner, min, max), trailing defaults left out.
+                var args = new List<string>
                 {
-                    INamedTypeSymbol { TypeKind: TypeKind.Enum } e => (StringEnumType(e) ? null : "e", IntRange(e)),
-                    _ when IntRange(t) is { } r => ("i", r),
-                    { SpecialType: SpecialType.System_Double } => ("d", ((long, long)?)null),
-                    { SpecialType: SpecialType.System_Single } => ("f", null),
-                    { SpecialType: SpecialType.System_Boolean } => ("b", null),
-                    { SpecialType: SpecialType.System_String } => ("s", null),
-                    { SpecialType: SpecialType.System_Char } => ("c", null),
-                    IArrayTypeSymbol => ("l", null),
-                    INamedTypeSymbol n when IsListLike(n) && n.SpecialType != SpecialType.System_String => ("l", null),
-                    INamedTypeSymbol n when IsDto(n) => ("o", null),
-                    _ => (null, null),
+                    kind is null ? "0" : kind is "i" or "u" or "e" ? "$jvInt" : kind is "d" or "f" ? "$jvReal" : "$jv",
+                    kind is null ? "0" : "\"" + kind + "\"", Str(name), nullable ? "1" : "0", inner ?? "0",
                 };
-                if (kind is null) return null;
-                any = true;
-                var bounds = range is { } b ? ", " + b.Item1.ToString(CultureInfo.InvariantCulture) + ", " + b.Item2.ToString(CultureInfo.InvariantCulture) : "";
-                var helper = kind is "i" or "e" ? "$jvInt" : kind is "d" or "f" ? "$jvReal" : "$jv";
-                return value + " = " + helper + "(" + value + ", \"" + kind + "\", " + Str(ClrTypeName(type)) + ", " + path + bounds + ");";
+                if (range is { } b && b != (int.MinValue, int.MaxValue))
+                    args.AddRange(new[] { b.Item1.ToString(CultureInfo.InvariantCulture), b.Item2.ToString(CultureInfo.InvariantCulture) });
+                while (args.Count > 3 && args[args.Count - 1] == "0") args.RemoveAt(args.Count - 1);
+                var code = "$rd(" + string.Join(", ", args) + ")";
+                if (!reads.TryGetValue(code, out var fn))
+                {
+                    reads[code] = fn = "$r" + reads.Count;
+                    definitions.Add("const " + fn + " = " + code + ";");
+                }
+                return fn;
             }
-            string Checks(ITypeSymbol type, string value, string path) => NullCheck(type, value, path) + " " + KindCheck(type, value, path);
-            string? Items(ITypeSymbol element)
-            {
-                var checks = Checks(element, "$v[$i]", "$q").Trim();
-                var inner = Of(element);
-                if (checks.Length == 0 && inner is null) return null;
-                return "$v.forEach(($x, $i) => { const $q = $p + \"[\" + $i + \"]\"; " + checks + (inner is null ? "" : " (" + inner + ")($v[$i], $q);") + " });";
-            }
+
+            // A function (value, path) for what's inside: a list's items, an object's properties.
             string? Of(ITypeSymbol type)
             {
                 var t = Underlying(type);
                 if (t is IArrayTypeSymbol array)
-                    return Items(array.ElementType) is { } each ? "($v, $p) => { if (Array.isArray($v)) { " + each + " } }" : null;
+                    return Read(array.ElementType) is { } each ? "$items(" + each + ")" : null;
                 if (t is INamedTypeSymbol { TypeArguments.Length: 1 } list && list.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>"
                         or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IEnumerable<T>"
                         or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.IReadOnlyCollection<T>")
-                {
-                    any = true;
-                    return "($v, $p) => { if (Array.isArray($v)) { $newList($v); " + Items(list.TypeArguments[0]) + " } }";
-                }
+                    return "$items(" + (Read(list.TypeArguments[0]) ?? "0") + ", 1)";
                 if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
-                if (functions.TryGetValue(dto, out var known)) return known.Name; // being written, or written: called by name
-                var name = "$s" + functions.Count;
-                functions[dto] = (name, null);
-                var parts = new List<string>();
-                var properties = Properties(dto).Where(IsData).ToList();
-                if (properties.Count > 0)
+                // Written: by name. Being written (a type inside itself): through a function, as the name isn't defined yet.
+                if (types.TryGetValue(dto, out var known)) return done.Contains(known) ? known : "(($v, $p) => " + known + "($v, $p))";
+                var fn = "$s" + types.Count;
+                types[dto] = fn;
+                definitions.Add("const " + fn + " = " + ObjectShape(dto) + ";");
+                done.Add(fn);
+                return fn;
+            }
+
+            string ObjectShape(INamedTypeSymbol dto)
+            {
+                var properties = Properties(dto).Where(p => IsData(p) && !IgnoredAlways(p)).ToList();
+                var ctor = JsonConstructor(dto, node);
+                var bound = new Dictionary<IParameterSymbol, IPropertySymbol?>(SymbolEqualityComparer.Default);
+                foreach (var parameter in ctor?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty)
                 {
-                    // Names in the JSON that match ignoring case are read as the property's (ASCII names compare as .NET's
-                    // OrdinalIgnoreCase does without the case tables).
-                    any = true;
-                    var names = properties.Select(JsonName).ToList();
-                    parts.Add((names.All(n => n.All(c => c < 128)) ? "$keys" : "$keysCi") + "($v, [" + string.Join(", ", names.Select(Str)) + "]);");
+                    var match = Properties(dto).FirstOrDefault(p => IsData(p) && string.Equals(p.Name, parameter.Name, StringComparison.OrdinalIgnoreCase)
+                                                                   && SymbolEqualityComparer.Default.Equals(p.Type, parameter.Type));
+                    // .NET refuses to read the type at all.
+                    if (match is null)
+                        return "($v, $p) => { if ($v != null) throw new Error(" + Str($"Each parameter in the deserialization constructor on type '{ClrTypeName(dto)}' must bind to an object property or field on deserialization. Each parameter name and type must match with a property or field on the object. Fields are only considered when 'JsonSerializerOptions.IncludeFields' is enabled. The name match can be case-insensitive.") + "); return $v; }";
+                    bound[parameter] = IgnoredAlways(match) ? null : match;
                 }
-                var required = properties.Where(p => p.IsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute")).ToList();
-                if (required.Count > 0)
-                {
-                    any = true;
-                    parts.Add("$required($v, " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(JsonName(p)))) + "]);");
-                }
-                var constructor = JsonConstructor(dto);
+                var parameters = new HashSet<IPropertySymbol>(bound.Values.Where(p => p is not null)!, SymbolEqualityComparer.Default);
+                var entries = new List<string>();
                 foreach (var p in properties)
                 {
-                    var access = Access(p);
-                    var path = "$p + " + Str("." + JsonName(p));
-                    parts.Add(Checks(p.Type, access, path).Trim());
-                    // Missing from the JSON (not null in it): what the object was made with.
-                    if (!required.Contains(p, SymbolEqualityComparer.Default) && Quietly(() => MadeWith(constructor, p)) is { } made && made != "null")
-                    {
-                        any = true;
-                        parts.Add("if (" + access + " === undefined) " + access + " = " + made + ";");
-                    }
-                    if (Of(p.Type) is { } inner) parts.Add("(" + inner + ")(" + access + ", " + path + ");");
+                    var isParameter = parameters.Contains(p);
+                    if (!isParameter && p.SetMethod is not { DeclaredAccessibility: Accessibility.Public }) continue; // read-only: the JSON can't set it
+                    var read = Read(p.Type, isParameter ? dto : null);
+                    entries.Add("[" + Str(JsonName(p)) + (read is null && !isParameter ? "" : ", " + (read ?? "0")) + (isParameter ? ", 1" : "") + "]");
                 }
-                // [JsonIgnore]d properties (Condition Always, base types' too) are never read: they keep what the object
-                // was made with, whatever the JSON says.
-                for (var t2 = dto; t2 is not null && t2.SpecialType != SpecialType.System_Object; t2 = t2.BaseType)
-                    foreach (var p in t2.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && p.DeclaredAccessibility == Accessibility.Public && IsData(p) && IgnoredAlways(p)))
-                        if (Quietly(() => MadeWith(constructor, p)) is { } made)
-                        {
-                            any = true;
-                            parts.Add(Access(p) + " = " + made + ";");
-                        }
-                functions[dto] = (name, string.Join(" ", parts.Where(x => x.Length > 0)) is { Length: > 0 } body ? body : null);
-                return name;
+                // The constructor's arguments: the JSON's values, or the parameters' defaults.
+                var args = (ctor?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty).Select(parameter =>
+                {
+                    var fallback = parameter.HasExplicitDefaultValue ? DefaultArgument(parameter, node) : Default(parameter.Type, node);
+                    return bound[parameter] is { } p ? "(" + Str(JsonName(p)) + " in $j ? $j[" + Str(JsonName(p)) + "] : " + fallback + ")" : fallback;
+                }).ToList();
+                var made = Construct(dto, ctor ?? Parameterless(dto), args, node);
+                var required = properties.Where(p => p.IsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute")).ToList();
+                var fold = properties.All(p => JsonName(p).All(c => c < 128)) ? "$fa" : "$ci";
+                return "($v, $p) => $obj($v, $p, " + fold + ", [" + string.Join(", ", entries) + "], ($j) => " + (made.StartsWith("{", StringComparison.Ordinal) ? "(" + made + ")" : made)
+                       + (required.Count == 0 ? "" : ", " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(JsonName(p)))) + "]") + ")";
             }
-            static string Access(IPropertySymbol p)
-            {
-                var key = PropertyKey(p);
-                return "$v" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key);
-            }
-            var rootChecks = Checks(root, "$v", "$p").Trim();
-            var shape = Of(root);
-            if (!any) return null;
-            var defined = functions.Values.Select(f => "const " + f.Name + " = ($v, $p) => { " + (f.Body is null ? "" : "if ($v != null) { " + f.Body + " } ") + "};");
-            return "(() => { " + string.Join(" ", defined) + " return ($v, $p) => { " + rootChecks + (shape is null ? "" : " (" + shape + ")($v, $p);") + " return $v; }; })()";
+
+            var rootRead = Read(root);
+            if (rootRead is null) return null;
+            return "(() => { " + string.Join(" ", definitions) + " return " + rootRead + "; })()";
         }
 
-        // The constructor System.Text.Json builds a type with, when it takes parameters: the [JsonConstructor] one, or a
-        // class's only public constructor when it has no parameterless one (a record's primary constructor). Null for a
-        // parameterless one (a struct's, unless [JsonConstructor]).
-        private static IMethodSymbol? JsonConstructor(INamedTypeSymbol type)
+        // The JSON kind a .NET type reads: i(nteger, with its range), e(num, a number in its underlying range), d(ouble),
+        // f(loat), u (an unsigned integer, no sign), b(ool), s(tring), c(har), o(bject), l(ist or array); null for others.
+        private (string? Kind, (long, long)? Range) Kind(ITypeSymbol type)
+        {
+            var t = Underlying(type);
+            return t switch
+            {
+                INamedTypeSymbol { TypeKind: TypeKind.Enum } e => (StringEnumType(e) ? null : "e", IntRange(e)),
+                _ when IntRange(t) is { } r => (r.Item1 == 0 ? "u" : "i", r),
+                { SpecialType: SpecialType.System_Double } => ("d", null),
+                { SpecialType: SpecialType.System_Single } => ("f", null),
+                { SpecialType: SpecialType.System_Boolean } => ("b", null),
+                { SpecialType: SpecialType.System_String } => ("s", null),
+                { SpecialType: SpecialType.System_Char } => ("c", null),
+                IArrayTypeSymbol => ("l", null),
+                INamedTypeSymbol n when IsListLike(n) && n.SpecialType != SpecialType.System_String => ("l", null),
+                INamedTypeSymbol n when IsDto(n) => ("o", null),
+                _ => (null, null),
+            };
+        }
+
+        // The constructor System.Text.Json makes a type with: the [JsonConstructor] one; else a struct's parameterless
+        // one (its own, or zeros); a class's public parameterless one, or its only public one. A class with neither is a
+        // build error: .NET can't read it.
+        private IMethodSymbol? JsonConstructor(INamedTypeSymbol type, SyntaxNode node)
         {
             var marked = type.InstanceConstructors.FirstOrDefault(c => c.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConstructorAttribute"));
             if (marked is not null) return marked.Parameters.Length > 0 ? marked : null;
             if (type.IsValueType) return null;
             var visible = type.InstanceConstructors.Where(c => c.DeclaredAccessibility == Accessibility.Public).ToList();
-            return visible.Count == 1 && visible[0].Parameters.Length > 0 ? visible[0] : null;
+            if (visible.Any(c => c.Parameters.Length == 0)) return null;
+            if (visible.Count == 1) return visible[0];
+            Error(node, $"System.Text.Json can't make '{type.ToDisplayString()}': it has no public parameterless constructor and not exactly one public constructor; mark the one to use [JsonConstructor]");
+            return null;
         }
 
-        // What a property holds when the JSON lacks it: its constructor parameter's default (or its type's) when .NET
-        // builds the object with that constructor, else what the object is made with (Default).
-        private string MadeWith(IMethodSymbol? constructor, IPropertySymbol p) =>
-            constructor?.Parameters.FirstOrDefault(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase)) is { } parameter
-                ? parameter.HasExplicitDefaultValue ? DefaultArgument(parameter, null) : Default(parameter.Type, null)
-                : Default(p);
-
         // [JsonIgnore] with Condition Always (its default): never read nor written. WhenWritingNull/Default only skip writing.
-        private static bool IgnoredAlways(IPropertySymbol p) =>
+        private static bool IgnoredAlways(IPropertySymbol p) => IgnoreCondition(p) == 1;
+
+        // A property's [JsonIgnore] Condition: 1 Always, 2 WhenWritingDefault, 3 WhenWritingNull; 0 none (or Never).
+        private static int IgnoreCondition(IPropertySymbol p) =>
             p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute") is { } ignore
-            && !(ignore.NamedArguments.FirstOrDefault(n => n.Key == "Condition").Value.Value is int condition && condition != 1);
+                ? ignore.NamedArguments.FirstOrDefault(n => n.Key == "Condition").Value.Value is int condition ? condition : 1
+                : 0;
+
+        // A function that makes a value what System.Text.Json writes of it, for a body JSON.stringify sends (PostJson):
+        // the properties in .NET's order (the type's own first, then its base's; [JsonPropertyOrder]), without the
+        // [JsonIgnore]d ones and, when they hold their default, the WhenWritingNull/WhenWritingDefault ones; a NaN or
+        // infinite double throws, as .NET can't write it; a float has its fewest digits. Null when nothing is to be done.
+        private string? JsonWrite(ITypeSymbol root, SyntaxNode node)
+        {
+            var definitions = new List<string>();
+            var types = new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
+
+            string? Write(ITypeSymbol type)
+            {
+                var t = Underlying(type);
+                if (t is null) return null;
+                if (t.SpecialType == SpecialType.System_Double) return "$fin";
+                if (t.SpecialType == SpecialType.System_Single) return "$f32";
+                if ((t is IArrayTypeSymbol || IsListLike(t) || t.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.IEnumerable<T>")
+                    && t.SpecialType != SpecialType.System_String && ElementType(t) is { } element)
+                    return Write(element) is { } each ? "(($x) => $x == null ? $x : $x.map(" + each + "))" : null;
+                if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
+                if (types.TryGetValue(dto, out var known)) return known;
+                var fn = "$w" + types.Count;
+                types[dto] = fn;
+                var entries = new List<(int Order, string Code)>();
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                for (var x = dto; x is not null && x.SpecialType != SpecialType.System_Object && x.ToDisplayString() != "System.ValueType"; x = x.BaseType)
+                    foreach (var p in x.GetMembers().OfType<IPropertySymbol>())
+                    {
+                        if (p.IsStatic || p.IsIndexer || p.DeclaredAccessibility != Accessibility.Public || p.GetMethod is not { DeclaredAccessibility: Accessibility.Public }
+                            || p.Name == "EqualityContract" || !seen.Add(p.Name)) continue;
+                        var condition = IgnoreCondition(p);
+                        if (condition == 1) continue;
+                        if (!IsData(p))
+                        {
+                            Error(node, $"'{dto.Name}.{p.Name}' is computed by .NET code, which isn't in the browser, and .NET would send it; send an object without it");
+                            continue;
+                        }
+                        var write = Write(p.Type);
+                        var skip = condition == 3 ? "1" : condition == 2 ? "($x) => " + IsDefault(p.Type, "$x") : null;
+                        var order = p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyOrderAttribute")
+                            ?.ConstructorArguments.FirstOrDefault().Value is int o ? o : 0;
+                        entries.Add((order, "[" + Str(JsonName(p)) + (write is null && skip is null ? "" : ", " + (write ?? "0")) + (skip is null ? "" : ", " + skip) + "]"));
+                    }
+                // Stable: the same order keeps the type's own properties first.
+                definitions.Add("const " + fn + " = ($x) => $out($x, [" + string.Join(", ", entries.Select((e, i) => (e, i)).OrderBy(x => x.e.Order).ThenBy(x => x.i).Select(x => x.e.Code)) + "]);");
+                return fn;
+            }
+
+            // Whether the value is its type's default, as WhenWritingDefault compares (a struct: all its properties).
+            string IsDefault(ITypeSymbol type, string value)
+            {
+                if (type.IsReferenceType || IsNullable(type)) return value + " == null";
+                if (IsBool(type)) return value + " === false";
+                if (IsChar(type)) return value + " === \"\\0\"";
+                if (Underlying(type) is INamedTypeSymbol s && IsStructDto(s))
+                    return Properties(s).Where(IsData).Select(p => "(" + IsDefault(p.Type, value + (PropertyKey(p).StartsWith("\"", StringComparison.Ordinal) ? "[" + PropertyKey(p) + "]" : "." + PropertyKey(p))) + ")")
+                        .DefaultIfEmpty("true").Aggregate((a, b) => a + " && " + b);
+                return value + " === 0"; // -0 too, not NaN
+            }
+
+            var rootWrite = Write(root);
+            if (rootWrite is null) return null;
+            return "(() => { " + string.Join(" ", definitions) + " return " + rootWrite + "; })()";
+        }
 
         // A type's name as .NET's Type.ToString() writes it, in System.Text.Json's messages: System.Int32,
         // System.Collections.Generic.List`1[System.Int32], System.Nullable`1[System.Int32], System.Int32[].
@@ -925,10 +995,13 @@ namespace Blazor.AutoGen.Generator
                             return Error(inv, "structs and records are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
                         break;
                 }
+                // A JSON body is what .NET writes of it (see JsonWrite).
+                if (symbol.ContainingType.ToDisplayString() == "Blazor.AutoGen.Browser.Http" && symbol.Name == "PostJson" && args.Count > 1
+                    && ArgumentSyntaxFor(operation, 1) is { } body && _model.GetTypeInfo(body, _ct).Type is { } bodyType && JsonWrite(bodyType, body) is { } writer)
+                    args[1] = writer + "(" + args[1] + ")";
                 var call = Substitute(template, self, args, inv);
-                // JSON read as T: the arrays .NET makes lists of (List<T>, IList<T>...) get a list's version, as a
-                // List<T> made here has (see $versioned), and arrays (T[]) don't.
-                return JsonRead(symbol) is { } read && JsonShape(read) is { } shape ? "$json(" + call + ", " + shape + ")" : call;
+                // JSON read as T (see JsonShape).
+                return JsonRead(symbol) is { } read && JsonShape(read, inv) is { } shape ? "$json(" + call + ", " + shape + ")" : call;
             }
             if (symbol.IsStatic && IsClientOnly(symbol.ContainingType))
             {
@@ -1068,6 +1141,9 @@ namespace Blazor.AutoGen.Generator
                 return kind.Length == 0 ? receiver + "[$range(" + i + ", " + receiver + ".length)]" : receiver + "[$wi(" + receiver + ", " + i + kind + ")]";
             return "$ref(" + receiver + ", " + i + (kind.Length == 0 ? ", 0" : kind) + ").v";
         }
+
+        private static ExpressionSyntax? ArgumentSyntaxFor(IInvocationOperation? operation, int ordinal) =>
+            operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == ordinal && a.ArgumentKind == ArgumentKind.Explicit)?.Syntax is ArgumentSyntax a ? a.Expression : null;
 
         private static ITypeSymbol? ElementType(ITypeSymbol? t) => t switch
         {
@@ -1488,7 +1564,7 @@ namespace Blazor.AutoGen.Generator
             if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool } constant)
                 return IsNumeric(type) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
             if (IsNumeric(type)) return number;
-            if (IsBool(type)) return Wrap(code) + " ? \"True\" : \"False\"";
+            if (IsBool(type)) return IsNullable(type) ? "$text(" + code + ")" : Wrap(code) + " ? \"True\" : \"False\""; // a null bool? is ""
             if (IsString(type) || IsChar(type) || IsNumeric(type) || type is null) return MayBeNull(e) ? Wrap(code) + " ?? \"\"" : code;
             if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return Wrap(code) + " ?? \"\"";
             return Error(e, $"'{type.ToDisplayString()}' has no text form in JavaScript");
@@ -1535,7 +1611,20 @@ namespace Blazor.AutoGen.Generator
             }
             if (IsDto(type) && Behaviour(type) is { } behaviour)
                 return Error(oc, $"'{type.Name}' isn't plain data: {behaviour}, which can't run in the browser; create a class or record with only properties");
-            if (IsDto(type)) return ObjectLiteral(type, ctor, args, oc.Initializer, oc);
+            if (IsDto(type) && Plain(type, ctor)) return ObjectLiteral(type, ctor, args, oc.Initializer, oc);
+            if (IsDto(type))
+            {
+                // The constructor runs, then the initializer sets what it lists, in the order written.
+                var made = Construct(type, ctor, args, oc);
+                if (oc.Initializer is null) return made;
+                var sets = new List<string>();
+                foreach (var x in oc.Initializer.Expressions)
+                    if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression)
+                        && Properties(type).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
+                        sets.Add(PropertyKey(prop) + ": " + Value(a.Right));
+                    else Error(x, "only 'Property = value' is supported in an object initializer");
+                return "Object.assign(" + made + ", { " + string.Join(", ", sets) + " })";
+            }
             return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript");
         }
 
@@ -1628,10 +1717,13 @@ namespace Blazor.AutoGen.Generator
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             var evaluated = new List<(string Name, string Code)>(); // the values given, in the order C# evaluates them
             var properties = Properties(type).Where(IsData).ToList();
+            // A struct made without a constructor of its own (new Point(), default) is zeros: its initializers run only in
+            // the constructors it declares.
+            var zeros = type.IsValueType && (ctor is null || ctor.IsImplicitlyDeclared);
+            string Initial(IPropertySymbol p) => zeros ? Default(p.Type, node) : Default(p);
             if (ctor is not null && ctor.Parameters.Length > 0)
             {
-                // A record's primary constructor: its parameters are its properties.
-                if (!type.IsRecord) Error(node, "only parameterless constructors and records' primary constructors are supported; set properties in an initializer");
+                // A record's primary constructor: its parameters are its properties (see Plain).
                 foreach (var p in ctor.Parameters)
                     if (p.Ordinal < args.Count && properties.FirstOrDefault(x => x.Name == p.Name) is { } prop)
                     {
@@ -1659,12 +1751,206 @@ namespace Blazor.AutoGen.Generator
                 var parameters = evaluated.Select((_, k) => "$v" + k).ToList();
                 // Every value is evaluated (one given twice, to the constructor and in the initializer, too); the last wins.
                 for (var k = 0; k < evaluated.Count; k++) values[evaluated[k].Name] = parameters[k];
-                var body = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Default(p)));
+                var body = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Initial(p)));
                 return "((" + string.Join(", ", parameters) + ") => ({ " + string.Join(", ", body) + " }))(" + string.Join(", ", evaluated.Select(e => e.Code)) + ")";
             }
-            var parts = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Default(p)));
+            var parts = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Initial(p)));
             return "{ " + string.Join(", ", parts) + " }";
         }
+
+        // ---------------------------------------------------------------- constructors
+
+        // Whether making a data object with this constructor (null: a struct's zeros) only gives its properties their
+        // initial values, which an object literal can hold: no body to run, no arguments to hand on (a record's primary
+        // constructor gives its parameters to the properties of the same names).
+        private bool Plain(INamedTypeSymbol type, IMethodSymbol? ctor, int depth = 0)
+        {
+            if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return true;
+            if (depth > 32 || RecordedConstructor(ctor) is not null) return false;
+            var baseType = DtoBase(type);
+            bool BasePlain() => baseType is null || Plain(baseType, Parameterless(baseType), depth + 1);
+            switch (ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault())
+            {
+                case null: // implicit, or compiled elsewhere without a body anyone recorded (a record's parameters are its properties)
+                    return (ctor.Parameters.Length == 0 || type.IsRecord) && BasePlain();
+                case ConstructorDeclarationSyntax cd:
+                    return ctor.Parameters.Length == 0 && cd.Initializer is null && cd.ExpressionBody is null && cd.Body is not { Statements.Count: > 0 } && BasePlain();
+                case TypeDeclarationSyntax td: // a primary constructor
+                    if (ctor.Parameters.Length == 0) return td.BaseList?.Types.Any(t => t is PrimaryConstructorBaseTypeSyntax) != true && BasePlain();
+                    // (An initializer that reads a parameter, Y = X * 10, needs the parameters in scope.)
+                    return type.IsRecord && td.BaseList?.Types.Any(t => t is PrimaryConstructorBaseTypeSyntax) != true && BasePlain()
+                           && ctor.Parameters.All(p => Positional(type, p) is not null)
+                           && !type.GetMembers().OfType<IPropertySymbol>().Any(p => Initializer(p) is { } init && ReadsParameter(init, ctor));
+                default:
+                    return false;
+            }
+        }
+
+        private bool ReadsParameter(SyntaxNode node, IMethodSymbol ctor)
+        {
+            if (!_models.TryGetValue(node.SyntaxTree, out var model)) _models[node.SyntaxTree] = model = _compilation.GetSemanticModel(node.SyntaxTree);
+            return node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                .Any(id => model.GetSymbolInfo(id, _ct).Symbol is IParameterSymbol p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, ctor));
+        }
+
+        // A record's property its primary constructor's parameter declares (record R(int X): X), or null.
+        private IPropertySymbol? Positional(INamedTypeSymbol type, IParameterSymbol parameter) =>
+            type.GetMembers(parameter.Name).OfType<IPropertySymbol>().FirstOrDefault(p => p.DeclaringSyntaxReferences.Any(r => r.GetSyntax(_ct) is ParameterSyntax));
+
+        private INamedTypeSymbol? DtoBase(INamedTypeSymbol type) => type.BaseType is { } b && IsDto(b) ? b : null;
+
+        private static IMethodSymbol? Parameterless(INamedTypeSymbol type) => type.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
+
+        // A data object with every property its type's default (a struct's: zeros), for a constructor to fill in.
+        private string Zeros(INamedTypeSymbol type, SyntaxNode? node) =>
+            "{ " + string.Join(", ", Properties(type).Where(IsData).Select(p => PropertyKey(p) + ": " + Default(p.Type, node))) + " }";
+
+        // new T(args) for a constructor that runs code (see Plain): a function that starts from zeros, runs the
+        // constructors in .NET's order (initializers, the base constructor, the body; or the one ': this(...)' calls) on
+        // $this, and returns it.
+        private string Construct(INamedTypeSymbol type, IMethodSymbol? ctor, IReadOnlyList<string> args, SyntaxNode node)
+        {
+            if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return Zeros(type, node);
+            if (Plain(type, ctor)) return ObjectLiteral(type, ctor, args.ToList(), null, node);
+            var w = new Writer(1);
+            if (!Constructor(type, ctor, w, node)) return "undefined";
+            return "((" + string.Join(", ", ctor.Parameters.Select(p => Name(p.Name))) + ") => {\n  const $this = " + Zeros(type, node) + ";\n" + w + "  return $this;\n})("
+                   + string.Join(", ", args) + ")";
+        }
+
+        // One constructor's statements, on $this, its parameters in scope: false when it can't be translated (reported).
+        private bool Constructor(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node)
+        {
+            if (!_constructing.Add(ctor)) { Error(node, $"'{type.Name}'s constructors make a '{type.Name}' again, endlessly"); return false; }
+            var (model, self, binding, bindingType, guard) = (_model, _self, _binding, _bindingType, _guard);
+            _self = "$this";
+            (_binding, _bindingType, _guard) = (null, null, false);
+            try
+            {
+                return Constructors(type, ctor, w, node);
+            }
+            finally
+            {
+                (_model, _self, _binding, _bindingType, _guard) = (model, self, binding, bindingType, guard);
+                _constructing.Remove(ctor);
+            }
+        }
+
+        private bool Constructors(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node)
+        {
+            var parameters = ctor.Parameters.Select(p => Name(p.Name)).ToList();
+            if (RecordedConstructor(ctor) is { } script)
+            {
+                // Compiled elsewhere: what its project recorded (see ClientDefaultAttribute).
+                if (script.StartsWith("!", StringComparison.Ordinal))
+                {
+                    Error(node, $"'{type.ToDisplayString()}'s constructor runs code that can't be translated, so the object can't be made in the browser: {script.Substring(1)}");
+                    return false;
+                }
+                w.Line("(" + script + ")(" + string.Join(", ", new[] { "$this" }.Concat(parameters)) + ");");
+                return true;
+            }
+            var syntax = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault();
+            if (syntax is null && !ctor.IsImplicitlyDeclared && ctor.Parameters.Length > 0 && !type.IsRecord)
+            {
+                Error(node, $"'{type.ToDisplayString()}' is compiled .NET code whose constructor wasn't recorded (its project doesn't use Blazor.AutoGen): what it does can't be read");
+                return false;
+            }
+            if (syntax is not null) Use(syntax.SyntaxTree);
+
+            // The constructor it calls first: ': this(...)' (then its own initializers don't run here), or the base's.
+            IMethodSymbol? next = null;
+            List<string>? nextArgs = null;
+            var viaThis = false;
+            ArgumentListSyntax? baseArguments = syntax switch
+            {
+                ConstructorDeclarationSyntax { Initializer: { } init } => init.ArgumentList,
+                TypeDeclarationSyntax td => td.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault()?.ArgumentList,
+                _ => null,
+            };
+            if (baseArguments?.Parent is SyntaxNode call)
+            {
+                var operation = _model.GetOperation(call, _ct)?.DescendantsAndSelf().OfType<IInvocationOperation>().FirstOrDefault();
+                next = operation?.TargetMethod ?? _model.GetSymbolInfo(call, _ct).Symbol as IMethodSymbol;
+                if (next is null) { Error(call, "the constructor it calls can't be resolved"); return false; }
+                nextArgs = operation is null ? baseArguments.Arguments.Select(a => Value(a.Expression)).ToList() : Arguments(operation.Arguments, baseArguments);
+                viaThis = call is ConstructorInitializerSyntax ci && ci.IsKind(SyntaxKind.ThisConstructorInitializer);
+            }
+
+            if (viaThis) return Nested(type, next!, nextArgs!, w, node);
+
+            // Its own initializers, in declaration order (a record's positional properties are its parameters).
+            if (syntax is TypeDeclarationSyntax && type.IsRecord)
+                foreach (var p in ctor.Parameters)
+                    if (Positional(type, p) is { } positional)
+                        w.Line(Self(positional) + " = " + Name(p.Name) + ";");
+            foreach (var p in type.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic))
+            {
+                if (Initializer(p) is { } init)
+                {
+                    Use(init.SyntaxTree);
+                    w.Line(Self(p) + " = " + Value(init.Value) + ";");
+                }
+                else if (Recorded(p) is { } recorded) w.Line(Self(p) + " = " + recorded + ";");
+            }
+            if (syntax is null && type.IsRecord)
+                foreach (var p in ctor.Parameters)
+                    if (Properties(type).FirstOrDefault(x => x.Name == p.Name) is { } prop)
+                        w.Line(Self(prop) + " = " + Name(p.Name) + ";");
+            if (DtoBase(type) is { } baseType && (next ?? Parameterless(baseType)) is { } baseCtor
+                && !Nested(baseType, baseCtor, nextArgs ?? new List<string>(), w, node)) return false;
+
+            // Its body.
+            if (syntax is ConstructorDeclarationSyntax body)
+            {
+                Use(body.SyntaxTree);
+                if (body.DescendantNodes().OfType<ReturnStatementSyntax>().Any(r => !r.Ancestors().Any(a => a is LambdaExpressionSyntax or LocalFunctionStatementSyntax or AnonymousMethodExpressionSyntax)))
+                {
+                    Error(body, "'return' in a data type's constructor isn't supported");
+                    return false;
+                }
+                if (body.Body is not null) foreach (var s in body.Body.Statements) Statement(s, w);
+                else if (body.ExpressionBody is not null) w.Line(StatementOf(Expr(body.ExpressionBody.Expression, statement: true)) + ";");
+            }
+            return true;
+        }
+
+        // A constructor another one calls: in a block of its own, its parameters bound to the arguments.
+        private bool Nested(INamedTypeSymbol type, IMethodSymbol ctor, List<string> args, Writer w, SyntaxNode node)
+        {
+            if (!_constructing.Add(ctor)) { Error(node, $"'{type.Name}'s constructors call each other endlessly"); return false; }
+            var model = _model;
+            try
+            {
+                var inner = new Writer(w.Indent + 1);
+                if (!Constructors(type, ctor, inner, node)) return false;
+                var code = inner.ToString();
+                if (code.Length == 0 && args.All(a => IsSimple(a) || IsLiteralCode(a))) return true;
+                w.Line("((" + string.Join(", ", ctor.Parameters.Select(p => Name(p.Name))) + ") => {");
+                w.Append(code);
+                w.Line("})(" + string.Join(", ", args) + ");");
+                return true;
+            }
+            finally
+            {
+                _model = model;
+                _constructing.Remove(ctor);
+            }
+        }
+
+        // $this.prop, for a constructor's statements.
+        private static string Self(IPropertySymbol p)
+        {
+            var key = PropertyKey(p);
+            return "$this" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key);
+        }
+
+        // What a type compiled elsewhere recorded for this constructor (see ClientDefaultAttribute): a function
+        // ($this, ...parameters) => { ... }, or "!" and why it can't be translated; null when nothing was recorded.
+        private string? RecordedConstructor(IMethodSymbol ctor) =>
+            ctor.DeclaringSyntaxReferences.Length > 0 || ctor.IsImplicitlyDeclared ? null : RecordedScript(ctor.ContainingType, ConstructorKey(ctor));
+
+        internal static string ConstructorKey(IMethodSymbol ctor) => ".ctor(" + string.Join(",", ctor.Parameters.Select(p => ClrTypeName(p.Type))) + ")";
 
         private string Anonymous(AnonymousObjectCreationExpressionSyntax ao) =>
             "{ " + string.Join(", ", ao.Initializers.Select(i =>
@@ -1980,14 +2266,18 @@ namespace Blazor.AutoGen.Generator
                    || declarations.All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
         }
 
+        internal static bool IsPlainData(INamedTypeSymbol type) => Behaviour(type) is null;
+
         // What a type has besides data (a [Remote] interface, or methods), or null for plain data.
         private static string? Behaviour(INamedTypeSymbol type)
         {
             if (type.AllInterfaces.Any(IsRemoteInterface)) return "it implements a [Remote] interface";
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 foreach (var m in t.GetMembers().OfType<IMethodSymbol>())
-                    if (m.MethodKind == MethodKind.Ordinary && !m.IsStatic && !m.IsImplicitlyDeclared && !m.IsOverride
-                        && m.DeclaredAccessibility == Accessibility.Public && m.Name != "Deconstruct")
+                    // (A record compiled elsewhere shows the members the compiler wrote for it: Equals(R), <Clone>$.)
+                    if (m.MethodKind == MethodKind.Ordinary && !m.IsStatic && !m.IsImplicitlyDeclared && !m.IsOverride && m.CanBeReferencedByName
+                        && m.DeclaredAccessibility == Accessibility.Public && m.Name != "Deconstruct"
+                        && !(t.IsRecord && m.Name == "Equals" && m.DeclaringSyntaxReferences.Length == 0))
                         return $"it has methods ({m.Name})";
             return null;
         }
@@ -2002,7 +2292,8 @@ namespace Blazor.AutoGen.Generator
             return !(ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal));
         }
 
-        // The properties JSON carries: public, instance, not indexers, base types' first.
+        // A data object's properties in JavaScript: public, instance, not indexers, base types' first. (JSON reads and
+        // writes fewer: not the [JsonIgnore]d ones; see JsonShape and JsonWrite.)
         private static IEnumerable<IPropertySymbol> Properties(INamedTypeSymbol type)
         {
             var chain = new List<INamedTypeSymbol>();
@@ -2011,7 +2302,7 @@ namespace Blazor.AutoGen.Generator
             foreach (var t in chain)
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
                     if (!p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod is not null
-                        && p.Name != "EqualityContract" && !IgnoredAlways(p) && seen.Add(p.Name))
+                        && p.Name != "EqualityContract" && seen.Add(p.Name))
                         yield return p;
         }
 
@@ -2054,17 +2345,20 @@ namespace Blazor.AutoGen.Generator
         // The initializers an assembly recorded for its types (ClientDefaultAttribute), by "type|property".
         private readonly Dictionary<IAssemblySymbol, Dictionary<string, string>> _recorded = new(SymbolEqualityComparer.Default);
 
-        private string? Recorded(IPropertySymbol p)
+        private string? Recorded(IPropertySymbol p) => p.DeclaringSyntaxReferences.Length > 0 ? null : RecordedScript(p.ContainingType, p.Name);
+
+        // What a type's assembly recorded under this member ("Prop", ".ctor(System.Int32)").
+        private string? RecordedScript(INamedTypeSymbol type, string member)
         {
-            var assembly = p.ContainingAssembly;
-            if (assembly is null || p.DeclaringSyntaxReferences.Length > 0) return null;
+            var assembly = type.ContainingAssembly;
+            if (assembly is null || type.DeclaringSyntaxReferences.Length > 0) return null;
             if (!_recorded.TryGetValue(assembly, out var scripts))
                 _recorded[assembly] = scripts = assembly.GetAttributes()
                     .Where(a => a.AttributeClass?.ToDisplayString() == ClientDefaultAttributeName && a.ConstructorArguments.Length == 3)
                     .Select(a => (Key: a.ConstructorArguments[0].Value + "|" + a.ConstructorArguments[1].Value, Script: a.ConstructorArguments[2].Value as string))
                     .Where(x => x.Script is not null)
                     .GroupBy(x => x.Key).ToDictionary(g => g.Key, g => g.First().Script!, StringComparer.Ordinal);
-            return scripts.TryGetValue(MetadataName(p.ContainingType) + "|" + p.Name, out var script) ? script : null;
+            return scripts.TryGetValue(MetadataName(type) + "|" + member, out var script) ? script : null;
         }
 
         internal const string ClientDefaultAttributeName = "Blazor.AutoGen.ClientDefaultAttribute";
@@ -2099,7 +2393,29 @@ namespace Blazor.AutoGen.Generator
             var t = new JsTranslator(compilation, ct);
             if (t.Initializer(p) is not { } init) return null;
             t.Use(init.SyntaxTree);
+            // One that reads a primary constructor's parameter is in the constructor's record (RecordedConstructorScript).
+            if (init.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => t._model.GetSymbolInfo(id, ct).Symbol is IParameterSymbol)) return null;
             return t.Quietly(() => t.Expr(init.Value)) is { } code ? JsMinifier.Minify(code) : null;
+        }
+
+        /// <summary>
+        /// A constructor of a data type that runs code (see Plain), as a JavaScript function ($this, ...parameters) that
+        /// does what it does to $this, for its assembly to record (ClientDefaultAttribute); "!" and why when it can't be
+        /// translated; null when it only gives the properties their initial values, which the initializers record.
+        /// </summary>
+        public static string? RecordedConstructorScript(IMethodSymbol ctor, Compilation compilation, CancellationToken ct)
+        {
+            var t = new JsTranslator(compilation, ct);
+            var type = ctor.ContainingType;
+            var node = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).FirstOrDefault();
+            if (node is null || t.Plain(type, ctor)) return null;
+            t.Use(node.SyntaxTree);
+            var w = new Writer(1);
+            var ok = t.Constructor(type, ctor, w, node);
+            if (!ok || t._diagnostics.Count > 0)
+                return "!" + (t._diagnostics.FirstOrDefault()?.Arguments.LastOrDefault() ?? "it can't be translated");
+            var parameters = new[] { "$this" }.Concat(ctor.Parameters.Select(p => Name(p.Name)));
+            return JsMinifier.Minify("(" + string.Join(", ", parameters) + ") => {\n" + w + "}");
         }
 
         private string Default(ITypeSymbol? t, SyntaxNode? node)
@@ -2108,7 +2424,7 @@ namespace Blazor.AutoGen.Generator
             if (IsBool(t)) return "false";
             if (IsNumeric(t) || t.TypeKind == TypeKind.Enum) return "0";
             if (IsChar(t)) return "\"\\0\"";
-            if (t is INamedTypeSymbol n && IsDto(n)) return ObjectLiteral(n, null, new List<string>(), null, node!);
+            if (t is INamedTypeSymbol n && IsDto(n)) return Zeros(n, node); // default(T) runs no constructor
             return node is null ? "null" : Error(node, $"'{t.ToDisplayString()}' has no default in JavaScript");
         }
 
@@ -2334,6 +2650,8 @@ namespace Blazor.AutoGen.Generator
             public Writer(int indent) => Indent = indent;
 
             public void Line(string text) => _sb.Append(' ', Indent * 2).Append(text).Append('\n');
+
+            public void Append(string lines) => _sb.Append(lines);
 
             public override string ToString() => _sb.ToString();
         }
