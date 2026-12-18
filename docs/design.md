@@ -635,7 +635,10 @@ What changed for 0.1.0-preview.4:
     400, as other unmapped methods did before the 405 fallbacks (above).
   - Products (compressed GET, POST with a DTO) and Weather still worked; no errors on any page or in
     the server log, apart from the SDK's own `hot-reload-settings.json` 404.
-- **Tests:** 652 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+  - After the parity audits, again on the static page: the panel, counter, theme and `fetch` work
+    with no errors. The served script is 10,106 bytes (8,513 of runtime helpers, 1,593 for the
+    sample's seven methods): 3,706 bytes with Brotli, 4,189 with gzip.
+- **Tests:** 838 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.
