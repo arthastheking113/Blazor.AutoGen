@@ -1568,7 +1568,8 @@ class that implements one (the error says to call its endpoint with `Http.GetJso
 your own .NET methods, extension methods or static members outside `[ClientOnly]` classes (mark
 their class `[ClientOnly]` too), `HttpClient`, `IJSRuntime`, files or any other framework API, in
 its body or in a lambda it passes on. It can read your DTOs' properties, but not a computed one
-(`Full => First + Last`: compute it in the method), and it can't `new` a class that has methods or
+(`Full => First + Last`: compute it in the method); a virtual or abstract one read through the base
+type calls the override, as in .NET, on objects made or read here, and it can't `new` a class that has methods or
 implements a `[Remote]` interface, only plain data. Two things the build can't look into: the URL
 you give `Http`, and the names you pass to `JsObject`. Calling a `[ClientOnly]` method or a browser type from .NET throws
 `NotSupportedException`.

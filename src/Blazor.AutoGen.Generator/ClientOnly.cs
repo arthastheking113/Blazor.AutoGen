@@ -218,6 +218,9 @@ namespace Blazor.AutoGen.Generator
             }
             if (syntax is not PropertyDeclarationSyntax property || model.GetDeclaredSymbol(property, ct) is not IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } p
                 || p.DeclaredAccessibility != Accessibility.Public || !IsRecordedType(p.ContainingType)) return none;
+            // A virtual computed property: its getter, which an object of the type made in another project carries.
+            if (JsTranslator.IsPlainData(p.ContainingType) && JsTranslator.RecordedGetterScript(p, model.Compilation, ct) is { } getter)
+                return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.GetterKey(p), getter) };
             return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), p.Name, script) } : none;
         }
 

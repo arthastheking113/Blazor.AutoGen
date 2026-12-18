@@ -634,7 +634,9 @@ namespace Blazor.AutoGen.Generator
                     if (IsBrowserType(p.ContainingType)) return Substitute("{this}." + Camel(p.Name), self, new List<string>(), node);
                     if (IsDto(p.ContainingType) && IsData(p) && StringEnum(p) is { } named)
                         return Error(node, $"'{p.Name}' travels as its enum's names ({named}), and an enum here is its number; read it as a string, or drop the converter");
-                    if (IsDto(p.ContainingType) && IsData(p))
+                    // A virtual or abstract property reads what the object has: a value, or the getter of the override
+                    // its type defines (see Getters), as .NET calls the override.
+                    if (IsDto(p.ContainingType) && (IsData(p) || Dispatched(p)))
                     {
                         // A JSON name that isn't an identifier ("my-prop", "größe") is read with brackets. A float read from
                         // JSON is rounded to a float, as .NET reads it.
@@ -877,7 +879,7 @@ namespace Blazor.AutoGen.Generator
                             || p.Name == "EqualityContract" || !seen.Add(p.Name)) continue;
                         var condition = IgnoreCondition(p);
                         if (condition == 1) continue;
-                        if (!IsData(p))
+                        if (!IsData(p) && !Getter(p))
                         {
                             Error(node, $"'{dto.Name}.{p.Name}' is computed by .NET code, which isn't in the browser, and .NET would send it; send an object without it");
                             continue;
@@ -1568,10 +1570,12 @@ namespace Blazor.AutoGen.Generator
             var invariant = _invariantNext; // only this string's own holes: a nested $"..." uses the current culture, as in .NET
             _invariantNext = false;
             var sb = new StringBuilder("`");
+            // In $"..." and $@"...", {{ and }} are one brace; the token's text keeps both (raw strings have none).
+            var raw = s.StringStartToken.IsKind(SyntaxKind.InterpolatedSingleLineRawStringStartToken) || s.StringStartToken.IsKind(SyntaxKind.InterpolatedMultiLineRawStringStartToken);
             foreach (var part in s.Contents)
             {
                 if (part is InterpolatedStringTextSyntax text)
-                    sb.Append(Surrogates(text.TextToken.ValueText.Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${").Replace("\r", "\\r").Replace("\n", "\\n")));
+                    sb.Append(Surrogates((raw ? text.TextToken.ValueText : text.TextToken.ValueText.Replace("{{", "{").Replace("}}", "}")).Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${").Replace("\r", "\\r").Replace("\n", "\\n")));
                 else if (part is InterpolationSyntax hole)
                 {
                     if (hole.AlignmentClause is not null || hole.FormatClause is not null)
@@ -1802,7 +1806,7 @@ namespace Blazor.AutoGen.Generator
         private bool Plain(INamedTypeSymbol type, IMethodSymbol? ctor, int depth = 0)
         {
             if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return true;
-            if (depth > 32 || RecordedConstructor(ctor) is not null) return false;
+            if (depth > 32 || RecordedConstructor(ctor) is not null || depth == 0 && Getters(type).Count > 0) return false;
             var baseType = DtoBase(type);
             bool BasePlain() => baseType is null || Plain(baseType, Parameterless(baseType), depth + 1);
             switch (ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault())
@@ -1849,7 +1853,7 @@ namespace Blazor.AutoGen.Generator
             if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return Zeros(type, node);
             if (Plain(type, ctor)) return ObjectLiteral(type, ctor, args.ToList(), null, node);
             var w = new Writer(1);
-            if (!Constructor(type, ctor, w, node)) return "undefined";
+            if (!DefineGetters(type, w, node) || !Constructor(type, ctor, w, node)) return "undefined";
             return "((" + string.Join(", ", ctor.Parameters.Select(p => Name(p.Name))) + ") => {\n  const $this = " + Zeros(type, node) + ";\n" + w + "  return $this;\n})("
                    + string.Join(", ", args) + ")";
         }
@@ -2005,8 +2009,10 @@ namespace Blazor.AutoGen.Generator
 
         // An auto-property: no accessor with a body (one compiled elsewhere can't tell, and counts).
         private bool IsAuto(IPropertySymbol p) =>
-            p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>()
-                .All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
+            p.DeclaringSyntaxReferences.Length == 0
+                ? RecordedScript(p.ContainingType, GetterKey(p)) is null // compiled: computed when its getter was recorded
+                : p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>()
+                    .All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
 
         private bool UsedInItsType(IPropertySymbol p) =>
             p.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).Any(type =>
@@ -2027,6 +2033,87 @@ namespace Blazor.AutoGen.Generator
             return false;
         }
 
+        // A property .NET reads through a virtual call: abstract, virtual or an override.
+        private static bool Dispatched(IPropertySymbol p) => !p.IsStatic && (p.IsVirtual || p.IsOverride || p.IsAbstract);
+
+        // A virtual property, or an override, whose getter is code (in source, or recorded by the project that compiled
+        // it, "get:Name"): an object made here has it as a JavaScript getter, so a read through the base type calls it.
+        private bool Getter(IPropertySymbol p) =>
+            !p.IsStatic && (p.IsVirtual || p.IsOverride) && !p.IsAbstract
+            && (p.DeclaringSyntaxReferences.Length > 0 ? !IsAuto(p) : RecordedScript(p.ContainingType, GetterKey(p)) is not null);
+
+        internal static string GetterKey(IPropertySymbol p) => "get:" + p.Name;
+
+        private List<IPropertySymbol> Getters(INamedTypeSymbol type) => type.IsValueType ? new List<IPropertySymbol>() : Properties(type).Where(Getter).ToList();
+
+        // Object.defineProperty($this, ...) for each getter of the object's type (Getters): false when one can't be
+        // translated (reported).
+        private bool DefineGetters(INamedTypeSymbol type, Writer w, SyntaxNode node)
+        {
+            foreach (var p in Getters(type))
+            {
+                if (GetterFunction(p, node) is not { } get) return false;
+                w.Line("Object.defineProperty($this, " + Str(JsonName(p)) + ", { get: " + get + ", enumerable: true, configurable: true });");
+            }
+            return true;
+        }
+
+        // A getter as a JavaScript function of $this, which is in scope: () => value.
+        private string? GetterFunction(IPropertySymbol p, SyntaxNode node)
+        {
+            if (p.DeclaringSyntaxReferences.Length == 0)
+            {
+                var script = RecordedScript(p.ContainingType, GetterKey(p))!;
+                if (!script.StartsWith("!", StringComparison.Ordinal)) return "() => (" + script + ")($this)";
+                Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' is computed by code that can't be translated: {script.Substring(1)}");
+                return null;
+            }
+            var declaration = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>().FirstOrDefault();
+            var get = declaration?.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
+            var expression = declaration?.ExpressionBody?.Expression ?? get?.ExpressionBody?.Expression;
+            var block = get?.Body;
+            if (declaration is null || expression is null && block is null)
+            {
+                Error(node, $"'{p.ContainingType.Name}.{p.Name}' has no getter to translate");
+                return null;
+            }
+            var (model, self, binding, bindingType, guard, concrete) = (_model, _self, _binding, _bindingType, _guard, _concrete);
+            _self = "$this";
+            (_binding, _bindingType, _guard) = (null, null, false);
+            try
+            {
+                Use(declaration.SyntaxTree);
+                if (expression is not null) return "() => " + Wrap(Value(expression));
+                var body = new Writer(0);
+                body.Line("{");
+                body.Indent++;
+                foreach (var s in block!.Statements) Statement(s, body);
+                body.Indent--;
+                body.Line("}");
+                return "() => " + body.ToString().TrimEnd('\n');
+            }
+            finally
+            {
+                (_model, _self, _binding, _bindingType, _guard, _concrete) = (model, self, binding, bindingType, guard, concrete);
+            }
+        }
+
+        /// <summary>
+        /// A data type's virtual computed property (or override), as a JavaScript function ($this) => value, for its
+        /// assembly to record (ClientDefaultAttribute); "!" and why when it can't be translated; null when it isn't one.
+        /// </summary>
+        public static string? RecordedGetterScript(IPropertySymbol p, Compilation compilation, CancellationToken ct)
+        {
+            var t = new JsTranslator(compilation, ct) { _recording = true };
+            if (p.IsStatic || !(p.IsVirtual || p.IsOverride) || p.IsAbstract || t.IsAuto(p)) return null;
+            var node = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).First();
+            t.Use(node.SyntaxTree);
+            var get = t.GetterFunction(p, node);
+            if (get is null || t._diagnostics.Count > 0)
+                return "!" + (t._diagnostics.FirstOrDefault()?.Arguments.LastOrDefault() ?? "it can't be translated");
+            return JsMinifier.Minify("($this) => (" + get + ")()");
+        }
+
         // A property in $skip: by its declaring type, as an override's own initializer must still run.
         private static string SkipKey(IPropertySymbol p) => MetadataName(p.ContainingType) + "." + p.Name;
 
@@ -2042,6 +2129,9 @@ namespace Blazor.AutoGen.Generator
                     // elsewhere doesn't show whether it's an auto-property, and is taken as computed.)
                     if (p.IsOverride && !IsAuto(p) && p.OverriddenProperty is { IsAbstract: false } o && o.DeclaringSyntaxReferences.Length > 0 && IsAuto(o))
                         return $"'{t.Name}.{p.Name}' overrides an auto-property with code, which .NET runs wherever the property is read";
+                    // A getter is defined on the object (Getters); a setter of code can't go with it.
+                    if (Dispatched(p) && !IsAuto(p) && p.SetMethod is not null)
+                        return $"'{t.Name}.{p.Name}' is virtual with a setter of code, which .NET runs wherever it's set";
                     if (p.IsOverride) continue;
                     for (var b = t.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
                         if (b.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => !x.IsStatic) is { } hidden
@@ -2092,6 +2182,9 @@ namespace Blazor.AutoGen.Generator
         private string With(WithExpressionSyntax we)
         {
             var type = _model.GetTypeInfo(we, _ct).Type;
+            // (Its copy would hold the getters' values, not the getters.)
+            if (type is INamedTypeSymbol withType && Getters(withType) is { Count: > 0 } getters)
+                return Error(we, $"'with' on '{withType.Name}', whose '{getters[0].Name}' is computed by a virtual getter, isn't supported; make the object with 'new'");
             // The structs it holds are copied too, as .NET copies their fields.
             var source = Expr(we.Expression);
             if (Underlying(type) is INamedTypeSymbol copied && Properties(copied).Any(p => IsData(p) && IsStructDto(p.Type))) source = Copy(copied, source);

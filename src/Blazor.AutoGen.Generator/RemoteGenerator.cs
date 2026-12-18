@@ -274,8 +274,9 @@ namespace Blazor.AutoGen.Generator
             // and read them from JSON, as .NET does.
             var clientDefaults = context.SyntaxProvider
                 .CreateSyntaxProvider(
-                    static (node, _) => node is PropertyDeclarationSyntax { Initializer: not null, Parent: TypeDeclarationSyntax }
-                        or ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null },
+                    static (node, _) => node is PropertyDeclarationSyntax { Parent: TypeDeclarationSyntax } p
+                        ? p.Initializer is not null || p.Modifiers.Any(m => m.Text is "virtual" or "override")
+                        : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null },
                     static (ctx, ct) => new EquatableArray<ClientDefaultModel>(ClientOnly.ReadDefault(ctx.Node, ctx.SemanticModel, ct)))
                 .SelectMany(static (x, _) => x)
                 .Collect()

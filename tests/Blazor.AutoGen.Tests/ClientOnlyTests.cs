@@ -1570,6 +1570,11 @@ public sealed class ClientOnlyTests
             public class LPriv { private int Secret { get; set; } = 3; public int N { get; set; } = 1; }
             public class APriv : LPriv { public int Secret { get; set; } = 7; }
             public class LBk { public virtual string Kind => "base"; public int N { get; set; } = 1; }
+            public abstract class Shape { public abstract double Area { get; } public string Name { get; set; } = "s"; }
+            public class Sq : Shape { public double Side { get; set; } = 2; public override double Area => Side * Side; }
+            public abstract class Ab { protected Ab() { Seen = V + W; } public abstract int V { get; } public int W { get; set; } = 6; public int Seen { get; set; } }
+            public class SAb : Ab { public override int V => 5; }
+            public class Base2 { public virtual string Kind => "base"; public int N { get; set; } }
         }
         """;
 
@@ -1581,6 +1586,7 @@ public sealed class ClientOnlyTests
         const string maker = """
             public class SP : Made.LP { public SP() { Mk += "+sp"; } }
             public class AK : Made.LBk { public override string Kind => "ak"; }
+            public class Der2 : Made.Base2 { public override string Kind => "der"; }
             [ClientOnly]
             public static partial class Maker
             {
@@ -1614,6 +1620,14 @@ public sealed class ClientOnlyTests
                     return d.N + "|" + a.N + "," + a.Secret + "|" + a2.Secret + "|" + k.N;
                 }
 
+                // A virtual or abstract property read through the base type calls the override, the base's constructor too.
+                public static async Task<string> Virtuals()
+                {
+                    Made.Shape s = new Made.Sq(); var l = await Http.GetJson<List<Made.Sq>>("sq"); var t = 0.0; foreach (Made.Shape x in l) t += x.Area;
+                    Made.Base2 b = new Made.Base2(); Made.Base2 d = new Der2();
+                    return s.Name + ":" + s.Area + "|" + t + "|" + new Made.SAb().Seen + "|" + b.Kind + "," + d.Kind;
+                }
+
                 public static async Task<string> ReadOverrides()
                 {
                     var j1 = await Http.GetJson<Made.VB2>("obj"); var j2 = await Http.GetJson<Made.VB2>("v9"); var j3 = await Http.GetJson<Made.LPub>("obj"); var j4 = await Http.GetJson<Made.Gd<int>>("obj");
@@ -1645,6 +1659,8 @@ public sealed class ClientOnlyTests
         Assert.Equal("2,2,2|2,2,9|lp|0,0", Call(js, "BlazorAutoGen['Maker'].ReadOverrides()").AsString());
         js.Execute("responses.n1 = { n: 1 }; responses.s9 = { secret: 9 };");
         Assert.Equal("1|1,9|7|1", Call(js, "BlazorAutoGen['Maker'].Valid()").AsString());
+        js.Execute("responses.sq = [{ side: 3 }];");
+        Assert.Equal("s:4|9|11|base,der", Call(js, "BlazorAutoGen['Maker'].Virtuals()").AsString());
     }
 
     // The types compiled in a project of their own, with Blazor.AutoGen (which records what the reader can't see in
@@ -1812,6 +1828,8 @@ public sealed class ClientOnlyTests
                 public class VB { public virtual int Virt { get; set; } = 3; }
                 public class VD : VB { public override int Virt { get; set; } = 4; }
                 public class Str { public string? S { get; set; } public char C { get; set; } }
+                public abstract class Sh { public abstract double Area { get; } public string Name { get; set; } = "s"; }
+                public class Sq2 : Sh { public double Side { get; set; } = 2; public override double Area => Side * Side; }
             }
             [ClientOnly]
             public static partial class Writer
@@ -1824,6 +1842,7 @@ public sealed class ClientOnlyTests
                     await Http.PostJson("a", new W.FW { F = 0.1f, Fs = new List<float> { 0.1f, 1.1f } });
                     await Http.PostJson("a", new W.VD());
                     await Http.PostJson("a", new W.Str { S = "a\ud800", C = '\udc00' });
+                    await Http.PostJson("a", new W.Sq2());
                     try { await Http.PostJson("a", new W.Dbl { D = double.NaN }); return "no throw"; }
                     catch (Exception e) { return e.Message; }
                 }
@@ -1832,7 +1851,7 @@ public sealed class ClientOnlyTests
         js.Execute("responses.a = null;");
         Assert.StartsWith(".NET number values such as positive and negative infinity cannot be written as valid JSON.", Call(js, "BlazorAutoGen['Writer'].Run()").AsString());
         // (Half a surrogate pair is U+FFFD, which .NET writes escaped: "a\uFFFD".)
-        Assert.Equal("""{"plain":0}|{"s":"s","n":1,"d":2,"plain":0}|{"b2":0,"d1":0,"d3":0,"b1":0,"d2":0}|{"f":0.1,"fs":[0.1,1.1]}|{"virt":4}|{"s":"a""" + "\uFFFD" + "\",\"c\":\"\uFFFD\"}",
+        Assert.Equal("""{"plain":0}|{"s":"s","n":1,"d":2,"plain":0}|{"b2":0,"d1":0,"d3":0,"b1":0,"d2":0}|{"f":0.1,"fs":[0.1,1.1]}|{"virt":4}|{"s":"a""" + "\uFFFD" + "\",\"c\":\"\uFFFD\"}" + """|{"side":2,"area":4,"name":"s"}""",
             js.Evaluate("requests.map(r => r.init.body).join('|')").AsString());
     }
 
@@ -1861,6 +1880,19 @@ public sealed class ClientOnlyTests
         var watch = System.Diagnostics.Stopwatch.StartNew();
         Assert.Equal(40000, Call(js, "BlazorAutoGen['Reader'].Run()").AsNumber());
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"{watch.Elapsed}");
+    }
+
+    [Fact]
+    public void Escaped_braces_in_interpolated_strings_are_one_brace()
+    {
+        var (js, _) = Run(""""
+            [ClientOnly]
+            public static partial class Braces
+            {
+                public static string Run(int x3) => $"{{x}}" + "|" + $"{x3}{{}}" + "|" + $"a{{" + "|" + $@"{{{x3}}}\" + "|" + $$"""{x}{{x3}}""";
+            }
+            """");
+        Assert.Equal("{x}|3{}|a{|{3}\\|{x}3", Call(js, "BlazorAutoGen['Braces'].Run(3)").AsString()); // what .NET 10 gives
     }
 
     [Fact]
