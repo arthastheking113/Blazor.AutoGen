@@ -1479,7 +1479,8 @@ would differ the generated code does what .NET does:
   A body that does anything JavaScript can't is a build error at that line. An overridden
   auto-property has the override's initializer. Two things one JavaScript property per name can't
   hold are build errors: a property that hides another (`new`), and an override with code over an
-  auto-property (.NET runs that code wherever the property is read).
+  auto-property (.NET runs that code wherever the property is read). Code over an abstract or
+  computed property is fine.
 * **JSON.** What `Http.GetJson<T>`, `Http.PostJson<T>` and `Response.Json<T>` read is `T` as
   System.Text.Json (web defaults) makes it:
   * The object is made with the constructor .NET uses (`[JsonConstructor]`, else a public

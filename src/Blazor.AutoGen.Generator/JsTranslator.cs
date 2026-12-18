@@ -1933,7 +1933,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     // An auto-property a derived type overrides keeps its value in the derived type's own field: this
                     // initializer sets a field nobody reads. (Recorded for other projects: their derived types say.)
-                    if (OverriddenBelow(p)) continue;
+                    if (OverriddenBelow(p) || HiddenBelow(p)) continue;
                     string? value = null;
                     if (Initializer(p) is { } init)
                     {
@@ -2008,6 +2008,25 @@ namespace Blazor.AutoGen.Generator
             p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>()
                 .All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
 
+        private bool UsedInItsType(IPropertySymbol p) =>
+            p.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).Any(type =>
+            {
+                if (!_models.TryGetValue(type.SyntaxTree, out var model)) _models[type.SyntaxTree] = model = _compilation.GetSemanticModel(type.SyntaxTree);
+                return type.DescendantNodes().OfType<IdentifierNameSyntax>().Where(id => id.Identifier.ValueText == p.Name)
+                    .Any(id => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id, _ct).Symbol, p));
+            });
+
+        // A base's private property a property of the object being made (_concrete) has the name of: its initializer
+        // would set that one's JavaScript property (its own code doesn't read it, see Layout).
+        private bool HiddenBelow(IPropertySymbol p)
+        {
+            if (p.DeclaredAccessibility != Accessibility.Private) return false;
+            var owner = p.ContainingType.OriginalDefinition;
+            for (var t = _concrete; t is not null && !SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, owner); t = t.BaseType)
+                if (t.GetMembers(p.Name).OfType<IPropertySymbol>().Any(x => !x.IsStatic)) return true;
+            return false;
+        }
+
         // A property in $skip: by its declaring type, as an override's own initializer must still run.
         private static string SkipKey(IPropertySymbol p) => MetadataName(p.ContainingType) + "." + p.Name;
 
@@ -2019,11 +2038,16 @@ namespace Blazor.AutoGen.Generator
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer && p.Name != "EqualityContract"))
                 {
-                    if (p.IsOverride && !IsAuto(p) && p.OverriddenProperty is { } o && IsAuto(o))
+                    // (Over an abstract property, or a computed one, the code is the only value: fine. One compiled
+                    // elsewhere doesn't show whether it's an auto-property, and is taken as computed.)
+                    if (p.IsOverride && !IsAuto(p) && p.OverriddenProperty is { IsAbstract: false } o && o.DeclaringSyntaxReferences.Length > 0 && IsAuto(o))
                         return $"'{t.Name}.{p.Name}' overrides an auto-property with code, which .NET runs wherever the property is read";
                     if (p.IsOverride) continue;
                     for (var b = t.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
-                        if (b.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => !x.IsStatic) is { } hidden)
+                        if (b.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => !x.IsStatic) is { } hidden
+                            // A base's private property is another of its own, unless its code reads or sets it: then the
+                            // two would share one JavaScript property.
+                            && (hidden.DeclaredAccessibility != Accessibility.Private || UsedInItsType(hidden)))
                             return $"'{t.Name}.{p.Name}' hides '{hidden.ContainingType.Name}.{p.Name}' ('new'): .NET keeps two values, and a JavaScript object has one property of a name";
                 }
             return null;

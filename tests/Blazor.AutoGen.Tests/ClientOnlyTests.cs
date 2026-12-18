@@ -1565,6 +1565,11 @@ public sealed class ClientOnlyTests
             public class LPub : LP { }
             public record struct Rs(int A) { public Rs() : this(5) { B = 1; } public int B { get; set; } = 2; }
             public class Gd<TT> { public TT? First { get; set; } = default; public TT K { get; set; } = default!; }
+            public abstract class Ab2 { public abstract string Kind { get; } public int N { get; set; } }
+            public class Dog : Ab2 { public override string Kind => "dog"; }
+            public class LPriv { private int Secret { get; set; } = 3; public int N { get; set; } = 1; }
+            public class APriv : LPriv { public int Secret { get; set; } = 7; }
+            public class LBk { public virtual string Kind => "base"; public int N { get; set; } = 1; }
         }
         """;
 
@@ -1575,6 +1580,7 @@ public sealed class ClientOnlyTests
     {
         const string maker = """
             public class SP : Made.LP { public SP() { Mk += "+sp"; } }
+            public class AK : Made.LBk { public override string Kind => "ak"; }
             [ClientOnly]
             public static partial class Maker
             {
@@ -1598,6 +1604,14 @@ public sealed class ClientOnlyTests
                 {
                     var b = new Made.VB2(); var c = new Made.VC(); var lp = new Made.LPub(); var sp = new SP(); var rs = new Made.Rs(); var rs1 = new Made.Rs(1); var rd = default(Made.Rs); var g = new Made.Gd<int>();
                     return b.SeenA + "," + b.SeenB + "," + b.V + "|" + c.SeenA + "," + c.V + "," + c.Z + "|" + lp.Mk + "|" + sp.Mk + "|" + rs.A + "," + rs.B + "|" + rs1.A + "," + rs1.B + "|" + rd.A + "," + rd.B + "|" + g.First + "," + g.K;
+                }
+
+                // Not hiding nor overriding an auto-property: code over an abstract or computed property (another
+                // project's too), and a base's private property of the same name its code doesn't use.
+                public static async Task<string> Valid()
+                {
+                    var d = await Http.GetJson<Made.Dog>("n1"); var a = await Http.GetJson<Made.APriv>("s9"); var a2 = new Made.APriv(); var k = await Http.GetJson<AK>("obj");
+                    return d.N + "|" + a.N + "," + a.Secret + "|" + a2.Secret + "|" + k.N;
                 }
 
                 public static async Task<string> ReadOverrides()
@@ -1629,6 +1643,8 @@ public sealed class ClientOnlyTests
         Assert.Equal("2,2,2|2,2,5|lp|lp+sp|5,1|1,2|0,0|0,0", Call(js, "BlazorAutoGen['Maker'].Overrides()").AsString());
         js.Execute("responses.v9 = { v: 9 };");
         Assert.Equal("2,2,2|2,2,9|lp|0,0", Call(js, "BlazorAutoGen['Maker'].ReadOverrides()").AsString());
+        js.Execute("responses.n1 = { n: 1 }; responses.s9 = { secret: 9 };");
+        Assert.Equal("1|1,9|7|1", Call(js, "BlazorAutoGen['Maker'].Valid()").AsString());
     }
 
     // The types compiled in a project of their own, with Blazor.AutoGen (which records what the reader can't see in
