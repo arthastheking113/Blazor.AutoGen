@@ -276,10 +276,10 @@ namespace Blazor.AutoGen.Generator
                 .CreateSyntaxProvider(
                     static (node, _) => node is PropertyDeclarationSyntax { Initializer: not null, Parent: TypeDeclarationSyntax }
                         or ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null },
-                    static (ctx, ct) => ClientOnly.ReadDefault(ctx.Node, ctx.SemanticModel, ct))
-                .Where(static d => d is not null)
+                    static (ctx, ct) => new EquatableArray<ClientDefaultModel>(ClientOnly.ReadDefault(ctx.Node, ctx.SemanticModel, ct)))
+                .SelectMany(static (x, _) => x)
                 .Collect()
-                .Select(static (x, _) => new EquatableArray<ClientDefaultModel>(x.Select(d => d!).OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)))
+                .Select(static (x, _) => new EquatableArray<ClientDefaultModel>(x.OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientDefaults");
             context.RegisterSourceOutput(clientDefaults.Combine(enabled), static (spc, input) =>
             {

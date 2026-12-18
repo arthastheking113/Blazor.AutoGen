@@ -190,29 +190,39 @@ namespace Blazor.AutoGen.Generator
         /// when the type isn't one other assemblies can read as JSON, the initializer can't be translated, or the
         /// constructor only gives the properties their initial values.
         /// </summary>
-        public static ClientDefaultModel? ReadDefault(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
+        public static ClientDefaultModel[] ReadDefault(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
         {
-            if (model.Compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return null;
+            var none = Array.Empty<ClientDefaultModel>();
+            if (model.Compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return none;
             // A constructor that runs code (see JsTranslator.Plain): its body, as a function, or why it can't be one.
             if (syntax is ConstructorDeclarationSyntax or TypeDeclarationSyntax)
             {
                 var ctor = syntax is TypeDeclarationSyntax td
                     ? (model.GetDeclaredSymbol(td, ct) as INamedTypeSymbol)?.InstanceConstructors.FirstOrDefault(c => c.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct) == td))
                     : model.GetDeclaredSymbol(syntax, ct) as IMethodSymbol;
-                if (ctor is null || ctor.IsStatic || ctor.DeclaredAccessibility != Accessibility.Public || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsPlainData(ctor.ContainingType)) return null;
-                return JsTranslator.RecordedConstructorScript(ctor, model.Compilation, ct) is { } body
-                    ? new ClientDefaultModel(JsTranslator.MetadataName(ctor.ContainingType), JsTranslator.ConstructorKey(ctor), body) : null;
+                if (ctor is null || ctor.IsStatic || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsPlainData(ctor.ContainingType)) return none;
+                // A non-public one only when System.Text.Json reads the type with it ([JsonConstructor]): other projects
+                // can't see it in metadata, so its parameters are recorded too (".json").
+                var json = ctor.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConstructorAttribute");
+                if (ctor.DeclaredAccessibility != Accessibility.Public && !(json && ctor.Parameters.Length > 0)) return none;
+                if (JsTranslator.RecordedConstructorScript(ctor, model.Compilation, ct) is not { } body) return none;
+                var type = JsTranslator.MetadataName(ctor.ContainingType);
+                var key = JsTranslator.ConstructorKey(ctor);
+                var made = new ClientDefaultModel(type, key, body);
+                if (ctor.DeclaredAccessibility == Accessibility.Public) return new[] { made };
+                var parameters = ctor.Parameters.Select(x => x.Name + "\u0002" + (x.HasExplicitDefaultValue ? JsTranslator.RecordedArgument(x, model.Compilation, ct) : ""));
+                return new[] { made, new ClientDefaultModel(type, JsTranslator.JsonConstructorKey, string.Join("\u0001", new[] { key }.Concat(parameters))) };
             }
             if (syntax is not PropertyDeclarationSyntax property || model.GetDeclaredSymbol(property, ct) is not IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } p
-                || p.DeclaredAccessibility != Accessibility.Public || !IsRecordedType(p.ContainingType)) return null;
-            return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), p.Name, script) : null;
+                || p.DeclaredAccessibility != Accessibility.Public || !IsRecordedType(p.ContainingType)) return none;
+            return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), p.Name, script) } : none;
         }
 
         // A public data type other assemblies can read as JSON.
         private static bool IsRecordedType(INamedTypeSymbol type)
         {
             for (var t = type; t is not null; t = t.ContainingType)
-                if (t.DeclaredAccessibility != Accessibility.Public || t.IsGenericType) return false;
+                if (t.DeclaredAccessibility != Accessibility.Public) return false; // (a generic one by its open name: Page`1)
             if (type.IsStatic || type.TypeKind is not (TypeKind.Class or TypeKind.Struct) || JsTranslator.IsClientOnly(type) || JsTranslator.IsBrowserType(type))
                 return false;
             // Data derives from object or from the app's own types: not a component, a controller, an exception, a DbContext.
@@ -402,16 +412,24 @@ namespace Blazor.AutoGen.Generator
             // first, then the object is made (make), then the others are read and set; a missing required one throws.
             "const $fa = k => /^[\\x00-\\x7f]*$/.test(k) ? k.toUpperCase() : k;\n" +
             "const $pk = k => /[. '\\/\"\\[\\]()\\t\\n\\r\\f\\b\\\\\\u0085\\u2028\\u2029]/.test(k) ? \"['\" + k + \"']\" : \".\" + k;\n" +
-            "const $obj = (v, p, fold, props, make, type, req) => {\n" +
-            "  if (v == null) return v;\n" +
-            "  const at = new Map(props.map(x => [fold(x[0]), x])), keys = Object.keys(v), j = Object.create(null);\n" +
-            "  const read = ph => { for (const k of keys) { const x = at.get(fold(k)); if (x && (x[2] | 0) === ph) j[x[0]] = x[1] ? x[1](v[k], p + $pk(k)) : v[k]; } };\n" +
-            "  read(1);\n" +
-            "  const o = make(j);\n" +
-            "  read(0);\n" +
-            "  for (const x of props) if (!x[2] && x[0] in j) o[x[0]] = j[x[0]];\n" +
-            "  if (req) $required(j, type, req);\n" +
-            "  return o;\n" +
+            // (Made once per type: the names, and each key's folded form, are looked up, not recomputed.) A missing
+            // required property throws before a constructor with parameters runs, and after a parameterless one.
+            "const $obj = (fold, props, make, type, req) => {\n" +
+            "  const at = new Map(props.map(x => [fold(x[0]), x])), params = props.some(x => x[2]), folded = new Map();\n" +
+            "  const find = k => { let u = folded.get(k); if (u === undefined) { if (folded.size > 4096) folded.clear(); folded.set(k, u = fold(k)); } return at.get(u); };\n" +
+            "  return (v, p) => {\n" +
+            "    if (v == null) return v;\n" +
+            "    const keys = Object.keys(v), j = Object.create(null);\n" +
+            "    const read = ph => { for (const k of keys) { const x = find(k); if (x && (x[2] | 0) === ph) j[x[0]] = x[1] ? x[1](v[k], p + $pk(k)) : v[k]; } };\n" +
+            "    const check = () => { if (req) $required(new Set(keys.map(k => find(k)?.[0])), type, req); };\n" +
+            "    read(1);\n" +
+            "    if (params) check();\n" +
+            "    const o = make(j);\n" +
+            "    read(0);\n" +
+            "    for (const x of props) if (!x[2] && x[0] in j) o[x[0]] = j[x[0]];\n" +
+            "    if (!params) check();\n" +
+            "    return o;\n" +
+            "  };\n" +
             "};\n" +
             // A read (value, path) of a JSON value as .NET reads a type: null, where it can't hold one, throws; check
             // ($jvInt, $jvReal, $jv) checks its kind; inner reads what's inside.
@@ -421,9 +439,11 @@ namespace Blazor.AutoGen.Generator
             // What .NET writes (see JsTranslator.JsonWrite): props [name, write, skip (1: when null; or a test for the default)].
             "const $out = (v, props) => { if (v == null) return v; const o = {}; for (const [k, w, c] of props) { const x = v[k]; if (c === 1 ? x == null : c && c(x)) continue; o[k] = w ? w(x) : x; } return o; };\n" +
             "const $fin = x => { if (x != null && !Number.isFinite(x)) throw new Error(\".NET number values such as positive and negative infinity cannot be written as valid JSON. To make it work when using 'JsonSerializer', consider specifying 'JsonNumberHandling.AllowNamedFloatingPointLiterals' (see https://learn.microsoft.com/dotnet/api/system.text.json.serialization.jsonnumberhandling).\"); return x; };\n" +
+            // .NET writes half a surrogate pair as U+FFFD.
+            "const $wstr = s => s == null ? s : s.replace(/[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]/g, \"\\ufffd\");\n" +
             "const $f32 = x => { if ($fin(x) == null) return x; const a = Math.fround(x); for (let n = 1; n <= 9; n++) { const t = Number(a.toPrecision(n)); if (Math.fround(t) === a) return t; } return a; };\n" +
             "const $jsonNull = (type, path) => new Error(\"The JSON value could not be converted to \" + type + \". Path: \" + path + \".\");\n" +
-            "const $required = (v, type, keys) => { const missing = keys.filter(k => v[k] === undefined); if (missing.length) throw new Error(\"JSON deserialization for type '\" + type + \"' was missing required properties including: \" + missing.map(k => \"'\" + k + \"'\").join(\", \") + \".\"); };\n" +
+            "const $required = (seen, type, keys) => { const missing = keys.filter(k => !seen.has(k)); if (missing.length) throw new Error(\"JSON deserialization for type '\" + type + \"' was missing required properties including: \" + missing.map(k => \"'\" + k + \"'\").join(\", \") + \".\"); };\n" +
             "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +

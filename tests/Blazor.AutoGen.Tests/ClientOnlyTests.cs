@@ -1550,6 +1550,14 @@ public sealed class ClientOnlyTests
             public record Rec(int X) { public int Y { get; init; } = X * 10; }
             public record BaseRec(int A);
             public record Sub(int B) : BaseRec(B + 1);
+            public class T1 { public T1() : this(3) { Log += "T"; } public T1(int x) { Log += "x" + x; } public string Log { get; set; } = "i"; }
+            public struct S2 { public S2(int x) : this() { X = x; } public int X { get; set; } public int Y { get; set; } = 4; }
+            public struct S1 { public S1() { Y = 9; } public S1(int x) : this() { X = x; } public int X { get; set; } public int Y { get; set; } }
+            public record Rn(int A) { public Rn(string s) : this(s.Length) { Note = "s"; } public string Note { get; set; } = "n"; }
+            public class B0 { public B0() { Seen = V; } public virtual int V { get; set; } = 1; public int Seen { get; set; } }
+            public class D0 : B0 { public override int V { get; set; } = 2; }
+            public class Page<TT> { public List<TT> Items { get; set; } = new(); public int Size { get; set; } = 10; }
+            public class G1<TT> { public G1(TT v) { Val = v; Count = 1; } public TT Val { get; set; } public int Count { get; set; } }
         }
         """;
 
@@ -1570,11 +1578,32 @@ public sealed class ClientOnlyTests
                     return o.Items.Count + o.Name + "|" + x.X + "," + x.A + "|" + x2.X + "," + x2.A + "|" + c.A + "," + c.B + "|" + d.V + "," + d.W + "|" + it.Items.Count + "|"
                         + pt.X + dpt.X + arr[0].X + pn.X + pn2.X + h.A.X + h.B.X + "|" + ord.Log + "|" + rec.X + "," + rec.Y + "|" + sub.A + "," + sub.B;
                 }
+
+                public static string Chained()
+                {
+                    var t1 = new Made.T1(); var s2 = new Made.S2(5); var s1 = new Made.S1(5); var rn = new Made.Rn("abc"); var rw = rn with { A = 1 };
+                    var d0 = new Made.D0(); var page = new Made.Page<int>(); var g1 = new Made.G1<string>("s");
+                    return t1.Log + "|" + s2.X + "," + s2.Y + "|" + s1.X + "," + s1.Y + "|" + rn.A + rn.Note + rw.A + rw.Note + "|" + d0.Seen + "," + d0.V + "|" + page.Items.Count + "," + page.Size + "|" + g1.Val + g1.Count;
+                }
+
+                public static async Task<string> Read()
+                {
+                    var t1 = await Http.GetJson<Made.T1>("obj");
+                    var d0 = await Http.GetJson<Made.D0>("obj");
+                    var page = await Http.GetJson<Made.Page<int>>("obj");
+                    var full = await Http.GetJson<Made.Page<int>>("page");
+                    return t1.Log + "|" + d0.Seen + "," + d0.V + "|" + page.Items.Count + "," + page.Size + "|" + full.Items.Count + "," + full.Size;
+                }
             }
             """;
         var js = compiledElsewhere ? Elsewhere(Made, maker) : Run(Made + "\n" + maker).Engine;
         // What .NET 10 prints.
         Assert.Equal("0def|8,9|6,1|1,50|6,12|0|2000700|init;ctor;|3,30|5,4", Call(js, "BlazorAutoGen['Maker'].Run()").AsString());
+        // ': this(...)' then the body; a struct's ': this()' with and without its own; an override's initializer, not
+        // its base's; a generic type (from another project, by its open name).
+        Assert.Equal("ix3T|5,4|5,9|3s1s|2,2|0,10|s1", Call(js, "BlazorAutoGen['Maker'].Chained()").AsString());
+        js.Execute("responses.obj = {}; responses.page = { items: [1] };");
+        Assert.Equal("ix3T|2,2|0,10|1,10", Call(js, "BlazorAutoGen['Maker'].Read()").AsString());
     }
 
     // The types compiled in a project of their own, with Blazor.AutoGen (which records what the reader can't see in
@@ -1639,6 +1668,8 @@ public sealed class ClientOnlyTests
             public class Two { public Two() { X = 1; } public Two(int x) { X = x; } public int X { get; set; } }
             public struct Ps { public Ps(int x) { X = x + 1; } public int X { get; } }
             public class Node { public int V { get; set; } public Node? Next { get; set; } public List<Node> Kids { get; set; } = new(); }
+            public class D6 { public D6(int a) { if (a < 0) throw new ArgumentException("neg"); A = a; } public int A { get; } public required string N { get; set; } }
+            public class PrivCtor { [System.Text.Json.Serialization.JsonConstructor] private PrivCtor(int a) { A = a + 1; } public PrivCtor() { A = -1; } public int A { get; set; } }
         }
         """;
 
@@ -1675,6 +1706,10 @@ public sealed class ClientOnlyTests
                     await Try(async () => (await Http.GetJson<J.Two>("obj")).X.ToString());
                     await Try(async () => (await Http.GetJson<J.Ps>("priv")).X.ToString());
                     await Try(async () => { var n = await Http.GetJson<J.Node>("node"); return n.V + "|" + n.Next!.V + "|" + n.Next.Kids[0].V + "|" + n.Kids.Count; });
+                    await Try(async () => { var d = await Http.GetJson<J.D6>("d6"); return "ok"; });
+                    await Try(async () => { var d = await Http.GetJson<J.D6>("d6b"); return d.A + d.N; });
+                    await Try(async () => (await Http.GetJson<J.PrivCtor>("obj")).A.ToString());
+                    await Try(async () => (await Http.GetJson<J.PrivCtor>("chain")).A.ToString());
                     return string.Join("\n", outs);
                 }
             }
@@ -1688,6 +1723,7 @@ public sealed class ClientOnlyTests
               u8: { f: "3.4028235e38" }, u9: JSON.parse('{"c":"\\ud800"}'), u10: JSON.parse('{"s":"\\ud800"}'), u11: JSON.parse('{"s":"a\\udc00"}'), u12: JSON.parse('{"c":"\\ud83d\\ude00"}'), u13: { s: "😀" },
               n0: { x: 1 }, n1: null, cv0: { count: null }, cv1: { count: "x" }, pt: { q: 5 }, get: { x: 5, y: 6 }, obj: {}, xf: { a: 3 }, chain: { a: 1 },
               m0: { a: 1, b: 2 }, m1: { b: "x", a: "y" }, priv: { x: 5 }, node: { v: 1, next: { v: 2, kids: [{ v: 3 }] } },
+              d6: { a: -1 }, d6b: { a: 1, n: "x" },
             });
             """);
         static string Bad(string type, string path) => $"The JSON value could not be converted to {type}. Path: {path}.";
@@ -1701,6 +1737,8 @@ public sealed class ClientOnlyTests
             "Each parameter in the deserialization constructor on type 'J.NoProp' must bind to an object property or field on deserialization. Each parameter name and type must match with a property or field on the object. Fields are only considered when 'JsonSerializerOptions.IncludeFields' is enabled. The name match can be case-insensitive.",
             "null", Bad("J.CtorVal", "$.count"), Bad("J.CtorVal", "$.count"), Bad("J.Pt", "$.q"), "1|6", "2", "0", "0|0", "0|def", "6|9", "8|9", "0|50", "1|50",
             "10|2", Bad("J.Mixed", "$.a"), "3", "1", "0", "1|2|3|0",
+            // A missing required property throws before a constructor with parameters runs; a private [JsonConstructor].
+            "JSON deserialization for type 'J.D6' was missing required properties including: 'n'.", "1x", "1", "2",
         ];
         Assert.Equal(string.Join("\n", expected), Call(js, "BlazorAutoGen['Reader'].Run()").AsString());
     }
@@ -1728,6 +1766,9 @@ public sealed class ClientOnlyTests
                 public class BaseO { public int B1 { get; set; } [System.Text.Json.Serialization.JsonPropertyOrder(-5)] public int B2 { get; set; } }
                 public class Ord : BaseO { public int D1 { get; set; } [System.Text.Json.Serialization.JsonPropertyOrder(2)] public int D2 { get; set; } public int D3 { get; set; } }
                 public class FW { public float F { get; set; } public List<float> Fs { get; set; } = new(); }
+                public class VB { public virtual int Virt { get; set; } = 3; }
+                public class VD : VB { public override int Virt { get; set; } = 4; }
+                public class Str { public string? S { get; set; } public char C { get; set; } }
             }
             [ClientOnly]
             public static partial class Writer
@@ -1738,6 +1779,8 @@ public sealed class ClientOnlyTests
                     await Http.PostJson("a", new W.Wr { N = 1, S = "s", D = 2, P = new W.Pt2 { X = -0.0 } });
                     await Http.PostJson("a", new W.Ord());
                     await Http.PostJson("a", new W.FW { F = 0.1f, Fs = new List<float> { 0.1f, 1.1f } });
+                    await Http.PostJson("a", new W.VD());
+                    await Http.PostJson("a", new W.Str { S = "a\ud800", C = '\udc00' });
                     try { await Http.PostJson("a", new W.Dbl { D = double.NaN }); return "no throw"; }
                     catch (Exception e) { return e.Message; }
                 }
@@ -1745,7 +1788,8 @@ public sealed class ClientOnlyTests
             """);
         js.Execute("responses.a = null;");
         Assert.StartsWith(".NET number values such as positive and negative infinity cannot be written as valid JSON.", Call(js, "BlazorAutoGen['Writer'].Run()").AsString());
-        Assert.Equal("""{"plain":0}|{"s":"s","n":1,"d":2,"plain":0}|{"b2":0,"d1":0,"d3":0,"b1":0,"d2":0}|{"f":0.1,"fs":[0.1,1.1]}""",
+        // (Half a surrogate pair is U+FFFD, which .NET writes escaped: "a\uFFFD".)
+        Assert.Equal("""{"plain":0}|{"s":"s","n":1,"d":2,"plain":0}|{"b2":0,"d1":0,"d3":0,"b1":0,"d2":0}|{"f":0.1,"fs":[0.1,1.1]}|{"virt":4}|{"s":"a""" + "\uFFFD" + "\",\"c\":\"\uFFFD\"}",
             js.Evaluate("requests.map(r => r.init.body).join('|')").AsString());
     }
 

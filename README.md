@@ -1502,7 +1502,7 @@ would differ the generated code does what .NET does:
     `[JsonPropertyOrder]`.
   * `[JsonIgnore]`d properties are left out. So are `WhenWritingNull` and `WhenWritingDefault`
     properties that hold their default.
-  * A `float` has its fewest digits (`0.1`).
+  * A `float` has its fewest digits (`0.1`), and half a surrogate pair in a string becomes U+FFFD.
   * A NaN or infinite `double` throws, since .NET can't write it.
   * A computed property in the body is a build error, since .NET would send it.
 
@@ -1515,8 +1515,9 @@ Where that can't reach:
 * **Packages without Blazor.AutoGen.** A data type from a package that doesn't use it gives a
   missing property its type's default (`0`, `null`), not its initializer, and its constructors'
   bodies don't run: nothing recorded them.
-* **The JSON text itself.** `JSON.parse` keeps only the last of two identical names, so the
-  first isn't checked. A `-0.0` double is sent as `0`.
+* **The JSON text itself.** `JSON.parse` keeps one value for a name written twice: the last, but in
+  the first one's place. So the first isn't checked, and `{"A":1,"a":2,"A":3}` reads 2 where .NET
+  reads 3. A `-0` double or float is sent as `0`.
 * **Numbers JSON writes another way.** `5.0` and `1e2` for an `int` read as 5 and 100, where
   System.Text.Json throws. The browser's `JSON.parse` makes the same number of `5` and `5.0`.
 * **The end of the messages.** They stop at the path, without the line and byte position
@@ -1639,7 +1640,7 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 |---|---|---|---|
 | One method that toggles a class | 674 bytes | 416 | 347 |
 | The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,088 bytes | 1,959 | 1,706 |
-| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 30,412 bytes | 10,052 | 8,922 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 30,671 bytes | 10,151 | 8,976 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's

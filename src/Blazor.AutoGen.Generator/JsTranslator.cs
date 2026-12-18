@@ -44,6 +44,8 @@ namespace Blazor.AutoGen.Generator
         private bool _invariantNext;            // the next interpolated string formats its holes in the invariant culture
         private string? _self;                  // in a data type's constructor (or getter): the object, which 'this' and its own properties name
         private readonly HashSet<IMethodSymbol> _constructing = new(SymbolEqualityComparer.Default); // constructors being translated
+        private INamedTypeSymbol? _concrete;    // the type of the object a constructor being translated makes
+        private bool _recording;                // translating a constructor for its project to record (RecordedConstructorScript)
 
         private JsTranslator(Compilation compilation, CancellationToken ct)
         {
@@ -728,18 +730,29 @@ namespace Blazor.AutoGen.Generator
             string ObjectShape(INamedTypeSymbol dto)
             {
                 var properties = Properties(dto).Where(p => IsData(p) && !IgnoredAlways(p)).ToList();
-                var ctor = JsonConstructor(dto, node);
-                var bound = new Dictionary<IParameterSymbol, IPropertySymbol?>(SymbolEqualityComparer.Default);
-                foreach (var parameter in ctor?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty)
+                // The constructor's parameters (name, type, default) and how it's called: a private [JsonConstructor]
+                // of a type compiled elsewhere isn't in its metadata, only in what its project recorded.
+                List<(string Name, ITypeSymbol? Type, string Fallback)> signature;
+                Func<List<string>, string> make;
+                if (HiddenJsonConstructor(dto, node) is { } hidden) (signature, make) = hidden;
+                else
+                {
+                    var ctor = JsonConstructor(dto, node);
+                    signature = (ctor?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty)
+                        .Select(x => (x.Name, (ITypeSymbol?)x.Type, x.HasExplicitDefaultValue ? DefaultArgument(x, node) : Default(x.Type, node))).ToList();
+                    make = args => Construct(dto, ctor ?? Parameterless(dto), args, node);
+                }
+                var bound = new List<IPropertySymbol?>();
+                foreach (var parameter in signature)
                 {
                     var match = Properties(dto).FirstOrDefault(p => IsData(p) && string.Equals(p.Name, parameter.Name, StringComparison.OrdinalIgnoreCase)
-                                                                   && SymbolEqualityComparer.Default.Equals(p.Type, parameter.Type));
+                                                                   && SymbolEqualityComparer.Default.Equals(p.Type, parameter.Type ?? p.Type));
                     // .NET refuses to read the type at all.
                     if (match is null)
                         return "($v, $p) => { if ($v != null) throw new Error(" + Str($"Each parameter in the deserialization constructor on type '{ClrTypeName(dto)}' must bind to an object property or field on deserialization. Each parameter name and type must match with a property or field on the object. Fields are only considered when 'JsonSerializerOptions.IncludeFields' is enabled. The name match can be case-insensitive.") + "); return $v; }";
-                    bound[parameter] = IgnoredAlways(match) ? null : match;
+                    bound.Add(IgnoredAlways(match) ? null : match);
                 }
-                var parameters = new HashSet<IPropertySymbol>(bound.Values.Where(p => p is not null)!, SymbolEqualityComparer.Default);
+                var parameters = new HashSet<IPropertySymbol>(bound.Where(p => p is not null)!, SymbolEqualityComparer.Default);
                 var entries = new List<string>();
                 foreach (var p in properties)
                 {
@@ -749,15 +762,12 @@ namespace Blazor.AutoGen.Generator
                     entries.Add("[" + Str(JsonName(p)) + (read is null && !isParameter ? "" : ", " + (read ?? "0")) + (isParameter ? ", 1" : "") + "]");
                 }
                 // The constructor's arguments: the JSON's values, or the parameters' defaults.
-                var args = (ctor?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty).Select(parameter =>
-                {
-                    var fallback = parameter.HasExplicitDefaultValue ? DefaultArgument(parameter, node) : Default(parameter.Type, node);
-                    return bound[parameter] is { } p ? "(" + Str(JsonName(p)) + " in $j ? $j[" + Str(JsonName(p)) + "] : " + fallback + ")" : fallback;
-                }).ToList();
-                var made = Construct(dto, ctor ?? Parameterless(dto), args, node);
+                var args = signature.Select((parameter, i) =>
+                    bound[i] is { } p ? "(" + Str(JsonName(p)) + " in $j ? $j[" + Str(JsonName(p)) + "] : " + parameter.Fallback + ")" : parameter.Fallback).ToList();
+                var made = make(args);
                 var required = properties.Where(p => p.IsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute")).ToList();
                 var fold = properties.All(p => JsonName(p).All(c => c < 128)) ? "$fa" : "$ci";
-                return "($v, $p) => $obj($v, $p, " + fold + ", [" + string.Join(", ", entries) + "], ($j) => " + (made.StartsWith("{", StringComparison.Ordinal) ? "(" + made + ")" : made)
+                return "$obj(" + fold + ", [" + string.Join(", ", entries) + "], ($j) => " + (made.StartsWith("{", StringComparison.Ordinal) ? "(" + made + ")" : made)
                        + (required.Count == 0 ? "" : ", " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(JsonName(p)))) + "]") + ")";
             }
 
@@ -765,6 +775,28 @@ namespace Blazor.AutoGen.Generator
             if (rootRead is null) return null;
             return "(() => { " + string.Join(" ", definitions) + " return " + rootRead + "; })()";
         }
+
+        // A non-public [JsonConstructor] of a type compiled elsewhere, as its project recorded it (".json": the
+        // constructor's key, then each parameter's name and default, see ClientOnly.ReadDefault); null when none was.
+        private (List<(string Name, ITypeSymbol? Type, string Fallback)> Signature, Func<List<string>, string> Make)? HiddenJsonConstructor(INamedTypeSymbol type, SyntaxNode node)
+        {
+            if (RecordedScript(type, JsonConstructorKey) is not { } recorded) return null;
+            var parts = recorded.Split('\u0001');
+            if (RecordedScript(type, parts[0]) is not { } script) return null;
+            var signature = parts.Skip(1).Select(x => x.Split('\u0002')).Select(x =>
+            {
+                var property = Properties(type).FirstOrDefault(p => string.Equals(p.Name, x[0], StringComparison.OrdinalIgnoreCase));
+                return (x[0], property?.Type, x.Length > 1 && x[1].Length > 0 ? x[1] : Default(property?.Type, node));
+            }).ToList();
+            return (signature, args =>
+            {
+                if (script.StartsWith("!", StringComparison.Ordinal))
+                    return Error(node, $"'{type.ToDisplayString()}'s constructor runs code that can't be translated, so the object can't be made in the browser: {script.Substring(1)}");
+                return "(($this) => { (" + script + ")(" + string.Join(", ", new[] { "$this", "0" }.Concat(args)) + "); return $this; })(" + Zeros(type, node) + ")";
+            });
+        }
+
+        internal const string JsonConstructorKey = ".json";
 
         // The JSON kind a .NET type reads: i(nteger, with its range), e(num, a number in its underlying range), d(ouble),
         // f(loat), u (an unsigned integer, no sign), b(ool), s(tring), c(har), o(bject), l(ist or array); null for others.
@@ -826,6 +858,7 @@ namespace Blazor.AutoGen.Generator
                 if (t is null) return null;
                 if (t.SpecialType == SpecialType.System_Double) return "$fin";
                 if (t.SpecialType == SpecialType.System_Single) return "$f32";
+                if (t.SpecialType is SpecialType.System_String or SpecialType.System_Char) return "$wstr";
                 if ((t is IArrayTypeSymbol || IsListLike(t) || t.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.IEnumerable<T>")
                     && t.SpecialType != SpecialType.System_String && ElementType(t) is { } element)
                     return Write(element) is { } each ? "(($x) => $x == null ? $x : $x.map(" + each + "))" : null;
@@ -1822,8 +1855,9 @@ namespace Blazor.AutoGen.Generator
         private bool Constructor(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node)
         {
             if (!_constructing.Add(ctor)) { Error(node, $"'{type.Name}'s constructors make a '{type.Name}' again, endlessly"); return false; }
-            var (model, self, binding, bindingType, guard) = (_model, _self, _binding, _bindingType, _guard);
+            var (model, self, binding, bindingType, guard, concrete) = (_model, _self, _binding, _bindingType, _guard, _concrete);
             _self = "$this";
+            _concrete = type;
             (_binding, _bindingType, _guard) = (null, null, false);
             try
             {
@@ -1831,7 +1865,7 @@ namespace Blazor.AutoGen.Generator
             }
             finally
             {
-                (_model, _self, _binding, _bindingType, _guard) = (model, self, binding, bindingType, guard);
+                (_model, _self, _binding, _bindingType, _guard, _concrete) = (model, self, binding, bindingType, guard, concrete);
                 _constructing.Remove(ctor);
             }
         }
@@ -1847,7 +1881,7 @@ namespace Blazor.AutoGen.Generator
                     Error(node, $"'{type.ToDisplayString()}'s constructor runs code that can't be translated, so the object can't be made in the browser: {script.Substring(1)}");
                     return false;
                 }
-                w.Line("(" + script + ")(" + string.Join(", ", new[] { "$this" }.Concat(parameters)) + ");");
+                w.Line("(" + script + ")(" + string.Join(", ", new[] { "$this", Skips(type) }.Concat(parameters)) + ");");
                 return true;
             }
             var syntax = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault();
@@ -1877,28 +1911,44 @@ namespace Blazor.AutoGen.Generator
                 viaThis = call is ConstructorInitializerSyntax ci && ci.IsKind(SyntaxKind.ThisConstructorInitializer);
             }
 
-            if (viaThis) return Nested(type, next!, nextArgs!, w, node);
+            // A struct's ': this()' with no parameterless constructor of its own is zeros: then this one runs its
+            // initializers, as one without ': this()' does.
+            if (viaThis && next!.IsImplicitlyDeclared && type.IsValueType) (viaThis, next, nextArgs) = (false, null, null);
 
-            // Its own initializers, in declaration order (a record's positional properties are its parameters).
-            if (syntax is TypeDeclarationSyntax && type.IsRecord)
-                foreach (var p in ctor.Parameters)
-                    if (Positional(type, p) is { } positional)
-                        w.Line(Self(positional) + " = " + Name(p.Name) + ";");
-            foreach (var p in type.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic))
+            if (viaThis)
             {
-                if (Initializer(p) is { } init)
-                {
-                    Use(init.SyntaxTree);
-                    w.Line(Self(p) + " = " + Value(init.Value) + ";");
-                }
-                else if (Recorded(p) is { } recorded) w.Line(Self(p) + " = " + recorded + ";");
+                if (!Nested(type, next!, nextArgs!, w, node)) return false;
             }
-            if (syntax is null && type.IsRecord)
-                foreach (var p in ctor.Parameters)
-                    if (Properties(type).FirstOrDefault(x => x.Name == p.Name) is { } prop)
-                        w.Line(Self(prop) + " = " + Name(p.Name) + ";");
-            if (DtoBase(type) is { } baseType && (next ?? Parameterless(baseType)) is { } baseCtor
-                && !Nested(baseType, baseCtor, nextArgs ?? new List<string>(), w, node)) return false;
+            else
+            {
+                // Its own initializers, in declaration order (a record's positional properties are its parameters).
+                if (syntax is TypeDeclarationSyntax && type.IsRecord)
+                    foreach (var p in ctor.Parameters)
+                        if (Positional(type, p) is { } positional)
+                            w.Line(Self(positional) + " = " + Name(p.Name) + ";");
+                foreach (var p in type.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic))
+                {
+                    // An auto-property a derived type overrides keeps its value in the derived type's own field: this
+                    // initializer sets a field nobody reads. (Recorded for other projects: their derived types say.)
+                    if (OverriddenBelow(p)) continue;
+                    string? value = null;
+                    if (Initializer(p) is { } init)
+                    {
+                        Use(init.SyntaxTree);
+                        value = Value(init.Value);
+                    }
+                    else if (Recorded(p) is { } recorded) value = recorded;
+                    if (value is null) continue;
+                    var set = Self(p) + " = " + value + ";";
+                    w.Line(_recording && Overridable(p) ? "if (!$skip || !$skip.has(" + Str(JsonName(p)) + ")) " + set : set);
+                }
+                if (syntax is null && type.IsRecord)
+                    foreach (var p in ctor.Parameters)
+                        if (Properties(type).FirstOrDefault(x => x.Name == p.Name) is { } prop)
+                            w.Line(Self(prop) + " = " + Name(p.Name) + ";");
+                if (DtoBase(type) is { } baseType && (next ?? Parameterless(baseType)) is { } baseCtor
+                    && !Nested(baseType, baseCtor, nextArgs ?? new List<string>(), w, node)) return false;
+            }
 
             // Its body.
             if (syntax is ConstructorDeclarationSyntax body)
@@ -1938,6 +1988,32 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
+        // Whether an auto-property of the object being made (_concrete) overrides this one: then this one's
+        // initializer sets a field the property no longer reads.
+        private bool OverriddenBelow(IPropertySymbol p)
+        {
+            var owner = p.ContainingType.OriginalDefinition;
+            for (var t = _concrete; t is not null && !SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, owner); t = t.BaseType)
+                foreach (var q in t.GetMembers(p.Name).OfType<IPropertySymbol>())
+                    for (var o = q.OverriddenProperty; o is not null; o = o.OverriddenProperty)
+                        if (SymbolEqualityComparer.Default.Equals(o.OriginalDefinition, p.OriginalDefinition) && IsData(q)) return true;
+            return false;
+        }
+
+        private static bool Overridable(IPropertySymbol p) => (p.IsVirtual || p.IsAbstract || p.IsOverride) && !p.IsSealed && !p.ContainingType.IsSealed;
+
+        // The JSON names of a recorded constructor's properties (its type's and its bases') that the object being made
+        // overrides, which the script must not initialize ($skip); inside a recorded script, its own $skip too.
+        private string Skips(INamedTypeSymbol type)
+        {
+            var names = new List<string>();
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
+                    if (!p.IsStatic && OverriddenBelow(p)) names.Add(Str(JsonName(p)));
+            if (names.Count == 0) return _recording ? "$skip" : "0";
+            return "new Set([" + string.Join(", ", names) + (_recording ? ", ...($skip || [])" : "") + "])";
+        }
+
         // $this.prop, for a constructor's statements.
         private static string Self(IPropertySymbol p)
         {
@@ -1950,7 +2026,8 @@ namespace Blazor.AutoGen.Generator
         private string? RecordedConstructor(IMethodSymbol ctor) =>
             ctor.DeclaringSyntaxReferences.Length > 0 || ctor.IsImplicitlyDeclared ? null : RecordedScript(ctor.ContainingType, ConstructorKey(ctor));
 
-        internal static string ConstructorKey(IMethodSymbol ctor) => ".ctor(" + string.Join(",", ctor.Parameters.Select(p => ClrTypeName(p.Type))) + ")";
+        // (A generic type's constructor by its own parameter types: .ctor(T), whatever T is where it's used.)
+        internal static string ConstructorKey(IMethodSymbol ctor) => ".ctor(" + string.Join(",", ctor.OriginalDefinition.Parameters.Select(p => ClrTypeName(p.Type))) + ")";
 
         private string Anonymous(AnonymousObjectCreationExpressionSyntax ao) =>
             "{ " + string.Join(", ", ao.Initializers.Select(i =>
@@ -2298,12 +2375,21 @@ namespace Blazor.AutoGen.Generator
         {
             var chain = new List<INamedTypeSymbol>();
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object && t.ToDisplayString() != "System.ValueType"; t = t.BaseType) chain.Insert(0, t);
-            var seen = new HashSet<string>();
+            // In the base's place, but the most derived one: an override (its initializer, its attributes).
+            var found = new List<IPropertySymbol>();
+            var at = new Dictionary<string, int>();
             foreach (var t in chain)
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
-                    if (!p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod is not null
-                        && p.Name != "EqualityContract" && seen.Add(p.Name))
-                        yield return p;
+                    if (!p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod is not null && p.Name != "EqualityContract")
+                    {
+                        if (at.TryGetValue(p.Name, out var i)) found[i] = p;
+                        else
+                        {
+                            at[p.Name] = found.Count;
+                            found.Add(p);
+                        }
+                    }
+            return found;
         }
 
         // A property's name in JSON: its [JsonPropertyName], or its name in camelCase.
@@ -2405,7 +2491,7 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         public static string? RecordedConstructorScript(IMethodSymbol ctor, Compilation compilation, CancellationToken ct)
         {
-            var t = new JsTranslator(compilation, ct);
+            var t = new JsTranslator(compilation, ct) { _recording = true };
             var type = ctor.ContainingType;
             var node = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).FirstOrDefault();
             if (node is null || t.Plain(type, ctor)) return null;
@@ -2414,9 +2500,14 @@ namespace Blazor.AutoGen.Generator
             var ok = t.Constructor(type, ctor, w, node);
             if (!ok || t._diagnostics.Count > 0)
                 return "!" + (t._diagnostics.FirstOrDefault()?.Arguments.LastOrDefault() ?? "it can't be translated");
-            var parameters = new[] { "$this" }.Concat(ctor.Parameters.Select(p => Name(p.Name)));
+            // $skip: the properties the object being made overrides (see Skips).
+            var parameters = new[] { "$this", "$skip" }.Concat(ctor.Parameters.Select(p => Name(p.Name)));
             return JsMinifier.Minify("(" + string.Join(", ", parameters) + ") => {\n" + w + "}");
         }
+
+        /// <summary>An optional parameter's default, as JavaScript, for its assembly to record.</summary>
+        public static string RecordedArgument(IParameterSymbol p, Compilation compilation, CancellationToken ct) =>
+            JsMinifier.Minify(new JsTranslator(compilation, ct).DefaultArgument(p, null));
 
         private string Default(ITypeSymbol? t, SyntaxNode? node)
         {
