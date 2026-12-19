@@ -225,6 +225,9 @@ namespace Blazor.AutoGen.Generator
             // A settable property whose accessors run code: other projects can't keep what it does ("set:Name").
             if (JsTranslator.HasAccessorCode(p, ct))
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.SetterKey(p), "!its accessors run code") };
+            // A computed get-only property (not virtual): its getter is .NET code the app can't keep ("code:Name").
+            if (p.SetMethod is null && !p.IsVirtual && !p.IsOverride && !p.IsAbstract && JsTranslator.RunsCode(p, ct))
+                return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.ComputedKey(p), "!computed") };
             // A virtual computed property: its getter, which an object of the type made in another project carries.
             if (JsTranslator.IsPlainData(p.ContainingType) && JsTranslator.RecordedGetterScript(p, model.Compilation, ct) is { } getter)
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.GetterKey(p), getter) };
@@ -539,20 +542,21 @@ namespace Blazor.AutoGen.Generator
             "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return ms === 0 ? $done : $finishes(new Promise(r => { if (ms !== -1) setTimeout(r, ms); })); };\n" +
             // Tasks that have finished (Task.CompletedTask, which is $done, Task.Delay and Task.WhenAll once they have): await
             // goes on at once for these, ($ready($w = task) || await $w), as .NET does ($w: read at once, before anything runs).
-            // A null task throws, as .NET's await does ($task).
-            "const $finished = new WeakSet();\n" +
-            "const $finish = p => { $finished.add(p); return p; };\n" +
-            "const $finishes = p => { p.then(() => $finished.add(p), () => {}); return p; };\n" +
+            // A null task throws, as .NET's await does ($task); one that failed throws its failure at once ($finished: 0 when it
+            // succeeded, [failure] when it failed).
+            "const $finished = new WeakMap();\n" +
+            "const $finish = p => { $finished.set(p, 0); return p; };\n" +
+            "const $finishes = p => { p.then(() => $finished.set(p, 0), e => $finished.set(p, [e])); return p; };\n" +
             "const $done = $finish(Promise.resolve());\n" +
             "const $task = t => t ?? $throw($nre());\n" +
-            "const $ready = t => $finished.has($task(t));\n" +
+            "const $ready = t => { const f = $finished.get($task(t)); if (f) throw f[0]; return f === 0; };\n" +
             "let $w;\n" +
             // byIndex: the Task<T> overloads, which throw the failure of the first task in their order instead.
             "const $whenAll = (ps, byIndex) => {\n" +
             "  if (ps == null) throw new Error(\"Value cannot be null. (Parameter 'tasks')\");\n" +
             "  const a = [...ps];\n" +
             "  if (a.some(p => p == null)) throw new Error(\"The tasks argument included a null value. (Parameter 'tasks')\");\n" +
-            "  return !byIndex && a.every(p => $finished.has(p)) ? $finish(Promise.resolve()) : (byIndex ? (p => p) : $finishes)(new Promise((ok, fail) => {\n" +
+            "  return !byIndex && a.every(p => $finished.get(p) === 0) ? $finish(Promise.resolve()) : (byIndex ? (p => p) : $finishes)(new Promise((ok, fail) => {\n" +
             "    const out = new Array(a.length); let left = a.length, first = -1, failure;\n" +
             "    if (left === 0) { ok(out); return; }\n" +
             "    a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (first < 0 || byIndex && i < first) { first = i; failure = e; } })\n" +

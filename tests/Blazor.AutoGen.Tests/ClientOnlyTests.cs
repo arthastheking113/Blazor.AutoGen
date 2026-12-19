@@ -750,13 +750,38 @@ public sealed class ClientOnlyTests
                     async Task F() { log.Add("in"); await d; log.Add("a"); await all; log.Add("b"); }
                     var x = F(); log.Add("caller"); await x;
                     r.Add(string.Join(",", log));
+                    // A WhenAll that failed throws again at once.
+                    log.Clear();
+                    async Task Fail(string m) { await Task.Delay(one); throw new InvalidOperationException(m); }
+                    var w = Task.WhenAll(Fail("a"));
+                    try { await w; } catch (Exception e) { log.Add(e.Message); }
+                    async Task G() { log.Add("in"); try { await w; } catch (Exception e) { log.Add("again " + e.Message); } log.Add("after"); }
+                    var g = G(); log.Add("caller"); await g;
+                    r.Add(string.Join(",", log));
                     return string.Join("\n", r);
                 }
             }
             """);
         var nre = "Object reference not set to an instance of an object.";
         Assert.Equal(string.Join("\n", nre, nre, nre, "The tasks argument included a null value. (Parameter 'tasks')", "Value cannot be null. (Parameter 'tasks')",
-            "The tasks argument included a null value. (Parameter 'tasks')", "in,a,b,caller"), Call(js, "BlazorAutoGen['Ops'].Run(1)").AsString());
+            "The tasks argument included a null value. (Parameter 'tasks')", "in,a,b,caller", "a,in,again a,after,caller"), Call(js, "BlazorAutoGen['Ops'].Run(1)").AsString());
+    }
+
+    // A computed get-only property of a type compiled in another project (with Blazor.AutoGen, which records it): .NET
+    // computes it, where an object made here, JSON read and JSON sent would keep a plain value.
+    [Theory]
+    [InlineData("new T.C().X")]
+    [InlineData("(await Http.GetJson<T.C>(\"c\")).X")]
+    [InlineData("await Http.PostJson<int>(\"u\", new T.C { A = 3 })")]
+    public void A_computed_property_of_a_type_compiled_elsewhere_fails_the_build(string use)
+    {
+        const string types = "namespace T { public class C { public int A { get; set; } = 2; public int X => A * 10; public int Y { get { return A + 1; } } } }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+        using var image = new MemoryStream();
+        Assert.True(compiled.Emit(image).Success);
+        var app = "[ClientOnly] public static partial class Ui { public static async Task<int> R() { await Task.Yield(); return " + use + "; } }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app, ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("is computed by .NET code"));
     }
 
     // A property whose accessors run code: .NET runs it on every read and write, a JavaScript object's property doesn't.

@@ -2167,8 +2167,14 @@ namespace Blazor.AutoGen.Generator
         }
 
         // An accessor with a body (or an expression-bodied property) in any of its declarations.
-        private static bool RunsCode(IPropertySymbol p, CancellationToken ct) =>
-            Declarations(p, ct).Any(d => d.ExpressionBody is not null || d.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true);
+        internal static bool RunsCode(IPropertySymbol p, CancellationToken ct) => Declarations(p, ct).Any(HasBody);
+
+        private static bool HasBody(PropertyDeclarationSyntax d) =>
+            d.ExpressionBody is not null || d.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true;
+
+        // A get-only property of a type compiled elsewhere whose getter is code its project recorded ("code:Name"): .NET
+        // computes it, where JSON and an object made here keep a plain value.
+        internal static string ComputedKey(IPropertySymbol p) => "code:" + p.Name;
 
         private bool UsedInItsType(IPropertySymbol p) =>
             p.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).Any(type =>
@@ -2238,7 +2244,8 @@ namespace Blazor.AutoGen.Generator
                 Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' is computed by code that can't be translated: {script.Substring(1)}");
                 return null;
             }
-            var declaration = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>().FirstOrDefault();
+            // (a partial property's code is in its implementing part)
+            var declaration = Declarations(p, _ct).OrderBy(d => HasBody(d) ? 0 : 1).FirstOrDefault();
             var get = declaration?.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
             var expression = declaration?.ExpressionBody?.Expression ?? get?.ExpressionBody?.Expression;
             var block = get?.Body;
@@ -2658,9 +2665,9 @@ namespace Blazor.AutoGen.Generator
         {
             if (p.SetMethod is not null || p.ContainingType.IsAnonymousType) return true;
             if (p.ContainingType.IsRecord && p.ContainingType.InstanceConstructors.Any(c => c.Parameters.Any(x => x.Name == p.Name))) return true;
-            var declarations = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>().ToList();
-            return declarations.Count == 0
-                   || declarations.All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
+            return p.DeclaringSyntaxReferences.Length == 0
+                ? RecordedScript(p.ContainingType, ComputedKey(p)) is null // (recorded by a project with Blazor.AutoGen)
+                : !RunsCode(p, _ct);
         }
 
         internal static bool IsPlainData(INamedTypeSymbol type) => Behaviour(type) is null;

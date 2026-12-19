@@ -275,7 +275,7 @@ namespace Blazor.AutoGen.Generator
             var clientDefaults = context.SyntaxProvider
                 .CreateSyntaxProvider(
                     static (node, _) => node is PropertyDeclarationSyntax { Parent: TypeDeclarationSyntax } p
-                        ? p.Initializer is not null || p.Modifiers.Any(m => m.Text is "virtual" or "override")
+                        ? p.Initializer is not null || p.ExpressionBody is not null || p.Modifiers.Any(m => m.Text is "virtual" or "override")
                           || p.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true
                         : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null },
                     static (ctx, ct) => new EquatableArray<ClientDefaultModel>(ClientOnly.ReadDefault(ctx.Node, ctx.SemanticModel, ct)))
