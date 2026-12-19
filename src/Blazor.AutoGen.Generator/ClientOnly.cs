@@ -32,7 +32,8 @@ namespace Blazor.AutoGen.Generator
             var partial = type.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<TypeDeclarationSyntax>()
                 .Any(d => d.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)));
             var fileLocal = type.IsFileLocal;
-            var canEmit = type.IsStatic && partial && type.ContainingType is null && !type.IsGenericType && !fileLocal && type.TypeKind == TypeKind.Class && type.Name != "Js";
+            var canEmit = type.IsStatic && partial && type.ContainingType is null && !type.IsGenericType && !fileLocal && type.TypeKind == TypeKind.Class && type.Name != "Js"
+                          && !type.GetMembers("Js").Any(m => !m.IsImplicitlyDeclared); // (both reported below)
             if (type.TypeKind != TypeKind.Class || !type.IsStatic || !partial)
                 Problem(type, $"[ClientOnly] class '{name}' must be a 'static partial class': the generator adds its Js helpers to it.");
             if (type.ContainingType is not null || type.IsGenericType || fileLocal)
@@ -221,6 +222,9 @@ namespace Blazor.AutoGen.Generator
             }
             if (syntax is not PropertyDeclarationSyntax property || model.GetDeclaredSymbol(property, ct) is not IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } p
                 || p.DeclaredAccessibility != Accessibility.Public || !IsRecordedType(p.ContainingType)) return none;
+            // A settable property whose accessors run code: other projects can't keep what it does ("set:Name").
+            if (JsTranslator.HasAccessorCode(p, ct))
+                return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.SetterKey(p), "!its accessors run code") };
             // A virtual computed property: its getter, which an object of the type made in another project carries.
             if (JsTranslator.IsPlainData(p.ContainingType) && JsTranslator.RecordedGetterScript(p, model.Compilation, ct) is { } getter)
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.GetterKey(p), getter) };
@@ -355,10 +359,15 @@ namespace Blazor.AutoGen.Generator
             "const $throw = e => { throw e; };\n" +
             // string.Join: a null separator is none, null items throw .NET's ArgumentNullException (p: the parameter's name).
             "const $join = (s, v, p, f) => { if (v == null) throw new Error(\"Value cannot be null. (Parameter '\" + p + \"')\"); v = [...v]; return (f ? v.map(x => f(x)) : v).join(s ?? \"\"); };\n" +
-            // What a catch sees: a null dereference (JavaScript's TypeError on null or undefined, in any engine's words, some of which
-            // name the list version's Symbol instead, or
-            // throw null) as .NET's NullReferenceException.
-            "const $nre = e => e == null || e instanceof TypeError && /null|undefined|not a function|not iterable|Symbol/.test(e.message) ? new Error(\"Object reference not set to an instance of an object.\") : e;\n" +
+            // What a catch sees: a null dereference (JavaScript's TypeError on null or undefined, in any engine's words, some
+            // of which name the list version's Symbol instead, or throw null) as .NET's NullReferenceException. An error
+            // from other JavaScript (JsObject's calls, $ext) keeps its own message ($keep).
+            "const $nre = e => e == null || e instanceof TypeError && !e.$$k && /null|undefined|not a function|not iterable|Symbol/.test(e.message) ? new Error(\"Object reference not set to an instance of an object.\") : e;\n" +
+            "const $keep = e => { if (e instanceof Error) e.$$k = 1; return e; };\n" +
+            // JsObject.Call/Invoke (n: the method's name, null to call o itself): undefined is null, and what the other
+            // JavaScript throws keeps its message; a null o is a null dereference.
+            "const $ext = (o, n, a) => { if (o == null) throw $nre(); const f = n === null ? o : o[n]; if (typeof f !== \"function\") throw $keep(new TypeError((n ?? \"the value\") + \" is not a function\")); try { return f.apply(n === null ? void 0 : o, a) ?? null; } catch (e) { throw $keep(e); } };\n" +
+            "const $extAsync = (o, n, a) => Promise.resolve($ext(o, n, a)).then(v => v ?? null, e => { throw $keep(e); });\n" +
             "const $copy = s => s == null ? s : { ...s };\n" +
             "const $toInt = (x, min, max) => x == null ? x : Number.isNaN(x) ? 0 : Math.min(Math.max(Math.trunc(x), min), max) + 0;\n" +
             "const $text = v => v == null ? \"\" : typeof v === \"number\" ? $num(v) : typeof v === \"boolean\" ? (v ? \"True\" : \"False\") : String(v);\n" +
@@ -527,12 +536,16 @@ namespace Blazor.AutoGen.Generator
             // t: the value as .NET writes it when $text can't tell (an enum's name, a float's digits).
             "const $noMatch = (v, t) => new Error(\"Non-exhaustive switch expression failed to match its input.\" + (v == null ? \"\" : \"\\nUnmatched value was \" + (t ?? $text(v)) + \".\"));\n" +
             // Task.Delay(-1) waits for ever; Task.WhenAll lets every task finish, then throws the failure that came first.
-            "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return ms === 0 ? null : new Promise(r => { if (ms !== -1) setTimeout(r, ms); }); };\n" +
-            // await Task.Delay(ms): (($w = $delay(ms)) && await $w), which doesn't wait when there's nothing to wait for.
+            "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return ms === 0 ? $done : new Promise(r => { if (ms !== -1) setTimeout(r, ms); }); };\n" +
+            // Tasks that have finished (Task.CompletedTask, which is $done, Task.Delay(0), Task.WhenAll of such): await goes
+            // on at once for these, ($finished.has($w = task) || await $w), as .NET does ($w: read at once, before anything runs).
+            "const $finished = new WeakSet();\n" +
+            "const $finish = p => { $finished.add(p); return p; };\n" +
+            "const $done = $finish(Promise.resolve());\n" +
             "let $w;\n" +
             // byIndex: the Task<T> overloads, which throw the failure of the first task in their order instead.
-            "const $whenAll = (ps, byIndex) => new Promise((ok, fail) => {\n" +
-            "  const a = [...ps], out = new Array(a.length); let left = a.length, first = -1, failure;\n" +
+            "const $whenAll = (ps, byIndex, a = [...ps]) => !byIndex && a.every(p => $finished.has(p)) ? $finish(Promise.resolve()) : new Promise((ok, fail) => {\n" +
+            "  const out = new Array(a.length); let left = a.length, first = -1, failure;\n" +
             "  if (left === 0) { ok(out); return; }\n" +
             "  a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (first < 0 || byIndex && i < first) { first = i; failure = e; } })\n" +
             "    .then(() => { if (--left === 0) first >= 0 ? fail(failure) : ok(out); }));\n" +

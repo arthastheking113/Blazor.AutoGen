@@ -406,13 +406,23 @@ namespace Blazor.AutoGen.Generator
             return (IsNullable(info.Type) ? "$fround(" : "Math.fround(") + code + ")";
         }
 
-        // await of a task that has finished goes on at once in .NET, where JavaScript's await always waits for its turn:
-        // Task.CompletedTask, Task.FromResult(x) and a Delay of 0 aren't awaited. (A method's task that has finished is,
-        // see the README.)
+        // await of a task that has finished goes on at once in .NET, where JavaScript's await always waits for its turn.
+        // A finished Task is in $finished (Task.CompletedTask, Task.Delay(0), Task.WhenAll of such), which an await of a Task
+        // checks for, through a variable or ConfigureAwait too; Task.FromResult(x) awaited where it's made is x. (A
+        // method's task that has finished is still awaited, see the README.)
         private string Await(AwaitExpressionSyntax aw)
         {
             var operand = aw.Expression;
-            while (operand is ParenthesizedExpressionSyntax p) operand = p.Expression;
+            while (true)
+            {
+                while (operand is ParenthesizedExpressionSyntax p) operand = p.Expression;
+                // t.ConfigureAwait(false) is t ({this}).
+                if (operand is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait" } ma } ca
+                    && ca.ArgumentList.Arguments.All(a => _model.GetConstantValue(a.Expression, _ct).HasValue)
+                    && _model.GetSymbolInfo(ca, _ct).Symbol?.ContainingType?.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks")
+                    operand = ma.Expression;
+                else break;
+            }
             var symbol = _model.GetSymbolInfo(operand, _ct).Symbol;
             var name = symbol is null ? "" : symbol.ContainingType?.ToDisplayString() + "." + symbol.Name;
             switch (name)
@@ -422,16 +432,19 @@ namespace Blazor.AutoGen.Generator
                 case "System.Threading.Tasks.Task.FromResult" or "System.Threading.Tasks.ValueTask.FromResult" when operand is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } fr:
                     return Wrap(Value(fr.ArgumentList.Arguments[0].Expression));
                 case "System.Threading.Tasks.Task.Delay" or "Blazor.AutoGen.Browser.Window.Delay"
-                    when operand is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } delay && ((IMethodSymbol)symbol!).Parameters[0].Type.SpecialType == SpecialType.System_Int32:
+                    when operand is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } delay && ((IMethodSymbol)symbol!).Parameters[0].Type.SpecialType == SpecialType.System_Int32
+                         && _model.GetConstantValue(delay.ArgumentList.Arguments[0].Expression, _ct) is { HasValue: true, Value: int ms }:
                     // A constant: 0 doesn't wait, another always does.
-                    if (_model.GetConstantValue(delay.ArgumentList.Arguments[0].Expression, _ct) is { HasValue: true, Value: int ms })
-                        return ms == 0 ? "void 0" : "await " + Expr(operand);
-                    // $delay gives null for 0 ($w: read at once, before anything else can run).
-                    return "(($w = " + Expr(operand) + ") && await $w)";
+                    return ms == 0 ? "void 0" : "await " + Expr(operand);
             }
-            return "await " + Wrap(Expr(aw.Expression));
+            var code = Wrap(Expr(operand));
+            // A Task (no result) may have finished ($w: read at once, before anything else can run); an async method's, or a
+            // browser API's but Delay's, never is.
+            var fresh = symbol is IMethodSymbol { IsAsync: true } || symbol is IMethodSymbol m && m.Name != "Delay" && (IsBrowserType(m.ContainingType) || Attribute(m, TemplateAttributeName) is not null);
+            return !fresh && _model.GetTypeInfo(operand, _ct).Type?.ToDisplayString() is "System.Threading.Tasks.Task"
+                ? "($finished.has($w = " + code + ") || await $w)"
+                : "await " + code;
         }
-
         private static bool IsChecked(IOperation operation) => operation switch
         {
             IBinaryOperation b => b.IsChecked,
@@ -707,6 +720,7 @@ namespace Blazor.AutoGen.Generator
                         && _model.GetDeclaredSymbol(within, _ct) is INamedTypeSymbol owner
                         && owner.GetMembers(p.Name).OfType<IPropertySymbol>().Any(x => x.IsOverride))
                         return Error(node, $"'base.{p.Name}' is the base's own value, which .NET keeps apart from the override's and a JavaScript object can't");
+                    if (IsDto(p.ContainingType) && AccessorCode(p) is { } accessorCode) return Error(node, accessorCode);
                     if (IsDto(p.ContainingType) && (IsData(p) || Dispatched(p)))
                     {
                         // A JSON name that isn't an identifier ("my-prop", "größe") is read with brackets. A float read from
@@ -2135,7 +2149,8 @@ namespace Blazor.AutoGen.Generator
         // An auto-property: no accessor with a body (one compiled elsewhere can't tell, and counts).
         private bool IsAuto(IPropertySymbol p) =>
             p.DeclaringSyntaxReferences.Length == 0
-                ? RecordedScript(p.ContainingType, GetterKey(p)) is null // compiled: computed when its getter was recorded
+                // compiled: computed when its getter was recorded, or its accessors' code ("set:Name")
+                ? RecordedScript(p.ContainingType, GetterKey(p)) is null && RecordedScript(p.ContainingType, SetterKey(p)) is null
                 : p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>()
                     .All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
 
@@ -2168,6 +2183,20 @@ namespace Blazor.AutoGen.Generator
             && (p.DeclaringSyntaxReferences.Length > 0 ? !IsAuto(p) : RecordedScript(p.ContainingType, GetterKey(p)) is not null);
 
         internal static string GetterKey(IPropertySymbol p) => "get:" + p.Name;
+
+        internal static string SetterKey(IPropertySymbol p) => "set:" + p.Name;
+
+        // A settable property whose accessors run code (a body, or C# 14's 'field'): .NET runs it on every get and set,
+        // where a JavaScript object keeps a plain value. Null when there's none.
+        private string? AccessorCode(IPropertySymbol p) =>
+            p.SetMethod is not null && !p.IsStatic && !IsAuto(p)
+                ? $"'{p.ContainingType.Name}.{p.Name}' runs code in its accessors, which .NET runs on every read and write and a JavaScript object's property doesn't; make it an auto-property and do the work in this method"
+                : null;
+
+        /// <summary>For its assembly to record ("set:Name"): a settable property of a data type whose accessors run code.</summary>
+        internal static bool HasAccessorCode(IPropertySymbol p, CancellationToken ct) =>
+            p.SetMethod is not null && p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<PropertyDeclarationSyntax>()
+                .Any(d => d.ExpressionBody is not null || d.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true);
 
         private List<IPropertySymbol> Getters(INamedTypeSymbol type) => type.IsValueType ? new List<IPropertySymbol>() : Properties(type).Where(Getter).ToList();
 
@@ -2261,6 +2290,7 @@ namespace Blazor.AutoGen.Generator
                     // A getter is defined on the object (Getters); a setter of code can't go with it.
                     if (Dispatched(p) && !IsAuto(p) && p.SetMethod is not null)
                         return $"'{t.Name}.{p.Name}' is virtual with a setter of code, which .NET runs wherever it's set";
+                    if (AccessorCode(p) is { } code) return code;
                     if (p.IsOverride) continue;
                     for (var b = t.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
                         if (b.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => !x.IsStatic) is { } hidden
@@ -2528,7 +2558,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Threading.Tasks.Task.FromResult(TResult)"] = "Promise.resolve({0})",
             ["System.Threading.Tasks.Task.ConfigureAwait(bool)"] = "{this}",
             ["System.Threading.Tasks.Task<TResult>.ConfigureAwait(bool)"] = "{this}",
-            ["System.Threading.Tasks.Task.CompletedTask"] = "Promise.resolve()",
+            ["System.Threading.Tasks.Task.CompletedTask"] = "$done", // one finished task, as in .NET, which an await doesn't wait for
             // A change moves the list's version, which a foreach over it checks ($each).
             ["System.Collections.Generic.List<T>.Add(T)"] = "$bump({this}).push({0})",
             ["System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)"] = "$bump({this}).push(...$notNull({0}, \"collection\"))",

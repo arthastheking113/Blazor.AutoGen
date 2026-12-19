@@ -210,23 +210,23 @@ namespace Blazor.AutoGen.Browser
         public void Set(string name, object? value) => throw Browser.Only();
 
         /// <summary>Calls a method.</summary>
-        [JsTemplate("{this}[{0}](...{1})")]
+        [JsTemplate("$ext({this}, {0}, {1})")]
         public void Call(string name, params object?[] args) => throw Browser.Only();
 
         /// <summary>Calls a method and returns its result.</summary>
-        [JsTemplate("({this}[{0}](...{1}) ?? null)")]
+        [JsTemplate("$ext({this}, {0}, {1})")]
         public T Call<T>(string name, params object?[] args) => throw Browser.Only();
 
         /// <summary>Calls a method that returns a promise, to await.</summary>
-        [JsTemplate("{this}[{0}](...{1})")]
+        [JsTemplate("$extAsync({this}, {0}, {1})")]
         public Task<T> CallAsync<T>(string name, params object?[] args) => throw Browser.Only();
 
         /// <summary>Calls this value as a function.</summary>
-        [JsTemplate("({this}(...{0}) ?? null)")]
+        [JsTemplate("$ext({this}, null, {0})")]
         public T Invoke<T>(params object?[] args) => throw Browser.Only();
 
         /// <summary>Calls this value as a function that returns a promise, to await.</summary>
-        [JsTemplate("({this}(...{0}) ?? null)")]
+        [JsTemplate("$extAsync({this}, null, {0})")]
         public Task<T> InvokeAsync<T>(params object?[] args) => throw Browser.Only();
 
         /// <summary>The same value, as another type.</summary>

@@ -682,6 +682,76 @@ public sealed class ClientOnlyTests
             Call(js, "BlazorAutoGen['Ops'].Run(0)").AsString());
     }
 
+    // What .NET 10 gives: a finished task (Task.Delay(0), Task.CompletedTask, Task.WhenAll of them, through a variable or
+    // ConfigureAwait) is awaited at once; JavaScript's own errors keep their messages in a catch; JsObject's calls give
+    // null for undefined.
+    [Fact]
+    public void Finished_tasks_and_javascripts_own_errors_behave_as_in_dotnet()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Ops
+            {
+                public static async Task<string> Run(int zero)
+                {
+                    Task t = Task.Delay(zero); Task? u = null;
+                    var r = (t == null) + "|" + (u == null) + "|" + (t == u) + "|" + (t == Task.CompletedTask) + "|" + (Task.WhenAll(t, Task.CompletedTask) == Task.CompletedTask);
+                    var log = new List<string>();
+                    async Task F(int z) { log.Add("in"); var v = Task.Delay(z); await v; log.Add("1"); await Task.WhenAll(Task.Delay(0), Task.CompletedTask); log.Add("2"); await Task.Delay(z).ConfigureAwait(false); log.Add("3"); await Task.CompletedTask.ConfigureAwait(false); log.Add("4"); await Task.WhenAll(new List<Task>()); log.Add("5"); }
+                    var x = F(zero); log.Add("caller"); await x;
+                    var o = JsObject.Global("lib");
+                    string e1, e2, e3;
+                    try { o.Call("boom"); e1 = "no"; } catch (Exception e) { e1 = e.Message; }
+                    try { o.Call("nofn"); e2 = "no"; } catch (Exception e) { e2 = e.Message; }
+                    try { await o.CallAsync<int>("later"); e3 = "no"; } catch (Exception e) { e3 = e.Message; }
+                    var a = await o.CallAsync<string?>("undef");
+                    var b = o.Call<string?>("nothing");
+                    var l = new List<string?> { a, b, null };
+                    return r + "\n" + string.Join(",", log) + "\n" + e1 + "\n" + e2 + "\n" + e3 + "\n" + l.IndexOf(null) + new List<string?> { b, null }.IndexOf(null);
+                }
+            }
+            """);
+        js.Execute("""
+            globalThis.lib = {
+              boom() { throw new TypeError("Cannot convert undefined or null to object"); },
+              later: async () => { throw new TypeError("x is null"); },
+              undef: async () => undefined,
+              nothing() { }
+            };
+            """);
+        Assert.Equal(string.Join("\n", "False|True|False|True|False", "in,1,2,3,4,5,caller", "Cannot convert undefined or null to object", "nofn is not a function", "x is null", "00"),
+            Call(js, "BlazorAutoGen['Ops'].Run(0)").AsString());
+    }
+
+    // A property whose accessors run code: .NET runs it on every read and write, a JavaScript object's property doesn't.
+    [Theory]
+    [InlineData(false, "new T.C1 { X = 5 }.X")]
+    [InlineData(false, "Set(new T.C2())")]
+    [InlineData(false, "(await Http.GetJson<T.C2>(\"c\")).X")]
+    [InlineData(true, "new T.C1 { X = 5 }.X")]
+    [InlineData(true, "(await Http.GetJson<T.C2>(\"c\")).X")]
+    public void Properties_whose_accessors_run_code_fail_the_build(bool compiledElsewhere, string use)
+    {
+        const string types = """
+            namespace T
+            {
+                public class C1 { private int _x; public int X { get => _x; set => _x = value * 2; } }
+                public class C2 { private int _x; public int X { get { return _x; } set { _x = value < 0 ? 0 : value; } } }
+            }
+            """;
+        var app = "[ClientOnly] public static partial class Ui { " + (use.StartsWith("Set") ? "private static int Set(T.C2 c) { c.X = -1; return 0; } " : "") + "public static async Task<int> R() { await Task.Yield(); return " + use + "; } }";
+        System.Collections.Immutable.ImmutableArray<Diagnostic> diagnostics;
+        if (compiledElsewhere)
+        {
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+            using var image = new MemoryStream();
+            Assert.True(compiled.Emit(image).Success);
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app, ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out diagnostics);
+        }
+        else Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types + "\n" + app, ProjectKind.Server), out _, out diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("runs code in its accessors"));
+    }
+
     [Fact]
     public void Console_writes_values_as_dotnet_does()
     {

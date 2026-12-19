@@ -1530,11 +1530,14 @@ Where that can't reach:
 * **Numbers JSON writes another way.** `5.0` and `1e2` for an `int` read as 5 and 100, where
   System.Text.Json throws. The browser's `JSON.parse` makes the same number of `5` and `5.0`.
 * **An `await` of a task that has already finished.** .NET goes on at once; the browser's `await`
-  always lets the caller run first. `Task.CompletedTask`, `Task.FromResult(x)` and `Task.Delay(0)` aren't
-  awaited, so they keep .NET's order, but an `async` method's task is: `var t = F(); Log(); await t;`
-  logs after `F`'s first `await` here, even when `F` finished without waiting.
+  always lets the caller run first. A `Task` known to have finished (`Task.CompletedTask`, `Task.Delay(0)`,
+  `Task.WhenAll` of such, kept in a variable or through `ConfigureAwait` too) and `await Task.FromResult(x)`
+  written where it's made keep .NET's order. An `async` method's task, and a `Task<T>` that isn't
+  awaited where it's made, don't: `var t = F(); Log(); await t;` logs after `F`'s first `await` here,
+  even when `F` finished without waiting.
 * **Null dereferences outside a `catch`.** In a `catch (Exception e)`, reading a member of null gives
-  .NET's `Object reference not set to an instance of an object.`; one that reaches
+  .NET's `Object reference not set to an instance of an object.` (what a library called through `JsObject`
+  throws keeps its own message); one that reaches
   `BlazorAutoGen.onError` or the console is the browser's own `TypeError`.
 * **The end of the messages.** They stop at the path, without the line and byte position
   System.Text.Json adds, which a parsed object no longer has.
@@ -1572,7 +1575,8 @@ combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, a
 `string.Join` over `object` items held in a variable (a boxed `float` or enum is only a number there),
 `Contains`/`IndexOf` on structs and records (which compare by value), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
-rules), integer arithmetic in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`
+rules), a data type's settable property whose accessors run code (a body, or C# 14's `field`: .NET runs it on
+every read and write, a JavaScript object's property doesn't), integer arithmetic in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`
 (JavaScript's integers wrap, as unchecked C#'s do: write `unchecked(...)`), a `[ClientOnly]` class named `Js`,
 and calls into a `[ClientOnly]` class compiled in a project where Blazor.AutoGen didn't run (no script
 for the browser). Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
@@ -1660,8 +1664,8 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
 | One method that toggles a class | 682 bytes | 421 | 351 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,310 bytes | 2,056 | 1,792 |
-| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 31,175 bytes | 10,284 | 9,136 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,434 bytes | 2,112 | 1,843 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 31,452 bytes | 10,370 | 9,205 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's
