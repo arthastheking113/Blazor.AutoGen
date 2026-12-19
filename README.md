@@ -1541,11 +1541,11 @@ Where that can't reach:
   .NET's `Object reference not set to an instance of an object.` (what a library called through `JsObject`
   throws keeps its own message); one that reaches
   `BlazorAutoGen.onError` or the console is the browser's own `TypeError`.
-* **The last digit of `Math` functions.** `Math.Sin`, `Cos`, `Tan`, `Atan`, `Atan2`, `Exp`, `Log`,
-  `Log10`, `Log2`, `Pow` and `Cbrt` are the browser's, which may round the last bit of a result
-  another way than .NET (as .NET itself does from one OS to another): `Math.Cbrt(-0.002513314158429072)`
+* **The last digit of `Math` functions.** `Math.Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`,
+  `Exp`, `Log`, `Log10`, `Log2`, `Pow` and `Cbrt` are the browser's, which may round the last bit of a
+  result another way than .NET (as .NET itself does from one OS to another): `Math.Cbrt(-0.002513314158429072)`
   is `-0.13596138895319632` in .NET on Windows and `-0.1359613889531963` in V8. `+ - * /`, `Sqrt`,
-  `Abs`, `Floor`, `Round` and the like are exact in both.
+  `Abs`, `Floor`, `Ceiling` and `Truncate` are exact in both.
 * **The end of the messages.** They stop at the path, without the line and byte position
   System.Text.Json adds, which a parsed object no longer has.
 
@@ -1579,7 +1579,8 @@ arrays and `Math` have their common members. Your own browser APIs can be added 
 value's .NET type when it's held as `object`, an interface or a type parameter (`==` between them,
 constant patterns and `switch` on them, `Contains`/`IndexOf` among them, unboxing `(int)o` and casts to a
 derived type: a boxed `5` isn't `5.0` in .NET, and two equal strings are two objects), an array used as
-an array of its base type (`object[] a = strings`), a `switch` expression with no `_` arm over a
+an array, `IList<T>` or `ICollection<T>` of its base type (`object[] a = strings`; passing one to a
+`JsObject` call is fine), a `switch` expression with no `_` arm over a
 `[Flags]` enum or one with members of one value, fields and
 properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
 generic methods, operators and conversions your types define (`operator +`, `implicit operator`),

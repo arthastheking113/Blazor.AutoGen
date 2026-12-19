@@ -406,9 +406,11 @@ namespace Blazor.AutoGen.Generator
         private string Expr(ExpressionSyntax e, bool statement = false)
         {
             var info = _model.GetTypeInfo(e, _ct);
-            // object[] o = strings: .NET checks each write's type (ArrayTypeMismatchException), a JavaScript array doesn't.
-            if (info.Type is IArrayTypeSymbol fromArray && info.ConvertedType is IArrayTypeSymbol toArray
-                && !SymbolEqualityComparer.Default.Equals(fromArray.ElementType, toArray.ElementType))
+            // object[] o = strings (or an IList<object>, ICollection<object> of them): .NET checks each write's type
+            // (ArrayTypeMismatchException), a JavaScript array doesn't. Passed to the browser (a JsObject call's params
+            // object?[]), nothing writes to it.
+            if (info.Type is IArrayTypeSymbol fromArray && WritableAs(info.ConvertedType) is { } written
+                && !SymbolEqualityComparer.Default.Equals(fromArray.ElementType, written) && !ToBrowser(e))
                 return Error(e, "an array used as an array of a base type (covariance) isn't supported: .NET checks the type of what's written to it");
             // A char used as a number (int code = s[0]; c >= 48; counts[c]) is its UTF-16 code, as C# converts it.
             if (IsChar(info.Type) && !IsChar(info.ConvertedType) && IsNumeric(info.ConvertedType))
@@ -1680,6 +1682,19 @@ namespace Blazor.AutoGen.Generator
                 return nullSafe ? "(($a) => $a == null ? $a : " + Fit(to, "$a") + ")(" + value + ")" : Fit(to, value);
             return value;
         }
+
+        // The element type of an array, or of a list interface one can be written through.
+        private static ITypeSymbol? WritableAs(ITypeSymbol? t) => t switch
+        {
+            IArrayTypeSymbol a => a.ElementType,
+            INamedTypeSymbol { TypeArguments.Length: 1 } n when n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>" => n.TypeArguments[0],
+            _ => null,
+        };
+
+        // An argument of a browser API (a [BrowserType]'s or a [JsTemplate] method): it goes to JavaScript.
+        private bool ToBrowser(ExpressionSyntax e) =>
+            e.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call }
+            && _model.GetSymbolInfo(call, _ct).Symbol is IMethodSymbol m && (IsBrowserType(m.ContainingType) || Attribute(m, TemplateAttributeName) is not null);
 
         // A type whose values JavaScript can't compare or test as .NET does: object, an interface, ValueType, Enum or a type
         // parameter may hold a boxed value (5 and 5.0, 5 and (byte)5 are different objects there) or a string (compared by

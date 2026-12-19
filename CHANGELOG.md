@@ -46,7 +46,7 @@ All notable changes to this project are documented here. The format follows
   `[ClientOnly]` class compiled without its script are build errors, as is a data type's property whose accessors run code
   (a partial property's implementing part too) and a computed property of a type compiled in another project (which records
   it), what needs a value's .NET type when it's held as `object`, an interface or a type parameter (`==`, constant
-  patterns and `switch`, `Contains`/`IndexOf`, unboxing and casts to a derived type), array covariance, a `switch`
+  patterns and `switch`, `Contains`/`IndexOf`, unboxing and casts to a derived type), array covariance (through `IList<T>`, `ICollection<T>` too), a `switch`
   expression with no `_` arm over a `[Flags]` enum or one with members of one value, and two `[ClientOnly]` classes of
   one name in a server's projects; `throw;` rethrows the exception caught after its variable is assigned; an internal
   method's `Js` helper is internal. The README notes that `Math.Sin`, `Cbrt` and the like may differ from .NET in the
