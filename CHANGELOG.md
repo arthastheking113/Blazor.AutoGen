@@ -25,7 +25,15 @@ All notable changes to this project are documented here. The format follows
   System.Text.Json makes (the constructor it uses, names in any case, required members, lists), and a
   `PostJson` body is what it writes (its order, `[JsonIgnore]` conditions, no NaN), for types compiled in
   other projects too, whose initializers and constructors the generator records as
-  `[assembly: ClientDefault]`. Apps that don't use it see no change.
+  `[assembly: ClientDefault]`. That record is the one change an app that doesn't use `[ClientOnly]`
+  sees: a project that references Blazor.AutoGen gets one attribute per public data type initializer
+  or constructor that runs code; `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`
+  turns it off. Within `[ClientOnly]` code the translation is strict where JavaScript would differ:
+  `Http.GetJson` throws where System.Text.Json would (a JSON value of the wrong kind, a null for a
+  value that can't be null, a missing required property), and culture-sensitive
+  `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`, `JsonSerializer` and joining `object`
+  items are build errors. A compound assignment or `++` on a target read through a call or an
+  index (`points[0].X += 4`, `Get().Count++`, `a[i + 1] -= 2`) evaluates it once, as C# does.
 
 ## [1.1.0] - 2026-12-17
 

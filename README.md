@@ -1513,7 +1513,8 @@ would differ the generated code does what .NET does:
   This holds for types compiled in another project too. The generator records the
   initializers and constructors of each project's public data types (as
   `[assembly: ClientDefault]`, since compiled code doesn't keep them), and the project that reads
-  them uses those.
+  them uses those. A project whose types no `[ClientOnly]` code elsewhere makes or reads can turn
+  this off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`.
 
 Where that can't reach:
 * **Packages without Blazor.AutoGen.** A data type from a package that doesn't use it gives a
@@ -1668,7 +1669,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
 | Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[assembly: ClientScript]` attributes; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
-| Any project with public data types | their property initializers and the constructors that run code, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does |
+| Any project with public data types | their property initializers and the constructors that run code, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`) |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 

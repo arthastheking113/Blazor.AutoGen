@@ -549,6 +549,60 @@ public sealed class ClientOnlyTests
         Assert.Equal("it's <ok>-4", js.Evaluate("elements.b.textContent").AsString());
     }
 
+    // A target that can't be read twice is held once, as C# evaluates it once: points[0].X += 4, Get().N++, a[i + 1] -= 2.
+    [Fact]
+    public void Compound_assignments_hold_a_target_that_cant_be_read_twice()
+    {
+        var (js, _) = Run("""
+            public struct Pt { public int X { get; set; } }
+            public class Holder { public int N { get; set; } public string? S { get; set; } }
+            [ClientOnly]
+            public static partial class Ops
+            {
+                private static Holder Get(List<int> calls, Holder h) { calls.Add(1); return h; }
+                public static string Run()
+                {
+                    var pts = new Pt[2];
+                    pts[0].X += 4;
+                    pts[0].X++;
+                    var before = pts[1].X--;
+                    var calls = new List<int>();
+                    var h = new Holder();
+                    Get(calls, h).N += 5;
+                    var old = Get(calls, h).N++;
+                    Get(calls, h).S += "x";
+                    var a = new[] { 1, 2, 3 };
+                    var i = 0;
+                    a[i + 1] -= 2;
+                    a[i + 2]++;
+                    var l = new List<int> { 10 };
+                    l[i * 2] *= 3;
+                    return $"{pts[0].X},{pts[1].X},{before}|{h.N},{old},{h.S},{calls.Count}|{a[1]},{a[2]}|{l[0]}";
+                }
+                public static string OutOfRange()
+                {
+                    var a = new[] { 1 };
+                    var i = 0;
+                    try { a[i + 1] += 1; return "no"; } catch (Exception e) { return e.Message; }
+                }
+            }
+            """);
+        Assert.Equal("5,-1,0|6,5,x,3|0,4|30", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
+        Assert.Equal("Index was outside the bounds of the array.", Call(js, "BlazorAutoGen['Ops'].OutOfRange()").AsString());
+    }
+
+    [Fact]
+    public void Recording_data_types_can_be_turned_off()
+    {
+        const string types = "public class D { public int N { get; set; } = 5; }";
+        CSharpGeneratorDriver.Create([new Blazor.AutoGen.Generator.RemoteGenerator().AsSourceGenerator()], parseOptions: GeneratorTests.ParseOptions,
+                optionsProvider: new BuildProperties(new() { ["build_property.BlazorAutoGenRecordClientData"] = "false" }))
+            .RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient), out var off, out _);
+        Assert.DoesNotContain(off.SyntaxTrees, t => t.FilePath.EndsWith("ClientDefaults.g.cs"));
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient), out var on, out _);
+        Assert.Contains(on.SyntaxTrees, t => t.FilePath.EndsWith("ClientDefaults.g.cs"));
+    }
+
     [Fact]
     public void Patterns_on_null_split_and_lambdas_keep_dotnet_semantics()
     {

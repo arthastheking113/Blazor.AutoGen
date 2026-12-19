@@ -282,9 +282,14 @@ namespace Blazor.AutoGen.Generator
                 .Collect()
                 .Select(static (x, _) => new EquatableArray<ClientDefaultModel>(x.OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientDefaults");
-            context.RegisterSourceOutput(clientDefaults.Combine(enabled), static (spc, input) =>
+            // <BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData> turns the records off.
+            var recordClientData = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenRecordClientData", out var v)
+                  && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
+            context.RegisterSourceOutput(clientDefaults.Combine(enabled.Combine(recordClientData)), static (spc, input) =>
             {
-                var (defaults, on) = input;
+                var (defaults, (enabledHere, record)) = input;
+                var on = enabledHere && record;
                 if (on && defaults.Count > 0) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.ToList()));
             });
 

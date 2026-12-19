@@ -613,7 +613,8 @@ namespace Blazor.AutoGen.Generator
         private static string Ref(IMethodSymbol method) => "$B[" + Str(ScriptName(method.ContainingType)) + "]." + method.Name;
 
         // A property: obj.Prop, Prop, or .Prop after ?. (receiver null: the member is reached through _binding).
-        private string Member(ExpressionSyntax node, ExpressionSyntax? receiver, bool write)
+        // receiverCode: the receiver already translated (a name that holds it, see Compound), instead of translating receiver.
+        private string Member(ExpressionSyntax node, ExpressionSyntax? receiver, bool write, string? receiverCode = null)
         {
             var symbol = _model.GetSymbolInfo(node, _ct).Symbol;
             switch (symbol)
@@ -626,7 +627,7 @@ namespace Blazor.AutoGen.Generator
                     return Error(node, "events aren't supported; use Element.AddEventListener");
                 case IPropertySymbol p:
                 {
-                    var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiver is null ? _self : Wrap(Expr(receiver));
+                    var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiverCode ?? (receiver is null ? _self : Wrap(Expr(receiver)));
                     if (PropertyTemplate(p, write) is { } template) return Substitute(template, self, new List<string>(), node);
                     if (p.IsStatic && IsClientOnly(p.ContainingType)) return Error(node, $"'{p.ContainingType.Name}.{p.Name}': a [ClientOnly] class keeps no state");
                     if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
@@ -1166,7 +1167,8 @@ namespace Blazor.AutoGen.Generator
         // a[i], checked as .NET checks it: an index outside the string, array or list throws (JavaScript would read
         // undefined, or grow the array). A read is $at(a, i); a write is a[$range(i, a.length)] when a can be read
         // twice, $ref(a, i).v otherwise.
-        private string ElementAccess(ElementAccessExpressionSyntax ea, bool write = false)
+        // byRef: a write as $ref(a, i).v, whatever a and i are (see ReadWrite).
+        private string ElementAccess(ElementAccessExpressionSyntax ea, bool write = false, bool byRef = false)
         {
             var type = _model.GetTypeInfo(ea.Expression, _ct).Type;
             if (ea.ArgumentList.Arguments.Count != 1) return Error(ea, "only one index is supported");
@@ -1183,7 +1185,7 @@ namespace Blazor.AutoGen.Generator
             if (!write)
                 return IsFloat(ElementType(type)) ? (IsNullable(ElementType(type)) ? "$fround" : "Math.fround") + "($at(" + receiver + ", " + i + kind + "))" : "$at(" + receiver + ", " + i + kind + ")";
             // A list's write moves its version (after the check: a write that throws changes nothing); an array has none.
-            if (IsSimple(receiver))
+            if (IsSimple(receiver) && !byRef)
                 return kind.Length == 0 ? receiver + "[$range(" + i + ", " + receiver + ".length)]" : receiver + "[$wi(" + receiver + ", " + i + kind + ")]";
             return "$ref(" + receiver + ", " + i + (kind.Length == 0 ? ", 0" : kind) + ").v";
         }
@@ -1362,11 +1364,41 @@ namespace Blazor.AutoGen.Generator
             var target = Target(operand);
             var op = increment ? "++" : "--";
             if (IntRange(type) is null && !IsFloat(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
-            if (!ReadsTwice(target)) return Error(node, "assign it to a local first: ++ and -- on integers read it twice");
             var kind = increment ? SyntaxKind.AddExpression : SyntaxKind.SubtractExpression;
-            var read = ReadOf(operand, target);
-            if (!postfix) return "(" + target + " = " + Arithmetic(kind, type, read, "1") + ")";
-            return "(($o) => (" + target + " = " + Arithmetic(kind, type, "$o", "1") + ", $o))(" + read + ")";
+            return ReadWrite(operand, target, null, node, (t, read) => postfix
+                       ? "(($o) => (" + t + " = " + Arithmetic(kind, type, "$o", "1") + ", $o))(" + read + ")"
+                       : "(" + t + " = " + Arithmetic(kind, type, read, "1") + ")")
+                   ?? Error(node, "assign it to a local first: ++ and -- on integers read it twice");
+        }
+
+        // x op= y and x++, which read their target and then write it: build(target, read). A target that can't be read
+        // twice (points[0].X, Get().Count, list[i + 1]) is held once, as C# evaluates it once: its receiver, or the
+        // element's $ref, in a parameter. Null when it can't be held.
+        private string? ReadWrite(ExpressionSyntax left, string target, ExpressionSyntax? value, SyntaxNode node, Func<string, string, string> build)
+        {
+            if (ReadsTwice(target)) return build(target, ReadOf(left, target));
+            while (left is ParenthesizedExpressionSyntax p) left = p.Expression;
+            var held = "$h" + _temp++;
+            string holder, heldTarget, heldRead;
+            if (left is MemberAccessExpressionSyntax ma && ma.Expression is not BaseExpressionSyntax
+                && _model.GetSymbolInfo(ma, _ct).Symbol is IPropertySymbol { IsStatic: false })
+            {
+                holder = Wrap(Expr(ma.Expression));
+                heldTarget = Member(ma, ma.Expression, write: true, receiverCode: held);
+                heldRead = ReadOf(left, heldTarget) == heldTarget ? heldTarget : Member(ma, ma.Expression, write: false, receiverCode: held);
+            }
+            else if (left is ElementAccessExpressionSyntax ea && ElementAccess(ea, write: true, byRef: true) is { } byRef
+                     && byRef.StartsWith("$ref(", StringComparison.Ordinal) && byRef.EndsWith(").v", StringComparison.Ordinal))
+            {
+                holder = byRef.Substring(0, byRef.Length - 2);
+                heldTarget = heldRead = held + ".v";
+            }
+            else return null;
+            if (!ReadsTwice(heldTarget) && !heldTarget.EndsWith(".v", StringComparison.Ordinal)) return null;
+            // The rest runs in an arrow function, where await can't.
+            if (value is not null && value.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
+                return Error(value, "assign it to a local first: the value awaits, and the target is read and written around it");
+            return "((" + held + ") => " + build(heldTarget, heldRead) + ")(" + holder + ")";
         }
 
         private static bool IsNullable(ITypeSymbol? t) => t?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
@@ -1393,15 +1425,13 @@ namespace Blazor.AutoGen.Generator
             {
                 // null + "x" is "x" in .NET and "nullx" in JavaScript.
                 var text = Wrap(Text(a.Right));
-                return MayBeNull(a.Left) && ReadsTwice(target)
-                    ? target + " = (" + target + " ?? \"\") + " + text
-                    : target + " += " + text;
+                if (!MayBeNull(a.Left)) return target + " += " + text;
+                return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = (" + r + " ?? \"\") + " + text) ?? target + " += " + text;
             }
             var value = Value(a.Right);
             if (Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType)))
-                return ReadsTwice(target)
-                    ? target + " = " + Arithmetic(binary, leftType, ReadOf(a.Left, target), value)
-                    : Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
+                return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = " + Arithmetic(binary, leftType, r, value))
+                       ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
             return target + " " + a.OperatorToken.Text + " " + value;
         }
 

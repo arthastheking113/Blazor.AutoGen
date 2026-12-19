@@ -4,5 +4,8 @@
   <ItemGroup>
     <CompilerVisibleProperty Include="BlazorAutoGenEnabled" />
     <CompilerVisibleProperty Include="OutputType" />
+    <!-- <BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>: no [assembly: ClientDefault] records of this
+         project's data types, for a project whose types no [ClientOnly] code in another project makes or reads. -->
+    <CompilerVisibleProperty Include="BlazorAutoGenRecordClientData" />
   </ItemGroup>
 </Project>
