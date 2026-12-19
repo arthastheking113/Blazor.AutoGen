@@ -135,7 +135,11 @@ namespace Blazor.AutoGen.Generator
                     break;
                 case ExpressionStatementSyntax e:
                 {
-                    var code = Expr(e.Expression, statement: true);
+                    // _ = value; evaluates the value and keeps nothing.
+                    var code = e.Expression is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } discard
+                               && _model.GetOperation(discard.Left, _ct) is IDiscardOperation
+                        ? Wrap(Value(discard.Right))
+                        : Expr(e.Expression, statement: true);
                     w.Line(StatementOf(code) + ";");
                     break;
                 }

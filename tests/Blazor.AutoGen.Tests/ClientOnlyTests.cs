@@ -757,6 +757,12 @@ public sealed class ClientOnlyTests
                     try { await w; } catch (Exception e) { log.Add(e.Message); }
                     async Task G() { log.Add("in"); try { await w; } catch (Exception e) { log.Add("again " + e.Message); } log.Add("after"); }
                     var g = G(); log.Add("caller"); await g;
+                    // So does a WhenAll of finished tasks one of which failed; _ = value evaluates it.
+                    async Task H() { log.Add("in"); try { await Task.WhenAll(Task.CompletedTask, w); } catch (Exception e) { log.Add("x " + e.Message); } log.Add("after"); }
+                    var h = H(); log.Add("caller"); await h;
+                    string? s = null;
+                    try { _ = s!.Length; log.Add("no"); } catch (Exception e) { log.Add(e.Message); }
+                    s = "ab"; _ = s.Length;
                     r.Add(string.Join(",", log));
                     return string.Join("\n", r);
                 }
@@ -764,7 +770,7 @@ public sealed class ClientOnlyTests
             """);
         var nre = "Object reference not set to an instance of an object.";
         Assert.Equal(string.Join("\n", nre, nre, nre, "The tasks argument included a null value. (Parameter 'tasks')", "Value cannot be null. (Parameter 'tasks')",
-            "The tasks argument included a null value. (Parameter 'tasks')", "in,a,b,caller", "a,in,again a,after,caller"), Call(js, "BlazorAutoGen['Ops'].Run(1)").AsString());
+            "The tasks argument included a null value. (Parameter 'tasks')", "in,a,b,caller", "a,in,again a,after,caller,in,x a,after,caller," + nre), Call(js, "BlazorAutoGen['Ops'].Run(1)").AsString());
     }
 
     // A computed get-only property of a type compiled in another project (with Blazor.AutoGen, which records it): .NET

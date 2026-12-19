@@ -556,7 +556,12 @@ namespace Blazor.AutoGen.Generator
             "  if (ps == null) throw new Error(\"Value cannot be null. (Parameter 'tasks')\");\n" +
             "  const a = [...ps];\n" +
             "  if (a.some(p => p == null)) throw new Error(\"The tasks argument included a null value. (Parameter 'tasks')\");\n" +
-            "  return !byIndex && a.every(p => $finished.get(p) === 0) ? $finish(Promise.resolve()) : (byIndex ? (p => p) : $finishes)(new Promise((ok, fail) => {\n" +
+            // All finished (a Task): a finished task, failed with the first failure in the tasks' order when one failed.
+            "  if (!byIndex && a.every(p => $finished.has(p))) {\n" +
+            "    const f = a.map(p => $finished.get(p)).find(f => f), p = f ? Promise.reject(f[0]) : Promise.resolve();\n" +
+            "    p.catch(() => {}); $finished.set(p, f ?? 0); return p;\n" +
+            "  }\n" +
+            "  return (byIndex ? (p => p) : $finishes)(new Promise((ok, fail) => {\n" +
             "    const out = new Array(a.length); let left = a.length, first = -1, failure;\n" +
             "    if (left === 0) { ok(out); return; }\n" +
             "    a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (first < 0 || byIndex && i < first) { first = i; failure = e; } })\n" +

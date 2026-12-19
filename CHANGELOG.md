@@ -38,7 +38,7 @@ All notable changes to this project are documented here. The format follows
   index (`points[0].X += 4`, `Get().Count++`, `a[i + 1] -= 2`) evaluates it once, as C# does, and `list[i] ??= v` changes the list (for a `foreach` over it) only when
   it writes. `?.` on null gives null (not JavaScript's `undefined`, which a list's `Contains(null)` and a
   JSON body tell apart), `string.Join` takes a null separator as none, an `await` of a
-  finished task (`Task.CompletedTask`, `Task.Delay(0)`, a `Task.Delay` or `Task.WhenAll` that has finished, one that failed throwing at once, `await Task.FromResult(x)`) goes on at once,
+  finished task (`Task.CompletedTask`, `Task.Delay(0)`, a `Task.Delay` or `Task.WhenAll` that has finished, one that failed throwing at once, `await Task.FromResult(x)`; `_ = value` evaluates the value) goes on at once,
   `await` of a null task and `Task.WhenAll` with null throw as .NET does, a `catch` sees a null dereference with
   .NET's message, and `Console.WriteLine` writes .NET's text. A project with
   `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`, a `[ClientOnly]` class named `Js` and a call into a
