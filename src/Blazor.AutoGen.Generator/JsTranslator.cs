@@ -206,6 +206,9 @@ namespace Blazor.AutoGen.Generator
                     var collection = _model.GetTypeInfo(fe.Expression, _ct).Type;
                     if (collection is not null && IsDictionary(collection)) Error(fe.Expression, "dictionaries aren't supported; use a list or an array");
                     var local = (ILocalSymbol?)_model.GetDeclaredSymbol(fe, _ct);
+                    // foreach (Derived d in bases) casts each item, checking its type.
+                    if (_model.GetForEachStatementInfo(fe).ElementConversion is { IsUnboxing: true } or { IsReference: true, IsExplicit: true })
+                        Error(fe.Type, "a cast that checks the value's type (unboxing, or to a derived type or an interface) isn't supported: JavaScript values don't carry .NET types");
                     // A string's for...of yields code points; C# yields UTF-16 chars, as Length and the indexer count them.
                     // A list changed while it's enumerated (Add, Remove, a set...) throws in .NET; $each checks its version.
                     // An array can be written to meanwhile, so the check is only for the other collections.
@@ -319,11 +322,18 @@ namespace Blazor.AutoGen.Generator
                 if (c.Filter is not null) Error(c.Filter, "exception filters ('when') aren't supported");
                 if (c.Declaration is not null && _model.GetTypeInfo(c.Declaration.Type, _ct).Type?.ToDisplayString() != "System.Exception")
                     Error(c.Declaration.Type, "catch only Exception: JavaScript errors don't carry .NET exception types");
-                var name = c.Declaration is not null && c.Declaration.Identifier != default ? Name(c.Declaration.Identifier.ValueText) : "$e" + _temp++;
-                w.Line($"}} catch ({name}) {{");
+                var named = c.Declaration is not null && c.Declaration.Identifier != default;
+                var name = named ? Name(c.Declaration!.Identifier.ValueText) : "$e" + _temp++;
+                // throw; rethrows the exception caught, even after the code assigns its variable: then it's kept apart.
+                var caught = name;
+                if (named && _model.GetDeclaredSymbol(c.Declaration!, _ct) is ILocalSymbol local
+                    && _model.AnalyzeDataFlow(c.Block) is { Succeeded: true } flow && flow.WrittenInside.Contains(local))
+                    caught = "$e" + _temp++;
+                w.Line($"}} catch ({caught}) {{");
                 // A null dereference is JavaScript's TypeError; .NET's NullReferenceException has its own message.
-                if (c.Declaration is not null && c.Declaration.Identifier != default) w.Line("  " + name + " = $nre(" + name + ");");
-                _catches.Push(name);
+                if (caught != name) w.Line("  let " + name + " = " + caught + " = $nre(" + caught + ");");
+                else if (named) w.Line("  " + name + " = $nre(" + name + ");");
+                _catches.Push(caught);
                 Embedded(c.Block, w);
                 _catches.Pop();
             }
@@ -351,6 +361,7 @@ namespace Blazor.AutoGen.Generator
                 w.Line("let " + string.Join(", ", locals.Select(l => Name(l.Name))) + ";");
                 foreach (var l in locals) _hoisted.Add(l);
             }
+            if (Untyped(_model.GetTypeInfo(sw.Expression, _ct).Type)) Error(sw.Expression, UntypedReason);
             w.Line("switch (" + governing + ") {");
             w.Indent++;
             foreach (var section in sw.Sections)
@@ -395,6 +406,10 @@ namespace Blazor.AutoGen.Generator
         private string Expr(ExpressionSyntax e, bool statement = false)
         {
             var info = _model.GetTypeInfo(e, _ct);
+            // object[] o = strings: .NET checks each write's type (ArrayTypeMismatchException), a JavaScript array doesn't.
+            if (info.Type is IArrayTypeSymbol fromArray && info.ConvertedType is IArrayTypeSymbol toArray
+                && !SymbolEqualityComparer.Default.Equals(fromArray.ElementType, toArray.ElementType))
+                return Error(e, "an array used as an array of a base type (covariance) isn't supported: .NET checks the type of what's written to it");
             // A char used as a number (int code = s[0]; c >= 48; counts[c]) is its UTF-16 code, as C# converts it.
             if (IsChar(info.Type) && !IsChar(info.ConvertedType) && IsNumeric(info.ConvertedType))
             {
@@ -1154,6 +1169,7 @@ namespace Blazor.AutoGen.Generator
                         var item = symbol.Parameters[symbol.Parameters.Length - 1].Type;
                         if (IsStructDto(item) || IsRecord(item))
                             return Error(inv, "structs and records are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
+                        if (Untyped(item)) return Error(inv, UntypedReason);
                         break;
                 }
                 // A JSON body is what .NET writes of it (see JsonWrite).
@@ -1368,6 +1384,9 @@ namespace Blazor.AutoGen.Generator
                 && (_model.GetTypeInfo(b.Left, _ct).Type is { IsRecord: true } || _model.GetTypeInfo(b.Right, _ct).Type is { IsRecord: true }))
                 return Error(b, "records compare by value in C# and by reference in JavaScript; compare their properties");
             if (!nullTest && UserOperator(b, _model.GetSymbolInfo(b, _ct).Symbol) is { } refused) return refused;
+            if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression
+                && (Untyped(_model.GetTypeInfo(b.Left, _ct).Type) || Untyped(_model.GetTypeInfo(b.Right, _ct).Type)))
+                return Error(b, UntypedReason);
             if (kind is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression && IsDelegateCombination(b.Left))
                 return Error(b, "combining delegates isn't supported: a JavaScript function holds one");
             var left = _model.GetTypeInfo(b.Left, _ct).Type;
@@ -1628,6 +1647,8 @@ namespace Blazor.AutoGen.Generator
             if (_model.GetOperation(c, _ct) is IConversionOperation { OperatorMethod: { } conversion } && IsAppCode(conversion.ContainingType)
                 && UserOperator(c, conversion) is { } refused)
                 return refused;
+            if (to is not null && _model.ClassifyConversion(c.Expression, to, isExplicitInSource: true) is var cv && (cv.IsUnboxing || cv.IsReference && cv.IsExplicit) && !IsBrowserType(to))
+                return Error(c, "a cast that checks the value's type (unboxing, or to a derived type or an interface) isn't supported: JavaScript values don't carry .NET types");
             var value = Expr(c.Expression);
             // (int)x of a null int? throws, as reading .Value does; to a nullable type, null stays null.
             if (IsNullable(from) && !IsNullable(to) && to?.IsValueType == true) value = "$value(" + value + ")";
@@ -1659,6 +1680,15 @@ namespace Blazor.AutoGen.Generator
                 return nullSafe ? "(($a) => $a == null ? $a : " + Fit(to, "$a") + ")(" + value + ")" : Fit(to, value);
             return value;
         }
+
+        // A type whose values JavaScript can't compare or test as .NET does: object, an interface, ValueType, Enum or a type
+        // parameter may hold a boxed value (5 and 5.0, 5 and (byte)5 are different objects there) or a string (compared by
+        // reference there), and JavaScript values don't carry their .NET type.
+        private static bool Untyped(ITypeSymbol? t) =>
+            t is not null && (t.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum
+                              || t.TypeKind is TypeKind.Interface or TypeKind.TypeParameter or TypeKind.Dynamic);
+
+        private const string UntypedReason = "values of object, an interface or a type parameter don't carry their .NET type in JavaScript, which .NET's equality and patterns use (a boxed 5 isn't 5.0, two equal strings are two objects); compare values of their own types";
 
         // A double as .NET 10 makes it an int: truncated, saturated to int's range, NaN as 0.
         private static string DoubleToInt(string value) => "$toInt(" + value + ", -2147483648, 2147483647)";
@@ -1701,6 +1731,8 @@ namespace Blazor.AutoGen.Generator
             {
                 case ConstantPatternSyntax c when IsNullLiteral(c.Expression):
                     return subject + " == null";
+                case ConstantPatternSyntax or RelationalPatternSyntax when _model.GetOperation(pattern, _ct) is IPatternOperation { InputType: var input } && Untyped(input):
+                    return Error(pattern, UntypedReason);
                 case ConstantPatternSyntax c when IsNaN(c.Expression):
                     return "Number.isNaN(" + subject + ")"; // NaN matches NaN in a pattern, never with ===
                 case ConstantPatternSyntax c:
@@ -1743,6 +1775,12 @@ namespace Blazor.AutoGen.Generator
                 if (arm.Pattern is DiscardPatternSyntax) { fallback = value; break; }
                 arms.Add((Test(subject, arm.Pattern, nullable), value));
             }
+            // .NET names a [Flags] value by its flags ("A, C") and picks among members of one value its own way: the message
+            // couldn't be the same, so such a switch needs an arm for everything else.
+            if (fallback.StartsWith("$throw($noMatch(", StringComparison.Ordinal) && Underlying(governing) is INamedTypeSymbol { TypeKind: TypeKind.Enum } flagged
+                && (flagged.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute")
+                    || flagged.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Any(g => g.Count() > 1)))
+                return Error(se, $"'{flagged.Name}' is a [Flags] enum or has members of one value, which .NET's message for a value no arm matches names in a way JavaScript can't; add a '_ =>' arm");
             var result = fallback;
             for (var i = arms.Count - 1; i >= 0; i--) result = "(" + arms[i].Test + " ? " + arms[i].Value + " : " + result + ")";
             return result;

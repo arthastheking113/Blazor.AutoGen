@@ -1541,6 +1541,11 @@ Where that can't reach:
   .NET's `Object reference not set to an instance of an object.` (what a library called through `JsObject`
   throws keeps its own message); one that reaches
   `BlazorAutoGen.onError` or the console is the browser's own `TypeError`.
+* **The last digit of `Math` functions.** `Math.Sin`, `Cos`, `Tan`, `Atan`, `Atan2`, `Exp`, `Log`,
+  `Log10`, `Log2`, `Pow` and `Cbrt` are the browser's, which may round the last bit of a result
+  another way than .NET (as .NET itself does from one OS to another): `Math.Cbrt(-0.002513314158429072)`
+  is `-0.13596138895319632` in .NET on Windows and `-0.1359613889531963` in V8. `+ - * /`, `Sqrt`,
+  `Abs`, `Floor`, `Round` and the like are exact in both.
 * **The end of the messages.** They stop at the path, without the line and byte position
   System.Text.Json adds, which a parsed object no longer has.
 
@@ -1570,7 +1575,12 @@ arrays and `Math` have their common members. Your own browser APIs can be added 
 `[JsTemplate("...")]`, the way the types above are written.
 
 **What you can't.** Anything else in .NET: LINQ, `DateTime`, dictionaries, reflection, `long` and
-`decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), fields and
+`decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), and what needs a
+value's .NET type when it's held as `object`, an interface or a type parameter (`==` between them,
+constant patterns and `switch` on them, `Contains`/`IndexOf` among them, unboxing `(int)o` and casts to a
+derived type: a boxed `5` isn't `5.0` in .NET, and two equal strings are two objects), an array used as
+an array of its base type (`object[] a = strings`), a `switch` expression with no `_` arm over a
+`[Flags]` enum or one with members of one value, fields and
 properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
 generic methods, operators and conversions your types define (`operator +`, `implicit operator`),
 combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, aren't JavaScript's `JSON`),
@@ -1581,7 +1591,7 @@ rules), a data type's settable property whose accessors run code (a body, or C# 
 every read and write, a JavaScript object's property doesn't), integer arithmetic and conversions that can overflow in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`
 (JavaScript's integers wrap, as unchecked C#'s do: write `unchecked(...)`; `/`, `%` and conversions such as `(double)i` are fine), a `[ClientOnly]` class named `Js`,
 and calls into a `[ClientOnly]` class compiled in a project where Blazor.AutoGen didn't run (no script
-for the browser). Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
+for the browser), and two `[ClientOnly]` classes of one name in a server's projects. Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
 what compiles runs.
 
 That includes reaching for the server. A client-only method can't call a `[Remote]` method or the

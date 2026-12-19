@@ -882,6 +882,79 @@ public sealed class ClientOnlyTests
         Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("without its script"));
     }
 
+    // Two referenced projects with a [ClientOnly] class of one name: the browser would keep one script.
+    [Fact]
+    public void Two_client_only_classes_of_one_name_fail_the_build()
+    {
+        var images = new List<MetadataReference>();
+        foreach (var (name, method) in new[] { ("LibA", "A"), ("LibB", "B") })
+        {
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "namespace Ns { [ClientOnly] public static partial class Ui { public static int " + method + "() => 1; } }",
+                ProjectKind.PlainClient, name: name), out var compiled, out _);
+            using var image = new MemoryStream();
+            Assert.True(compiled.Emit(image).Success);
+            images.Add(MetadataReference.CreateFromImage(image.ToArray()));
+        }
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "public static class Host { }", ProjectKind.Server, extra: [.. images]), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG031" && d.GetMessage().Contains("named 'Ns.Ui'"));
+    }
+
+    // Values of object, an interface or a type parameter don't carry their .NET type: equality, patterns, casts that check
+    // the type and finding such items are build errors. Null tests and boxing are fine.
+    [Theory]
+    [InlineData("object a = 5, b = 5; return a == b ? 1 : 0;", true)]
+    [InlineData("IComparable<int> a = 5, b = 5; return a != b ? 1 : 0;", true)]
+    [InlineData("ValueType a = 5, b = 5; return a == b ? 1 : 0;", true)]
+    [InlineData("var l = new List<object> { 1.0 }; return l.Contains(1) ? 1 : 0;", true)]
+    [InlineData("var l = new List<object> { 1.0 }; return l.IndexOf(1);", true)]
+    [InlineData("object o = 1.0; return o is 1 ? 1 : 0;", true)]
+    [InlineData("object o = 1.0; return o is > 0 ? 1 : 0;", true)]
+    [InlineData("object o = 1.0; return o switch { 1 => 1, _ => 0 };", true)]
+    [InlineData("object o = 1.0; switch (o) { case 1: return 1; } return 0;", true)]
+    [InlineData("object o = 1.5; return (int)o;", true)]
+    [InlineData("object o = 7; return ((string)o).Length;", true)]
+    [InlineData("Base b = new Other(); return ((Der)b).Y;", true)]
+    [InlineData("var l = new List<Base> { new Other() }; var n = 0; foreach (Der d in l) n += d.Y; return n;", true)]
+    [InlineData("object[] a = new string[1]; return a.Length;", true)]
+    [InlineData("var f = Fl.A; return f switch { Fl.A => 1, Fl.C => 2 };", true)]
+    [InlineData("var d = Dup.B; return d switch { Dup.A => 1 };", true)]
+    [InlineData("object? o = null; return o == null && o is null && !(o is not null) ? 1 : 0;", false)]
+    [InlineData("object o = 5; Base b = new Der(); return o != null && b is not null ? 1 : 0;", false)]
+    [InlineData("var f = Fl.A; return f switch { Fl.A => 1, _ => 0 };", false)]
+    [InlineData("Der d = new Der(); Base b = d; return b == d ? 1 : 0;", false)]
+    public void Values_that_dont_carry_their_type_fail_the_build_where_dotnet_uses_it(string body, bool fails)
+    {
+        var source = Usings + """
+            [Flags] public enum Fl { None = 0, A = 1, C = 4 }
+            public enum Dup { A = 1, B = 1 }
+            public class Base { }
+            public class Der : Base { public int Y { get; set; } = 2; }
+            public class Other : Base { }
+            [ClientOnly] public static partial class Ui { public static int R() { BODY } }
+            """.Replace("BODY", body);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
+        Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && !d.Id.StartsWith("BAG", StringComparison.Ordinal)));
+        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("carry") || d.GetMessage().Contains("[Flags]") || d.GetMessage().Contains("covariance"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+    }
+
+    // throw; rethrows the exception caught, even after the catch assigns its variable.
+    [Fact]
+    public void Rethrow_throws_the_exception_caught_after_its_variable_is_assigned()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Ops
+            {
+                public static string Run()
+                {
+                    try { try { throw new Exception("inner"); } catch (Exception e) { e = new Exception("replaced"); if (e.Message == "") return ""; throw; } }
+                    catch (Exception e2) { return e2.Message; }
+                }
+            }
+            """);
+        Assert.Equal("inner", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
+    }
+
     // l[i] ??= v changes a list only when it writes, so a foreach over it goes on when nothing is written.
     [Fact]
     public void A_coalescing_assignment_that_writes_nothing_leaves_a_list_unchanged()

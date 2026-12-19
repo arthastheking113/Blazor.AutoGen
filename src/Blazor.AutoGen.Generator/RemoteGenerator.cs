@@ -177,11 +177,17 @@ namespace Blazor.AutoGen.Generator
                 .Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.GroupBy(m => m.ScriptName).Select(g => g.First())
                     .OrderBy(m => m.ScriptName, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientOnlyClasses");
-            var scripts = clientOnly.Combine(context.CompilationProvider.Select(static (c, ct) => ScriptsFromReferences(c, ct)))
+            var scriptSources = clientOnly.Combine(context.CompilationProvider.Select(static (c, ct) => ScriptsFromReferences(c, ct)));
+            var scripts = scriptSources
                 .Select(static (x, _) => new EquatableArray<ClientScriptModel>(x.Left.Where(m => m.Script is not null)
                     .Select(m => new ClientScriptModel(m.ScriptName, m.Script!)).Concat(x.Right)
                     .GroupBy(s => s.Name).Select(g => g.First()).OrderBy(s => s.Name, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientScripts");
+            // Two [ClientOnly] classes of one name (this project's and a reference's, or two references'): the browser
+            // keeps one script under that name, so the other's methods would be missing.
+            var scriptClashes = scriptSources
+                .Select(static (x, _) => new EquatableArray<string>(x.Left.Select(m => new ClientScriptModel(m.ScriptName, m.Script ?? "")).Concat(x.Right)
+                    .Distinct().GroupBy(s => s.Name).Where(g => g.Count() > 1).Select(g => g.Key).OrderBy(n => n, System.StringComparer.Ordinal)));
             var callsMapRemoteServices = context.SyntaxProvider
                 .CreateSyntaxProvider(
                     static (node, _) => node is InvocationExpressionSyntax
@@ -193,13 +199,17 @@ namespace Blazor.AutoGen.Generator
                     static (_, _) => true)
                 .Collect()
                 .Select(static (calls, _) => calls.Length > 0);
-            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled)
+            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled).Combine(scriptClashes)
                 .Select(static (x, _) =>
                 {
-                    var ((((models, served), caps), maps), on) = x;
+                    var (((((models, served), caps), maps), on), clashes) = x;
                     var found = models.SelectMany(m => m.Diagnostics).ToList();
                     if (on && caps.IsServer && caps.Supported && !caps.FromReference && served.Count > 0 && !maps)
                         found.Add(Diag(Diagnostics.ClientScriptNotServed, null, string.Join(", ", served.Select(s => s.Name))));
+                    if (on && caps.IsServer && caps.Supported && !caps.FromReference)
+                        foreach (var name in clashes)
+                            found.Add(Diag(Diagnostics.InvalidClientOnly, null,
+                                $"Two [ClientOnly] classes are named '{name}' (in this project and the projects it references): the browser loads one script under that name, so the other's methods would be missing; rename one of them"));
                     return new EquatableArray<DiagnosticInfo>(found);
                 });
 
