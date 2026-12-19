@@ -167,17 +167,54 @@ namespace Blazor.AutoGen.Generator
                     .OrderByDescending(e => e.Depth).ThenBy(e => e.Fqn, System.StringComparer.Ordinal)))
                 .WithTrackingName("Exceptions");
 
+            // [ClientOnly] classes: translated to JavaScript in the project that declares them. Their helpers are emitted
+            // there, whatever kind of project it is; the server serves every script it can see (its own and referenced ones).
+            var clientOnly = context.SyntaxProvider
+                .ForAttributeWithMetadataName(JsTranslator.ClientOnlyAttributeName,
+                    static (node, _) => node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax,
+                    static (ctx, ct) => ClientOnly.Read((INamedTypeSymbol)ctx.TargetSymbol, ctx.SemanticModel.Compilation, ct))
+                .Collect()
+                .Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.GroupBy(m => m.ScriptName).Select(g => g.First())
+                    .OrderBy(m => m.ScriptName, System.StringComparer.Ordinal)))
+                .WithTrackingName("ClientOnlyClasses");
+            var scripts = clientOnly.Combine(context.CompilationProvider.Select(static (c, ct) => ScriptsFromReferences(c, ct)))
+                .Select(static (x, _) => new EquatableArray<ClientScriptModel>(x.Left.Where(m => m.Script is not null)
+                    .Select(m => new ClientScriptModel(m.ScriptName, m.Script!)).Concat(x.Right)
+                    .GroupBy(s => s.Name).Select(g => g.First()).OrderBy(s => s.Name, System.StringComparer.Ordinal)))
+                .WithTrackingName("ClientScripts");
+            var callsMapRemoteServices = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => node is InvocationExpressionSyntax
+                    {
+                        Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "MapRemoteServices" }
+                                    or MemberBindingExpressionSyntax { Name.Identifier.ValueText: "MapRemoteServices" }
+                                    or IdentifierNameSyntax { Identifier.ValueText: "MapRemoteServices" }
+                    },
+                    static (_, _) => true)
+                .Collect()
+                .Select(static (calls, _) => calls.Length > 0);
+            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled)
+                .Select(static (x, _) =>
+                {
+                    var ((((models, served), caps), maps), on) = x;
+                    var found = models.SelectMany(m => m.Diagnostics).ToList();
+                    if (on && caps.IsServer && caps.Supported && !caps.FromReference && served.Count > 0 && !maps)
+                        found.Add(Diag(Diagnostics.ClientScriptNotServed, null, string.Join(", ", served.Select(s => s.Name))));
+                    return new EquatableArray<DiagnosticInfo>(found);
+                });
+
             // Diagnostics: their own output, joined with the compilation so they get real source locations
             // (squiggles, #pragma suppression). Re-runs on every edit but only reports; emitting code stays cached.
             var diagnostics = interfaces.Combine(classes).Combine(capabilities).Combine(enabled).Combine(callsAddRemoteServices)
-                .Combine(clientClasses).Combine(unusedLibrary).Combine(misplaced).Combine(exceptionDiagnostics)
+                .Combine(clientClasses).Combine(unusedLibrary).Combine(misplaced).Combine(exceptionDiagnostics).Combine(clientOnlyDiagnostics)
                 .Select(static (x, _) =>
                 {
-                    var ((((((((models, classInfos), caps), on), calls), clients), unused), wrongPlace), badExceptions) = x;
+                    var (((((((((models, classInfos), caps), on), calls), clients), unused), wrongPlace), badExceptions), clientOnlyFound) = x;
                     var found = ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on, calls, unused);
                     found.AddRange(ClientDiagnostics(models, clients, generatesClient: on && caps.Supported && !caps.FromReference && caps.IsClient && !caps.IsServer && !unused));
                     found.AddRange(wrongPlace);
                     found.AddRange(badExceptions);
+                    found.AddRange(clientOnlyFound);
                     return new EquatableArray<DiagnosticInfo>(found);
                 })
                 .Combine(context.CompilationProvider);
@@ -232,14 +269,49 @@ namespace Blazor.AutoGen.Generator
                 })
                 .WithTrackingName("EmitInput");
 
-            context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary).Combine(exceptions), static (spc, input) =>
+            // Property initializers and constructors (those that run code) of this project's data types, as JavaScript:
+            // compiled code doesn't keep them, so a project that references this one reads them here to make the types,
+            // and read them from JSON, as .NET does.
+            var clientDefaults = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => node is PropertyDeclarationSyntax { Parent: TypeDeclarationSyntax } p
+                        ? p.Initializer is not null || p.Modifiers.Any(m => m.Text is "virtual" or "override")
+                          || p.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true
+                        : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null },
+                    static (ctx, ct) => new EquatableArray<ClientDefaultModel>(ClientOnly.ReadDefault(ctx.Node, ctx.SemanticModel, ct)))
+                .SelectMany(static (x, _) => x)
+                .Collect()
+                .Select(static (x, _) => new EquatableArray<ClientDefaultModel>(x.OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)))
+                .WithTrackingName("ClientDefaults");
+            // <BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData> turns the records off.
+            var recordClientData = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenRecordClientData", out var v)
+                  && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
+            context.RegisterSourceOutput(clientDefaults.Combine(enabled.Combine(recordClientData)), static (spc, input) =>
             {
-                var (((x, on), unused), marked) = input;
+                var (defaults, (enabledHere, record)) = input;
+                if (defaults.Count == 0) return;
+                // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
+                // that makes, reads or sends these types then fails the build instead of missing what they do.
+                spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(enabledHere && record
+                    ? defaults.ToList()
+                    : new List<ClientDefaultModel> { new("", "", "!not recorded") }));
+            });
+
+            context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default }))),
+                static (spc, models) =>
+                {
+                    if (models.Count > 0) spc.AddSource("Blazor.AutoGen.ClientOnly.g.cs", ClientOnly.Emit(models.ToList()));
+                });
+
+            context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary).Combine(exceptions).Combine(scripts), static (spc, input) =>
+            {
+                var ((((x, on), unused), marked), served) = input;
                 // A referenced assembly's generated code is visible here (InternalsVisibleTo, as test projects often get):
                 // a second copy would make every AddRemoteServices()/MapRemoteServices()/AddRemoteClients() call ambiguous.
                 var generates = on && x.Caps.Supported && !x.Caps.FromReference;
                 if (generates && x.Caps.IsServer)
-                    spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps, marked.ToList()));
+                    spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps, marked.ToList(), served.ToList()));
                 if (generates && x.Caps.IsClient && !x.Caps.IsServer && !unused)
                     spc.AddSource("Blazor.AutoGen.Client.g.cs", ClientEmitter.Emit(x.Interfaces.ToList(), x.Caps, x.Clients.ToList(), x.Stubs.ToList(), marked.ToList()));
                 // No client here (a server project, a library that never calls AddRemoteClients(), generation off, or a
@@ -523,6 +595,7 @@ namespace Blazor.AutoGen.Generator
         {
             public readonly List<(INamedTypeSymbol Type, InterfaceModel Model)> Interfaces = new();
             public readonly List<(INamedTypeSymbol Type, ExceptionModel Model)> Exceptions = new();
+            public readonly List<ClientScriptModel> Scripts = new();
         }
 
         private static IEnumerable<ReferenceScan> Scans(Compilation compilation, CancellationToken ct) =>
@@ -538,10 +611,14 @@ namespace Blazor.AutoGen.Generator
             new(Scans(compilation, ct).SelectMany(s => s.Exceptions)
                 .Where(x => x.Model.Problem is null && compilation.IsSymbolAccessibleWithin(x.Type, compilation.Assembly)).Select(x => x.Model));
 
+        private static EquatableArray<ClientScriptModel> ScriptsFromReferences(Compilation compilation, CancellationToken ct) =>
+            new(Scans(compilation, ct).SelectMany(s => s.Scripts));
+
         // A cancelled walk throws out of the cache's factory, so nothing partial is stored.
         private static ReferenceScan Remote(IAssemblySymbol assembly, CancellationToken ct)
         {
             var found = new ReferenceScan();
+            found.Scripts.AddRange(ClientOnly.FromAssembly(assembly));
             Walk(assembly.GlobalNamespace);
             return found;
 

@@ -6,6 +6,43 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **Added: `[ClientOnly]` methods, C# that runs in the browser as JavaScript** (opt-in). Mark a
+  `static partial class` with `[ClientOnly]` and the generator translates its methods (a checked
+  subset of C#, using the new `Blazor.AutoGen.Browser` types: `Dom`, `Element`, `Window`,
+  `Clipboard`, `LocalStorage`, `Http`, `JsObject`...) to JavaScript, and adds a `Js` class whose
+  methods write the `onclick="..."` call. The click runs in the browser alone: no SignalR message,
+  no circuit, no WebAssembly, static pages included. `MapRemoteServices()` serves the script of
+  every `[ClientOnly]` class the server can see at `_blazor-autogen/client.js`; add
+  `<script src="@BlazorAutoGenScripts.Src"></script>` to `App.razor`. New rules BAG031-BAG034 report
+  classes and code that can't run in the browser, including calls to `[Remote]` methods and other
+  .NET code, which fail the build rather than the page. At runtime, an error in a method an attribute
+  runs is reported (to `BlazorAutoGen.onError`, or the console) instead of left uncaught, and a
+  missing script tag says what to add. The script is minified, carries only the runtime helpers
+  its methods use (a class that only toggles a menu gets a 682-byte script), and is served Brotli-
+  or gzip-compressed. The JavaScript does what .NET 10 does where the two languages differ (integer and
+  float arithmetic, casts, text and culture, nulls, struct copies, constructors, exceptions and their
+  messages), and what it can't do faithfully is a build error. JSON read in the browser is what
+  System.Text.Json makes (the constructor it uses, names in any case, required members, lists), and a
+  `PostJson` body is what it writes (its order, `[JsonIgnore]` conditions, no NaN), for types compiled in
+  other projects too, whose initializers and constructors the generator records as
+  `[assembly: ClientDefault]`. That record is the one change an app that doesn't use `[ClientOnly]`
+  sees: a project that references Blazor.AutoGen gets one attribute per public data type initializer
+  or constructor that runs code; `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`
+  turns it off (leaving one record that says so: `[ClientOnly]` code in another project that makes,
+  reads or sends those types is then a build error, as it is for a project with
+  `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`). Within `[ClientOnly]` code the translation is strict where JavaScript would differ:
+  `Http.GetJson` throws where System.Text.Json would (a JSON value of the wrong kind, a null for a
+  value that can't be null, a missing required property), and culture-sensitive
+  `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`, `JsonSerializer` and joining `object`
+  items are build errors. A compound assignment or `++` on a target read through a call or an
+  index (`points[0].X += 4`, `Get().Count++`, `a[i + 1] -= 2`) evaluates it once, as C# does, and `list[i] ??= v` changes the list (for a `foreach` over it) only when
+  it writes. `?.` on null gives null (not JavaScript's `undefined`, which a list's `Contains(null)` and a
+  JSON body tell apart), `string.Join` takes a null separator as none, an `await` of a
+  finished task (`Task.CompletedTask`, `Task.Delay(0)`, `Task.WhenAll` of them, `await Task.FromResult(x)`) goes on at once, a `catch` sees a null dereference with
+  .NET's message, and `Console.WriteLine` writes .NET's text. A project with
+  `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`, a `[ClientOnly]` class named `Js` and a call into a
+  `[ClientOnly]` class compiled without its script are build errors, as is a data type's property whose accessors run code; an internal method's `Js` helper is internal.
+
 ## [1.1.0] - 2026-12-17
 
 - **Added: `[RemoteException]`, the same exception in every render mode** (opt-in). Mark an

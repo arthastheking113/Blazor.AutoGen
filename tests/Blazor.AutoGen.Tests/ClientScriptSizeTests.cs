@@ -1,0 +1,204 @@
+using System.IO.Compression;
+using System.Text;
+using Jint;
+using Microsoft.CodeAnalysis;
+using Xunit;
+using Xunit.Abstractions;
+using static Blazor.AutoGen.Tests.GeneratorTests;
+
+namespace Blazor.AutoGen.Tests;
+
+/// <summary>
+/// The size of the served [ClientOnly] script, for apps that use little and apps that use a lot: the bundle carries only
+/// the runtime helpers its methods call, so a small app gets a small script. The budgets catch a helper that stops being
+/// trimmed; the numbers go to the test output (dotnet test --logger "console;verbosity=detailed").
+/// </summary>
+public sealed class ClientScriptSizeTests
+{
+    private readonly ITestOutputHelper _output;
+
+    public ClientScriptSizeTests(ITestOutputHelper output) => _output = output;
+
+    // One method that toggles a class: no helper of the runtime is needed.
+    private const string Toggle = """
+        using Blazor.AutoGen.Browser;
+
+        [ClientOnly]
+        public static partial class Ui
+        {
+            public static void ToggleMenu(string id) => Dom.GetById(id)?.ClassList.Toggle("open");
+        }
+        """;
+
+    // The sample app's BrowserUi: numbers in text, int.Parse, Window.Delay, an exception's message.
+    private const string Sample = """
+        using Blazor.AutoGen.Browser;
+
+        [ClientOnly]
+        public static partial class BrowserUi
+        {
+            public static void TogglePanel(Element self, string panelId)
+            {
+                var panel = Dom.GetById(panelId);
+                if (panel is null) return;
+                panel.Hidden = !panel.Hidden;
+                self.TextContent = panel.Hidden ? "Show details" : "Hide details";
+                self.SetAttribute("aria-expanded", panel.Hidden ? "false" : "true");
+            }
+
+            public static async Task Copy(Element self, string sourceId)
+            {
+                await Clipboard.WriteText(Dom.GetById(sourceId)?.TextContent ?? "");
+                self.TextContent = "Copied!";
+                await Window.Delay(1500);
+                self.TextContent = "Copy";
+            }
+
+            public static void Print() => Window.Print();
+
+            public static void ToggleTheme(string statusId)
+            {
+                var theme = LocalStorage.Get("theme") == "dark" ? "light" : "dark";
+                LocalStorage.Set("theme", theme);
+                Dom.Root.SetAttribute("data-bs-theme", theme);
+                Show(statusId, $"Theme: {theme} (kept in localStorage)");
+            }
+
+            public static void Tally(Element self)
+            {
+                var count = int.Parse(self.GetData("count") ?? "0") + 1;
+                self.SetData("count", count.ToString());
+                self.TextContent = $"Clicked {count} time{(count == 1 ? "" : "s")}";
+            }
+
+            public static async Task CountProducts(Element self, string statusId)
+            {
+                self.Disabled = true;
+                try
+                {
+                    var count = await Http.GetJson<int>("api/products/CountAsync");
+                    Show(statusId, $"{count} products, fetched by the browser itself");
+                }
+                catch (Exception e)
+                {
+                    Show(statusId, "Failed: " + e.Message);
+                }
+                finally
+                {
+                    self.Disabled = false;
+                }
+            }
+
+            private static void Show(string id, string text)
+            {
+                var status = Dom.GetById(id);
+                if (status is not null) status.TextContent = text;
+            }
+        }
+        """;
+
+    private static string BundleOf(string source)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        return ClientOnlyTests.Bundle(output);
+    }
+
+    private static (int Plain, int Gzip, int Brotli) Sizes(string script)
+    {
+        var bytes = Encoding.UTF8.GetBytes(script);
+        static int Compressed(byte[] bytes, Func<Stream, Stream> wrap)
+        {
+            using var target = new MemoryStream();
+            using (var stream = wrap(target)) stream.Write(bytes);
+            return (int)target.Length;
+        }
+        return (bytes.Length,
+            Compressed(bytes, s => new GZipStream(s, CompressionLevel.SmallestSize, leaveOpen: true)),
+            Compressed(bytes, s => new BrotliStream(s, CompressionLevel.SmallestSize, leaveOpen: true)));
+    }
+
+    [Theory]
+    [InlineData("toggle", 800, 450)]
+    [InlineData("sample", 4_500, 1_900)] // with the check that Http.GetJson<int> reads an int as .NET does
+    [InlineData("everything", 31_700, 9_300)] // with .NET's case tables (3.4 KB, 1 KB in Brotli), carried only by apps that change case
+    public void The_script_carries_only_the_helpers_its_methods_use(string app, int plainBudget, int brotliBudget)
+    {
+        var script = app switch
+        {
+            "toggle" => BundleOf(Toggle),
+            "sample" => BundleOf(Sample),
+            _ => BlazorAutoGenScripts.Script, // the test client's Ui and Parity classes, which use nearly every helper
+        };
+        var (plain, gzip, brotli) = Sizes(script);
+        _output.WriteLine($"{app}: {plain:N0} bytes, {gzip:N0} gzip, {brotli:N0} Brotli");
+        var helpers = System.Text.RegularExpressions.Regex.Matches(script, @"(?:^|[;}\n])(?:const|let) (\$\w+)").Select(m => m.Groups[1].Value);
+        _output.WriteLine($"{app} helpers: {string.Join(" ", helpers)}");
+        Assert.True(plain <= plainBudget, $"{app}: {plain} bytes, over {plainBudget}");
+        Assert.True(brotli <= brotliBudget, $"{app}: {brotli} bytes after Brotli, over {brotliBudget}");
+    }
+
+    // The generator's ClientOnly.Helpers and HelpersFor, which are internal.
+    private static readonly Type Runtime = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.ClientOnly", throwOnError: true)!;
+
+    private static IEnumerable<string> HelpersFor(string code) =>
+        (IEnumerable<string>)Runtime.GetMethod("HelpersFor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.Invoke(null, [code])!;
+
+    public static TheoryData<string> HelperNames()
+    {
+        var helpers = (System.Collections.IEnumerable)Runtime.GetField("Helpers", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        var names = new TheoryData<string>();
+        foreach (var helper in helpers)
+            foreach (var name in (IEnumerable<string>)helper.GetType().GetProperty("Declares")!.GetValue(helper)!)
+                names.Add(name);
+        return names;
+    }
+
+    [Theory]
+    [MemberData(nameof(HelperNames))]
+    public void Each_helper_comes_with_the_helpers_it_needs(string name)
+    {
+        var code = string.Concat(HelpersFor(name + "(x)"));
+        Assert.Contains(name, code);
+        // Every helper named in what was picked is declared in it: reading each name after running it would throw a
+        // ReferenceError otherwise (let $current is declared, though still undefined).
+        var all = ((IEnumerable<object[]>)HelperNames()).Select(d => (string)d[0]).ToHashSet();
+        var named = System.Text.RegularExpressions.Regex.Matches(code, @"(?<![\w$])\$[A-Za-z_]\w*(?![\w$])").Select(m => m.Value).Where(all.Contains).Distinct().ToList();
+        var engine = new Jint.Engine();
+        engine.Execute("\"use strict\";\nglobalThis.check = (() => {\n" + code + "return [" + string.Join(", ", named) + "].length;\n})();");
+        Assert.Equal(named.Count, (int)engine.Evaluate("check").AsNumber());
+    }
+
+    [Fact]
+    public void An_app_that_uses_no_helper_gets_none()
+    {
+        var script = BundleOf(Toggle);
+        Assert.DoesNotContain("const $num", script);
+        Assert.Contains("$B.$run=", script);
+        Assert.Empty(HelpersFor("$B.x = 1; const $it0 = $_0;"));
+    }
+
+    [Fact]
+    public void Integers_are_written_without_the_number_formatter_of_doubles()
+    {
+        const string source = """
+            using Blazor.AutoGen.Browser;
+
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static void Show(string id, int n, byte b) => Dom.GetById(id)!.TextContent = $"{n}|{b}|" + n.ToString() + "|" + (-n).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            """;
+        var script = BundleOf(source);
+        Assert.Contains("$numI", script);
+        Assert.DoesNotContain("const $fmt", script);
+        var engine = new Jint.Engine();
+        engine.Execute("globalThis.el = { textContent: '' }; globalThis.document = { getElementById: () => el };");
+        engine.Execute(script);
+        engine.Execute("BlazorAutoGen['Ui'].Show('x', -5, 7)");
+        Assert.Equal("-5|7|-5|5", engine.Evaluate("el.textContent").AsString());
+        engine.Execute("BlazorAutoGen['Ui'].Show('x', 0, 0)");
+        Assert.Equal("0|0|0|0", engine.Evaluate("el.textContent").AsString());
+    }
+}

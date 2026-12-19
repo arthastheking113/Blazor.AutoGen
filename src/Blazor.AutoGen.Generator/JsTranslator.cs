@@ -1,0 +1,3084 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Blazor.AutoGen.Generator
+{
+    /// <summary>
+    /// Translates the methods of a [ClientOnly] class, a subset of C#, to JavaScript. Anything outside the subset is
+    /// reported (BAG032) at its own node and translation goes on, so every problem shows at once.
+    /// </summary>
+    /// <remarks>
+    /// The script is one statement, <c>$B["Ns.Class"] = { M(a) { ... }, ... };</c>, run inside the bundle's
+    /// <c>($B => { ... })(globalThis.BlazorAutoGen ??= {})</c>. Names the translator introduces start with '$', which C#
+    /// identifiers can't, so they never collide with the method's own.
+    /// </remarks>
+    internal sealed class JsTranslator
+    {
+        internal const string ClientOnlyAttributeName = "Blazor.AutoGen.ClientOnlyAttribute";
+        private const string TemplateAttributeName = "Blazor.AutoGen.Browser.JsTemplateAttribute";
+        private const string BrowserTypeAttributeName = "Blazor.AutoGen.Browser.BrowserTypeAttribute";
+        private const char Binding = '\u0001'; // marks a receiver reached through ?. (see Substitute)
+
+        private readonly Compilation _compilation;
+        private readonly CancellationToken _ct;
+        private readonly List<DiagnosticInfo> _diagnostics = new();
+        private readonly HashSet<(string, Microsoft.CodeAnalysis.Text.TextSpan, string)> _reported = new();
+        private readonly Dictionary<SyntaxTree, SemanticModel> _models = new();
+        private SemanticModel _model = null!;
+        private string? _binding;               // the receiver of the ?. being translated
+        private ITypeSymbol? _bindingType;      // and its type
+        private bool _guard;                    // the ?. chain uses its receiver where JavaScript's ?. can't carry it
+        private readonly HashSet<ILocalSymbol> _hoisted = new(SymbolEqualityComparer.Default); // a switch's locals, declared before it
+        private readonly Stack<string> _catches = new(); // the catch variable of each enclosing catch, for "throw;"
+        private int _temp;
+        private bool _invariantNext;            // the next interpolated string formats its holes in the invariant culture
+        private string? _self;                  // in a data type's constructor (or getter): the object, which 'this' and its own properties name
+        private readonly HashSet<IMethodSymbol> _constructing = new(SymbolEqualityComparer.Default); // constructors being translated
+        private INamedTypeSymbol? _concrete;    // the type of the object a constructor being translated makes
+        private bool _recording;                // translating a constructor for its project to record (RecordedConstructorScript)
+
+        private JsTranslator(Compilation compilation, CancellationToken ct)
+        {
+            _compilation = compilation;
+            _ct = ct;
+        }
+
+        /// <summary>The class's script, and the problems found in it.</summary>
+        public static (string Script, List<DiagnosticInfo> Diagnostics) Translate(INamedTypeSymbol type, IEnumerable<IMethodSymbol> methods,
+            Compilation compilation, CancellationToken ct)
+        {
+            var t = new JsTranslator(compilation, ct);
+            var sb = new StringBuilder();
+            sb.Append("$B[").Append(Str(ScriptName(type))).Append("] = {\n");
+            foreach (var m in methods) t.Method(m, sb);
+            sb.Append("};\n");
+            return (sb.ToString(), t._diagnostics);
+        }
+
+        public static string ScriptName(INamedTypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "");
+
+        // ---------------------------------------------------------------- methods and statements
+
+        private void Method(IMethodSymbol m, StringBuilder sb)
+        {
+            var syntax = m.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<MethodDeclarationSyntax>()
+                .FirstOrDefault(d => d.Body is not null || d.ExpressionBody is not null);
+            if (syntax is null) return; // reported by the class checks (BAG031)
+            Use(syntax.SyntaxTree);
+            foreach (var p in m.Parameters) CheckType(p.Type, syntax.ParameterList.Parameters[p.Ordinal], $"parameter '{p.Name}'");
+            if (!m.ReturnsVoid && !IsTask(m.ReturnType)) CheckType(m.ReturnType, syntax.ReturnType, "the return type");
+
+            var w = new Writer(1);
+            w.Line($"{(m.IsAsync ? "async " : "")}{m.Name}({Parameters(m.Parameters, syntax.ParameterList)}) {{");
+            w.Indent++;
+            Body(m, syntax.Body, syntax.ExpressionBody?.Expression, w);
+            w.Indent--;
+            w.Line("},");
+            sb.Append(w);
+        }
+
+        private string Parameters(IEnumerable<IParameterSymbol> parameters, BaseParameterListSyntax? list) =>
+            string.Join(", ", parameters.Select(p =>
+            {
+                if (p.RefKind != RefKind.None && list is not null) Error(list.Parameters[p.Ordinal], "ref, out and in parameters don't exist in JavaScript");
+                // Discards, (_, _) =>, would be a duplicate parameter name, which JavaScript refuses.
+                var name = p.IsDiscard ? "$_" + p.Ordinal : Name(p.Name);
+                if (!p.HasExplicitDefaultValue) return name;
+                return name + " = " + DefaultArgument(p, list?.Parameters[p.Ordinal]);
+            }));
+
+        // An optional parameter's default: its constant, or for Point p = default a Point of zeros, not null.
+        private string DefaultArgument(IParameterSymbol p, SyntaxNode? node) =>
+            p.ExplicitDefaultValue is null && !IsNullable(p.Type) && IsStructDto(p.Type) ? Default(p.Type, node) : Literal(p.ExplicitDefaultValue, node);
+
+        // A method's, local function's or lambda's body. An expression body returns its value unless there is none.
+        private void Body(IMethodSymbol m, BlockSyntax? block, ExpressionSyntax? expression, Writer w)
+        {
+            if (block is not null)
+            {
+                foreach (var s in block.Statements) Statement(s, w);
+                return;
+            }
+            if (expression is null) return;
+            var returns = !m.ReturnsVoid && !(m.IsAsync && IsTask(m.ReturnType) && m.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 });
+            w.Line((returns ? "return " + Value(expression) : StatementOf(Expr(expression, statement: true))) + ";");
+        }
+
+        // An expression as a statement: one that starts with { would be read as a block.
+        private static string StatementOf(string code) => code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code;
+
+        private void Statement(StatementSyntax s, Writer w)
+        {
+            _ct.ThrowIfCancellationRequested();
+            switch (s)
+            {
+                case BlockSyntax b:
+                    w.Line("{");
+                    w.Indent++;
+                    foreach (var x in b.Statements) Statement(x, w);
+                    w.Indent--;
+                    w.Line("}");
+                    break;
+                case LocalDeclarationStatementSyntax d:
+                    if (d.UsingKeyword != default || d.AwaitKeyword != default) { Error(d, "'using' needs IDisposable, which JavaScript doesn't have"); break; }
+                    if (Declaration(d.Declaration, d.IsConst ? "const" : "let") is { Length: > 0 } declared) w.Line(declared + ";");
+                    break;
+                case ExpressionStatementSyntax e:
+                {
+                    var code = Expr(e.Expression, statement: true);
+                    w.Line(StatementOf(code) + ";");
+                    break;
+                }
+                case IfStatementSyntax i:
+                    w.Line("if (" + Expr(i.Condition) + ") {");
+                    Embedded(i.Statement, w);
+                    var elseClause = i.Else;
+                    while (elseClause is not null)
+                    {
+                        if (elseClause.Statement is IfStatementSyntax nested)
+                        {
+                            w.Line("} else if (" + Expr(nested.Condition) + ") {");
+                            Embedded(nested.Statement, w);
+                            elseClause = nested.Else;
+                        }
+                        else
+                        {
+                            w.Line("} else {");
+                            Embedded(elseClause.Statement, w);
+                            elseClause = null;
+                        }
+                    }
+                    w.Line("}");
+                    break;
+                case WhileStatementSyntax wh:
+                    w.Line("while (" + Expr(wh.Condition) + ") {");
+                    Embedded(wh.Statement, w);
+                    w.Line("}");
+                    break;
+                case DoStatementSyntax d:
+                    w.Line("do {");
+                    Embedded(d.Statement, w);
+                    w.Line("} while (" + Expr(d.Condition) + ");");
+                    break;
+                case ForStatementSyntax f:
+                {
+                    // JavaScript's for (let i...) gives each iteration its own i; C# has one i for the whole loop. When a
+                    // lambda or local function captures it, it's declared before the loop, so they all see the one variable.
+                    var shared = f.Declaration is not null && _model.AnalyzeDataFlow(f) is { Succeeded: true } flow
+                        && f.Declaration.Variables.Any(v => _model.GetDeclaredSymbol(v, _ct) is ILocalSymbol local && flow.Captured.Contains(local, SymbolEqualityComparer.Default));
+                    var init = f.Declaration is not null ? Declaration(f.Declaration, "let") : string.Join(", ", f.Initializers.Select(x => Expr(x, statement: true)));
+                    if (shared)
+                    {
+                        w.Line("{");
+                        w.Indent++;
+                        w.Line(init + ";");
+                        init = "";
+                    }
+                    var condition = f.Condition is null ? "" : Expr(f.Condition);
+                    var next = string.Join(", ", f.Incrementors.Select(x => Expr(x, statement: true)));
+                    w.Line($"for ({init}; {condition}; {next}) {{");
+                    Embedded(f.Statement, w);
+                    w.Line("}");
+                    if (shared)
+                    {
+                        w.Indent--;
+                        w.Line("}");
+                    }
+                    break;
+                }
+                case ForEachStatementSyntax fe:
+                {
+                    if (fe.AwaitKeyword != default) { Error(fe, "'await foreach' isn't supported"); break; }
+                    var collection = _model.GetTypeInfo(fe.Expression, _ct).Type;
+                    if (collection is not null && IsDictionary(collection)) Error(fe.Expression, "dictionaries aren't supported; use a list or an array");
+                    var local = (ILocalSymbol?)_model.GetDeclaredSymbol(fe, _ct);
+                    // A string's for...of yields code points; C# yields UTF-16 chars, as Length and the indexer count them.
+                    // A list changed while it's enumerated (Add, Remove, a set...) throws in .NET; $each checks its version.
+                    // An array can be written to meanwhile, so the check is only for the other collections.
+                    var items = IsString(collection) ? Wrap(Expr(fe.Expression)) + ".split(\"\")"
+                        : collection is IArrayTypeSymbol ? Wrap(Expr(fe.Expression))
+                        : "$each(" + Expr(fe.Expression) + ")";
+                    var variable = Name(local?.Name ?? fe.Identifier.ValueText);
+                    if (IsStructDto(local?.Type) || IsFloat(local?.Type) && IsFloat(ElementType(collection)))
+                    {
+                        // The variable is a copy of the item: a struct, changed in the array meanwhile, isn't changed here.
+                        // A float from JSON (a List<float> a server sent) is rounded to a float, as .NET reads it.
+                        var item = "$it" + _temp++;
+                        w.Line($"for (const {item} of {items}) {{");
+                        w.Indent++;
+                        w.Line($"const {variable} = {(IsFloat(local!.Type) ? "$fround(" + item + ")" : Copy(local.Type, item))};");
+                        w.Indent--;
+                    }
+                    else w.Line($"for (const {variable} of {items}) {{");
+                    Embedded(fe.Statement, w);
+                    w.Line("}");
+                    break;
+                }
+                case ReturnStatementSyntax r:
+                    w.Line(r.Expression is null ? "return;" : "return " + Value(r.Expression) + ";");
+                    break;
+                case BreakStatementSyntax:
+                    w.Line("break;");
+                    break;
+                case ContinueStatementSyntax:
+                    w.Line("continue;");
+                    break;
+                case ThrowStatementSyntax t:
+                    if (t.Expression is not null) w.Line("throw " + Expr(t.Expression) + ";");
+                    else if (_catches.Count > 0) w.Line("throw " + _catches.Peek() + ";");
+                    else Error(t, "'throw;' outside a catch");
+                    break;
+                case TryStatementSyntax t:
+                    Try(t, w);
+                    break;
+                case SwitchStatementSyntax sw:
+                    Switch(sw, w);
+                    break;
+                case LocalFunctionStatementSyntax lf:
+                {
+                    if (_model.GetDeclaredSymbol(lf, _ct) is not IMethodSymbol fn) { Error(lf, "unknown local function"); break; }
+                    if (fn.IsGenericMethod) Error(lf, "generic local functions aren't supported");
+                    w.Line($"{(fn.IsAsync ? "async " : "")}function {Name(fn.Name)}({Parameters(fn.Parameters, lf.ParameterList)}) {{");
+                    w.Indent++;
+                    Body(fn, lf.Body, lf.ExpressionBody?.Expression, w);
+                    w.Indent--;
+                    w.Line("}");
+                    break;
+                }
+                case EmptyStatementSyntax:
+                    break;
+                case CheckedStatementSyntax { RawKind: (int)SyntaxKind.UncheckedStatement } uc:
+                    Statement(uc.Block, w);
+                    break;
+                default:
+                    Error(s, Describe(s) + " isn't supported in a [ClientOnly] method");
+                    break;
+            }
+        }
+
+        private static string Describe(StatementSyntax s) => s switch
+        {
+            UsingStatementSyntax => "'using'",
+            LockStatementSyntax => "'lock'",
+            YieldStatementSyntax => "'yield'",
+            GotoStatementSyntax or LabeledStatementSyntax => "'goto'",
+            CheckedStatementSyntax => "'checked'",
+            UnsafeStatementSyntax or FixedStatementSyntax => "unsafe code",
+            ForEachVariableStatementSyntax => "deconstruction in foreach",
+            _ => "this statement",
+        };
+
+        private void Embedded(StatementSyntax s, Writer w)
+        {
+            w.Indent++;
+            if (s is BlockSyntax b) foreach (var x in b.Statements) Statement(x, w);
+            else Statement(s, w);
+            w.Indent--;
+        }
+
+        private string Declaration(VariableDeclarationSyntax d, string keyword)
+        {
+            if (d.Type is RefTypeSyntax) Error(d.Type, "ref locals don't exist in JavaScript");
+            var parts = new List<string>();
+            var assignedOnly = false;
+            foreach (var v in d.Variables)
+            {
+                if (_model.GetDeclaredSymbol(v, _ct) is ILocalSymbol local) CheckType(local.Type, v, $"local '{local.Name}'");
+                var name = Name(v.Identifier.ValueText);
+                // Declared before its switch (see Switch): here it's only assigned.
+                var hoisted = _model.GetDeclaredSymbol(v, _ct) is ILocalSymbol h && _hoisted.Contains(h);
+                if (hoisted && v.Initializer is null) continue;
+                parts.Add(v.Initializer is null ? name : name + " = " + Value(v.Initializer.Value));
+                if (hoisted) assignedOnly = true;
+            }
+            if (parts.Count == 0) return "";
+            return (assignedOnly ? "" : keyword + " ") + string.Join(", ", parts);
+        }
+
+        private void Try(TryStatementSyntax t, Writer w)
+        {
+            w.Line("try {");
+            Embedded(t.Block, w);
+            if (t.Catches.Count > 1) Error(t.Catches[1], "one catch per try: JavaScript can't tell exception types apart");
+            if (t.Catches.FirstOrDefault() is { } c)
+            {
+                if (c.Filter is not null) Error(c.Filter, "exception filters ('when') aren't supported");
+                if (c.Declaration is not null && _model.GetTypeInfo(c.Declaration.Type, _ct).Type?.ToDisplayString() != "System.Exception")
+                    Error(c.Declaration.Type, "catch only Exception: JavaScript errors don't carry .NET exception types");
+                var name = c.Declaration is not null && c.Declaration.Identifier != default ? Name(c.Declaration.Identifier.ValueText) : "$e" + _temp++;
+                w.Line($"}} catch ({name}) {{");
+                // A null dereference is JavaScript's TypeError; .NET's NullReferenceException has its own message.
+                if (c.Declaration is not null && c.Declaration.Identifier != default) w.Line("  " + name + " = $nre(" + name + ");");
+                _catches.Push(name);
+                Embedded(c.Block, w);
+                _catches.Pop();
+            }
+            if (t.Finally is not null)
+            {
+                w.Line("} finally {");
+                Embedded(t.Finally.Block, w);
+            }
+            w.Line("}");
+        }
+
+        private void Switch(SwitchStatementSyntax sw, Writer w)
+        {
+            // case null matches undefined too (switch compares with ===).
+            var governing = Expr(sw.Expression);
+            if (MayBeNull(sw.Expression)) governing = Wrap(governing) + " ?? null";
+            // A local declared in one section can be assigned and read in another in C#; a JavaScript let there would be
+            // in its dead zone. So the switch's locals are declared before it, in a block of their own.
+            var locals = sw.Sections.SelectMany(x => x.Statements).OfType<LocalDeclarationStatementSyntax>().Where(d => !d.IsConst)
+                .SelectMany(d => d.Declaration.Variables).Select(v => _model.GetDeclaredSymbol(v, _ct)).OfType<ILocalSymbol>().ToList();
+            if (locals.Count > 0)
+            {
+                w.Line("{");
+                w.Indent++;
+                w.Line("let " + string.Join(", ", locals.Select(l => Name(l.Name))) + ";");
+                foreach (var l in locals) _hoisted.Add(l);
+            }
+            w.Line("switch (" + governing + ") {");
+            w.Indent++;
+            foreach (var section in sw.Sections)
+            {
+                foreach (var label in section.Labels)
+                {
+                    switch (label)
+                    {
+                        case CaseSwitchLabelSyntax c when IsNaN(c.Value):
+                        case CasePatternSwitchLabelSyntax { Pattern: ConstantPatternSyntax nan } when IsNaN(nan.Expression):
+                            Error(label, "case NaN never matches in JavaScript's switch, which compares with ===; test double.IsNaN in an if");
+                            break;
+                        case CaseSwitchLabelSyntax c:
+                            w.Line("case " + Expr(c.Value) + ":");
+                            break;
+                        case DefaultSwitchLabelSyntax:
+                            w.Line("default:");
+                            break;
+                        case CasePatternSwitchLabelSyntax { Pattern: ConstantPatternSyntax cp, WhenClause: null }:
+                            w.Line("case " + Expr(cp.Expression) + ":");
+                            break;
+                        default:
+                            Error(label, "only constant cases are supported in a switch");
+                            break;
+                    }
+                }
+                w.Indent++;
+                foreach (var s in section.Statements) Statement(s, w);
+                w.Indent--;
+            }
+            w.Indent--;
+            w.Line("}");
+            if (locals.Count > 0)
+            {
+                w.Indent--;
+                w.Line("}");
+            }
+        }
+
+        // ---------------------------------------------------------------- expressions
+
+        private string Expr(ExpressionSyntax e, bool statement = false)
+        {
+            var info = _model.GetTypeInfo(e, _ct);
+            // A char used as a number (int code = s[0]; c >= 48; counts[c]) is its UTF-16 code, as C# converts it.
+            if (IsChar(info.Type) && !IsChar(info.ConvertedType) && IsNumeric(info.ConvertedType))
+            {
+                if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: char constantChar }) return ((int)constantChar).ToString(CultureInfo.InvariantCulture);
+                var code0 = ExprCore(e, statement);
+                return IsNullable(info.Type) ? "$code(" + code0 + ")" : Wrap(code0) + ".charCodeAt(0)";
+            }
+            var code = ExprCore(e, statement);
+            // An int, say, used as a float is rounded to one (16777217 is 16777216f), as .NET converts it; null stays null.
+            if (!IsFloat(info.ConvertedType) || IsFloat(info.Type) || !IsNumeric(info.Type)) return code;
+            if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: { } constant })
+                return Literal((float)Convert.ToDouble(constant, CultureInfo.InvariantCulture), e);
+            return (IsNullable(info.Type) ? "$fround(" : "Math.fround(") + code + ")";
+        }
+
+        // await of a task that has finished goes on at once in .NET, where JavaScript's await always waits for its turn.
+        // A finished Task is in $finished (Task.CompletedTask, Task.Delay(0), Task.WhenAll of such), which an await of a Task
+        // checks for, through a variable or ConfigureAwait too; Task.FromResult(x) awaited where it's made is x. (A
+        // method's task that has finished is still awaited, see the README.)
+        private string Await(AwaitExpressionSyntax aw)
+        {
+            var operand = aw.Expression;
+            while (true)
+            {
+                while (operand is ParenthesizedExpressionSyntax p) operand = p.Expression;
+                // t.ConfigureAwait(false) is t ({this}).
+                if (operand is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait" } ma } ca
+                    && ca.ArgumentList.Arguments.All(a => _model.GetConstantValue(a.Expression, _ct).HasValue)
+                    && _model.GetSymbolInfo(ca, _ct).Symbol?.ContainingType?.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks")
+                    operand = ma.Expression;
+                else break;
+            }
+            var symbol = _model.GetSymbolInfo(operand, _ct).Symbol;
+            var name = symbol is null ? "" : symbol.ContainingType?.ToDisplayString() + "." + symbol.Name;
+            switch (name)
+            {
+                case "System.Threading.Tasks.Task.CompletedTask" or "System.Threading.Tasks.ValueTask.CompletedTask":
+                    return "void 0";
+                case "System.Threading.Tasks.Task.FromResult" or "System.Threading.Tasks.ValueTask.FromResult" when operand is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } fr:
+                    return Wrap(Value(fr.ArgumentList.Arguments[0].Expression));
+                case "System.Threading.Tasks.Task.Delay" or "Blazor.AutoGen.Browser.Window.Delay"
+                    when operand is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } delay && ((IMethodSymbol)symbol!).Parameters[0].Type.SpecialType == SpecialType.System_Int32
+                         && _model.GetConstantValue(delay.ArgumentList.Arguments[0].Expression, _ct) is { HasValue: true, Value: int ms }:
+                    // A constant: 0 doesn't wait, another always does.
+                    return ms == 0 ? "void 0" : "await " + Expr(operand);
+            }
+            var code = Wrap(Expr(operand));
+            // A Task (no result) may have finished ($w: read at once, before anything else can run); an async method's, or a
+            // browser API's but Delay's, never is.
+            var fresh = symbol is IMethodSymbol { IsAsync: true } || symbol is IMethodSymbol m && m.Name != "Delay" && (IsBrowserType(m.ContainingType) || Attribute(m, TemplateAttributeName) is not null);
+            return !fresh && _model.GetTypeInfo(operand, _ct).Type?.ToDisplayString() is "System.Threading.Tasks.Task"
+                ? "($finished.has($w = " + code + ") || await $w)"
+                : "await " + code;
+        }
+        private static bool IsChecked(IOperation operation) => operation switch
+        {
+            IBinaryOperation b => b.IsChecked,
+            ICompoundAssignmentOperation c => c.IsChecked,
+            IIncrementOrDecrementOperation i => i.IsChecked,
+            IUnaryOperation u => u.IsChecked,
+            IConversionOperation c => c.IsChecked,
+            _ => false,
+        };
+
+        private string ExprCore(ExpressionSyntax e, bool statement)
+        {
+            _ct.ThrowIfCancellationRequested();
+            var info = _model.GetTypeInfo(e, _ct);
+            if (info.Type is { } type && e is not LambdaExpressionSyntax) CheckType(type, e, null);
+
+            // An implicit conversion the app's code defines (implicit operator) is .NET code too.
+            if (_model.GetConversion(e, _ct) is { IsUserDefined: true, MethodSymbol: { } conversion } && IsAppCode(conversion.ContainingType)
+                && UserOperator(e, conversion) is { } refused)
+                return refused;
+
+            // Constants (literals, const fields and locals, enum members, nameof...) are written as their value.
+            if (e is not InterpolatedStringExpressionSyntax && _model.GetConstantValue(e, _ct) is { HasValue: true } constant)
+                return Literal(constant.Value, e);
+
+            // In a checked context (<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>) .NET throws where an
+            // integer overflows; the translation wraps, as unchecked C# does.
+            if (e is BinaryExpressionSyntax or AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax or CastExpressionSyntax
+                && _model.GetOperation(e, _ct) is { } checkedOperation && IsChecked(checkedOperation))
+                return Error(e, "the project checks integer overflow (<CheckForOverflowUnderflow>), which the browser's integers can't: they wrap. Write unchecked(...) if wrapping is what you want");
+
+            switch (e)
+            {
+                case ParenthesizedExpressionSyntax p:
+                    return "(" + Expr(p.Expression) + ")";
+                case LiteralExpressionSyntax l when l.IsKind(SyntaxKind.DefaultLiteralExpression):
+                    return Default(info.ConvertedType, e);
+                case DefaultExpressionSyntax:
+                    return Default(info.Type, e);
+                case IdentifierNameSyntax id:
+                    return Identifier(id);
+                case MemberAccessExpressionSyntax ma:
+                    return Member(ma, ma.Expression, write: false);
+                case MemberBindingExpressionSyntax mb:
+                    return Member(mb, null, write: false);
+                case ElementBindingExpressionSyntax eb:
+                    if (eb.ArgumentList.Arguments.Count != 1 || _bindingType is null || !IsListLike(_bindingType))
+                        return Error(eb, "indexing works on strings, arrays and lists, with one index");
+                    _guard = true; // a?[i] is $at(a, i): checked, inside the guard
+                    return "$at(" + _binding + ", " + Expr(eb.ArgumentList.Arguments[0].Expression) + RangeKind(Underlying(_bindingType)!) + ")";
+                case InvocationExpressionSyntax inv:
+                    return Invocation(inv);
+                case ElementAccessExpressionSyntax ea:
+                    return ElementAccess(ea);
+                case ConditionalAccessExpressionSyntax ca:
+                    return ConditionalAccess(ca);
+                case BinaryExpressionSyntax b:
+                    return Binary(b);
+                case AssignmentExpressionSyntax a:
+                    return Assignment(a);
+                case PrefixUnaryExpressionSyntax u:
+                    return Prefix(u);
+                case PostfixUnaryExpressionSyntax u:
+                    if (u.IsKind(SyntaxKind.SuppressNullableWarningExpression)) return Expr(u.Operand);
+                    return Step(u, u.Operand, u.IsKind(SyntaxKind.PostIncrementExpression), postfix: !statement);
+                case ConditionalExpressionSyntax c:
+                    return Wrap(Expr(c.Condition)) + " ? " + Wrap(Expr(c.WhenTrue)) + " : " + Wrap(Expr(c.WhenFalse));
+                case AwaitExpressionSyntax aw:
+                    return Await(aw);
+                case InterpolatedStringExpressionSyntax s:
+                    return Interpolated(s);
+                case CastExpressionSyntax c:
+                    return Cast(c);
+                case IsPatternExpressionSyntax ip:
+                    return Pattern(ip.Expression, ip.Pattern);
+                case BaseObjectCreationExpressionSyntax oc:
+                    return Create(oc);
+                case AnonymousObjectCreationExpressionSyntax ao:
+                    return Anonymous(ao);
+                case ArrayCreationExpressionSyntax ac:
+                    return NewArray(ac);
+                case ImplicitArrayCreationExpressionSyntax ia:
+                    return "[" + string.Join(", ", ia.Initializer.Expressions.Select(x => Value(x))) + "]";
+                case InitializerExpressionSyntax init when init.IsKind(SyntaxKind.ArrayInitializerExpression):
+                    return "[" + string.Join(", ", init.Expressions.Select(x => Value(x))) + "]";
+                case CollectionExpressionSyntax ce:
+                    return Collection(ce, info.ConvertedType);
+                case LambdaExpressionSyntax lambda:
+                    return Lambda(lambda);
+                case ThrowExpressionSyntax t:
+                    return "$throw(" + Expr(t.Expression) + ")"; // not an arrow function: the value may await
+                case WithExpressionSyntax we:
+                    return With(we);
+                case SwitchExpressionSyntax se:
+                    return SwitchExpression(se);
+                // The translation is unchecked C#: integers wrap.
+                case CheckedExpressionSyntax ch when ch.IsKind(SyntaxKind.UncheckedExpression):
+                    return Expr(ch.Expression, statement);
+                case CheckedExpressionSyntax:
+                    return Error(e, "'checked' isn't supported: integers wrap, as in unchecked C#");
+                case ThisExpressionSyntax or BaseExpressionSyntax:
+                    return _self ?? Error(e, "'this' and 'base' don't exist in a static class");
+                case TupleExpressionSyntax:
+                    return Error(e, "tuples aren't supported");
+                case AnonymousMethodExpressionSyntax:
+                    return Error(e, "anonymous methods ('delegate') aren't supported; use a lambda");
+                case TypeOfExpressionSyntax:
+                    return Error(e, "'typeof' needs .NET types, which don't exist in JavaScript");
+                case DeclarationExpressionSyntax:
+                    return Error(e, "out variables aren't supported");
+                case RangeExpressionSyntax:
+                    return Error(e, "ranges aren't supported");
+                default:
+                    return Error(e, "this expression isn't supported in a [ClientOnly] method");
+            }
+        }
+
+        // ---------------------------------------------------------------- struct copies
+
+        // An expression where C# copies its value (assigned, passed, returned, stored in a list...). A struct is a
+        // JavaScript object, shared by reference: one read from a variable, a property or an element is copied here, so
+        // changing the copy leaves the original alone, as in .NET. Receivers (points[0].X = 5) aren't values: they stay.
+        private string Value(ExpressionSyntax e)
+        {
+            var code = Expr(e);
+            var type = _model.GetTypeInfo(e, _ct).Type;
+            return IsStructDto(type) && !Fresh(e) ? Copy(type!, code) : code;
+        }
+
+        // A value nothing else holds yet: made here, or returned by a call (which copies what it returns). Not an await: a
+        // task gives the same result to every await of it.
+        private static bool Fresh(ExpressionSyntax e)
+        {
+            while (e is ParenthesizedExpressionSyntax p) e = p.Expression;
+            return e is BaseObjectCreationExpressionSyntax or DefaultExpressionSyntax or WithExpressionSyntax or InvocationExpressionSyntax
+                or LiteralExpressionSyntax;
+        }
+
+        private bool IsStructDto(ITypeSymbol? t) => Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && IsDto(n);
+
+        // A copy of a data object, null as it is: its properties, and copies of the structs among them.
+        private string Copy(ITypeSymbol type, string code)
+        {
+            var nested = Underlying(type) is INamedTypeSymbol t ? Properties(t).Where(p => IsData(p) && IsStructDto(p.Type)).ToList() : new List<IPropertySymbol>();
+            if (nested.Count == 0) return "$copy(" + code + ")";
+            static string Read(string key) => key.StartsWith("\"", StringComparison.Ordinal) ? "$s[" + key + "]" : "$s." + key;
+            return "(($s) => $s == null ? $s : { ...$s, " + string.Join(", ", nested.Select(p => PropertyKey(p) + ": " + Copy(p.Type, Read(PropertyKey(p))))) + " })(" + code + ")";
+        }
+
+        // A list's or array's items, each copied when they are structs: what C# copies when it copies a collection.
+        private string Items(ITypeSymbol? collection, string code)
+        {
+            var element = collection switch
+            {
+                IArrayTypeSymbol a => a.ElementType,
+                INamedTypeSymbol { TypeArguments.Length: 1 } n => n.TypeArguments[0],
+                _ => null,
+            };
+            return IsStructDto(element) ? Wrap(code) + ".map($v => " + Copy(element!, "$v") + ")" : code;
+        }
+
+        private string Identifier(IdentifierNameSyntax id)
+        {
+            var symbol = _model.GetSymbolInfo(id, _ct).Symbol;
+            switch (symbol)
+            {
+                case ILocalSymbol local:
+                    return Name(local.Name);
+                case IParameterSymbol parameter:
+                    return Name(parameter.Name);
+                case IMethodSymbol method:
+                    return MethodGroup(method, id);
+                case IPropertySymbol:
+                    return Member(id, null, write: false);
+                case IFieldSymbol f:
+                    return Error(id, $"field '{f.Name}': only constants can be used, a [ClientOnly] class keeps no state");
+                default:
+                    return Error(id, $"'{id.Identifier.ValueText}' is unknown here");
+            }
+        }
+
+        // Why a method can't be called from the browser: the server's, the app's own .NET code, or a framework member.
+        private static string NotInBrowser(IMethodSymbol m)
+        {
+            var name = $"'{m.ContainingType.ToDisplayString()}.{m.Name}'";
+            if (IsRemote(m))
+                return name + " runs on the server: from the browser, call its endpoint with Http.GetJson<T>(url) or Http.PostJson(url, body)";
+            if (IsAppCode(m.ContainingType))
+                return name + " is .NET code, which isn't in the browser: mark its class [ClientOnly] to translate it too, or reach the server through Http";
+            return name + " has no JavaScript equivalent";
+        }
+
+        private static bool HasRemote(ISymbol s) => s.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "Blazor.AutoGen.RemoteAttribute");
+
+        private static bool IsRemoteInterface(INamedTypeSymbol i) => HasRemote(i) || i.GetMembers().OfType<IMethodSymbol>().Any(HasRemote);
+
+        // A member of a [Remote] interface, or of a class that implements one (the server's implementation).
+        private static bool IsRemote(IMethodSymbol m) =>
+            HasRemote(m) || m.ContainingType.TypeKind == TypeKind.Interface && IsRemoteInterface(m.ContainingType)
+            || m.ContainingType.AllInterfaces.Any(IsRemoteInterface);
+
+        internal static bool IsAppCode(INamedTypeSymbol t)
+        {
+            var ns = t.ContainingNamespace?.ToDisplayString() ?? "";
+            return !(ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal));
+        }
+
+        // An operator or conversion a type defines in C# (operator +, implicit operator...) is a .NET method: JavaScript's
+        // operator would do something else. Null (go on) for a built-in operator.
+        private string? UserOperator(SyntaxNode node, ISymbol? symbol) =>
+            symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m
+                ? Error(node, $"'{m.ContainingType.ToDisplayString()}' defines this {(m.MethodKind == MethodKind.Conversion ? "conversion" : "operator")} in .NET code, which isn't in the browser; write what it does in this method")
+                : null;
+
+        private bool IsDelegateCombination(ExpressionSyntax left) => _model.GetTypeInfo(left, _ct).Type?.TypeKind == TypeKind.Delegate;
+
+        private string MethodGroup(IMethodSymbol method, SyntaxNode node) =>
+            method.MethodKind == MethodKind.LocalFunction ? Name(method.Name)
+            : IsClientOnly(method.ContainingType) && method.IsStatic
+                ? NoScript(method, node) ?? Ref(method)
+                : Error(node, $"'{method.Name}' can only be called, not passed around: only [ClientOnly] methods can be");
+
+        // A [ClientOnly] class compiled in another project without its script (the generator didn't run there): the call
+        // would find nothing in the browser. Reported; null when the script is there.
+        private string? NoScript(IMethodSymbol method, SyntaxNode node)
+        {
+            var type = method.ContainingType;
+            if (type.DeclaringSyntaxReferences.Length > 0 || type.ContainingAssembly is not { } assembly) return null;
+            var name = ScriptName(type);
+            if (!_scripts.TryGetValue(assembly, out var names))
+                _scripts[assembly] = names = new HashSet<string>(assembly.GetAttributes()
+                    .Where(a => a.AttributeClass?.ToDisplayString() == "Blazor.AutoGen.ClientScriptAttribute" && a.ConstructorArguments.Length == 2)
+                    .Select(a => a.ConstructorArguments[0].Value as string ?? ""), StringComparer.Ordinal);
+            return names.Contains(name) ? null
+                : Error(node, $"'{name}' is compiled in '{assembly.Name}' without its script (Blazor.AutoGen didn't run there), so the browser has no '{method.Name}'");
+        }
+
+        private readonly Dictionary<IAssemblySymbol, HashSet<string>> _scripts = new(SymbolEqualityComparer.Default);
+
+        private static string Ref(IMethodSymbol method) => "$B[" + Str(ScriptName(method.ContainingType)) + "]." + method.Name;
+
+        // A property: obj.Prop, Prop, or .Prop after ?. (receiver null: the member is reached through _binding).
+        // receiverCode: the receiver already translated (a name that holds it, see Compound), instead of translating receiver.
+        private string Member(ExpressionSyntax node, ExpressionSyntax? receiver, bool write, string? receiverCode = null)
+        {
+            var symbol = _model.GetSymbolInfo(node, _ct).Symbol;
+            switch (symbol)
+            {
+                case IMethodSymbol m:
+                    return MethodGroup(m, node);
+                case IFieldSymbol f:
+                    return Error(node, $"field '{f.Name}': only constants and properties can be used");
+                case IEventSymbol:
+                    return Error(node, "events aren't supported; use Element.AddEventListener");
+                case IPropertySymbol p:
+                {
+                    var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiverCode ?? (receiver is null ? _self : Wrap(Expr(receiver)));
+                    if (PropertyTemplate(p, write) is { } template) return Substitute(template, self, new List<string>(), node);
+                    if (p.IsStatic && IsClientOnly(p.ContainingType)) return Error(node, $"'{p.ContainingType.Name}.{p.Name}': a [ClientOnly] class keeps no state");
+                    if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
+                    if (self is null) return Error(node, $"'{p.Name}' has no receiver");
+                    if (IsBrowserType(p.ContainingType)) return Substitute("{this}." + Camel(p.Name), self, new List<string>(), node);
+                    if (IsDto(p.ContainingType) && IsData(p) && StringEnum(p) is { } named)
+                        return Error(node, $"'{p.Name}' travels as its enum's names ({named}), and an enum here is its number; read it as a string, or drop the converter");
+                    // A virtual or abstract property reads what the object has: a value, or the getter of the override
+                    // its type defines (see Getters), as .NET calls the override.
+                    // base.P: the base's getter itself (the object's P is the override's); a base auto-property the type
+                    // overrides keeps a value of its own in .NET, which one JavaScript property can't.
+                    if (receiver is BaseExpressionSyntax && IsDto(p.ContainingType) && !write && Getter(p))
+                        return GetterFunction(p, node) is { } baseGetter ? "(" + baseGetter + ")()" : "undefined";
+                    if (receiver is BaseExpressionSyntax && IsDto(p.ContainingType) && Dispatched(p)
+                        && node.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault() is { } within
+                        && _model.GetDeclaredSymbol(within, _ct) is INamedTypeSymbol owner
+                        && owner.GetMembers(p.Name).OfType<IPropertySymbol>().Any(x => x.IsOverride))
+                        return Error(node, $"'base.{p.Name}' is the base's own value, which .NET keeps apart from the override's and a JavaScript object can't");
+                    if (IsDto(p.ContainingType) && AccessorCode(p) is { } accessorCode) return Error(node, accessorCode);
+                    if (IsDto(p.ContainingType) && (IsData(p) || Dispatched(p)))
+                    {
+                        // A JSON name that isn't an identifier ("my-prop", "größe") is read with brackets. A float read from
+                        // JSON is rounded to a float, as .NET reads it.
+                        var key = PropertyKey(p);
+                        var access = Substitute("{this}" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key), self, new List<string>(), node);
+                        if (write) return access;
+                        // A value type a JavaScript value (Window.CallAsync<T>) lacks reads as its type's default, not
+                        // undefined. (An object made here, or read from JSON, has every property.)
+                        if (p.Type.IsValueType && !IsNullable(p.Type) && self != _self) access = "(" + access + " ?? " + Default(p.Type, node) + ")";
+                        return IsFloat(p.Type) ? (IsNullable(p.Type) ? "$fround(" : "Math.fround(") + access + ")" : access; // a null float? stays null
+                    }
+                    if (IsDto(p.ContainingType))
+                        return Error(node, $"'{p.ContainingType.Name}.{p.Name}' is computed by .NET code, which isn't in the browser (an object made here wouldn't have it); compute it in this method from the properties it reads");
+                    return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
+                }
+                default:
+                    return Error(node, "this member can't be translated");
+            }
+        }
+
+        // The type a browser call reads JSON as: Http.GetJson<T>, Http.PostJson<T>, Response.Json<T>; null for the others.
+        private static ITypeSymbol? JsonRead(IMethodSymbol m) =>
+            m.TypeArguments.Length == 1 && m.ContainingType.ToDisplayString() is "Blazor.AutoGen.Browser.Http" or "Blazor.AutoGen.Browser.Response"
+            && m.Name is "GetJson" or "PostJson" or "Json" ? m.TypeArguments[0] : null;
+
+        // A function (value, path) that makes a JSON value of type T what System.Text.Json (web defaults) makes of it, or
+        // null when nothing is to be done:
+        // - a data object is made as .NET makes it (see $obj): with its constructor (the [JsonConstructor] one, or the
+        //   parameterless one, or a class's only one), whose parameters take the JSON values of the properties of the
+        //   same names (or their defaults); then the JSON sets the properties that have a public setter. Others, and
+        //   [JsonIgnore]d ones, keep what the constructor made. Names match ignoring case; the last of a name wins;
+        // - a value of the wrong JSON kind throws its "could not be converted" message, and a number in a string is read
+        //   for a number ({"n": "5"}); a null where .NET has a non-nullable value throws; so does a missing required one;
+        // - the arrays .NET makes lists of (List<T> and the collection interfaces, not T[]) get a list's version.
+        // Each data type is a named function, so a type inside itself (a tree) is followed all the way down. The path is
+        // .NET's: $.items[0].count, with the names as the JSON writes them. Messages end at the path: the line and byte
+        // position .NET adds aren't in a parsed value.
+        private string? JsonShape(ITypeSymbol root, SyntaxNode node)
+        {
+            var definitions = new List<string>();
+            var types = new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
+            var reads = new Dictionary<string, string>(StringComparer.Ordinal);
+            var done = new HashSet<string>(StringComparer.Ordinal);
+
+            // ($x, $q) => what .NET makes of the JSON value $x at path $q, as a function's name; null for the value as it
+            // is. owner: the object whose constructor takes the value, which .NET's message names for a simple one.
+            string? Read(ITypeSymbol type, INamedTypeSymbol? owner = null)
+            {
+                var (kind, range) = Kind(type);
+                var name = owner is not null && kind is not ("o" or "l") ? ClrTypeName(owner)
+                    : kind is "o" ? ClrTypeName(Underlying(type)!) : ClrTypeName(type);
+                var nullable = !type.IsValueType || IsNullable(type);
+                var inner = Of(type);
+                if (kind is null && nullable && inner is null) return null;
+                // $rd(check, kind, type, null allowed, inner, min, max), trailing defaults left out.
+                var args = new List<string>
+                {
+                    kind is null ? "0" : kind is "i" or "u" or "e" ? "$jvInt" : kind is "d" or "f" ? "$jvReal" : "$jv",
+                    kind is null ? "0" : "\"" + kind + "\"", Str(name), nullable ? "1" : "0", inner ?? "0",
+                };
+                if (range is { } b && b != (int.MinValue, int.MaxValue))
+                    args.AddRange(new[] { b.Item1.ToString(CultureInfo.InvariantCulture), b.Item2.ToString(CultureInfo.InvariantCulture) });
+                while (args.Count > 3 && args[args.Count - 1] == "0") args.RemoveAt(args.Count - 1);
+                var code = "$rd(" + string.Join(", ", args) + ")";
+                if (!reads.TryGetValue(code, out var fn))
+                {
+                    reads[code] = fn = "$r" + reads.Count;
+                    definitions.Add("const " + fn + " = " + code + ";");
+                }
+                return fn;
+            }
+
+            // A function (value, path) for what's inside: a list's items, an object's properties.
+            string? Of(ITypeSymbol type)
+            {
+                var t = Underlying(type);
+                if (t is IArrayTypeSymbol array)
+                    return Read(array.ElementType) is { } each ? "$items(" + each + ")" : null;
+                if (t is INamedTypeSymbol { TypeArguments.Length: 1 } list && list.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>"
+                        or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IEnumerable<T>"
+                        or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.IReadOnlyCollection<T>")
+                    return "$items(" + (Read(list.TypeArguments[0]) ?? "0") + ", 1)";
+                if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
+                // Written: by name. Being written (a type inside itself): through a function, as the name isn't defined yet.
+                if (types.TryGetValue(dto, out var known)) return done.Contains(known) ? known : "(($v, $p) => " + known + "($v, $p))";
+                var fn = "$s" + types.Count;
+                types[dto] = fn;
+                definitions.Add("const " + fn + " = " + ObjectShape(dto) + ";");
+                done.Add(fn);
+                return fn;
+            }
+
+            string ObjectShape(INamedTypeSymbol dto)
+            {
+                if (Layout(dto) is { } layout) return Error(node, $"'{dto.Name}' can't be read in the browser: {layout}");
+                var properties = Properties(dto).Where(p => IsData(p) && !IgnoredAlways(p)).ToList();
+                // The constructor's parameters (name, type, default) and how it's called: a private [JsonConstructor]
+                // of a type compiled elsewhere isn't in its metadata, only in what its project recorded.
+                List<(string Name, ITypeSymbol? Type, string Fallback)> signature;
+                Func<List<string>, string> make;
+                if (HiddenJsonConstructor(dto, node) is { } hidden) (signature, make) = hidden;
+                else
+                {
+                    var ctor = JsonConstructor(dto, node);
+                    signature = (ctor?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty)
+                        .Select(x => (x.Name, (ITypeSymbol?)x.Type, x.HasExplicitDefaultValue ? DefaultArgument(x, node) : Default(x.Type, node))).ToList();
+                    make = args => Construct(dto, ctor ?? Parameterless(dto), args, node);
+                }
+                var bound = new List<IPropertySymbol?>();
+                foreach (var parameter in signature)
+                {
+                    var match = Properties(dto).FirstOrDefault(p => IsData(p) && string.Equals(p.Name, parameter.Name, StringComparison.OrdinalIgnoreCase)
+                                                                   && SymbolEqualityComparer.Default.Equals(p.Type, parameter.Type ?? p.Type));
+                    // .NET refuses to read the type at all.
+                    if (match is null)
+                        return "($v, $p) => { if ($v != null) throw new Error(" + Str($"Each parameter in the deserialization constructor on type '{ClrTypeName(dto)}' must bind to an object property or field on deserialization. Each parameter name and type must match with a property or field on the object. Fields are only considered when 'JsonSerializerOptions.IncludeFields' is enabled. The name match can be case-insensitive.") + "); return $v; }";
+                    bound.Add(IgnoredAlways(match) ? null : match);
+                }
+                var parameters = new HashSet<IPropertySymbol>(bound.Where(p => p is not null)!, SymbolEqualityComparer.Default);
+                var entries = new List<string>();
+                foreach (var p in properties)
+                {
+                    var isParameter = parameters.Contains(p);
+                    if (!isParameter && p.SetMethod is not { DeclaredAccessibility: Accessibility.Public }) continue; // read-only: the JSON can't set it
+                    var read = Read(p.Type, isParameter ? dto : null);
+                    entries.Add("[" + Str(JsonName(p)) + (read is null && !isParameter ? "" : ", " + (read ?? "0")) + (isParameter ? ", 1" : "") + "]");
+                }
+                // The constructor's arguments: the JSON's values, or the parameters' defaults.
+                var args = signature.Select((parameter, i) =>
+                    bound[i] is { } p ? "(" + Str(JsonName(p)) + " in $j ? $j[" + Str(JsonName(p)) + "] : " + parameter.Fallback + ")" : parameter.Fallback).ToList();
+                var made = make(args);
+                var required = properties.Where(p => p.IsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute")).ToList();
+                var fold = properties.All(p => JsonName(p).All(c => c < 128)) ? "$fa" : "$ci";
+                return "$obj(" + fold + ", [" + string.Join(", ", entries) + "], ($j) => " + (made.StartsWith("{", StringComparison.Ordinal) ? "(" + made + ")" : made)
+                       + (required.Count == 0 ? "" : ", " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(JsonName(p)))) + "]") + ")";
+            }
+
+            var rootRead = Read(root);
+            if (rootRead is null) return null;
+            return "(() => { " + string.Join(" ", definitions) + " return " + rootRead + "; })()";
+        }
+
+        // A non-public [JsonConstructor] of a type compiled elsewhere, as its project recorded it (".json": the
+        // constructor's key, then each parameter's name and default, see ClientOnly.ReadDefault); null when none was.
+        private (List<(string Name, ITypeSymbol? Type, string Fallback)> Signature, Func<List<string>, string> Make)? HiddenJsonConstructor(INamedTypeSymbol type, SyntaxNode node)
+        {
+            if (RecordedScript(type, JsonConstructorKey) is not { } recorded) return null;
+            var parts = recorded.Split('\u0001');
+            if (RecordedScript(type, parts[0]) is not { } script) return null;
+            var signature = parts.Skip(1).Select(x => x.Split('\u0002')).Select(x =>
+            {
+                var property = Properties(type).FirstOrDefault(p => string.Equals(p.Name, x[0], StringComparison.OrdinalIgnoreCase));
+                return (x[0], property?.Type, x.Length > 1 && x[1].Length > 0 ? x[1] : Default(property?.Type, node));
+            }).ToList();
+            return (signature, args =>
+            {
+                if (script.StartsWith("!", StringComparison.Ordinal))
+                    return Error(node, $"'{type.ToDisplayString()}'s constructor runs code that can't be translated, so the object can't be made in the browser: {script.Substring(1)}");
+                return "(($this) => { (" + script + ")(" + string.Join(", ", new[] { "$this", "0" }.Concat(args)) + "); return $this; })(" + Zeros(type, node) + ")";
+            });
+        }
+
+        internal const string JsonConstructorKey = ".json";
+
+        // The JSON kind a .NET type reads: i(nteger, with its range), e(num, a number in its underlying range), d(ouble),
+        // f(loat), u (an unsigned integer, no sign), b(ool), s(tring), c(har), o(bject), l(ist or array); null for others.
+        private (string? Kind, (long, long)? Range) Kind(ITypeSymbol type)
+        {
+            var t = Underlying(type);
+            return t switch
+            {
+                INamedTypeSymbol { TypeKind: TypeKind.Enum } e => (StringEnumType(e) ? null : "e", IntRange(e)),
+                _ when IntRange(t) is { } r => (r.Item1 == 0 ? "u" : "i", r),
+                { SpecialType: SpecialType.System_Double } => ("d", null),
+                { SpecialType: SpecialType.System_Single } => ("f", null),
+                { SpecialType: SpecialType.System_Boolean } => ("b", null),
+                { SpecialType: SpecialType.System_String } => ("s", null),
+                { SpecialType: SpecialType.System_Char } => ("c", null),
+                IArrayTypeSymbol => ("l", null),
+                INamedTypeSymbol n when IsListLike(n) && n.SpecialType != SpecialType.System_String => ("l", null),
+                INamedTypeSymbol n when IsDto(n) => ("o", null),
+                _ => (null, null),
+            };
+        }
+
+        // The constructor System.Text.Json makes a type with: the [JsonConstructor] one; else a struct's parameterless
+        // one (its own, or zeros); a class's public parameterless one, or its only public one. A class with neither is a
+        // build error: .NET can't read it.
+        private IMethodSymbol? JsonConstructor(INamedTypeSymbol type, SyntaxNode node)
+        {
+            var marked = type.InstanceConstructors.FirstOrDefault(c => c.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConstructorAttribute"));
+            if (marked is not null) return marked.Parameters.Length > 0 ? marked : null;
+            if (type.IsValueType) return null;
+            var visible = type.InstanceConstructors.Where(c => c.DeclaredAccessibility == Accessibility.Public).ToList();
+            if (visible.Any(c => c.Parameters.Length == 0)) return null;
+            if (visible.Count == 1) return visible[0];
+            Error(node, $"System.Text.Json can't make '{type.ToDisplayString()}': it has no public parameterless constructor and not exactly one public constructor; mark the one to use [JsonConstructor]");
+            return null;
+        }
+
+        // [JsonIgnore] with Condition Always (its default): never read nor written. WhenWritingNull/Default only skip writing.
+        private static bool IgnoredAlways(IPropertySymbol p) => IgnoreCondition(p) == 1;
+
+        // A property's [JsonIgnore] Condition: 1 Always, 2 WhenWritingDefault, 3 WhenWritingNull; 0 none (or Never).
+        private static int IgnoreCondition(IPropertySymbol p) =>
+            p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute") is { } ignore
+                ? ignore.NamedArguments.FirstOrDefault(n => n.Key == "Condition").Value.Value is int condition ? condition : 1
+                : 0;
+
+        // A function that makes a value what System.Text.Json writes of it, for a body JSON.stringify sends (PostJson):
+        // the properties in .NET's order (the type's own first, then its base's; [JsonPropertyOrder]), without the
+        // [JsonIgnore]d ones and, when they hold their default, the WhenWritingNull/WhenWritingDefault ones; a NaN or
+        // infinite double throws, as .NET can't write it; a float has its fewest digits. Null when nothing is to be done.
+        private string? JsonWrite(ITypeSymbol root, SyntaxNode node)
+        {
+            var definitions = new List<string>();
+            var types = new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
+
+            string? Write(ITypeSymbol type)
+            {
+                var t = Underlying(type);
+                if (t is null) return null;
+                if (t.SpecialType == SpecialType.System_Double) return "$fin";
+                if (t.SpecialType == SpecialType.System_Single) return "$f32";
+                if (t.SpecialType is SpecialType.System_String or SpecialType.System_Char) return "$wstr";
+                if ((t is IArrayTypeSymbol || IsListLike(t) || t.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.IEnumerable<T>")
+                    && t.SpecialType != SpecialType.System_String && ElementType(t) is { } element)
+                    return Write(element) is { } each ? "(($x) => $x == null ? $x : $x.map(" + each + "))" : null;
+                if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
+                if (types.TryGetValue(dto, out var known)) return known;
+                var fn = "$w" + types.Count;
+                types[dto] = fn;
+                if (Layout(dto) is { } layout) Error(node, $"'{dto.Name}' can't be sent from the browser: {layout}");
+                var entries = new List<(int Order, string Code)>();
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                for (var x = dto; x is not null && x.SpecialType != SpecialType.System_Object && x.ToDisplayString() != "System.ValueType"; x = x.BaseType)
+                    foreach (var p in x.GetMembers().OfType<IPropertySymbol>())
+                    {
+                        if (p.IsStatic || p.IsIndexer || p.DeclaredAccessibility != Accessibility.Public || p.GetMethod is not { DeclaredAccessibility: Accessibility.Public }
+                            || p.Name == "EqualityContract" || !seen.Add(p.Name)) continue;
+                        var condition = IgnoreCondition(p);
+                        if (condition == 1) continue;
+                        if (!IsData(p) && !Getter(p))
+                        {
+                            Error(node, $"'{dto.Name}.{p.Name}' is computed by .NET code, which isn't in the browser, and .NET would send it; send an object without it");
+                            continue;
+                        }
+                        var write = Write(p.Type);
+                        var skip = condition == 3 ? "1" : condition == 2 ? "($x) => " + IsDefault(p.Type, "$x") : null;
+                        var order = p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyOrderAttribute")
+                            ?.ConstructorArguments.FirstOrDefault().Value is int o ? o : 0;
+                        entries.Add((order, "[" + Str(JsonName(p)) + (write is null && skip is null ? "" : ", " + (write ?? "0")) + (skip is null ? "" : ", " + skip) + "]"));
+                    }
+                // Stable: the same order keeps the type's own properties first.
+                definitions.Add("const " + fn + " = ($x) => $out($x, [" + string.Join(", ", entries.Select((e, i) => (e, i)).OrderBy(x => x.e.Order).ThenBy(x => x.i).Select(x => x.e.Code)) + "]);");
+                return fn;
+            }
+
+            // Whether the value is its type's default, as WhenWritingDefault compares (a struct: all its properties).
+            string IsDefault(ITypeSymbol type, string value)
+            {
+                if (type.IsReferenceType || IsNullable(type)) return value + " == null";
+                if (IsBool(type)) return value + " === false";
+                if (IsChar(type)) return value + " === \"\\0\"";
+                if (Underlying(type) is INamedTypeSymbol s && IsStructDto(s))
+                    return Properties(s).Where(IsData).Select(p => "(" + IsDefault(p.Type, value + (PropertyKey(p).StartsWith("\"", StringComparison.Ordinal) ? "[" + PropertyKey(p) + "]" : "." + PropertyKey(p))) + ")")
+                        .DefaultIfEmpty("true").Aggregate((a, b) => a + " && " + b);
+                return value + " === 0"; // -0 too, not NaN
+            }
+
+            var rootWrite = Write(root);
+            if (rootWrite is null) return null;
+            return "(() => { " + string.Join(" ", definitions) + " return " + rootWrite + "; })()";
+        }
+
+        // A type's name as .NET's Type.ToString() writes it, in System.Text.Json's messages: System.Int32,
+        // System.Collections.Generic.List`1[System.Int32], System.Nullable`1[System.Int32], System.Int32[].
+        private static string ClrTypeName(ITypeSymbol t) => t switch
+        {
+            IArrayTypeSymbol a => ClrTypeName(a.ElementType) + "[]",
+            INamedTypeSymbol { IsGenericType: true } g => MetadataName(g) + "[" + string.Join(",", g.TypeArguments.Select(ClrTypeName)) + "]",
+            INamedTypeSymbol n => MetadataName(n),
+            _ => t.ToDisplayString(),
+        };
+
+        // An enum JSON carries as names (JsonStringEnumConverter on the type).
+        private static bool StringEnumType(INamedTypeSymbol e) => e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute"
+            && (a.ConstructorArguments.FirstOrDefault().Value as ITypeSymbol)?.OriginalDefinition.Name is "JsonStringEnumConverter" or "JsonStringEnumMemberConverter");
+
+        // The converter that makes an enum property JSON text ("Blue", not 2), on the property or on its enum type; null if none.
+        private static string? StringEnum(IPropertySymbol p)
+        {
+            static string? Converter(ISymbol s) => s.GetAttributes()
+                .Where(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute")
+                .Select(a => (a.ConstructorArguments.FirstOrDefault().Value as ITypeSymbol)?.OriginalDefinition.Name)
+                .FirstOrDefault(n => n is "JsonStringEnumConverter" or "JsonStringEnumMemberConverter");
+            return Underlying(p.Type) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e ? Converter(p) ?? Converter(e) : null;
+        }
+
+        private string Invocation(InvocationExpressionSyntax inv)
+        {
+            var symbol = _model.GetSymbolInfo(inv, _ct).Symbol as IMethodSymbol;
+            if (symbol is null) return Error(inv, "the method can't be resolved");
+            var operation = _model.GetOperation(inv, _ct) as IInvocationOperation;
+
+            // A delegate: action(x), action.Invoke(x).
+            if (symbol.MethodKind == MethodKind.DelegateInvoke)
+            {
+                if (inv.Expression is MemberBindingExpressionSyntax) // handler?.Invoke(x)
+                    return _binding + "?.(" + string.Join(", ", Arguments(operation, inv)) + ")";
+                var target = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } ma ? ma.Expression : inv.Expression;
+                return Wrap(Expr(target)) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
+            }
+
+            // A local function is a JavaScript function in the same scope, static or not.
+            if (symbol.MethodKind == MethodKind.LocalFunction)
+                return symbol.IsGenericMethod ? Error(inv, "generic local functions aren't supported") : Name(symbol.Name) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
+
+            if (Culture(symbol, operation, inv) is { } cultured) return cultured;
+
+            var args = Arguments(operation, inv);
+            string? self = null;
+            if (!symbol.IsStatic || symbol.ReducedFrom is not null)
+                self = inv.Expression switch
+                {
+                    MemberAccessExpressionSyntax ma => Wrap(Expr(ma.Expression)),
+                    MemberBindingExpressionSyntax => Binding + _binding,
+                    _ => null,
+                };
+
+            var key = Key((symbol.ReducedFrom ?? symbol).OriginalDefinition);
+            if (CultureSearch.Contains(key))
+                return Error(inv, $"'{symbol.Name}(string)' compares by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase");
+            // The StringComparison overloads: Ordinal and OrdinalIgnoreCase, which JavaScript can do exactly.
+            if (Comparisons.TryGetValue(key, out var forms))
+            {
+                var comparison = operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == symbol.Parameters.Length - 1);
+                var ignoreCase = comparison?.Value.ConstantValue is { HasValue: true, Value: int c } ? c switch { 4 => false, 5 => true, _ => (bool?)null } : null;
+                if (ignoreCase is null)
+                    return Error(comparison?.Syntax ?? inv, "only StringComparison.Ordinal and StringComparison.OrdinalIgnoreCase can be used: JavaScript has no culture's comparison rules");
+                args.RemoveAt(args.Count - 1);
+                return Substitute(ignoreCase.Value ? forms.IgnoreCase : forms.Ordinal, self, args, inv);
+            }
+
+            if (MethodTemplate(symbol, inv) is { } template)
+            {
+                foreach (var index in MustBeDefault(symbol))
+                    if (operation is not null && operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == index) is { } arg
+                        && arg.ArgumentKind != ArgumentKind.DefaultValue && !(arg.Value.ConstantValue is { HasValue: true, Value: 0 }))
+                        Error(arg.Syntax, "only the default value is supported for this argument");
+                switch (Key((symbol.ReducedFrom ?? symbol).OriginalDefinition))
+                {
+                    // Structs are copied into and out of a list, as .NET does.
+                    case "System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)" when args.Count == 1:
+                        args[0] = Items(symbol.ContainingType, args[0]);
+                        break;
+                    case "System.Collections.Generic.List<T>.ToArray()":
+                        if (IsStructDto(symbol.ContainingType.TypeArguments[0]))
+                            template = "{this}.map($v => " + Copy(symbol.ContainingType.TypeArguments[0], "$v") + ")";
+                        break;
+                    // The value as .NET writes it ("True", 1E+21, null as ""), not JavaScript's console form of it.
+                    case var line when line.StartsWith("System.Console.WriteLine(", StringComparison.Ordinal) && args.Count == 1 && inv.ArgumentList.Arguments.Count == 1:
+                        args[0] = Text(inv.ArgumentList.Arguments[0].Expression);
+                        break;
+                    // Items that aren't text are written as .NET writes them ("True", the culture's numbers, null as "").
+                    case var join when join.StartsWith("string.Join(", StringComparison.Ordinal) && args.Count == 2:
+                        var joined = symbol.Parameters[1].Type switch
+                        {
+                            IArrayTypeSymbol a => a.ElementType,
+                            INamedTypeSymbol { TypeArguments.Length: 1 } n => n.TypeArguments[0],
+                            _ => null,
+                        };
+                        // A null separator is none; null items are .NET's ArgumentNullException, named by the parameter.
+                        template = "$join({0}, {1}, " + Str(symbol.Parameters[1].Name) + ")";
+                        if (joined is null || IsString(joined) || IsChar(joined)) break;
+                        // Items written out (params): each as its own type writes itself (a float, an enum constant...).
+                        // (params T[] or params ReadOnlySpan<T>: the items are the arguments after the separator.)
+                        if (operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 1) is { ArgumentKind: not (ArgumentKind.Explicit or ArgumentKind.DefaultValue) })
+                        {
+                            args[1] = "[" + string.Join(", ", inv.ArgumentList.Arguments.Skip(1).Where(x => x.NameColon is null).Select(x => Text(x.Expression))) + "]";
+                            break;
+                        }
+                        if (!IsNumeric(joined) && !IsBool(joined) && joined.SpecialType != SpecialType.System_Object)
+                            return Error(inv, Underlying(joined)?.TypeKind == TypeKind.Enum
+                                ? "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch"
+                                : $"'{joined.ToDisplayString()}' has no text form in JavaScript");
+                        // object items held elsewhere: a boxed float or enum is only a number here, so it couldn't be written as
+                        // .NET writes it (1.1f as "1.1", Color.Red as "Red").
+                        if (joined.SpecialType == SpecialType.System_Object)
+                            return Error(inv, "joining object items isn't supported: a float or an enum in them is only a number in JavaScript; join typed items, or write the items in the call");
+                        template = "$join({0}, {1}, " + Str(symbol.Parameters[1].Name) + ", " + (IsFloat(joined) ? "$numF" : "$text") + ")";
+                        break;
+                    // .NET finds structs and records by value; JavaScript's includes and indexOf, by reference.
+                    case "System.Collections.Generic.List<T>.Contains(T)":
+                    case "System.Collections.Generic.List<T>.IndexOf(T)":
+                    case "System.Array.IndexOf(T[], T)":
+                        var item = symbol.Parameters[symbol.Parameters.Length - 1].Type;
+                        if (IsStructDto(item) || IsRecord(item))
+                            return Error(inv, "structs and records are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
+                        break;
+                }
+                // A JSON body is what .NET writes of it (see JsonWrite).
+                if (symbol.ContainingType.ToDisplayString() == "Blazor.AutoGen.Browser.Http" && symbol.Name == "PostJson" && args.Count > 1
+                    && ArgumentSyntaxFor(operation, 1) is { } body && _model.GetTypeInfo(body, _ct).Type is { } bodyType && JsonWrite(bodyType, body) is { } writer)
+                    args[1] = writer + "(" + args[1] + ")";
+                var call = Substitute(template, self, args, inv);
+                // JSON read as T (see JsonShape).
+                return JsonRead(symbol) is { } read && JsonShape(read, inv) is { } shape ? "$json(" + call + ", " + shape + ")" : call;
+            }
+            if (symbol.IsStatic && IsClientOnly(symbol.ContainingType))
+            {
+                if (symbol.IsGenericMethod) return Error(inv, "generic methods aren't supported");
+                if (NoScript(symbol, inv) is { } missing) return missing;
+                return Ref(symbol) + "(" + string.Join(", ", args) + ")";
+            }
+            if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
+                return Substitute("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv);
+            return Error(inv, NotInBrowser(symbol));
+        }
+
+        // Members that take a culture: Parse(s, provider), number.ToString(provider), FormattableString.Invariant($"..."),
+        // string.Create(provider, $"..."). The provider must be the invariant culture or the current one (the browser's).
+        private string? Culture(IMethodSymbol symbol, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            var d = (symbol.ReducedFrom ?? symbol).OriginalDefinition;
+            var key = Key(d);
+            ExpressionSyntax? Argument(int ordinal) =>
+                operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == ordinal && a.ArgumentKind == ArgumentKind.Explicit)?.Syntax is ArgumentSyntax a ? a.Expression : null;
+            string Invariant(int ordinal) => Argument(ordinal) is { } e ? Provider(e) : "false";
+            string Formatted(int ordinal)
+            {
+                if (Argument(ordinal) is not InterpolatedStringExpressionSyntax text) return Error(inv, "give it an interpolated string, $\"...\"");
+                _invariantNext = Invariant(ordinal - 1) == "true";
+                return Expr(text);
+            }
+            switch (key)
+            {
+                case "int.Parse(string, System.IFormatProvider)":
+                case "double.Parse(string, System.IFormatProvider)":
+                    return (d.ContainingType.SpecialType == SpecialType.System_Int32 ? "$parseInt(" : "$parseDouble(")
+                           + (Argument(0) is { } value ? Expr(value) : "undefined") + ", " + Invariant(1) + ")";
+                case "System.FormattableString.Invariant(System.FormattableString)":
+                    if (Argument(0) is not InterpolatedStringExpressionSyntax text) return Error(inv, "give it an interpolated string, $\"...\"");
+                    _invariantNext = true;
+                    return Expr(text);
+                case "string.Create(System.IFormatProvider, System.Runtime.CompilerServices.DefaultInterpolatedStringHandler)":
+                    return Formatted(1);
+            }
+            if (d.Name == "ToString" && d.Parameters.Length == 1 && TypeKey(d.Parameters[0].Type) == "System.IFormatProvider" && IsNumeric(symbol.ReceiverType))
+            {
+                var self = inv.Expression switch
+                {
+                    MemberAccessExpressionSyntax ma => Wrap(Expr(ma.Expression)),
+                    MemberBindingExpressionSyntax => Binding + _binding,
+                    _ => null,
+                };
+                return Substitute(NumberText(symbol.ReceiverType) + "({this}, " + Invariant(0) + ")", self, new List<string>(), inv);
+            }
+            return null;
+        }
+
+        // "true" for the invariant culture, "false" for the current one (the browser's language).
+        private string Provider(ExpressionSyntax e)
+        {
+            if (IsNullLiteral(e)) return "false";
+            var name = _model.GetSymbolInfo(e, _ct).Symbol is IPropertySymbol p ? p.ContainingType.ToDisplayString() + "." + p.Name : null;
+            return name switch
+            {
+                "System.Globalization.CultureInfo.InvariantCulture" or "System.Globalization.NumberFormatInfo.InvariantInfo" => "true",
+                "System.Globalization.CultureInfo.CurrentCulture" or "System.Globalization.CultureInfo.CurrentUICulture" or "System.Globalization.NumberFormatInfo.CurrentInfo" => "false",
+                _ => Error(e, "only CultureInfo.InvariantCulture and CultureInfo.CurrentCulture (the browser's language) can be used here"),
+            };
+        }
+
+        // Arguments in parameter order, with omitted optional ones written as their default and a params list as an array.
+        private List<string> Arguments(IInvocationOperation? operation, InvocationExpressionSyntax inv) =>
+            operation is null ? inv.ArgumentList.Arguments.Select(a => Value(a.Expression)).ToList() : Arguments(operation.Arguments, inv.ArgumentList);
+
+        private List<string> Arguments(IEnumerable<IArgumentOperation> arguments, ArgumentListSyntax? list)
+        {
+            // JavaScript evaluates them in parameter order, C# in the order written: named arguments out of order must not
+            // be able to tell (constants and variables only).
+            var explicitOnes = arguments.Where(a => a.ArgumentKind == ArgumentKind.Explicit && a.Parameter is not null && a.Syntax is ArgumentSyntax)
+                .OrderBy(a => a.Parameter!.Ordinal).Select(a => ((ArgumentSyntax)a.Syntax).Expression).ToList();
+            for (var k = 1; k < explicitOnes.Count; k++)
+                if (explicitOnes[k].SpanStart < explicitOnes[k - 1].SpanStart && !explicitOnes.All(IsPure))
+                {
+                    Error(explicitOnes[k], "write the named arguments in parameter order: JavaScript would run them in that order, not as written");
+                    break;
+                }
+            var result = new List<string>();
+            foreach (var a in arguments.Where(a => a.Parameter is not null).OrderBy(a => a.Parameter!.Ordinal))
+            {
+                var p = a.Parameter!;
+                if (a.ArgumentKind == ArgumentKind.Explicit)
+                {
+                    var syntax = (a.Syntax as ArgumentSyntax)?.Expression ?? a.Syntax as ExpressionSyntax;
+                    if (a.Syntax is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } refArg) Error(refArg, "ref and out arguments don't exist in JavaScript");
+                    var value = syntax is null ? Error(a.Syntax, "unsupported argument") : Value(syntax);
+                    // JavaScript gives a parameter its default for undefined too (a ?. that stopped, a missing JSON
+                    // property), where C# passes null.
+                    if (p.HasExplicitDefaultValue && syntax is not null && MayBeNull(syntax)) value = "(" + Wrap(value) + " ?? null)";
+                    result.Add(value);
+                }
+                else if (a.ArgumentKind == ArgumentKind.DefaultValue)
+                    result.Add(p.HasExplicitDefaultValue ? DefaultArgument(p, a.Syntax) : "undefined");
+                else
+                {
+                    // A params list written out: its items, as an array.
+                    IEnumerable<SyntaxNode> items = a.Value is IArrayCreationOperation { Initializer: { } init }
+                        ? init.ElementValues.Select(v => v.Syntax)
+                        : list?.Arguments.Skip(p.Ordinal).Where(x => x.NameColon is null).Select(x => (SyntaxNode)x.Expression) ?? Enumerable.Empty<SyntaxNode>();
+                    result.Add("[" + string.Join(", ", items.Select(x => x is ArgumentSyntax arg ? Value(arg.Expression) : x is ExpressionSyntax ex ? Value(ex) : Error(x, "unsupported argument"))) + "]");
+                }
+            }
+            return result;
+        }
+
+        // An expression whose evaluation does nothing else: a constant, a local or a parameter.
+        private bool IsPure(ExpressionSyntax e) =>
+            _model.GetConstantValue(e, _ct).HasValue || e is IdentifierNameSyntax && _model.GetSymbolInfo(e, _ct).Symbol is ILocalSymbol or IParameterSymbol;
+
+        private string Arguments(SeparatedSyntaxList<ArgumentSyntax> arguments) => string.Join(", ", arguments.Select(a => Expr(a.Expression)));
+
+        // a[i], checked as .NET checks it: an index outside the string, array or list throws (JavaScript would read
+        // undefined, or grow the array). A read is $at(a, i); a write is a[$range(i, a.length)] when a can be read
+        // twice, $ref(a, i).v otherwise.
+        // byRef: a write as $ref(a, i).v, whatever a and i are (see ReadWrite).
+        private string ElementAccess(ElementAccessExpressionSyntax ea, bool write = false, bool byRef = false)
+        {
+            var type = _model.GetTypeInfo(ea.Expression, _ct).Type;
+            if (ea.ArgumentList.Arguments.Count != 1) return Error(ea, "only one index is supported");
+            var index = ea.ArgumentList.Arguments[0].Expression;
+            if (index is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } or RangeExpressionSyntax)
+                return Error(index, "^ indexes and ranges aren't supported");
+            if (_model.GetSymbolInfo(ea, _ct).Symbol is IPropertySymbol { IsIndexer: true } indexer && Attribute(indexer, TemplateAttributeName) is { } template)
+                return Substitute(template, Wrap(Expr(ea.Expression)), new List<string> { Expr(index) }, ea);
+            if (type is null || !IsListLike(type)) return Error(ea, "indexing works on strings, arrays and lists");
+            var receiver = Wrap(Expr(ea.Expression));
+            var i = Expr(index);
+            var kind = RangeKind(type);
+            // A float read from JSON (a List<float> a server sent) is rounded to a float, as .NET reads it.
+            if (!write)
+                return IsFloat(ElementType(type)) ? (IsNullable(ElementType(type)) ? "$fround" : "Math.fround") + "($at(" + receiver + ", " + i + kind + "))" : "$at(" + receiver + ", " + i + kind + ")";
+            // A list's write moves its version (after the check: a write that throws changes nothing); an array has none.
+            if (IsSimple(receiver) && !byRef)
+                return kind.Length == 0 ? receiver + "[$range(" + i + ", " + receiver + ".length)]" : receiver + "[$wi(" + receiver + ", " + i + kind + ")]";
+            return "$ref(" + receiver + ", " + i + (kind.Length == 0 ? ", 0" : kind) + ").v";
+        }
+
+        private static ExpressionSyntax? ArgumentSyntaxFor(IInvocationOperation? operation, int ordinal) =>
+            operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == ordinal && a.ArgumentKind == ArgumentKind.Explicit)?.Syntax is ArgumentSyntax a ? a.Expression : null;
+
+        private static ITypeSymbol? ElementType(ITypeSymbol? t) => t switch
+        {
+            IArrayTypeSymbol a => a.ElementType,
+            INamedTypeSymbol { TypeArguments.Length: 1 } n when n.SpecialType != SpecialType.System_String => n.TypeArguments[0],
+            _ => null,
+        };
+
+        // What the runtime is told about a collection (see $versioned): "" an array or a string, ", 1" a List<T>, ", 2" an
+        // interface (IList<T>...), which may be either: only a list has a version. Both throw a list's message.
+        private static string RangeKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_String || t is IArrayTypeSymbol ? "" : IsList(t) ? ", 1" : ", 2";
+
+        // a?.B..., where JavaScript's ?. can carry the chain; else (a?.Substring(1), a?[i], which call a function with a)
+        // the whole chain is guarded: (a == null ? null : ...), as C# skips all of it.
+        private string ConditionalAccess(ConditionalAccessExpressionSyntax ca)
+        {
+            var receiver = Wrap(Expr(ca.Expression));
+            var (savedBinding, savedType, savedGuard) = (_binding, _bindingType, _guard);
+            // A receiver read twice must be a name; another is held by a parameter, named so it can be told apart.
+            var simple = IsSimple(receiver);
+            // It ends in 𝑥 (U+1D465, a letter, so a valid name): replacing $c3𝑥 leaves $c30𝑥 alone, and no string literal holds
+            // it, since Str writes every surrogate as \uXXXX.
+            var name = simple ? receiver : "$c" + _temp++ + "\U0001D465";
+            _binding = name;
+            _bindingType = _model.GetTypeInfo(ca.Expression, _ct).Type;
+            _guard = false;
+            var result = Expr(ca.WhenNotNull);
+            if (result.Length > 0 && result[0] == Binding) result = result.Substring(1); // never consumed: shouldn't happen
+            // JavaScript's ?. short-circuits a chain of members and calls only: a?.b.c(x) is fine, but in $at(a?.b, 0),
+            // a?.b.length === x or [...a?.b] the rest still runs when a is null. So unless the result is such a chain
+            // from the receiver, the whole of it is guarded, as C# skips all of it.
+            var guarded = _guard || !(result.StartsWith(name + "?", StringComparison.Ordinal) && IsAtomic(result));
+            (_binding, _bindingType, _guard) = (savedBinding, savedType, savedGuard);
+            if (!guarded)
+            {
+                var chain = simple ? result : result.Replace(name, receiver);
+                // JavaScript's a?.b is undefined when a is null, which a list's Contains/IndexOf and JSON tell from null.
+                // (Inside a longer ?. chain, or as a statement, the value isn't kept.)
+                return ca.Parent is ConditionalAccessExpressionSyntax outer && outer.WhenNotNull == ca || ca.Parent is ExpressionStatementSyntax
+                    ? chain : "(" + chain + " ?? null)";
+            }
+            if (simple) return "(" + receiver + " == null ? null : " + result + ")";
+            if (ca.WhenNotNull.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
+                return Error(ca, "assign it to a local first: this ?. awaits, and its receiver is read twice");
+            return "((" + name + ") => " + name + " == null ? null : " + result + ")(" + receiver + ")";
+        }
+
+        private string Binary(BinaryExpressionSyntax b)
+        {
+            var kind = b.Kind();
+            if (kind == SyntaxKind.AsExpression)
+                return _model.GetTypeInfo(b.Right, _ct).Type is { } asType && _model.ClassifyConversion(b.Left, asType).IsImplicit
+                    ? Expr(b.Left)
+                    : Error(b, "'as' to a derived type is a type test, which isn't supported: JavaScript values don't carry .NET types");
+            if (kind == SyntaxKind.IsExpression) return Error(b, "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types");
+            // x == null is a null test whatever == the type defines.
+            var nullTest = kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && (IsNullLiteral(b.Left) || IsNullLiteral(b.Right));
+            if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression
+                && (_model.GetTypeInfo(b.Left, _ct).Type is { IsRecord: true } || _model.GetTypeInfo(b.Right, _ct).Type is { IsRecord: true }))
+                return Error(b, "records compare by value in C# and by reference in JavaScript; compare their properties");
+            if (!nullTest && UserOperator(b, _model.GetSymbolInfo(b, _ct).Symbol) is { } refused) return refused;
+            if (kind is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression && IsDelegateCombination(b.Left))
+                return Error(b, "combining delegates isn't supported: a JavaScript function holds one");
+            var left = _model.GetTypeInfo(b.Left, _ct).Type;
+            var right = _model.GetTypeInfo(b.Right, _ct).Type;
+            var result = _model.GetTypeInfo(b, _ct).Type;
+            var op = b.OperatorToken.Text;
+
+            if (kind == SyntaxKind.AddExpression && (IsString(left) || IsString(right) || IsString(result)))
+                return Wrap(Text(b.Left)) + " + " + Wrap(Text(b.Right));
+
+            switch (kind)
+            {
+                case SyntaxKind.EqualsExpression:
+                case SyntaxKind.NotEqualsExpression:
+                    var loose = IsNullLiteral(b.Left) || IsNullLiteral(b.Right); // == null also matches undefined
+                    op = kind == SyntaxKind.EqualsExpression ? (loose ? "==" : "===") : (loose ? "!=" : "!==");
+                    // Both may be null: one may be undefined instead (a missing data-* value, a ?. that stopped), which ===
+                    // tells apart from null. ?? null makes them the same, as .NET's one null.
+                    if (!loose && MayBeNull(b.Left) && MayBeNull(b.Right))
+                        return "(" + Wrap(Expr(b.Left)) + " ?? null) " + op + " (" + Wrap(Expr(b.Right)) + " ?? null)"; // Wrap: ?? can't mix with || unparenthesized
+                    break;
+                case SyntaxKind.AddExpression:
+                case SyntaxKind.SubtractExpression:
+                case SyntaxKind.MultiplyExpression:
+                case SyntaxKind.ModuloExpression:
+                case SyntaxKind.DivideExpression:
+                    return Arithmetic(kind, result, Expr(b.Left), Expr(b.Right));
+                case SyntaxKind.BitwiseAndExpression:
+                case SyntaxKind.BitwiseOrExpression:
+                case SyntaxKind.ExclusiveOrExpression:
+                    if (IsBool(left) || IsBool(right)) return Error(b, "& | ^ on bools give numbers in JavaScript; use && or ||");
+                    return Arithmetic(kind, result, Expr(b.Left), Expr(b.Right));
+                case SyntaxKind.LeftShiftExpression:
+                case SyntaxKind.RightShiftExpression:
+                case SyntaxKind.UnsignedRightShiftExpression:
+                    return Arithmetic(kind, result, Expr(b.Left), Expr(b.Right));
+                case SyntaxKind.LessThanExpression:
+                case SyntaxKind.LessThanOrEqualExpression:
+                case SyntaxKind.GreaterThanExpression:
+                case SyntaxKind.GreaterThanOrEqualExpression:
+                    // Lifted: false when either side is null (JavaScript has null >= 0).
+                    if (IsNullable(left) || IsNullable(right))
+                        return "(($a, $b) => $a != null && $b != null && $a " + op + " $b)(" + Expr(b.Left) + ", " + Expr(b.Right) + ")";
+                    break;
+            }
+            return Wrap(Expr(b.Left)) + " " + op + " " + Wrap(Expr(b.Right));
+        }
+
+        private static readonly Dictionary<SyntaxKind, string> Operators = new()
+        {
+            [SyntaxKind.AddExpression] = "+", [SyntaxKind.SubtractExpression] = "-", [SyntaxKind.MultiplyExpression] = "*",
+            [SyntaxKind.DivideExpression] = "/", [SyntaxKind.ModuloExpression] = "%", [SyntaxKind.BitwiseAndExpression] = "&",
+            [SyntaxKind.BitwiseOrExpression] = "|", [SyntaxKind.ExclusiveOrExpression] = "^", [SyntaxKind.LeftShiftExpression] = "<<",
+            [SyntaxKind.RightShiftExpression] = ">>", [SyntaxKind.UnsignedRightShiftExpression] = ">>>",
+        };
+
+        private static readonly Dictionary<SyntaxKind, SyntaxKind> Compound = new()
+        {
+            [SyntaxKind.AddAssignmentExpression] = SyntaxKind.AddExpression, [SyntaxKind.SubtractAssignmentExpression] = SyntaxKind.SubtractExpression,
+            [SyntaxKind.MultiplyAssignmentExpression] = SyntaxKind.MultiplyExpression, [SyntaxKind.DivideAssignmentExpression] = SyntaxKind.DivideExpression,
+            [SyntaxKind.ModuloAssignmentExpression] = SyntaxKind.ModuloExpression, [SyntaxKind.AndAssignmentExpression] = SyntaxKind.BitwiseAndExpression,
+            [SyntaxKind.OrAssignmentExpression] = SyntaxKind.BitwiseOrExpression, [SyntaxKind.ExclusiveOrAssignmentExpression] = SyntaxKind.ExclusiveOrExpression,
+            [SyntaxKind.LeftShiftAssignmentExpression] = SyntaxKind.LeftShiftExpression, [SyntaxKind.RightShiftAssignmentExpression] = SyntaxKind.RightShiftExpression,
+            [SyntaxKind.UnsignedRightShiftAssignmentExpression] = SyntaxKind.UnsignedRightShiftExpression,
+        };
+
+        // a op b as C# computes it in type: integers wrap at their size, integer division and % throw on zero (and on
+        // int.MinValue / -1), and a nullable operand that is null makes the result null.
+        private static string Arithmetic(SyntaxKind kind, ITypeSymbol? type, string a, string b)
+        {
+            string Core(string x, string y)
+            {
+                var op = Operators[kind];
+                if (IsFloat(type)) return "Math.fround(" + Wrap(x) + " " + op + " " + Wrap(y) + ")"; // computed as a double, then rounded: as exact as .NET's float
+                if (IntRange(type) is null) return Wrap(x) + " " + op + " " + Wrap(y); // integers and enums (by their underlying type) wrap
+                var unsigned = IntRange(type) == (uint.MinValue, uint.MaxValue);
+                switch (kind)
+                {
+                    case SyntaxKind.DivideExpression: return "$div(" + x + ", " + y + ")";
+                    case SyntaxKind.ModuloExpression: return "$mod(" + x + ", " + y + ")";
+                    case SyntaxKind.MultiplyExpression: return Fit(type, "Math.imul(" + x + ", " + y + ")");
+                    case SyntaxKind.RightShiftExpression when unsigned: op = ">>>"; break;
+                    // JavaScript's bitwise operators already give an int.
+                    case SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression or SyntaxKind.ExclusiveOrExpression
+                        or SyntaxKind.LeftShiftExpression or SyntaxKind.RightShiftExpression when IntRange(type) == (int.MinValue, int.MaxValue):
+                        return Wrap(x) + " " + op + " " + Wrap(y);
+                }
+                return Fit(type, Wrap(x) + " " + op + " " + Wrap(y));
+            }
+            return IsNullable(type) ? "(($a, $b) => $a == null || $b == null ? null : " + Core("$a", "$b") + ")(" + a + ", " + b + ")" : Core(a, b);
+        }
+
+        // An integer value cut to the size of an integral type, as unchecked C# does; anything else as it is.
+        private static string Fit(ITypeSymbol? type, string code)
+        {
+            if (IntRange(type) is null) return code;
+            var u = Underlying(type);
+            if (u is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } e }) u = e;
+            return "(" + Wrap(code) + u!.SpecialType switch
+            {
+                SpecialType.System_SByte => " << 24 >> 24",
+                SpecialType.System_Byte => " & 255",
+                SpecialType.System_Int16 => " << 16 >> 16",
+                SpecialType.System_UInt16 => " & 65535",
+                SpecialType.System_UInt32 => " >>> 0",
+                _ => " | 0",
+            } + ")";
+        }
+
+        // ++ and --: wrapped like any integer arithmetic, and null stays null.
+        private string Step(ExpressionSyntax node, ExpressionSyntax operand, bool increment, bool postfix)
+        {
+            var type = _model.GetTypeInfo(operand, _ct).Type;
+            if (IsChar(type)) return Error(node, "++ and -- on a char aren't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
+            if (UserOperator(node, _model.GetSymbolInfo(node, _ct).Symbol) is { } refused) return refused;
+            var target = Target(operand);
+            var op = increment ? "++" : "--";
+            if (IntRange(type) is null && !IsFloat(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
+            var kind = increment ? SyntaxKind.AddExpression : SyntaxKind.SubtractExpression;
+            return ReadWrite(operand, target, null, node, (t, read) => postfix
+                       ? "(($o) => (" + t + " = " + Arithmetic(kind, type, "$o", "1") + ", $o))(" + read + ")"
+                       : "(" + t + " = " + Arithmetic(kind, type, read, "1") + ")")
+                   ?? Error(node, "assign it to a local first: ++ and -- on integers read it twice");
+        }
+
+        // x op= y and x++, which read their target and then write it: build(target, read). A target that can't be read
+        // twice (points[0].X, Get().Count, list[i + 1]) is held once, as C# evaluates it once: its receiver, or the
+        // element's $ref, in a parameter. Null when it can't be held.
+        private string? ReadWrite(ExpressionSyntax left, string target, ExpressionSyntax? value, SyntaxNode node, Func<string, string, string> build)
+        {
+            if (ReadsTwice(target)) return build(target, ReadOf(left, target));
+            while (left is ParenthesizedExpressionSyntax p) left = p.Expression;
+            var held = "$h" + _temp++;
+            string holder, heldTarget, heldRead;
+            if (left is MemberAccessExpressionSyntax ma && ma.Expression is not BaseExpressionSyntax
+                && _model.GetSymbolInfo(ma, _ct).Symbol is IPropertySymbol { IsStatic: false })
+            {
+                holder = Wrap(Expr(ma.Expression));
+                heldTarget = Member(ma, ma.Expression, write: true, receiverCode: held);
+                heldRead = ReadOf(left, heldTarget) == heldTarget ? heldTarget : Member(ma, ma.Expression, write: false, receiverCode: held);
+            }
+            else if (left is ElementAccessExpressionSyntax ea && ElementAccess(ea, write: true, byRef: true) is { } byRef
+                     && byRef.StartsWith("$ref(", StringComparison.Ordinal) && byRef.EndsWith(").v", StringComparison.Ordinal))
+            {
+                holder = byRef.Substring(0, byRef.Length - 2);
+                heldTarget = heldRead = held + ".v";
+            }
+            else return null;
+            if (!ReadsTwice(heldTarget) && !heldTarget.EndsWith(".v", StringComparison.Ordinal)) return null;
+            // The rest runs in an arrow function, where await can't.
+            if (value is not null && value.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
+                return Error(value, "assign it to a local first: the value awaits, and the target is read and written around it");
+            return "((" + held + ") => " + build(heldTarget, heldRead) + ")(" + holder + ")";
+        }
+
+        private static bool IsNullable(ITypeSymbol? t) => t?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+
+        // A target that can be read again without side effects: a name, a member chain, or one indexed (and checked, see
+        // ElementAccess) by a name or number.
+        private static bool ReadsTwice(string code) =>
+            IsSimple(code) || Regex.IsMatch(code, @"^(?<r>[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*)(\[\$range\(([A-Za-z_$][\w$]*|\d+), \k<r>\.length(, 1)?\)\]|\[\$wi\(\k<r>, ([A-Za-z_$][\w$]*|\d+), [12]\)\])$");
+
+        private string Assignment(AssignmentExpressionSyntax a)
+        {
+            if (a.Left is TupleExpressionSyntax || a.Left is DeclarationExpressionSyntax) return Error(a, "deconstruction isn't supported");
+            if (_model.GetSymbolInfo(a.Left, _ct).Symbol is IEventSymbol) return Error(a, "events aren't supported; use Element.AddEventListener");
+            if (UserOperator(a, _model.GetSymbolInfo(a, _ct).Symbol) is { } refused) return refused;
+            if (a.Kind() is SyntaxKind.AddAssignmentExpression or SyntaxKind.SubtractAssignmentExpression && IsDelegateCombination(a.Left))
+                return Error(a, "combining delegates isn't supported: a JavaScript function holds one");
+            var leftType = _model.GetTypeInfo(a.Left, _ct).Type;
+            if (a.Kind() is SyntaxKind.AndAssignmentExpression or SyntaxKind.OrAssignmentExpression or SyntaxKind.ExclusiveOrAssignmentExpression && IsBool(leftType))
+                return Error(a, "&= |= ^= on bools give numbers in JavaScript; write x = x && y");
+            if (a.Kind() is not (SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression) && IsChar(leftType))
+                return Error(a, "compound assignment on a char isn't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
+            // A list's l[i] ??= v changes the list (its version, which a foreach checks) only when it writes: through $ref,
+            // whose setter moves it.
+            var target = a.IsKind(SyntaxKind.CoalesceAssignmentExpression) && UnwrapParens(a.Left) is ElementAccessExpressionSyntax listed
+                         && _model.GetTypeInfo(listed.Expression, _ct).Type is { } listType && IsListLike(listType) && RangeKind(listType).Length > 0
+                ? ElementAccess(listed, write: true, byRef: true)
+                : Target(a.Left);
+            if (a.IsKind(SyntaxKind.AddAssignmentExpression) && IsString(leftType))
+            {
+                // null + "x" is "x" in .NET and "nullx" in JavaScript.
+                var text = Wrap(Text(a.Right));
+                if (!MayBeNull(a.Left)) return target + " += " + text;
+                return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = (" + r + " ?? \"\") + " + text) ?? target + " += " + text;
+            }
+            var value = Value(a.Right);
+            if (Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType)))
+                return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = " + Arithmetic(binary, leftType, r, value))
+                       ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
+            return target + " " + a.OperatorToken.Text + " " + value;
+        }
+
+        private static ExpressionSyntax UnwrapParens(ExpressionSyntax e)
+        {
+            while (e is ParenthesizedExpressionSyntax p) e = p.Expression;
+            return e;
+        }
+
+        // What a compound assignment or ++ reads from its target: the target itself, or for a DTO's value-type property
+        // the read that gives a missing one its default (the receiver is a name: ReadsTwice checked).
+        private string ReadOf(ExpressionSyntax left, string target) =>
+            _model.GetSymbolInfo(left, _ct).Symbol is IPropertySymbol { IsStatic: false } p && IsDto(p.ContainingType) && p.Type.IsValueType && !IsNullable(p.Type)
+                ? Expr(left) : target;
+        // What an assignment writes to: a local, a parameter, a property or an element.
+        private string Target(ExpressionSyntax left) => left switch
+        {
+            IdentifierNameSyntax id when _model.GetSymbolInfo(id, _ct).Symbol is IPropertySymbol => Member(id, null, write: true),
+            IdentifierNameSyntax id => Identifier(id),
+            MemberAccessExpressionSyntax ma => Member(ma, ma.Expression, write: true),
+            ElementAccessExpressionSyntax ea => ElementAccess(ea, write: true),
+            ParenthesizedExpressionSyntax p => Target(p.Expression),
+            _ => Error(left, "this can't be assigned to"),
+        };
+
+        private string Prefix(PrefixUnaryExpressionSyntax u)
+        {
+            switch (u.Kind())
+            {
+                case SyntaxKind.PreIncrementExpression:
+                case SyntaxKind.PreDecrementExpression:
+                    return Step(u, u.Operand, u.IsKind(SyntaxKind.PreIncrementExpression), postfix: false);
+                case SyntaxKind.LogicalNotExpression:
+                case SyntaxKind.UnaryMinusExpression:
+                case SyntaxKind.UnaryPlusExpression:
+                case SyntaxKind.BitwiseNotExpression:
+                {
+                    if (UserOperator(u, _model.GetSymbolInfo(u, _ct).Symbol) is { } refused) return refused;
+                    var type = _model.GetTypeInfo(u, _ct).Type;
+                    // -int.MinValue and ~ on a uint wrap; a null operand gives null (JavaScript has -null === -0, !null === true).
+                    string Core(string x) => u.IsKind(SyntaxKind.UnaryPlusExpression) ? x
+                        : u.IsKind(SyntaxKind.LogicalNotExpression) || IntRange(type) == (int.MinValue, int.MaxValue) && u.IsKind(SyntaxKind.BitwiseNotExpression)
+                            ? u.OperatorToken.Text + Wrap(x) : Fit(type, u.OperatorToken.Text + Wrap(x));
+                    var operand = Expr(u.Operand);
+                    return IsNullable(type) ? "(($a) => $a == null ? null : " + Core("$a") + ")(" + operand + ")" : Core(operand);
+                }
+                default:
+                    return Error(u, "this operator isn't supported");
+            }
+        }
+
+        private string Cast(CastExpressionSyntax c)
+        {
+            var to = _model.GetTypeInfo(c.Type, _ct).Type;
+            var from = _model.GetTypeInfo(c.Expression, _ct).Type;
+            if (_model.GetOperation(c, _ct) is IConversionOperation { OperatorMethod: { } conversion } && IsAppCode(conversion.ContainingType)
+                && UserOperator(c, conversion) is { } refused)
+                return refused;
+            var value = Expr(c.Expression);
+            // (int)x of a null int? throws, as reading .Value does; to a nullable type, null stays null.
+            if (IsNullable(from) && !IsNullable(to) && to?.IsValueType == true) value = "$value(" + value + ")";
+            var nullSafe = IsNullable(to);
+            if (IsFloat(to) && !IsFloat(from) && IsNumeric(from)) return (nullSafe ? "$fround(" : "Math.fround(") + value + ")";
+            // A char is a one-letter string: (int)c is its UTF-16 code, (char)n the letter of that code (cut to 16 bits).
+            if (IsChar(from) && IsNumeric(to))
+            {
+                var code = nullSafe ? "$code(" + value + ")" : Wrap(value) + ".charCodeAt(0)";
+                return IntRange(to) is { } narrow && (narrow.Min > 0 || narrow.Max < 65535) ? Fit(to, code) : code;
+            }
+            if (IsChar(to) && IsNumeric(from))
+            {
+                var fromDouble = Underlying(from)?.SpecialType is SpecialType.System_Double or SpecialType.System_Single;
+                string Letter(string x) => "String.fromCharCode(" + Wrap(fromDouble ? DoubleToInt(x) : x) + " & 65535)"; // through int, as .NET 10
+                return nullSafe ? "(($a) => $a == null ? $a : " + Letter("$a") + ")(" + value + ")" : Letter(value);
+            }
+            if (from is not null && IsChar(to) != IsChar(from) && (Underlying(to)?.TypeKind == TypeKind.Enum || Underlying(from)?.TypeKind == TypeKind.Enum))
+                return Error(c, "casts between char and this type aren't supported: a char is a one-letter string in JavaScript; cast through int");
+            // As .NET 10 does: to int and uint it saturates ((int)1e10 is int.MaxValue, NaN is 0); to a smaller type it
+            // saturates to int, then wraps ((byte)300.7 is 44, (short)1e10 is -1).
+            if (IntRange(to) is { } range && Underlying(from)?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
+            {
+                if (range == (int.MinValue, int.MaxValue)) return DoubleToInt(value);
+                if (range == (uint.MinValue, uint.MaxValue)) return "$toInt(" + value + ", 0, 4294967295)";
+                return nullSafe ? "(($a) => $a == null ? $a : " + Fit(to, DoubleToInt("$a")) + ")(" + value + ")" : Fit(to, DoubleToInt(value)); // Fit would make null 0
+            }
+            if (IntRange(to) is { } target && IntRange(from) is { } source && (source.Min < target.Min || source.Max > target.Max))
+                return nullSafe ? "(($a) => $a == null ? $a : " + Fit(to, "$a") + ")(" + value + ")" : Fit(to, value);
+            return value;
+        }
+
+        // A double as .NET 10 makes it an int: truncated, saturated to int's range, NaN as 0.
+        private static string DoubleToInt(string value) => "$toInt(" + value + ", -2147483648, 2147483647)";
+
+        // The values an integral type (or an enum, by its underlying type) holds; null for the others.
+        private static (long Min, long Max)? IntRange(ITypeSymbol? t)
+        {
+            var u = Underlying(t);
+            if (u is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } e }) u = e;
+            return u?.SpecialType switch
+            {
+                SpecialType.System_SByte => (sbyte.MinValue, sbyte.MaxValue),
+                SpecialType.System_Byte => (byte.MinValue, byte.MaxValue),
+                SpecialType.System_Int16 => (short.MinValue, short.MaxValue),
+                SpecialType.System_UInt16 => (ushort.MinValue, ushort.MaxValue),
+                SpecialType.System_Int32 => (int.MinValue, int.MaxValue),
+                SpecialType.System_UInt32 => (uint.MinValue, uint.MaxValue),
+                _ => null,
+            };
+        }
+
+        // x is null, x is not null, x is 3, x is > 0 and < 10...
+        private string Pattern(ExpressionSyntax subject, PatternSyntax pattern)
+        {
+            var code = Wrap(Expr(subject));
+            var nullable = IsNullable(_model.GetTypeInfo(subject, _ct).Type);
+            if ((Repeats(pattern) || nullable && Relational(pattern)) && !IsSimple(code))
+                return Error(subject, "assign it to a local first: the pattern reads it more than once");
+            return Test(code, pattern, nullable);
+        }
+
+        private static bool Repeats(PatternSyntax p) => p is BinaryPatternSyntax || p is ParenthesizedPatternSyntax pp && Repeats(pp.Pattern) || p is UnaryPatternSyntax u && Repeats(u.Pattern);
+
+        private static bool Relational(PatternSyntax p) => p.DescendantNodesAndSelf().OfType<RelationalPatternSyntax>().Any();
+
+        // nullable: the subject is a Nullable<T>, whose relational patterns are false for null (JavaScript has null < 5).
+        private string Test(string subject, PatternSyntax pattern, bool nullable = false)
+        {
+            switch (pattern)
+            {
+                case ConstantPatternSyntax c when IsNullLiteral(c.Expression):
+                    return subject + " == null";
+                case ConstantPatternSyntax c when IsNaN(c.Expression):
+                    return "Number.isNaN(" + subject + ")"; // NaN matches NaN in a pattern, never with ===
+                case ConstantPatternSyntax c:
+                    return subject + " === " + Wrap(Expr(c.Expression));
+                case UnaryPatternSyntax { Pattern: ConstantPatternSyntax c } when IsNullLiteral(c.Expression):
+                    return subject + " != null";
+                case UnaryPatternSyntax u:
+                    return "!(" + Test(subject, u.Pattern, nullable) + ")";
+                case RelationalPatternSyntax r:
+                    return (nullable ? "(" + subject + " != null && " : "") + subject + " " + r.OperatorToken.Text + " " + Wrap(Expr(r.Expression)) + (nullable ? ")" : "");
+                case BinaryPatternSyntax b:
+                    return "(" + Test(subject, b.Left, nullable) + (b.IsKind(SyntaxKind.AndPattern) ? " && " : " || ") + Test(subject, b.Right, nullable) + ")";
+                case ParenthesizedPatternSyntax p:
+                    return "(" + Test(subject, p.Pattern, nullable) + ")";
+                case DiscardPatternSyntax:
+                    return "true";
+                default:
+                    return Error(pattern, "only null, constant and relational patterns are supported");
+            }
+        }
+
+        private string SwitchExpression(SwitchExpressionSyntax se)
+        {
+            var subject = Wrap(Expr(se.GoverningExpression));
+            if (!IsSimple(subject)) return Error(se.GoverningExpression, "assign it to a local first: the switch reads it once per arm");
+            var nullable = IsNullable(_model.GetTypeInfo(se.GoverningExpression, _ct).Type);
+            var arms = new List<(string Test, string Value)>();
+            // .NET's SwitchExpressionException message, with the value as .NET writes it: an enum by its member's name (a
+            // value no member has, by its number), a float by its own digits.
+            var governing = _model.GetTypeInfo(se.GoverningExpression, _ct).Type;
+            var shown = Underlying(governing) is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType
+                ? "({ " + string.Join(", ", enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
+                    .GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Select(g => Str(g.Key!) + ": " + Str(g.First().Name))) + " })[" + subject + "]"
+                : IsFloat(governing) ? "$numF(" + subject + ")" : "undefined";
+            var fallback = "$throw($noMatch(" + subject + ", " + shown + "))";
+            foreach (var arm in se.Arms)
+            {
+                if (arm.WhenClause is not null) { Error(arm.WhenClause, "'when' isn't supported in a switch expression"); continue; }
+                var value = Wrap(Expr(arm.Expression));
+                if (arm.Pattern is DiscardPatternSyntax) { fallback = value; break; }
+                arms.Add((Test(subject, arm.Pattern, nullable), value));
+            }
+            var result = fallback;
+            for (var i = arms.Count - 1; i >= 0; i--) result = "(" + arms[i].Test + " ? " + arms[i].Value + " : " + result + ")";
+            return result;
+        }
+
+        private string Interpolated(InterpolatedStringExpressionSyntax s)
+        {
+            var invariant = _invariantNext; // only this string's own holes: a nested $"..." uses the current culture, as in .NET
+            _invariantNext = false;
+            var sb = new StringBuilder("`");
+            // In $"..." and $@"...", {{ and }} are one brace; the token's text keeps both (raw strings have none).
+            var raw = s.StringStartToken.IsKind(SyntaxKind.InterpolatedSingleLineRawStringStartToken) || s.StringStartToken.IsKind(SyntaxKind.InterpolatedMultiLineRawStringStartToken);
+            foreach (var part in s.Contents)
+            {
+                if (part is InterpolatedStringTextSyntax text)
+                    sb.Append(Surrogates((raw ? text.TextToken.ValueText : text.TextToken.ValueText.Replace("{{", "{").Replace("}}", "}")).Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${").Replace("\r", "\\r").Replace("\n", "\\n")));
+                else if (part is InterpolationSyntax hole)
+                {
+                    if (hole.AlignmentClause is not null || hole.FormatClause is not null)
+                        Error(hole, "alignment and format strings aren't supported in interpolations");
+                    sb.Append("${").Append(Text(hole.Expression, invariant)).Append('}');
+                }
+            }
+            return sb.Append('`').ToString();
+        }
+
+        // A value as .NET would turn it into text: null is "", bools are "True" and "False".
+        private string Text(ExpressionSyntax e, bool invariant = false)
+        {
+            var info = _model.GetTypeInfo(e, _ct);
+            var type = info.Type;
+            if (IsNullLiteral(e)) return "\"\"";
+            // A constant enum value is written as its member's name, as .NET does; any other enum value is only a number here.
+            if (Underlying(type) is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType)
+                return _model.GetConstantValue(e, _ct) is { HasValue: true, Value: { } enumValue }
+                       && enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue && Equals(f.ConstantValue, enumValue)).ToList() is { Count: 1 } named
+                    ? Str(named[0].Name)
+                    : Error(e, "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch");
+            var code = Expr(e);
+            var number = NumberText(type) + "(" + code + (invariant ? ", true" : "") + ")"; // the culture's decimal separator and minus sign
+            if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool } constant)
+                return IsNumeric(type) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
+            if (IsNumeric(type)) return number;
+            if (IsBool(type)) return IsNullable(type) ? "$text(" + code + ")" : Wrap(code) + " ? \"True\" : \"False\""; // a null bool? is ""
+            if (IsString(type) || IsChar(type) || IsNumeric(type) || type is null) return MayBeNull(e) ? Wrap(code) + " ?? \"\"" : code;
+            if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return Wrap(code) + " ?? \"\"";
+            return Error(e, $"'{type.ToDisplayString()}' has no text form in JavaScript");
+        }
+
+        // Whether a value may be null (or undefined) when the code runs. Nullable annotations don't tell: new string[n],
+        // JSON and null! make nulls the compiler doesn't flag. Constants, and objects and text the code makes, aren't.
+        private bool MayBeNull(ExpressionSyntax e)
+        {
+            var t = _model.GetTypeInfo(e, _ct).Type;
+            if (t is null) return IsNullLiteral(e);
+            if (!t.IsReferenceType && !IsNullable(t)) return false;
+            while (e is ParenthesizedExpressionSyntax p) e = p.Expression;
+            if (_model.GetConstantValue(e, _ct) is { HasValue: true } constant) return constant.Value is null;
+            return e is not (InterpolatedStringExpressionSyntax or BaseObjectCreationExpressionSyntax or ArrayCreationExpressionSyntax
+                       or ImplicitArrayCreationExpressionSyntax or CollectionExpressionSyntax or LambdaExpressionSyntax
+                       or AnonymousObjectCreationExpressionSyntax or WithExpressionSyntax)
+                   && !(e is BinaryExpressionSyntax b && b.IsKind(SyntaxKind.AddExpression) && IsString(t));
+        }
+
+        private string Create(BaseObjectCreationExpressionSyntax oc)
+        {
+            var type = _model.GetTypeInfo(oc, _ct).Type as INamedTypeSymbol;
+            var ctor = _model.GetSymbolInfo(oc, _ct).Symbol as IMethodSymbol;
+            var operation = _model.GetOperation(oc, _ct) as IObjectCreationOperation;
+            var args = operation is null ? new List<string>() : Arguments(operation.Arguments, oc.ArgumentList);
+            if (type is null) return Error(oc, "the type can't be resolved");
+            if (ctor is not null && Attribute(ctor, TemplateAttributeName) is { } template) return Substitute(template, null, args, oc);
+            if (IsException(type))
+            {
+                if (oc.Initializer is not null) Error(oc.Initializer, "exception initializers aren't supported");
+                return ctor is null ? Error(oc, "the constructor can't be resolved") : "new Error(" + ExceptionMessage(type, ctor, args, oc, 0) + ")";
+            }
+            if (IsList(type))
+            {
+                var items = new List<string>();
+                var capacity = ctor?.Parameters.FirstOrDefault() is { Type.SpecialType: SpecialType.System_Int32 };
+                if (ctor?.Parameters.Length > 0 && !capacity) items.Add("..." + Wrap(Items(type, "$notNull(" + args[0] + ", \"collection\")")));
+                if (oc.Initializer is { } init)
+                    foreach (var x in init.Expressions)
+                        items.Add(x is InitializerExpressionSyntax ? Error(x, "unsupported list initializer") : Value(x));
+                var list = "$newList([" + string.Join(", ", items) + "])"; // a List<T> has a version from the start (see $versioned)
+                return capacity ? "($cap(" + args[0] + "), " + list + ")" : list; // a negative capacity throws
+            }
+            if (IsDto(type) && Behaviour(type) is { } behaviour)
+                return Error(oc, $"'{type.Name}' isn't plain data: {behaviour}, which can't run in the browser; create a class or record with only properties");
+            if (IsDto(type) && Layout(type) is { } layout) return Error(oc, $"'{type.Name}' can't be made in the browser: {layout}");
+            if (IsDto(type) && Plain(type, ctor)) return ObjectLiteral(type, ctor, args, oc.Initializer, oc);
+            if (IsDto(type))
+            {
+                // The constructor runs, then the initializer sets what it lists, in the order written.
+                var made = Construct(type, ctor, args, oc);
+                if (oc.Initializer is null) return made;
+                var sets = new List<string>();
+                foreach (var x in oc.Initializer.Expressions)
+                    if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression)
+                        && Properties(type).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
+                        sets.Add(PropertyKey(prop) + ": " + Value(a.Right));
+                    else Error(x, "only 'Property = value' is supported in an object initializer");
+                return "Object.assign(" + made + ", { " + string.Join(", ", sets) + " })";
+            }
+            return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript");
+        }
+
+        // The Message .NET gives an exception made with this constructor: the message (or the type's default), then the
+        // parameter, the actual value or the object name the framework adds. An app's own exception class works when its
+        // constructors only pass their parameters on (: base(message), : this(...)); anything else in them is .NET code.
+        private string ExceptionMessage(INamedTypeSymbol created, IMethodSymbol ctor, IReadOnlyList<string> args, SyntaxNode node, int depth)
+        {
+            var type = ctor.ContainingType;
+            if (depth > 16) return Error(node, $"'{type.Name}'s constructors call each other too deeply");
+            if (!IsAppCode(type))
+            {
+                string? Arg(string name) => ctor.Parameters.FirstOrDefault(p => p.Name == name) is { } p && p.Ordinal < args.Count ? args[p.Ordinal] : null;
+                if (ctor.Parameters.FirstOrDefault(p => p.Name is not ("message" or "paramName" or "innerException" or "actualValue" or "objectName")) is { } other)
+                    return Error(node, $"the constructor of '{type.ToDisplayString()}' with '{other.Name}' isn't supported; use one that takes a message");
+                var name = type.ToDisplayString();
+                var fallback = name == "System.Exception" ? $"Exception of type '{created.ToDisplayString()}' was thrown."
+                    : DefaultMessages.TryGetValue(name, out var known) ? known : null;
+                var message = Arg("message");
+                if (fallback is null && message is null)
+                    return Error(node, $"'{name}' has a default message this translator doesn't know; give it a message");
+                return "$exMsg(" + (message ?? "null") + ", " + (fallback is null ? "null" : Str(fallback)) + ", " + (Arg("paramName") ?? "null")
+                       + ", " + (Arg("actualValue") ?? "null") + ", " + (Arg("objectName") ?? "null") + ")";
+            }
+
+            // The app's: its constructor must hand its parameters (or constants) to another, and do nothing else.
+            if (ctor.IsImplicitlyDeclared)
+                return type.BaseType?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0) is { } implicitBase
+                    ? ExceptionMessage(created, implicitBase, new List<string>(), node, depth + 1)
+                    : Error(node, $"'{type.Name}' has no parameterless base constructor");
+            var declaration = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<ConstructorDeclarationSyntax>().FirstOrDefault();
+            if (declaration is null)
+                return Error(node, $"'{type.ToDisplayString()}' is compiled .NET code: its constructor, which makes the message, can't be read");
+            if (declaration.ExpressionBody is not null || declaration.Body is { Statements.Count: > 0 })
+                return Error(node, $"'{type.Name}'s constructor runs .NET code, which isn't in the browser; give it only ': base(message)' and an empty body");
+            if (!_models.TryGetValue(declaration.SyntaxTree, out var model)) _models[declaration.SyntaxTree] = model = _compilation.GetSemanticModel(declaration.SyntaxTree);
+            IMethodSymbol? next;
+            var passed = new List<string>();
+            if (declaration.Initializer is { } initializer)
+            {
+                next = model.GetSymbolInfo(initializer, _ct).Symbol as IMethodSymbol;
+                if (next is null) return Error(node, $"'{type.Name}'s base constructor can't be resolved");
+                var operation = model.GetOperation(initializer, _ct)?.DescendantsAndSelf().OfType<IInvocationOperation>().FirstOrDefault();
+                foreach (var a in (operation?.Arguments ?? ImmutableArray<IArgumentOperation>.Empty).Where(a => a.Parameter is not null).OrderBy(a => a.Parameter!.Ordinal))
+                {
+                    var value = a.Value is IConversionOperation { IsImplicit: true } conversion ? conversion.Operand : a.Value;
+                    if (value is IParameterReferenceOperation parameter && parameter.Parameter.Ordinal < args.Count) passed.Add(args[parameter.Parameter.Ordinal]);
+                    else if (value.ConstantValue is { HasValue: true } constant) passed.Add(Literal(constant.Value, node));
+                    else if (a.ArgumentKind == ArgumentKind.DefaultValue && a.Parameter!.HasExplicitDefaultValue) passed.Add(Literal(a.Parameter.ExplicitDefaultValue, node));
+                    else return Error(node, $"'{type.Name}'s constructor computes the message in .NET code; pass its parameters to the base constructor as they are");
+                }
+            }
+            else
+            {
+                next = type.BaseType?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
+                if (next is null) return Error(node, $"'{type.Name}' has no parameterless base constructor");
+            }
+            return ExceptionMessage(created, next, passed, node, depth + 1);
+        }
+
+        // The Message of framework exceptions made without one, as .NET 10 writes them.
+        private static readonly Dictionary<string, string> DefaultMessages = new(StringComparer.Ordinal)
+        {
+            ["System.InvalidOperationException"] = "Operation is not valid due to the current state of the object.",
+            ["System.NotSupportedException"] = "Specified method is not supported.",
+            ["System.NotImplementedException"] = "The method or operation is not implemented.",
+            ["System.ArgumentException"] = "Value does not fall within the expected range.",
+            ["System.ArgumentNullException"] = "Value cannot be null.",
+            ["System.ArgumentOutOfRangeException"] = "Specified argument was out of the range of valid values.",
+            ["System.FormatException"] = "One of the identified items was in an invalid format.",
+            ["System.OperationCanceledException"] = "The operation was canceled.",
+            ["System.Threading.Tasks.TaskCanceledException"] = "A task was canceled.",
+            ["System.TimeoutException"] = "The operation has timed out.",
+            ["System.Collections.Generic.KeyNotFoundException"] = "The given key was not present in the dictionary.",
+            ["System.IndexOutOfRangeException"] = "Index was outside the bounds of the array.",
+            ["System.NullReferenceException"] = "Object reference not set to an instance of an object.",
+            ["System.DivideByZeroException"] = "Attempted to divide by zero.",
+            ["System.OverflowException"] = "Arithmetic operation resulted in an overflow.",
+            ["System.ArithmeticException"] = "Overflow or underflow in the arithmetic operation.",
+            ["System.InvalidCastException"] = "Specified cast is not valid.",
+            ["System.ObjectDisposedException"] = "Cannot access a disposed object.",
+            ["System.ApplicationException"] = "Error in the application.",
+            ["System.SystemException"] = "System error.",
+            ["System.UnauthorizedAccessException"] = "Attempted to perform an unauthorized operation.",
+        };
+
+        // A DTO as the plain object JSON makes of it: every property, by its JSON name, with its value or its default.
+        private string ObjectLiteral(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, InitializerExpressionSyntax? initializer, SyntaxNode node)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            var evaluated = new List<(string Name, string Code)>(); // the values given, in the order C# evaluates them
+            var properties = Properties(type).Where(IsData).ToList();
+            // A struct made without a constructor of its own (new Point(), default) is zeros: its initializers run only in
+            // the constructors it declares.
+            var zeros = type.IsValueType && (ctor is null || ctor.IsImplicitlyDeclared);
+            string Initial(IPropertySymbol p) => zeros ? Default(p.Type, node) : Default(p);
+            if (ctor is not null && ctor.Parameters.Length > 0)
+            {
+                // A record's primary constructor: its parameters are its properties (see Plain).
+                foreach (var p in ctor.Parameters)
+                    if (p.Ordinal < args.Count && properties.FirstOrDefault(x => x.Name == p.Name) is { } prop)
+                    {
+                        values[prop.Name] = args[p.Ordinal];
+                        evaluated.Add((prop.Name, args[p.Ordinal]));
+                    }
+            }
+            if (initializer is not null)
+                foreach (var x in initializer.Expressions)
+                {
+                    if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression))
+                    {
+                        values[name.Identifier.ValueText] = Value(a.Right);
+                        evaluated.Add((name.Identifier.ValueText, values[name.Identifier.ValueText]));
+                    }
+                    else Error(x, "only 'Property = value' is supported in an object initializer");
+                }
+
+            // The literal lists the properties in their declared order (as JSON does), which is the order JavaScript
+            // evaluates them in. C# evaluates them as written: when the two differ and a value can tell (a call), the
+            // values are evaluated first, in C#'s order, as a function's arguments.
+            var order = evaluated.Select(e => properties.FindIndex(p => p.Name == e.Name)).ToList();
+            if (order.Zip(order.Skip(1), (x, y) => x > y).Any(b => b) && !evaluated.All(e => IsSimple(e.Code) || IsLiteralCode(e.Code)))
+            {
+                var parameters = evaluated.Select((_, k) => "$v" + k).ToList();
+                // Every value is evaluated (one given twice, to the constructor and in the initializer, too); the last wins.
+                for (var k = 0; k < evaluated.Count; k++) values[evaluated[k].Name] = parameters[k];
+                var body = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Initial(p)));
+                return "((" + string.Join(", ", parameters) + ") => ({ " + string.Join(", ", body) + " }))(" + string.Join(", ", evaluated.Select(e => e.Code)) + ")";
+            }
+            var parts = properties.Select(p => PropertyKey(p) + ": " + (values.TryGetValue(p.Name, out var v) ? v : Initial(p)));
+            return "{ " + string.Join(", ", parts) + " }";
+        }
+
+        // ---------------------------------------------------------------- constructors
+
+        // Whether making a data object with this constructor (null: a struct's zeros) only gives its properties their
+        // initial values, which an object literal can hold: no body to run, no arguments to hand on (a record's primary
+        // constructor gives its parameters to the properties of the same names).
+        private bool Plain(INamedTypeSymbol type, IMethodSymbol? ctor, int depth = 0)
+        {
+            if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return true;
+            if (depth > 32 || RecordedConstructor(ctor) is not null || depth == 0 && Getters(type).Count > 0) return false;
+            var baseType = DtoBase(type);
+            bool BasePlain() => baseType is null || Plain(baseType, Parameterless(baseType), depth + 1);
+            switch (ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault())
+            {
+                case null: // implicit, or compiled elsewhere without a body anyone recorded (a record's parameters are its properties)
+                    return (ctor.Parameters.Length == 0 || type.IsRecord) && BasePlain();
+                case ConstructorDeclarationSyntax cd:
+                    return ctor.Parameters.Length == 0 && cd.Initializer is null && cd.ExpressionBody is null && cd.Body is not { Statements.Count: > 0 } && BasePlain();
+                case TypeDeclarationSyntax td: // a primary constructor
+                    if (ctor.Parameters.Length == 0) return td.BaseList?.Types.Any(t => t is PrimaryConstructorBaseTypeSyntax) != true && BasePlain();
+                    // (An initializer that reads a parameter, Y = X * 10, needs the parameters in scope.)
+                    return type.IsRecord && td.BaseList?.Types.Any(t => t is PrimaryConstructorBaseTypeSyntax) != true && BasePlain()
+                           && ctor.Parameters.All(p => Positional(type, p) is not null)
+                           && !type.GetMembers().OfType<IPropertySymbol>().Any(p => Initializer(p) is { } init && ReadsParameter(init, ctor));
+                default:
+                    return false;
+            }
+        }
+
+        private bool ReadsParameter(SyntaxNode node, IMethodSymbol ctor)
+        {
+            if (!_models.TryGetValue(node.SyntaxTree, out var model)) _models[node.SyntaxTree] = model = _compilation.GetSemanticModel(node.SyntaxTree);
+            return node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                .Any(id => model.GetSymbolInfo(id, _ct).Symbol is IParameterSymbol p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, ctor));
+        }
+
+        // A record's property its primary constructor's parameter declares (record R(int X): X), or null.
+        private IPropertySymbol? Positional(INamedTypeSymbol type, IParameterSymbol parameter) =>
+            type.GetMembers(parameter.Name).OfType<IPropertySymbol>().FirstOrDefault(p => p.DeclaringSyntaxReferences.Any(r => r.GetSyntax(_ct) is ParameterSyntax));
+
+        private INamedTypeSymbol? DtoBase(INamedTypeSymbol type) => type.BaseType is { } b && IsDto(b) ? b : null;
+
+        private static IMethodSymbol? Parameterless(INamedTypeSymbol type) => type.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
+
+        // A data object with every property its type's default (a struct's: zeros), for a constructor to fill in.
+        private string Zeros(INamedTypeSymbol type, SyntaxNode? node) =>
+            "{ " + string.Join(", ", Properties(type).Where(IsData).Select(p => PropertyKey(p) + ": " + Default(p.Type, node))) + " }";
+
+        // new T(args) for a constructor that runs code (see Plain): a function that starts from zeros, runs the
+        // constructors in .NET's order (initializers, the base constructor, the body; or the one ': this(...)' calls) on
+        // $this, and returns it.
+        private string Construct(INamedTypeSymbol type, IMethodSymbol? ctor, IReadOnlyList<string> args, SyntaxNode node)
+        {
+            if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return Zeros(type, node);
+            if (Plain(type, ctor)) return ObjectLiteral(type, ctor, args.ToList(), null, node);
+            var w = new Writer(1);
+            if (!DefineGetters(type, w, node) || !Constructor(type, ctor, w, node)) return "undefined";
+            return "((" + string.Join(", ", ctor.Parameters.Select(p => Name(p.Name))) + ") => {\n  const $this = " + Zeros(type, node) + ";\n" + w + "  return $this;\n})("
+                   + string.Join(", ", args) + ")";
+        }
+
+        // One constructor's statements, on $this, its parameters in scope: false when it can't be translated (reported).
+        private bool Constructor(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node)
+        {
+            if (!_constructing.Add(ctor)) { Error(node, $"'{type.Name}'s constructors make a '{type.Name}' again, endlessly"); return false; }
+            var (model, self, binding, bindingType, guard, concrete) = (_model, _self, _binding, _bindingType, _guard, _concrete);
+            _self = "$this";
+            _concrete = type;
+            (_binding, _bindingType, _guard) = (null, null, false);
+            try
+            {
+                return Constructors(type, ctor, w, node);
+            }
+            finally
+            {
+                (_model, _self, _binding, _bindingType, _guard, _concrete) = (model, self, binding, bindingType, guard, concrete);
+                _constructing.Remove(ctor);
+            }
+        }
+
+        private bool Constructors(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node)
+        {
+            var parameters = ctor.Parameters.Select(p => Name(p.Name)).ToList();
+            if (RecordedConstructor(ctor) is { } script)
+            {
+                // Compiled elsewhere: what its project recorded (see ClientDefaultAttribute).
+                if (script.StartsWith("!", StringComparison.Ordinal))
+                {
+                    Error(node, $"'{type.ToDisplayString()}'s constructor runs code that can't be translated, so the object can't be made in the browser: {script.Substring(1)}");
+                    return false;
+                }
+                w.Line("(" + script + ")(" + string.Join(", ", new[] { "$this", Skips(type) }.Concat(parameters)) + ");");
+                return true;
+            }
+            var syntax = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault();
+            if (syntax is null && !ctor.IsImplicitlyDeclared && ctor.Parameters.Length > 0 && !type.IsRecord)
+            {
+                Error(node, $"'{type.ToDisplayString()}' is compiled .NET code whose constructor wasn't recorded (its project doesn't use Blazor.AutoGen, or the constructor is internal): what it does can't be read");
+                return false;
+            }
+            if (syntax is not null) Use(syntax.SyntaxTree);
+
+            // The constructor it calls first: ': this(...)' (then its own initializers don't run here), or the base's.
+            IMethodSymbol? next = null;
+            List<string>? nextArgs = null;
+            var viaThis = false;
+            ArgumentListSyntax? baseArguments = syntax switch
+            {
+                ConstructorDeclarationSyntax { Initializer: { } init } => init.ArgumentList,
+                TypeDeclarationSyntax td => td.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault()?.ArgumentList,
+                _ => null,
+            };
+            if (baseArguments?.Parent is SyntaxNode call)
+            {
+                var operation = _model.GetOperation(call, _ct)?.DescendantsAndSelf().OfType<IInvocationOperation>().FirstOrDefault();
+                next = operation?.TargetMethod ?? _model.GetSymbolInfo(call, _ct).Symbol as IMethodSymbol;
+                if (next is null) { Error(call, "the constructor it calls can't be resolved"); return false; }
+                nextArgs = operation is null ? baseArguments.Arguments.Select(a => Value(a.Expression)).ToList() : Arguments(operation.Arguments, baseArguments);
+                viaThis = call is ConstructorInitializerSyntax ci && ci.IsKind(SyntaxKind.ThisConstructorInitializer);
+            }
+
+            // A struct's ': this()' with no parameterless constructor of its own is zeros: then this one runs its
+            // initializers, as one without ': this()' does.
+            if (viaThis && next!.IsImplicitlyDeclared && type.IsValueType) (viaThis, next, nextArgs) = (false, null, null);
+
+            if (viaThis)
+            {
+                if (!Nested(type, next!, nextArgs!, w, node)) return false;
+            }
+            else
+            {
+                // Its own initializers, in declaration order (a record's positional properties are its parameters).
+                if (syntax is TypeDeclarationSyntax && type.IsRecord)
+                    foreach (var p in ctor.Parameters)
+                        if (Positional(type, p) is { } positional)
+                            w.Line(Self(positional) + " = " + Name(p.Name) + ";");
+                foreach (var p in type.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic))
+                {
+                    // An auto-property a derived type overrides keeps its value in the derived type's own field: this
+                    // initializer sets a field nobody reads. (Recorded for other projects: their derived types say.)
+                    if (OverriddenBelow(p) || HiddenBelow(p)) continue;
+                    string? value = null;
+                    if (Initializer(p) is { } init)
+                    {
+                        Use(init.SyntaxTree);
+                        value = InitialValue(p, init);
+                    }
+                    else if (Recorded(p) is { } recorded) value = recorded;
+                    if (value is null) continue;
+                    var set = Self(p) + " = " + value + ";";
+                    w.Line(_recording && Overridable(p) ? "if (!$skip || !$skip.has(" + Str(SkipKey(p)) + ")) " + set : set);
+                }
+                if (syntax is null && type.IsRecord)
+                    foreach (var p in ctor.Parameters)
+                        if (Properties(type).FirstOrDefault(x => x.Name == p.Name) is { } prop)
+                            w.Line(Self(prop) + " = " + Name(p.Name) + ";");
+                if (DtoBase(type) is { } baseType && (next ?? Parameterless(baseType)) is { } baseCtor
+                    && !Nested(baseType, baseCtor, nextArgs ?? new List<string>(), w, node)) return false;
+            }
+
+            // Its body.
+            if (syntax is ConstructorDeclarationSyntax body)
+            {
+                Use(body.SyntaxTree);
+                if (body.DescendantNodes().OfType<ReturnStatementSyntax>().Any(r => !r.Ancestors().Any(a => a is LambdaExpressionSyntax or LocalFunctionStatementSyntax or AnonymousMethodExpressionSyntax)))
+                {
+                    Error(body, "'return' in a data type's constructor isn't supported");
+                    return false;
+                }
+                if (body.Body is not null) foreach (var s in body.Body.Statements) Statement(s, w);
+                else if (body.ExpressionBody is not null) w.Line(StatementOf(Expr(body.ExpressionBody.Expression, statement: true)) + ";");
+            }
+            return true;
+        }
+
+        // A constructor another one calls: in a block of its own, its parameters bound to the arguments.
+        private bool Nested(INamedTypeSymbol type, IMethodSymbol ctor, List<string> args, Writer w, SyntaxNode node)
+        {
+            if (!_constructing.Add(ctor)) { Error(node, $"'{type.Name}'s constructors call each other endlessly"); return false; }
+            var model = _model;
+            try
+            {
+                var inner = new Writer(w.Indent + 1);
+                if (!Constructors(type, ctor, inner, node)) return false;
+                var code = inner.ToString();
+                if (code.Length == 0 && args.All(a => IsSimple(a) || IsLiteralCode(a))) return true;
+                w.Line("((" + string.Join(", ", ctor.Parameters.Select(p => Name(p.Name))) + ") => {");
+                w.Append(code);
+                w.Line("})(" + string.Join(", ", args) + ");");
+                return true;
+            }
+            finally
+            {
+                _model = model;
+                _constructing.Remove(ctor);
+            }
+        }
+
+        // Whether an auto-property of the object being made (_concrete) overrides this one: then this one's
+        // initializer sets a field the property no longer reads.
+        private bool OverriddenBelow(IPropertySymbol p)
+        {
+            var owner = p.ContainingType.OriginalDefinition;
+            for (var t = _concrete; t is not null && !SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, owner); t = t.BaseType)
+                foreach (var q in t.GetMembers(p.Name).OfType<IPropertySymbol>())
+                    for (var o = q.OverriddenProperty; o is not null; o = o.OverriddenProperty)
+                        if (SymbolEqualityComparer.Default.Equals(o.OriginalDefinition, p.OriginalDefinition) && IsAuto(q)) return true;
+            return false;
+        }
+
+        // An auto-property: no accessor with a body (one compiled elsewhere can't tell, and counts).
+        private bool IsAuto(IPropertySymbol p) =>
+            p.DeclaringSyntaxReferences.Length == 0
+                // compiled: computed when its getter was recorded, or its accessors' code ("set:Name")
+                ? RecordedScript(p.ContainingType, GetterKey(p)) is null && RecordedScript(p.ContainingType, SetterKey(p)) is null
+                : p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>()
+                    .All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
+
+        private bool UsedInItsType(IPropertySymbol p) =>
+            p.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).Any(type =>
+            {
+                if (!_models.TryGetValue(type.SyntaxTree, out var model)) _models[type.SyntaxTree] = model = _compilation.GetSemanticModel(type.SyntaxTree);
+                return type.DescendantNodes().OfType<IdentifierNameSyntax>().Where(id => id.Identifier.ValueText == p.Name)
+                    .Any(id => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id, _ct).Symbol, p));
+            });
+
+        // A base's private property a property of the object being made (_concrete) has the name of: its initializer
+        // would set that one's JavaScript property (its own code doesn't read it, see Layout).
+        private bool HiddenBelow(IPropertySymbol p)
+        {
+            if (p.DeclaredAccessibility != Accessibility.Private) return false;
+            var owner = p.ContainingType.OriginalDefinition;
+            for (var t = _concrete; t is not null && !SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, owner); t = t.BaseType)
+                if (t.GetMembers(p.Name).OfType<IPropertySymbol>().Any(x => !x.IsStatic)) return true;
+            return false;
+        }
+
+        // A property .NET reads through a virtual call: abstract, virtual or an override.
+        private static bool Dispatched(IPropertySymbol p) => !p.IsStatic && (p.IsVirtual || p.IsOverride || p.IsAbstract);
+
+        // A virtual property, or an override, whose getter is code (in source, or recorded by the project that compiled
+        // it, "get:Name"): an object made here has it as a JavaScript getter, so a read through the base type calls it.
+        private bool Getter(IPropertySymbol p) =>
+            !p.IsStatic && (p.IsVirtual || p.IsOverride) && !p.IsAbstract
+            && (p.DeclaringSyntaxReferences.Length > 0 ? !IsAuto(p) : RecordedScript(p.ContainingType, GetterKey(p)) is not null);
+
+        internal static string GetterKey(IPropertySymbol p) => "get:" + p.Name;
+
+        internal static string SetterKey(IPropertySymbol p) => "set:" + p.Name;
+
+        // A settable property whose accessors run code (a body, or C# 14's 'field'): .NET runs it on every get and set,
+        // where a JavaScript object keeps a plain value. Null when there's none.
+        private string? AccessorCode(IPropertySymbol p) =>
+            p.SetMethod is not null && !p.IsStatic && !IsAuto(p)
+                ? $"'{p.ContainingType.Name}.{p.Name}' runs code in its accessors, which .NET runs on every read and write and a JavaScript object's property doesn't; make it an auto-property and do the work in this method"
+                : null;
+
+        /// <summary>For its assembly to record ("set:Name"): a settable property of a data type whose accessors run code.</summary>
+        internal static bool HasAccessorCode(IPropertySymbol p, CancellationToken ct) =>
+            p.SetMethod is not null && p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<PropertyDeclarationSyntax>()
+                .Any(d => d.ExpressionBody is not null || d.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true);
+
+        private List<IPropertySymbol> Getters(INamedTypeSymbol type) => type.IsValueType ? new List<IPropertySymbol>() : Properties(type).Where(Getter).ToList();
+
+        // Object.defineProperty($this, ...) for each getter of the object's type (Getters): false when one can't be
+        // translated (reported).
+        private bool DefineGetters(INamedTypeSymbol type, Writer w, SyntaxNode node)
+        {
+            foreach (var p in Getters(type))
+            {
+                if (GetterFunction(p, node) is not { } get) return false;
+                // A set (an inherited auto setter, a constructor's initializer, JSON) changes nothing a read sees.
+                w.Line("Object.defineProperty($this, " + Str(JsonName(p)) + ", { get: " + get + ", set: () => {}, enumerable: true, configurable: true });");
+            }
+            return true;
+        }
+
+        // A getter as a JavaScript function of $this, which is in scope: () => value.
+        private string? GetterFunction(IPropertySymbol p, SyntaxNode node)
+        {
+            if (p.DeclaringSyntaxReferences.Length == 0)
+            {
+                var script = RecordedScript(p.ContainingType, GetterKey(p))!;
+                if (!script.StartsWith("!", StringComparison.Ordinal)) return "() => (" + script + ")($this)";
+                Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' is computed by code that can't be translated: {script.Substring(1)}");
+                return null;
+            }
+            var declaration = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>().FirstOrDefault();
+            var get = declaration?.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
+            var expression = declaration?.ExpressionBody?.Expression ?? get?.ExpressionBody?.Expression;
+            var block = get?.Body;
+            if (declaration is null || expression is null && block is null)
+            {
+                Error(node, $"'{p.ContainingType.Name}.{p.Name}' has no getter to translate");
+                return null;
+            }
+            var (model, self, binding, bindingType, guard, concrete) = (_model, _self, _binding, _bindingType, _guard, _concrete);
+            _self = "$this";
+            (_binding, _bindingType, _guard) = (null, null, false);
+            try
+            {
+                Use(declaration.SyntaxTree);
+                if (expression is not null) return "() => " + Wrap(Value(expression));
+                var body = new Writer(0);
+                body.Line("{");
+                body.Indent++;
+                foreach (var s in block!.Statements) Statement(s, body);
+                body.Indent--;
+                body.Line("}");
+                return "() => " + body.ToString().TrimEnd('\n');
+            }
+            finally
+            {
+                (_model, _self, _binding, _bindingType, _guard, _concrete) = (model, self, binding, bindingType, guard, concrete);
+            }
+        }
+
+        /// <summary>
+        /// A data type's virtual computed property (or override), as a JavaScript function ($this) => value, for its
+        /// assembly to record (ClientDefaultAttribute); "!" and why when it can't be translated; null when it isn't one.
+        /// </summary>
+        public static string? RecordedGetterScript(IPropertySymbol p, Compilation compilation, CancellationToken ct)
+        {
+            var t = new JsTranslator(compilation, ct) { _recording = true };
+            if (p.IsStatic || !(p.IsVirtual || p.IsOverride) || p.IsAbstract || t.IsAuto(p)) return null;
+            var node = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).First();
+            t.Use(node.SyntaxTree);
+            var get = t.GetterFunction(p, node);
+            if (get is null || t._diagnostics.Count > 0)
+                return "!" + (t._diagnostics.FirstOrDefault()?.Arguments.LastOrDefault() ?? "it can't be translated");
+            return JsMinifier.Minify("($this) => (" + get + ")()");
+        }
+
+        // A property in $skip: by its declaring type, as an override's own initializer must still run.
+        private static string SkipKey(IPropertySymbol p) => MetadataName(p.ContainingType) + "." + p.Name;
+
+        // What .NET does with a data type's properties that one JavaScript property per name can't: an override with
+        // code over an auto-property (.NET runs the code wherever the property is read, the base's constructor too), or
+        // a property that hides another ('new': two values of one name). Null when there's none.
+        private string? Layout(INamedTypeSymbol type)
+        {
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                if (Unrecorded(t))
+                    return $"'{t.ToDisplayString()}' is compiled in '{t.ContainingAssembly.Name}', whose project doesn't record its data types (<BlazorAutoGenRecordClientData> or <BlazorAutoGenEnabled> is false): its initializers, constructors and getters aren't known here";
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer && p.Name != "EqualityContract"))
+                {
+                    // (Over an abstract property, or a computed one, the code is the only value: fine. One compiled
+                    // elsewhere doesn't show whether it's an auto-property, and is taken as computed.)
+                    // (An override with code over an auto-property is a getter whose setter keeps nothing: in .NET the
+                    // setter sets the base's field, which no read sees.)
+                    // A getter is defined on the object (Getters); a setter of code can't go with it.
+                    if (Dispatched(p) && !IsAuto(p) && p.SetMethod is not null)
+                        return $"'{t.Name}.{p.Name}' is virtual with a setter of code, which .NET runs wherever it's set";
+                    if (AccessorCode(p) is { } code) return code;
+                    if (p.IsOverride) continue;
+                    for (var b = t.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
+                        if (b.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => !x.IsStatic) is { } hidden
+                            // A base's private property is another of its own, unless its code reads or sets it: then the
+                            // two would share one JavaScript property.
+                            && (hidden.DeclaredAccessibility != Accessibility.Private || UsedInItsType(hidden)))
+                            return $"'{t.Name}.{p.Name}' hides '{hidden.ContainingType.Name}.{p.Name}' ('new'): .NET keeps two values, and a JavaScript object has one property of a name";
+                }
+            return null;
+        }
+
+        private static bool Overridable(IPropertySymbol p) => (p.IsVirtual || p.IsAbstract || p.IsOverride) && !p.IsSealed && !p.ContainingType.IsSealed;
+
+        // The JSON names of a recorded constructor's properties (its type's and its bases') that the object being made
+        // overrides, which the script must not initialize ($skip); inside a recorded script, its own $skip too.
+        private string Skips(INamedTypeSymbol type)
+        {
+            var names = new List<string>();
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
+                    if (!p.IsStatic && OverriddenBelow(p)) names.Add(Str(SkipKey(p)));
+            if (names.Count == 0) return _recording ? "$skip" : "0";
+            return "new Set([" + string.Join(", ", names) + (_recording ? ", ...($skip || [])" : "") + "])";
+        }
+
+        // $this.prop, for a constructor's statements.
+        private static string Self(IPropertySymbol p)
+        {
+            var key = PropertyKey(p);
+            return "$this" + (key.StartsWith("\"", StringComparison.Ordinal) ? "[" + key + "]" : "." + key);
+        }
+
+        // What a type compiled elsewhere recorded for this constructor (see ClientDefaultAttribute): a function
+        // ($this, ...parameters) => { ... }, or "!" and why it can't be translated; null when nothing was recorded.
+        private string? RecordedConstructor(IMethodSymbol ctor) =>
+            ctor.DeclaringSyntaxReferences.Length > 0 || ctor.IsImplicitlyDeclared ? null : RecordedScript(ctor.ContainingType, ConstructorKey(ctor));
+
+        // (A generic type's constructor by its own parameter types: .ctor(T), whatever T is where it's used.)
+        internal static string ConstructorKey(IMethodSymbol ctor) => ".ctor(" + string.Join(",", ctor.OriginalDefinition.Parameters.Select(p => ClrTypeName(p.Type))) + ")";
+
+        private string Anonymous(AnonymousObjectCreationExpressionSyntax ao) =>
+            "{ " + string.Join(", ", ao.Initializers.Select(i =>
+            {
+                var name = i.NameEquals?.Name.Identifier.ValueText ?? (_model.GetDeclaredSymbol(i, _ct) as IPropertySymbol)?.Name ?? "value";
+                return Key(Camel(name)) + ": " + Value(i.Expression);
+            })) + " }";
+
+        private string With(WithExpressionSyntax we)
+        {
+            var type = _model.GetTypeInfo(we, _ct).Type;
+            // (Its copy would hold the getters' values, not the getters.)
+            if (type is INamedTypeSymbol withType && Getters(withType) is { Count: > 0 } getters)
+                return Error(we, $"'with' on '{withType.Name}', whose '{getters[0].Name}' is computed by a virtual getter, isn't supported; make the object with 'new'");
+            // The structs it holds are copied too, as .NET copies their fields.
+            var source = Expr(we.Expression);
+            if (Underlying(type) is INamedTypeSymbol copied && Properties(copied).Any(p => IsData(p) && IsStructDto(p.Type))) source = Copy(copied, source);
+            var parts = new List<string> { "..." + Wrap(source) };
+            foreach (var x in we.Initializer.Expressions)
+            {
+                if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && type is INamedTypeSymbol t
+                    && Properties(t).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
+                    parts.Add(PropertyKey(prop) + ": " + Value(a.Right));
+                else Error(x, "only 'Property = value' is supported in 'with'");
+            }
+            return "{ " + string.Join(", ", parts) + " }";
+        }
+
+        private string NewArray(ArrayCreationExpressionSyntax ac)
+        {
+            if (ac.Initializer is not null) return "[" + string.Join(", ", ac.Initializer.Expressions.Select(x => Value(x))) + "]";
+            var ranks = ac.Type.RankSpecifiers;
+            if (ranks.Count != 1 || ranks[0].Sizes.Count != 1) return Error(ac, "only one-dimensional arrays are supported");
+            var element = (_model.GetTypeInfo(ac, _ct).Type as IArrayTypeSymbol)?.ElementType;
+            var value = Default(element, ac);
+            // A function, so a struct's default (an object) is made for each element, as each .NET element is its own copy.
+            // A negative size throws, as new T[-1] does.
+            return "$newArray(" + Expr(ranks[0].Sizes[0]) + ", () => (" + value + "))";
+        }
+
+        private string Collection(CollectionExpressionSyntax ce, ITypeSymbol? target)
+        {
+            if (target is not null && !IsListLike(target) && !(target is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>"))
+                return Error(ce, "collection expressions work for arrays and lists only");
+            var array = "[" + string.Join(", ", ce.Elements.Select(x => x switch
+            {
+                ExpressionElementSyntax ee => Value(ee.Expression),
+                SpreadElementSyntax se => "..." + Wrap(Items(_model.GetTypeInfo(se.Expression, _ct).Type, Expr(se.Expression))),
+                _ => Error(x, "unsupported element"),
+            })) + "]";
+            // For List<T>, IList<T> and ICollection<T> C# makes a List<T>, which has a version (see $versioned).
+            return target is INamedTypeSymbol t && t.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>"
+                       or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>"
+                ? "$newList(" + array + ")" : array;
+        }
+
+        private string Lambda(LambdaExpressionSyntax lambda)
+        {
+            if (_model.GetSymbolInfo(lambda, _ct).Symbol is not IMethodSymbol fn) return Error(lambda, "the lambda can't be resolved");
+            var parameters = lambda switch
+            {
+                SimpleLambdaExpressionSyntax => Parameters(fn.Parameters, null),
+                ParenthesizedLambdaExpressionSyntax p => Parameters(fn.Parameters, p.ParameterList),
+                _ => "",
+            };
+            var head = (fn.IsAsync ? "async " : "") + "(" + parameters + ") => ";
+            if (lambda.ExpressionBody is { } body)
+            {
+                var code = fn.ReturnsVoid || fn.IsAsync && fn.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 } ? Expr(body, statement: true) : Value(body);
+                return head + (code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code);
+            }
+            var w = new Writer(0);
+            w.Line("{");
+            w.Indent++;
+            foreach (var s in lambda.Block!.Statements) Statement(s, w);
+            w.Indent--;
+            w.Line("}");
+            return head + w.ToString().TrimEnd('\n').Replace("\n", "\n" + new string(' ', 4));
+        }
+
+        // ---------------------------------------------------------------- templates and builtins
+
+        // Replaces {this} and {0}, {1}... A receiver reached through ?. becomes "x?." where the template reads a member of it.
+        private string Substitute(string template, string? self, List<string> args, SyntaxNode node)
+        {
+            var failed = false;
+            var result = Placeholder.Replace(template, m =>
+            {
+                if (m.Groups[1].Value == "this")
+                {
+                    if (self is null) { failed = true; return "undefined"; }
+                    if (self.Length == 0 || self[0] != Binding) return self;
+                    var receiver = self.Substring(1);
+                    var next = m.Index + m.Length < template.Length ? template[m.Index + m.Length] : '\0';
+                    if (next == '.') return receiver + "?";
+                    if (next is '[' or '(') return receiver + "?.";
+                    _guard = true; // used as a value ($sub(s, 1)): ConditionalAccess tests it for null first
+                    return receiver;
+                }
+                var i = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+                if (i < args.Count) return Wrap(args[i]);
+                failed = true;
+                return "undefined";
+            });
+            return failed ? Error(node, "this member can't be used here (with ?. or without its arguments)") : result;
+        }
+
+        private static readonly Regex Placeholder = new(@"\{(this|\d+)\}", RegexOptions.CultureInvariant);
+
+        private static string? PropertyTemplate(IPropertySymbol p, bool write)
+        {
+            for (var x = p; x is not null; x = x.OverriddenProperty)
+            {
+                if (Attribute(x, TemplateAttributeName) is { } t) return t;
+                if ((write ? x.SetMethod : x.GetMethod) is { } accessor && Attribute(accessor, TemplateAttributeName) is { } a) return a;
+                if (x.OriginalDefinition is { } o && !SymbolEqualityComparer.Default.Equals(o, x) && Attribute(o, TemplateAttributeName) is { } ot) return ot;
+            }
+            var type = p.ContainingType.OriginalDefinition;
+            if (type.SpecialType == SpecialType.System_Nullable_T)
+                return p.Name switch { "HasValue" => "{this} != null", "Value" => "$value({this})", _ => null }; // .Value of null throws
+            if (p.Name == "Message" && IsException(p.ContainingType)) return "$message({this})"; // a library may throw a string, which has no .message
+            if (p.Name is "Length" && (type.SpecialType == SpecialType.System_String || type.SpecialType == SpecialType.System_Array)) return "{this}.length";
+            if (p.Name == "Count" && IsListLike(p.ContainingType)) return "{this}.length";
+            return Builtins.TryGetValue(TypeKey(type) + "." + p.Name, out var builtin) ? builtin : null;
+        }
+
+        private static string? MethodTemplate(IMethodSymbol m, SyntaxNode node)
+        {
+            foreach (var x in new[] { m, m.OriginalDefinition, m.ReducedFrom, m.ConstructedFrom, m.OverriddenMethod })
+                if (x is not null && Attribute(x, TemplateAttributeName) is { } t) return t;
+            var d = (m.ReducedFrom ?? m).OriginalDefinition;
+            var containing = d.ContainingType.OriginalDefinition;
+            if (Builtins.TryGetValue(Key(d), out var builtin)) return builtin;
+            if (containing.ToDisplayString() == "System.Math")
+            {
+                // Where .NET throws, or gives another value: Abs(int.MinValue) overflows, Sign(NaN) throws, Sign(-0.0) is 0,
+                // and Clamp throws when min > max.
+                var first = d.Parameters.FirstOrDefault()?.Type;
+                if (d.Name == "Abs" && d.Parameters.Length == 1 && IntRange(first) is { } abs)
+                    return "$abs({0}, " + abs.Min.ToString(CultureInfo.InvariantCulture) + ")";
+                if (d.Name == "Sign" && d.Parameters.Length == 1 && first?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
+                    return "$mathSign({0})";
+                if (d.Name == "Clamp" && d.Parameters.Length == 3 && IsNumeric(first))
+                    return "$clamp({0}, {1}, {2})";
+                if (MathNames.TryGetValue(d.Name, out var js) && !d.Parameters.Any(p => p.Type.SpecialType is SpecialType.System_Decimal or SpecialType.System_Int64 or SpecialType.System_UInt64))
+                    return js + "(" + string.Join(", ", d.Parameters.Select((_, i) => "{" + i + "}")) + ")";
+               return null;
+            }
+            if (containing.ToDisplayString() == "System.Console" && d.Name == "WriteLine" && d.Parameters.Length <= 1)
+                return d.Parameters.Length == 0 ? "console.log(\"\")" : "console.log({0})";
+            if (d.Name == "ToString" && d.Parameters.Length == 0)
+            {
+                var receiver = m.ReceiverType;
+                // A null int? or bool? is "" in .NET; the receiver is read once.
+                var nullable = receiver?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+                if (IsBool(receiver)) return nullable ? "(($v) => $v == null ? \"\" : $v ? \"True\" : \"False\")({this})" : "{this} ? \"True\" : \"False\"";
+                if (IsString(receiver) || IsChar(receiver)) return nullable ? "({this} ?? \"\")" : "{this}";
+                if (IsNumeric(receiver)) return NumberText(receiver) + "({this})"; // the current culture; null is ""
+            }
+            return null;
+        }
+
+        private static IEnumerable<int> MustBeDefault(IMethodSymbol m) =>
+            DefaultOnly.TryGetValue(Key((m.ReducedFrom ?? m).OriginalDefinition), out var indexes) ? indexes : Enumerable.Empty<int>();
+
+        private static readonly Dictionary<string, string> MathNames = new()
+        {
+            ["Abs"] = "Math.abs", ["Min"] = "Math.min", ["Max"] = "Math.max", ["Floor"] = "Math.floor", ["Ceiling"] = "Math.ceil",
+            ["Sqrt"] = "Math.sqrt", ["Cbrt"] = "Math.cbrt", ["Pow"] = "$pow" /* Pow(1, NaN) is 1 */, ["Sin"] = "Math.sin", ["Cos"] = "Math.cos",
+            ["Tan"] = "Math.tan", ["Asin"] = "Math.asin", ["Acos"] = "Math.acos", ["Atan"] = "Math.atan", ["Atan2"] = "Math.atan2",
+            ["Exp"] = "Math.exp", ["Log10"] = "Math.log10", ["Log2"] = "Math.log2", ["Sign"] = "Math.sign", ["Truncate"] = "Math.trunc",
+        };
+
+        // .NET members with a JavaScript equivalent, by signature (see Key). Math, Console and ToString are matched by name above.
+        private static readonly Dictionary<string, string> Builtins = new()
+        {
+            ["System.Math.Log(double)"] = "Math.log({0})",
+            ["string.ToUpper()"] = "$case({this}, true)", // in the current culture, one char for one, as .NET does
+            ["string.ToUpperInvariant()"] = "$case({this}, true, true)",
+            ["string.ToLower()"] = "$case({this}, false)",
+            ["string.ToLowerInvariant()"] = "$case({this}, false, true)",
+            ["string.Trim()"] = "$trim({this}, 3)", // .NET's white space, which isn't JavaScript's
+            ["string.TrimStart()"] = "$trim({this}, 1)",
+            ["string.TrimEnd()"] = "$trim({this}, 2)",
+            ["string.Contains(string)"] = "{this}.includes($notNull({0}, \"value\"))",
+            ["string.Contains(char)"] = "{this}.includes({0})",
+           ["string.StartsWith(char)"] = "{this}.startsWith({0})",
+           ["string.EndsWith(char)"] = "{this}.endsWith({0})",
+           ["string.IndexOf(char)"] = "{this}.indexOf({0})",
+           ["string.LastIndexOf(char)"] = "{this}.lastIndexOf({0})",
+            ["string.Substring(int)"] = "$sub({this}, {0})", // throws out of range, as .NET does
+            ["string.Substring(int, int)"] = "$sub({this}, {0}, {1})",
+            // split/join: replaceAll would read $&, $1... in the new value as patterns.
+            ["string.Replace(string, string)"] = "{this}.split($nonEmpty({0}, \"oldValue\")).join({1} ?? \"\")",
+            ["string.Replace(char, char)"] = "{this}.split({0}).join({1})",
+            ["string.Split(char, System.StringSplitOptions)"] = "{this}.split({0})",
+            // A null or empty separator splits nothing in .NET, and into chars in JavaScript: /(?!)/ never matches.
+            ["string.Split(string, System.StringSplitOptions)"] = "{this}.split({0} || /(?!)/)",
+            ["string.PadLeft(int)"] = "$pad({this}, {0}, \" \", true)",
+            ["string.PadLeft(int, char)"] = "$pad({this}, {0}, {1}, true)",
+            ["string.PadRight(int)"] = "$pad({this}, {0}, \" \", false)",
+            ["string.PadRight(int, char)"] = "$pad({this}, {0}, {1}, false)",
+            ["string.Equals(string)"] = "$eq($self({this}), {0})", // null.Equals(x) throws
+            ["string.Equals(string, string)"] = "$eq({0}, {1})",
+            ["string.IsNullOrEmpty(string)"] = "!{0}",
+            ["string.IsNullOrWhiteSpace(string)"] = "$blank({0})",
+            ["string.Join(string, string[])"] = "{1}.join({0})",
+            ["string.Join(char, string[])"] = "{1}.join({0})",
+            ["string.Join(string, object[])"] = "{1}.join({0})",
+            ["string.Join(string, System.ReadOnlySpan<string>)"] = "{1}.join({0})",
+            ["string.Join(char, System.ReadOnlySpan<string>)"] = "{1}.join({0})",
+            ["string.Join(string, System.ReadOnlySpan<object>)"] = "{1}.join({0})",
+            ["string.Join(string, System.Collections.Generic.IEnumerable<string>)"] = "[...{1}].join({0})",
+            ["string.Join(string, System.Collections.Generic.IEnumerable<T>)"] = "[...{1}].join({0})",
+            // In the current culture (the browser's language), throwing where .NET does; see ClientOnly.Numbers.
+            ["int.Parse(string)"] = "$parseInt({0})",
+            ["double.Parse(string)"] = "$parseDouble({0})",
+            ["double.IsNaN(double)"] = "Number.isNaN({0})",
+            ["System.Threading.Tasks.Task.Delay(int)"] = "$delay({0})", // a function: {0} may await, which an arrow function can't
+            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task[])"] = "$whenAll({0})", // every task finishes, then the first failure
+            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task>)"] = "$whenAll({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task>)"] = "$whenAll({0})",
+            ["System.Threading.Tasks.Task.WhenAll(System.Threading.Tasks.Task<TResult>[])"] = "$whenAll({0}, true)", // the first failure in the tasks' order
+            ["System.Threading.Tasks.Task.WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task<TResult>>)"] = "$whenAll({0}, true)", // the first failure in the tasks' order
+            ["System.Threading.Tasks.Task.WhenAll(System.ReadOnlySpan<System.Threading.Tasks.Task<TResult>>)"] = "$whenAll({0}, true)", // the first failure in the tasks' order
+            ["System.Threading.Tasks.Task.FromResult(TResult)"] = "Promise.resolve({0})",
+            ["System.Threading.Tasks.Task.ConfigureAwait(bool)"] = "{this}",
+            ["System.Threading.Tasks.Task<TResult>.ConfigureAwait(bool)"] = "{this}",
+            ["System.Threading.Tasks.Task.CompletedTask"] = "$done", // one finished task, as in .NET, which an await doesn't wait for
+            // A change moves the list's version, which a foreach over it checks ($each).
+            ["System.Collections.Generic.List<T>.Add(T)"] = "$bump({this}).push({0})",
+            ["System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)"] = "$bump({this}).push(...$notNull({0}, \"collection\"))",
+            ["System.Collections.Generic.List<T>.Clear()"] = "$bump({this}).splice(0)",
+            ["System.Collections.Generic.List<T>.Contains(T)"] = "{this}.includes({0})",
+            ["System.Collections.Generic.List<T>.IndexOf(T)"] = "$indexOf({this}, {0})", // finds NaN, as Equals does
+            ["System.Collections.Generic.List<T>.Insert(int, T)"] = "$insert({this}, {0}, {1})",
+            ["System.Collections.Generic.List<T>.RemoveAt(int)"] = "$removeAt({this}, {0})",
+            ["System.Collections.Generic.List<T>.ToArray()"] = "[...{this}]",
+            ["System.Collections.Generic.List<T>.Reverse()"] = "$bump({this}).reverse()",
+            ["System.Array.IndexOf(T[], T)"] = "$indexOf($notNull({0}, \"array\"), {1})",
+            ["System.Array.Empty()"] = "[]",
+        };
+
+        // .NET's culture-sensitive searches: they follow ICU's collation (ignorable characters, canonical equivalence),
+        // which JavaScript can't search with.
+        private static readonly HashSet<string> CultureSearch = new(StringComparer.Ordinal)
+        {
+            "string.StartsWith(string)", "string.EndsWith(string)", "string.IndexOf(string)", "string.LastIndexOf(string)",
+        };
+
+        // The members that take a StringComparison (the last argument), as JavaScript writes them for Ordinal and for
+        // OrdinalIgnoreCase. Ignoring case is comparing the invariant upper case, one char for one, as .NET does.
+        private static readonly Dictionary<string, (string Ordinal, string IgnoreCase)> Comparisons = new(StringComparer.Ordinal)
+        {
+            // A null string to find throws (ArgumentNullException), as does Equals on a null string.
+            ["string.StartsWith(string, System.StringComparison)"] = ("{this}.startsWith($notNull({0}, \"value\"))", "$ci({this}).startsWith($ci($notNull({0}, \"value\")))"),
+            ["string.EndsWith(string, System.StringComparison)"] = ("{this}.endsWith($notNull({0}, \"value\"))", "$ci({this}).endsWith($ci($notNull({0}, \"value\")))"),
+            ["string.IndexOf(string, System.StringComparison)"] = ("{this}.indexOf($notNull({0}, \"value\"))", "$ci({this}).indexOf($ci($notNull({0}, \"value\")))"),
+            ["string.IndexOf(char, System.StringComparison)"] = ("{this}.indexOf({0})", "$ci({this}).indexOf($ci({0}))"),
+            ["string.LastIndexOf(string, System.StringComparison)"] = ("{this}.lastIndexOf($notNull({0}, \"value\"))", "$ci({this}).lastIndexOf($ci($notNull({0}, \"value\")))"),
+            ["string.Contains(string, System.StringComparison)"] = ("{this}.includes($notNull({0}, \"value\"))", "$ci({this}).includes($ci($notNull({0}, \"value\")))"),
+            ["string.Contains(char, System.StringComparison)"] = ("{this}.includes({0})", "$ci({this}).includes($ci({0}))"),
+            ["string.Equals(string, System.StringComparison)"] = ("$eq($self({this}), {0})", "$eq($self({this}), {0}, true)"),
+            ["string.Equals(string, string, System.StringComparison)"] = ("$eq({0}, {1})", "$eq({0}, {1}, true)"),
+        };
+
+        // Builtins whose other arguments must be left out (or 0): the JavaScript has no equivalent of them.
+        private static readonly Dictionary<string, int[]> DefaultOnly = new()
+        {
+            ["string.Split(char, System.StringSplitOptions)"] = new[] { 1 },
+            ["string.Split(string, System.StringSplitOptions)"] = new[] { 1 },
+        };
+
+        private static string Key(IMethodSymbol m) =>
+            TypeKey(m.ContainingType.OriginalDefinition) + "." + m.Name + "(" + string.Join(", ", m.Parameters.Select(p => TypeKey(p.Type))) + ")";
+
+        private static string TypeKey(ITypeSymbol t) => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "");
+
+        // ---------------------------------------------------------------- types
+
+        public static bool IsClientOnly(INamedTypeSymbol? t) => t is not null && t.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == ClientOnlyAttributeName);
+
+        public static bool IsBrowserType(ITypeSymbol? t)
+        {
+            for (var x = t; x is not null; x = x.BaseType)
+                if (x.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == BrowserTypeAttributeName)) return true;
+            return false;
+        }
+
+        private static bool IsException(ITypeSymbol? t)
+        {
+            for (var x = t; x is not null; x = x.BaseType)
+                if (x.ToDisplayString() == "System.Exception") return true;
+            return false;
+        }
+
+        private static bool IsList(ITypeSymbol? t) => t is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.List<T>";
+
+        private static bool IsListLike(ITypeSymbol t) =>
+            t.SpecialType == SpecialType.System_String || t is IArrayTypeSymbol
+            || t is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>" or "System.Collections.Generic.IList<T>"
+                or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>";
+
+        private static bool IsDictionary(ITypeSymbol t) =>
+            t.AllInterfaces.Concat(t is INamedTypeSymbol self ? new[] { self } : Array.Empty<INamedTypeSymbol>())
+                .Any(i => i.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IDictionary<TKey, TValue>" or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>");
+
+        // A property JSON carries as a value: settable, init-only, a record's positional one, or an auto-property. A getter
+        // with a body computes its value in .NET. Compiled types don't show the difference, so their get-only properties count.
+        private bool IsData(IPropertySymbol p)
+        {
+            if (p.SetMethod is not null || p.ContainingType.IsAnonymousType) return true;
+            if (p.ContainingType.IsRecord && p.ContainingType.InstanceConstructors.Any(c => c.Parameters.Any(x => x.Name == p.Name))) return true;
+            var declarations = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>().ToList();
+            return declarations.Count == 0
+                   || declarations.All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
+        }
+
+        internal static bool IsPlainData(INamedTypeSymbol type) => Behaviour(type) is null;
+
+        // What a type has besides data (a [Remote] interface, or methods), or null for plain data.
+        private static string? Behaviour(INamedTypeSymbol type)
+        {
+            if (type.AllInterfaces.Any(IsRemoteInterface)) return "it implements a [Remote] interface";
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                foreach (var m in t.GetMembers().OfType<IMethodSymbol>())
+                    // (A record compiled elsewhere shows the members the compiler wrote for it: Equals(R), <Clone>$.)
+                    if (m.MethodKind == MethodKind.Ordinary && !m.IsStatic && !m.IsImplicitlyDeclared && !m.IsOverride && m.CanBeReferencedByName
+                        && m.DeclaredAccessibility == Accessibility.Public && m.Name != "Deconstruct"
+                        // (A record struct compiled elsewhere doesn't even show it's a record: Equals(Rs) is its IEquatable.)
+                        && !(m.Name == "Equals" && m.DeclaringSyntaxReferences.Length == 0
+                             && (t.IsRecord || m.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, t))))
+                        return $"it has methods ({m.Name})";
+            return null;
+        }
+
+        // A type the app sends as JSON: its own classes, records and structs (and anonymous types).
+        private bool IsDto(INamedTypeSymbol t)
+        {
+            if (t.IsAnonymousType) return true;
+            if (t.TypeKind is not (TypeKind.Class or TypeKind.Struct) || t.IsStatic || t.SpecialType != SpecialType.None) return false;
+            if (IsBrowserType(t) || IsClientOnly(t) || IsException(t) || t.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return false;
+            var ns = t.ContainingNamespace?.ToDisplayString() ?? "";
+            return !(ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal));
+        }
+
+        // A data object's properties in JavaScript: public, instance, not indexers, base types' first. (JSON reads and
+        // writes fewer: not the [JsonIgnore]d ones; see JsonShape and JsonWrite.)
+        private static IEnumerable<IPropertySymbol> Properties(INamedTypeSymbol type)
+        {
+            var chain = new List<INamedTypeSymbol>();
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object && t.ToDisplayString() != "System.ValueType"; t = t.BaseType) chain.Insert(0, t);
+            // In the base's place, but the most derived one: an override (its initializer, its attributes).
+            var found = new List<IPropertySymbol>();
+            var at = new Dictionary<string, int>();
+            foreach (var t in chain)
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
+                    if (!p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod is not null && p.Name != "EqualityContract")
+                    {
+                        if (at.TryGetValue(p.Name, out var i)) found[i] = p;
+                        else
+                        {
+                            at[p.Name] = found.Count;
+                            found.Add(p);
+                        }
+                    }
+            return found;
+        }
+
+        // A property's name in JSON: its [JsonPropertyName], or its name in camelCase.
+        private static string JsonName(IPropertySymbol p) =>
+            p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute")
+                ?.ConstructorArguments.FirstOrDefault().Value as string ?? Camel(p.Name);
+
+        private static string PropertyKey(IPropertySymbol p)
+        {
+            var named = p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute");
+            return Key(named?.ConstructorArguments.FirstOrDefault().Value as string ?? Camel(p.Name));
+        }
+
+        private static string Key(string name) => Regex.IsMatch(name, "^[A-Za-z_$][A-Za-z0-9_$]*$") ? name : Str(name);
+
+        // A property's value when the code doesn't set it: its initializer, or the type's default.
+        // A property's value when nothing sets it: its initializer (from source, or for a type compiled elsewhere the one its
+        // assembly recorded, see ClientDefaultAttribute), a record's constructor parameter default, or the type's default.
+        private string Default(IPropertySymbol p)
+        {
+            if (Initializer(p) is { } init)
+            {
+                var saved = _model;
+                Use(init.SyntaxTree);
+                var code = InitialValue(p, init);
+                _model = saved;
+                if (code is not null) return code;
+            }
+            if (Recorded(p) is { } script) return script;
+            if (p.ContainingType.IsRecord && p.ContainingType.InstanceConstructors.SelectMany(c => c.Parameters)
+                    .FirstOrDefault(x => x.Name == p.Name && x.HasExplicitDefaultValue) is { } parameter)
+                return DefaultArgument(parameter, null);
+            return Default(p.Type, null);
+        }
+
+        // An initializer's value. '= default' (or 'default!') is the property's own type's default, which for a generic
+        // type's T is what T is where the type is used (Page<int>: 0).
+        // Null for a T not known here (a generic type's script recorded for other projects): the object's zeros, made
+        // where T is known, already hold it.
+        private string? InitialValue(IPropertySymbol p, EqualsValueClauseSyntax init)
+        {
+            var value = init.Value;
+            while (value is PostfixUnaryExpressionSyntax u && u.IsKind(SyntaxKind.SuppressNullableWarningExpression) || value is ParenthesizedExpressionSyntax)
+                value = value is PostfixUnaryExpressionSyntax s ? s.Operand : ((ParenthesizedExpressionSyntax)value).Expression;
+            if (value is DefaultExpressionSyntax || value.IsKind(SyntaxKind.DefaultLiteralExpression))
+                return Underlying(p.Type) is ITypeParameterSymbol ? null : Default(p.Type, null);
+            return Value(init.Value);
+        }
+
+        private EqualsValueClauseSyntax? Initializer(IPropertySymbol p) =>
+            p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>().Select(d => d.Initializer).FirstOrDefault(i => i is not null);
+
+        // The initializers an assembly recorded for its types (ClientDefaultAttribute), by "type|property".
+        private readonly Dictionary<IAssemblySymbol, Dictionary<string, string>> _recorded = new(SymbolEqualityComparer.Default);
+
+        private string? Recorded(IPropertySymbol p) => p.DeclaringSyntaxReferences.Length > 0 ? null : RecordedScript(p.ContainingType, p.Name);
+
+        // What a type's assembly recorded under this member ("Prop", ".ctor(System.Int32)").
+        private string? RecordedScript(INamedTypeSymbol type, string member)
+        {
+            var assembly = type.ContainingAssembly;
+            if (assembly is null || type.DeclaringSyntaxReferences.Length > 0) return null;
+            return Records(assembly).TryGetValue(MetadataName(type) + "|" + member, out var script) ? script : null;
+        }
+
+        private Dictionary<string, string> Records(IAssemblySymbol assembly)
+        {
+            if (!_recorded.TryGetValue(assembly, out var scripts))
+                _recorded[assembly] = scripts = assembly.GetAttributes()
+                    .Where(a => a.AttributeClass?.ToDisplayString() == ClientDefaultAttributeName && a.ConstructorArguments.Length == 3)
+                    .Select(a => (Key: a.ConstructorArguments[0].Value + "|" + a.ConstructorArguments[1].Value, Script: a.ConstructorArguments[2].Value as string))
+                    .Where(x => x.Script is not null)
+                    .GroupBy(x => x.Key).ToDictionary(g => g.Key, g => g.First().Script!, StringComparer.Ordinal);
+            return scripts;
+        }
+
+        // Whether a type compiled elsewhere comes from a project that turned its records off
+        // (<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>, recorded as type "" and property ""):
+        // its initializers, constructors and getters aren't known here.
+        private bool Unrecorded(INamedTypeSymbol type) =>
+            type.DeclaringSyntaxReferences.Length == 0 && type.ContainingAssembly is { } assembly && Records(assembly).ContainsKey("|");
+
+        internal const string ClientDefaultAttributeName = "Blazor.AutoGen.ClientDefaultAttribute";
+
+        // A type's name as .NET's Type.FullName writes it: Namespace.Outer+Inner.
+        internal static string MetadataName(INamedTypeSymbol t)
+        {
+            var name = t.MetadataName;
+            for (var outer = t.ContainingType; outer is not null; outer = outer.ContainingType) name = outer.MetadataName + "+" + name;
+            return t.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() + "." + name : name;
+        }
+
+        // Translates without reporting: null when the code can't be translated (its problems are then nobody's: a value
+        // only filled in when JSON lacks it).
+        private string? Quietly(Func<string> translate)
+        {
+            var (count, reported) = (_diagnostics.Count, new HashSet<(string, Microsoft.CodeAnalysis.Text.TextSpan, string)>(_reported));
+            var code = translate();
+            if (_diagnostics.Count == count) return code;
+            _diagnostics.RemoveRange(count, _diagnostics.Count - count);
+            _reported.Clear();
+            _reported.UnionWith(reported);
+            return null;
+        }
+
+        /// <summary>
+        /// A property initializer of a data type, as JavaScript, for its assembly to record (ClientDefaultAttribute); null
+        /// when it has none, or one that can't be translated.
+        /// </summary>
+        public static string? RecordedDefault(IPropertySymbol p, Compilation compilation, CancellationToken ct)
+        {
+            var t = new JsTranslator(compilation, ct);
+            if (t.Initializer(p) is not { } init) return null;
+            t.Use(init.SyntaxTree);
+            // One that reads a primary constructor's parameter is in the constructor's record (RecordedConstructorScript).
+            if (init.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => t._model.GetSymbolInfo(id, ct).Symbol is IParameterSymbol)) return null;
+            return t.Quietly(() => t.Expr(init.Value)) is { } code ? JsMinifier.Minify(code) : null;
+        }
+
+        /// <summary>
+        /// A constructor of a data type that runs code (see Plain), as a JavaScript function ($this, ...parameters) that
+        /// does what it does to $this, for its assembly to record (ClientDefaultAttribute); "!" and why when it can't be
+        /// translated; null when it only gives the properties their initial values, which the initializers record.
+        /// </summary>
+        public static string? RecordedConstructorScript(IMethodSymbol ctor, Compilation compilation, CancellationToken ct)
+        {
+            var t = new JsTranslator(compilation, ct) { _recording = true };
+            var type = ctor.ContainingType;
+            var node = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).FirstOrDefault();
+            // (A record struct's primary constructor even when plain: compiled, it doesn't show it's a record, whose
+            // parameters are its properties.)
+            if (node is null || t.Plain(type, ctor) && !(type.IsRecord && type.IsValueType && node is TypeDeclarationSyntax)) return null;
+            t.Use(node.SyntaxTree);
+            var w = new Writer(1);
+            var ok = t.Constructor(type, ctor, w, node);
+            if (!ok || t._diagnostics.Count > 0)
+                return "!" + (t._diagnostics.FirstOrDefault()?.Arguments.LastOrDefault() ?? "it can't be translated");
+            // $skip: the properties the object being made overrides (see Skips).
+            var parameters = new[] { "$this", "$skip" }.Concat(ctor.Parameters.Select(p => Name(p.Name)));
+            return JsMinifier.Minify("(" + string.Join(", ", parameters) + ") => {\n" + w + "}");
+        }
+
+        /// <summary>An optional parameter's default, as JavaScript, for its assembly to record.</summary>
+        public static string RecordedArgument(IParameterSymbol p, Compilation compilation, CancellationToken ct) =>
+            JsMinifier.Minify(new JsTranslator(compilation, ct).DefaultArgument(p, null));
+
+        private string Default(ITypeSymbol? t, SyntaxNode? node)
+        {
+            if (t is null || t.IsReferenceType || t.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return "null";
+            if (IsBool(t)) return "false";
+            if (IsNumeric(t) || t.TypeKind == TypeKind.Enum) return "0";
+            if (IsChar(t)) return "\"\\0\"";
+            if (t is INamedTypeSymbol n && IsDto(n)) return Zeros(n, node); // default(T) runs no constructor
+            return node is null ? "null" : Error(node, $"'{t.ToDisplayString()}' has no default in JavaScript");
+        }
+
+        private void CheckType(ITypeSymbol type, SyntaxNode node, string? what)
+        {
+            var t = type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? ((INamedTypeSymbol)type).TypeArguments[0] : type;
+            if (t.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Decimal or SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
+                Error(node, $"{what ?? "the value"} is {t.ToDisplayString()}, which JavaScript numbers can't hold exactly; use int or double");
+            else if (t.TypeKind == TypeKind.Dynamic)
+                Error(node, "dynamic isn't supported");
+            else if (t.TypeKind == TypeKind.Pointer)
+                Error(node, "pointers aren't supported");
+        }
+
+        private static bool IsTask(ITypeSymbol t) =>
+            t.OriginalDefinition.ToDisplayString() is "System.Threading.Tasks.Task" or "System.Threading.Tasks.Task<TResult>"
+                or "System.Threading.Tasks.ValueTask" or "System.Threading.Tasks.ValueTask<TResult>";
+
+        private static bool IsString(ITypeSymbol? t) => t?.SpecialType == SpecialType.System_String;
+
+        private static bool IsFloat(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Single;
+
+        // The runtime function that writes a number as .NET does: a float has fewer digits (0.1f is "0.1").
+        // An integer's text needs only the culture's minus sign: not $num's NaN, infinity and E+ forms (a smaller script).
+        private static string NumberText(ITypeSymbol? t) =>
+            IsFloat(t) ? "$numF" : IntRange(t) is not null && Underlying(t)?.TypeKind != TypeKind.Enum ? "$numI" : "$num";
+
+        private static bool IsChar(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Char;
+
+        private static bool IsBool(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Boolean;
+
+        private static bool IsRecord(ITypeSymbol? t) => t is { IsRecord: true, IsReferenceType: true };
+
+        private static bool IsIntegral(ITypeSymbol? t) => Underlying(t)?.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int16
+            or SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_UInt16 or SpecialType.System_UInt32;
+
+        private static bool IsNumeric(ITypeSymbol? t) => IsIntegral(t) || Underlying(t)?.SpecialType is SpecialType.System_Double or SpecialType.System_Single;
+
+        private static ITypeSymbol? Underlying(ITypeSymbol? t) =>
+            t is INamedTypeSymbol n && n.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? n.TypeArguments[0] : t;
+
+        private bool IsNaN(ExpressionSyntax e) => _model.GetConstantValue(e, _ct).Value is double d && double.IsNaN(d) || _model.GetConstantValue(e, _ct).Value is float f && float.IsNaN(f);
+
+        private bool IsNullLiteral(ExpressionSyntax e) => e.IsKind(SyntaxKind.NullLiteralExpression)
+                                                          || _model.GetConstantValue(e, _ct) is { HasValue: true, Value: null };
+
+        private static string? Attribute(ISymbol symbol, string name) =>
+            symbol.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == name)?.ConstructorArguments.FirstOrDefault().Value as string;
+
+        // ---------------------------------------------------------------- text
+
+        private void Use(SyntaxTree tree)
+        {
+            if (!_models.TryGetValue(tree, out var model)) _models[tree] = model = _compilation.GetSemanticModel(tree);
+            _model = model;
+        }
+
+        private string Error(SyntaxNode node, string reason)
+        {
+            var text = node.ToString().Replace("\r", "").Replace("\n", " ");
+            if (text.Length > 60) text = text.Substring(0, 57) + "...";
+            var location = node.GetLocation();
+            // Some code is translated twice (as a value, then as text): its problems are reported once.
+            if (!_reported.Add((node.SyntaxTree.FilePath, location.SourceSpan, reason))) return "undefined";
+            _diagnostics.Add(new DiagnosticInfo(Diagnostics.NotTranslatable.Id,
+                new LocationInfo(node.SyntaxTree.FilePath, location.SourceSpan, location.GetLineSpan().Span),
+                new EquatableArray<string>(new[] { text, reason })));
+            return "undefined";
+        }
+
+        private string Literal(object? value, SyntaxNode? node) => value switch
+        {
+            null => "null",
+            string s => Str(s),
+            char c => Str(c.ToString()),
+            bool b => b ? "true" : "false",
+            double d => Number(d),
+            float f => Number(f), // its exact value, 0.10000000149011612 for 0.1f, so arithmetic rounds as .NET's does; $numF writes "0.1"
+            decimal or long or ulong => node is null ? "0" : Error(node, "long, ulong and decimal can't be held exactly by JavaScript numbers"),
+            IFormattable n => n.ToString(null, CultureInfo.InvariantCulture),
+            _ => node is null ? "null" : Error(node, "unsupported constant"),
+        };
+
+        private static string Number(double d) =>
+            double.IsNaN(d) ? "NaN" : double.IsPositiveInfinity(d) ? "Infinity" : double.IsNegativeInfinity(d) ? "-Infinity" : d.ToString("R", CultureInfo.InvariantCulture);
+
+        // Surrogates as \uXXXX: the script is served as UTF-8, where a lone one would become U+FFFD.
+        private static string Surrogates(string s)
+        {
+            if (!s.Any(char.IsSurrogate)) return s;
+            var sb = new StringBuilder(s.Length + 16);
+            foreach (var c in s)
+                if (char.IsSurrogate(c)) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                else sb.Append(c);
+            return sb.ToString();
+        }
+        public static string Str(string s)
+        {
+            var sb = new StringBuilder(s.Length + 2).Append('"');
+            foreach (var c in s)
+            {
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < ' ' || c == (char)0x7f || c == (char)0x2028 || c == (char)0x2029 || c == '<' || char.IsSurrogate(c)) // a lone surrogate survives no UTF-8
+                            sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.Append('"').ToString();
+        }
+
+        private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
+        {
+            "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
+            "else", "enum", "eval", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in",
+            "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static",
+            "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "undefined",
+            "NaN", "Infinity", "of", "async",
+            // globals the templates use
+            "document", "window", "navigator", "location", "history", "localStorage", "sessionStorage", "console", "fetch",
+            "JSON", "Math", "Number", "String", "Error", "Array", "Object", "Promise", "setTimeout", "clearTimeout",
+            "setInterval", "clearInterval", "globalThis",
+        };
+
+        private static string Name(string name) => Reserved.Contains(name) ? name + "$" : name;
+
+        /// <summary>System.Text.Json's camelCase (JsonNamingPolicy.CamelCase): "URLValue" is "urlValue".</summary>
+        public static string Camel(string name)
+        {
+            if (name.Length == 0 || !char.IsUpper(name[0])) return name;
+            var chars = name.ToCharArray();
+            for (var i = 0; i < chars.Length; i++)
+            {
+                if (i == 1 && !char.IsUpper(chars[i])) break;
+                var hasNext = i + 1 < chars.Length;
+                if (i > 0 && hasNext && !char.IsUpper(chars[i + 1]))
+                {
+                    if (chars[i + 1] == ' ') chars[i] = char.ToLowerInvariant(chars[i]);
+                    break;
+                }
+                chars[i] = char.ToLowerInvariant(chars[i]);
+            }
+            return new string(chars);
+        }
+
+        // Code that can be used as an operand or receiver without parentheses: a name, a call, a member, a literal...
+        internal static string Wrap(string code) => IsAtomic(code) ? code : "(" + code + ")";
+
+        private static bool IsAtomic(string code)
+        {
+            if (code.Length == 0 || char.IsDigit(code[0]) || code[0] == '{' || code[0] == Binding) return code.Length > 0 && code[0] == Binding;
+            var depth = 0;
+            char quote = '\0';
+            var holes = new Stack<int>(); // the depth each open ${ of a template literal started at
+            for (var i = 0; i < code.Length; i++)
+            {
+                var c = code[i];
+                if (quote == '`')
+                {
+                    // In a template literal: ${ opens code (with its own strings, braces, templates) until its }.
+                    if (c == '\\') i++;
+                    else if (c == '`') quote = '\0';
+                    else if (c == '$' && i + 1 < code.Length && code[i + 1] == '{')
+                    {
+                        holes.Push(depth++);
+                        quote = '\0';
+                        i++;
+                    }
+                    continue;
+                }
+                if (quote != '\0')
+                {
+                    if (c == '\\') i++;
+                    else if (c == quote) quote = '\0';
+                    continue;
+                }
+                switch (c)
+                {
+                    case '"': case '\'': case '`': quote = c; break;
+                    case '(': case '[': case '{': depth++; break;
+                    case ')': case ']': depth--; break;
+                    case '}':
+                        depth--;
+                        if (holes.Count > 0 && holes.Peek() == depth)
+                        {
+                            holes.Pop();
+                            quote = '`'; // back in the template literal
+                        }
+                        break;
+                    case '?' when i + 1 < code.Length && code[i + 1] == '.' && depth == 0: i++; break;
+                    default:
+                        if (depth == 0 && (char.IsWhiteSpace(c) || "+-*/%<>=!&|^?:,~".IndexOf(c) >= 0)) return false;
+                        break;
+                }
+            }
+            return true;
+        }
+
+        // Code that reads the same value twice: a name or a chain of members, without calls (a.b, a?.b, a["my-prop"]), or
+        // one with a constant default, as a DTO's value-type property reads ((a.b ?? 0)).
+        private static bool IsSimple(string code) => SimpleCode.IsMatch(code);
+
+        // A literal the translator writes: a number, a string, true, false, null.
+        private static bool IsLiteralCode(string code) => Regex.IsMatch(code, @"^(-?[\d.]+(E[+-]?\d+)?|NaN|-?Infinity|true|false|null|""(?:[^""\\]|\\.)*"")$");
+
+        private const string Chain = @"[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|(\?\.)?\[""(?:[^""\\]|\\.)*""\])*";
+
+        private static readonly Regex SimpleCode = new(
+            "^(" + Chain + @"|\(" + Chain + @" \?\? (-?[\d.]+(E[+-]?\d+)?|NaN|-?Infinity|true|false|null|""(?:[^""\\]|\\.)*"")\))$", RegexOptions.CultureInvariant);
+
+        private sealed class Writer
+        {
+            private readonly StringBuilder _sb = new();
+            public int Indent;
+
+            public Writer(int indent) => Indent = indent;
+
+            public void Line(string text) => _sb.Append(' ', Indent * 2).Append(text).Append('\n');
+
+            public void Append(string lines) => _sb.Append(lines);
+
+            public override string ToString() => _sb.ToString();
+        }
+    }
+}

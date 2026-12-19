@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 652 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 903 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -125,6 +125,14 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **Cancellation.** A `CancellationToken` parameter cancels the HTTP call on the client and
   becomes `RequestAborted` on the server. [How it works](#how-it-works)
 
+**Browser-only code**
+
+* **Client-only methods** (opt-in). Mark a static class `[ClientOnly]` and its C# methods are
+  translated to JavaScript at build time. `onclick="@(Ui.Js.ToggleMenu("menu"))"` then runs in the
+  browser: no SignalR message, no circuit, no WebAssembly, on static pages too. Menus, copy
+  buttons, printing, `localStorage` and `fetch` stop costing the server anything.
+  [Client-only methods](#client-only-methods-clientonly-opt-in)
+
 **JSON**
 
 * **JSON you control.** System.Text.Json on the wire, separate from your app's JSON settings, and
@@ -133,7 +141,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 27 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 31 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -1387,6 +1395,286 @@ methods or the route group instead (see [Authorization and the current user](#au
 GET and DELETE endpoints always refuse cross-site requests without the `X-Blazor-AutoGen` header in that case:
 turning the check off takes `AddRemoteServices(o => o.RefuseCrossSiteRequests = false)`.
 
+## Client-only methods (`[ClientOnly]`, opt-in)
+
+Plenty of UI work never needs the server: opening a menu, expanding a panel, copying text,
+printing, remembering a setting in `localStorage`, calling an API with the browser's own `fetch`.
+In Blazor that usually means a `.js` file, a `<script>` tag and `IJSRuntime`, and in Interactive
+Server every click still travels over SignalR to the circuit before anything happens.
+
+Write it in C# instead, in a `static partial class` marked `[ClientOnly]`:
+
+```csharp
+using Blazor.AutoGen;
+using Blazor.AutoGen.Browser;
+
+[ClientOnly]
+public static partial class Ui
+{
+    public static void ToggleMenu(string id) => Dom.GetById(id)!.ClassList.Toggle("open");
+
+    // An Element parameter is the element the attribute is on ("this"); an Event one is the event.
+    public static async Task Copy(Element self, string sourceId)
+    {
+        await Clipboard.WriteText(Dom.GetById(sourceId)?.TextContent ?? "");
+        self.TextContent = "Copied!";
+        await Window.Delay(1500);
+        self.TextContent = "Copy";
+    }
+
+    public static async Task ShowCount(string targetId)
+    {
+        var count = await Http.GetJson<int>("api/products/CountAsync");
+        Dom.GetById(targetId)!.TextContent = $"{count} products";
+    }
+}
+```
+
+The generator translates each method to JavaScript and adds a nested `Ui.Js` class whose methods
+return the JavaScript that calls them, for an HTML event attribute:
+
+```razor
+<button onclick="@(Ui.Js.ToggleMenu("menu"))">Menu</button>
+<button onclick="@(Ui.Js.Copy("install"))">Copy</button>
+```
+
+Note `onclick`, not `@onclick`: it's a plain HTML attribute, so the browser runs it by itself, in
+every render mode, static server rendering included. `MapRemoteServices()` serves the script of
+every `[ClientOnly]` class the server project can see (its own and its referenced projects'); add
+it to `App.razor` once, after `blazor.web.js`:
+
+```razor
+<script src="@BlazorAutoGenScripts.Src"></script>
+```
+
+`Src` carries a hash of the script, so browsers cache each version for good and fetch the new one
+when it changes. The endpoint allows anonymous access even when the remote endpoints require a
+user (`MapRemoteServices().RequireAuthorization()`), since public pages need it too.
+
+**What you can write.** Locals, `if`, `switch` on constants, `for`, `foreach`, `while`, `try`/`catch
+(Exception)`/`finally`, `throw`, `async`/`await`, lambdas, local functions, string interpolation,
+`?.`, `??`, `is null` and relational patterns, switch expressions, calls between `[ClientOnly]`
+methods (also across classes), constants and enums. It behaves as .NET 10 does, and where JavaScript
+would differ the generated code does what .NET does:
+
+* **Numbers.** Integers and enums wrap as in unchecked C# (by their own size), division truncates,
+  `/` or `%` by zero throws; casts from `double` saturate to `int` (`(int)1e10` is `int.MaxValue`,
+  NaN is 0) and wrap below it, as .NET 10 does; `float` math rounds to single precision; a null
+  `int?` makes arithmetic null and comparisons false; a `char` used as a number is its code
+  (`c - '0'`, `counts[c]`, `(char)(c + 1)`).
+* **Text.** Text reads as .NET writes it (`null` is `""`, `true` is `"True"`, `1E+17`, `-0`,
+  `1.1f` is `"1.1"`); `ToUpper`/`ToLower` use .NET's own case tables (not the browser's Unicode version),
+  one char for one (`ß` stays), with the browser's language deciding Turkish `i`; `Trim` uses .NET's white space; `string.Join` writes each item as .NET does.
+* **Exceptions.** They throw where .NET throws, with .NET's messages: `int.Parse`/`double.Parse` on
+  bad input, `Replace` on an empty search string, an index outside a string, array or list (and
+  `Substring`, `RemoveAt`, `Insert` out of range), a list changed during its `foreach`, `.Value`
+  of a null `int?`, a switch expression no arm matches; `new ArgumentNullException("id")` says
+  `"Value cannot be null. (Parameter 'id')"`.
+* **Values.** Structs are copied where C# copies them (assigned, passed, returned, put in a list,
+  a `foreach` variable), so changing a copy leaves the original alone. A struct is zeros unless a
+  constructor of its own runs: `default(Point)`, `new Point[3]` and a struct property nobody set
+  don't get its initializers.
+* **Constructors.** `new Order(5)` runs the constructor: its initializers, the base constructor
+  (`: base(...)`) or the one it calls (`: this(...)`), then its body, as .NET orders them.
+  A body that does anything JavaScript can't is a build error at that line. An overridden
+  auto-property has the override's initializer. Three things one JavaScript property per name can't
+  hold are build errors: a property that hides another (`new`), a virtual property with a setter of
+  code, and `base.V` of an auto-property the type overrides (.NET keeps the base's value apart).
+  Code over an abstract, computed or auto-property is fine, and `base.Kind` of a computed one calls it.
+* **JSON.** What `Http.GetJson<T>`, `Http.PostJson<T>` and `Response.Json<T>` read is `T` as
+  System.Text.Json (web defaults) makes it:
+  * The object is made with the constructor .NET uses (`[JsonConstructor]`, else a public
+    parameterless one, else a class's only public one), whose parameters take the JSON values
+    of the properties of the same names, or their defaults, and whose body runs. Then the JSON
+    sets the properties with a public setter. Others (get-only, private setters,
+    `[JsonIgnore]`) keep what the constructor made.
+  * Names match ignoring case. When a name appears twice, the last one wins, and both are
+    checked. A property may be named like a JavaScript built-in (`Constructor`, `ValueOf`).
+  * A number may come as a string (`"5"`), but not with a sign for an unsigned type, and not
+    one too large for its type (`"1e400"`).
+  * A value of the wrong kind throws System.Text.Json's message with its path:
+    `The JSON value could not be converted to System.Int32. Path: $.items[1].` This covers
+    `1.5` for an `int`, `5` for a `string`, `"Red"` for an enum without a string converter, an
+    object for a list, a `null` for a non-nullable value, and half a surrogate pair in a string.
+  * A missing `required` or `[JsonRequired]` property throws.
+  * A constructor parameter no property matches throws .NET's error.
+  * An explicit `null` stays `null`.
+  * Lists are lists (a change during their `foreach` throws) and arrays are arrays.
+
+  What `Http.PostJson` sends is what System.Text.Json writes:
+  * Properties come in its order: the type's own first, then its base's, then by
+    `[JsonPropertyOrder]`.
+  * `[JsonIgnore]`d properties are left out. So are `WhenWritingNull` and `WhenWritingDefault`
+    properties that hold their default.
+  * A `float` has its fewest digits (`0.1`), and half a surrogate pair in a string becomes U+FFFD.
+  * A NaN or infinite `double` throws, since .NET can't write it.
+  * A computed property in the body is a build error, since .NET would send it.
+
+  This holds for types compiled in another project too. The generator records the
+  initializers and constructors of each project's public data types (as
+  `[assembly: ClientDefault]`, since compiled code doesn't keep them), and the project that reads
+  them uses those. A project whose types no `[ClientOnly]` code elsewhere makes or reads can turn
+  this off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: it then
+  records only that it is off, and `[ClientOnly]` code elsewhere that makes, reads or sends its types
+  is a build error. So is a project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`.
+
+Where that can't reach:
+* **Packages without Blazor.AutoGen.** A data type from a package that doesn't use it gives a
+  missing property its type's default (`0`, `null`), not its initializer, its parameterless
+  constructor's body doesn't run, and a virtual or override property computed by code reads as a
+  stored value: nothing recorded them. (A constructor with parameters from such a package is a build
+  error.)
+* **The JSON text itself.** `JSON.parse` keeps one value for a name written twice: the last, but in
+  the first one's place. So the first isn't checked, and `{"A":1,"a":2,"A":3}` reads 2 where .NET
+  reads 3. A `-0` double or float is sent as `0`.
+* **Numbers JSON writes another way.** `5.0` and `1e2` for an `int` read as 5 and 100, where
+  System.Text.Json throws. The browser's `JSON.parse` makes the same number of `5` and `5.0`.
+* **An `await` of a task that has already finished.** .NET goes on at once; the browser's `await`
+  always lets the caller run first. A `Task` known to have finished (`Task.CompletedTask`, `Task.Delay(0)`,
+  `Task.WhenAll` of such, kept in a variable or through `ConfigureAwait` too) and `await Task.FromResult(x)`
+  written where it's made keep .NET's order. An `async` method's task, and a `Task<T>` that isn't
+  awaited where it's made, don't: `var t = F(); Log(); await t;` logs after `F`'s first `await` here,
+  even when `F` finished without waiting.
+* **Null dereferences outside a `catch`.** In a `catch (Exception e)`, reading a member of null gives
+  .NET's `Object reference not set to an instance of an object.` (what a library called through `JsObject`
+  throws keeps its own message); one that reaches
+  `BlazorAutoGen.onError` or the console is the browser's own `TypeError`.
+* **The end of the messages.** They stop at the path, without the line and byte position
+  System.Text.Json adds, which a parsed object no longer has.
+
+Numbers follow the current culture, as in .NET: here that is the browser's language, as it is in
+Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5"` as `1234.5`.
+For text a machine reads, such as CSS values, data attributes or URLs, ask for the invariant
+culture: `FormattableString.Invariant($"{width}px")`, `string.Create(CultureInfo.InvariantCulture, $"...")`,
+`x.ToString(CultureInfo.InvariantCulture)`, `double.Parse(s, CultureInfo.InvariantCulture)`.
+`CultureInfo.CurrentCulture` works too; other cultures and format strings (`{x:F2}`) don't.
+
+The browser comes through the types in `Blazor.AutoGen.Browser`:
+
+| Type | For |
+| --- | --- |
+| `Dom`, `Element`, `ClassList`, `Style`, `Event` | Finding, changing and creating elements, classes, attributes, `data-*` values, focus, scrolling |
+| `Window` | `Print`, `Alert`, `Confirm`, `Prompt`, `Open`, `ScrollTo`, `Delay`, timers, media queries, `Location` |
+| `Clipboard`, `LocalStorage`, `SessionStorage`, `JsConsole` | The clipboard, browser storage, the developer console |
+| `Http`, `Response` | `fetch`: `GetJson<T>`, `PostJson`, or the raw response |
+| `JsObject` | Anything else, such as a library: `JsObject.Global("html2canvas").InvokeAsync<JsObject>(Dom.Body)` |
+
+Your own DTOs work as the plain objects JSON makes of them: properties by their camelCase JSON
+names (or `[JsonPropertyName]`), `new Product { Name = "x" }`, records and `with`. Enums are their
+numbers, as JSON carries them by default: an app that adds `JsonStringEnumConverter` to its JSON
+options gets names (`"Blue"`) instead, which these methods would compare as numbers, so read such
+values as strings (a converter on the enum or the property is a build error at the read). Strings, lists,
+arrays and `Math` have their common members. Your own browser APIs can be added with `[BrowserType]` and
+`[JsTemplate("...")]`, the way the types above are written.
+
+**What you can't.** Anything else in .NET: LINQ, `DateTime`, dictionaries, reflection, `long` and
+`decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), fields and
+properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
+generic methods, operators and conversions your types define (`operator +`, `implicit operator`),
+combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, aren't JavaScript's `JSON`),
+`string.Join` over `object` items held in a variable (a boxed `float` or enum is only a number there),
+`Contains`/`IndexOf` on structs and records (which compare by value), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
+(pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
+rules), a data type's settable property whose accessors run code (a body, or C# 14's `field`: .NET runs it on
+every read and write, a JavaScript object's property doesn't), integer arithmetic in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`
+(JavaScript's integers wrap, as unchecked C#'s do: write `unchecked(...)`), a `[ClientOnly]` class named `Js`,
+and calls into a `[ClientOnly]` class compiled in a project where Blazor.AutoGen didn't run (no script
+for the browser). Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
+what compiles runs.
+
+That includes reaching for the server. A client-only method can't call a `[Remote]` method or the
+class that implements one (the error says to call its endpoint with `Http.GetJson`/`Http.PostJson`),
+your own .NET methods, extension methods or static members outside `[ClientOnly]` classes (mark
+their class `[ClientOnly]` too), `HttpClient`, `IJSRuntime`, files or any other framework API, in
+its body or in a lambda it passes on. It can read your DTOs' properties, but not a computed one
+(`Full => First + Last`: compute it in the method); a virtual or abstract one read through the base
+type calls the override, as in .NET, on objects made or read here, and it can't `new` a class that has methods or
+implements a `[Remote]` interface, only plain data. Two things the build can't look into: the URL
+you give `Http`, and the names you pass to `JsObject`. A `[ClientOnly]` method called from .NET runs its C#
+(so a method that uses no browser type works on both sides); a browser type's members throw
+`NotSupportedException` there.
+
+A `Js` helper takes strings, chars, bools, numbers, enums and arrays of them, written as
+JavaScript literals (escaped, culture-independent). A public method with another parameter type
+gets no helper (BAG033) but other client-only methods can still call it.
+
+**How it works.** Nothing you write runs as .NET; the generator turns it into JavaScript at build
+time, in four steps:
+
+```
+ BUILD                                                      BROWSER
+ ──────────────────────────────────────────────────────     ──────────────────────────────────────
+ .Client project: [ClientOnly] class Ui                     <script src="_blazor-autogen/client.js?v=…">
+   ├─ each method translated to JavaScript, minified        <button onclick='BlazorAutoGen.$run("Ns.Ui","ToggleMenu","menu")'>
+   ├─ Ui.Js.ToggleMenu("menu") → that onclick text                │ click
+   └─ [assembly: ClientScript("Ns.Ui", "<the JavaScript>")]       ▼
+ server project:                                            the browser runs it: no SignalR, no circuit,
+   ├─ reads the ClientScript attributes of its references   no WebAssembly
+   ├─ BlazorAutoGenScripts.Src / .Script (one bundle)
+   └─ MapRemoteServices() maps GET _blazor-autogen/client.js
+```
+
+1. **Translate.** For each method, the generator reads your code with the compiler's semantic model,
+   so every call is resolved exactly. A browser type's member becomes its `[JsTemplate]`
+   (`Dom.GetById(id)` is `document.getElementById(id)`); a .NET member with a JavaScript equivalent
+   becomes it (`s.Contains(x)` is `s.includes(x)`, `list.Add(x)` is `list.push(x)`); another
+   `[ClientOnly]` method is called through the shared `BlazorAutoGen` object; a DTO is an object with
+   its JSON names; constants and enum members are written as their values. Anything else is BAG032.
+2. **Helpers.** The generated `Ui.Js` class has one method per public method, which returns the
+   call as text with the arguments written as JavaScript literals:
+   `BlazorAutoGen.$run("Ns.Ui","ToggleMenu","menu")`, plus a guard that says what to add when the
+   script isn't on the page. `Element` and `Event` parameters aren't on the helper: the attribute
+   passes `this` (the element) and `event`.
+3. **Carry the script to the server.** A generator can only add C#, and the class usually lives in
+   the `.Client` project while the server serves the page, so each script is stored in the compiled
+   assembly as `[assembly: ClientScript("Ns.Ui", "...")]`. The server project's generator reads
+   those attributes from its references (and its own `[ClientOnly]` classes), joins them into one
+   script and emits `BlazorAutoGenScripts`.
+4. **Serve and run.** The script is minified when it's generated. `MapRemoteServices()` compresses
+   it once at startup (Brotli, or gzip for clients without it) and serves it with an ETag; `Src`
+   carries a hash of it, so the versioned URL is cached for good and a new build gets a new URL. Blazor renders
+   `onclick="..."` (without `@`) as a plain HTML attribute, so the click never reaches Blazor at all.
+   The circuit doesn't re-render what the script changes unless that part of the component
+   re-renders for its own reasons: keep client-only changes to elements and attributes the
+   component doesn't bind.
+
+**When something fails in the browser.** A method an attribute runs can still fail at runtime: an
+element that isn't on the page, a `fetch` that fails, a clipboard the browser refuses. The click
+goes through `BlazorAutoGen.$run`, which catches the error, or the failed promise of an `async`
+method, and logs `[ClientOnly] Ns.Ui.Copy failed: ...` to the console: never an uncaught error or
+an unhandled rejection. To handle errors yourself (show a message, send them to your logging), set
+a handler after the script tag; it gets the error and the method's name:
+
+```razor
+<script src="@BlazorAutoGenScripts.Src"></script>
+<script>BlazorAutoGen.onError = (error, method) => console.warn(`${method}: ${error.message}`);</script>
+```
+
+Calls between `[ClientOnly]` methods don't go through it, so a `try`/`catch` in your C# catches
+what the methods it calls throw, as in .NET. If the script tag is missing, a click logs what to
+add instead of throwing `BlazorAutoGen is not defined`; if the loaded script doesn't have the
+method (an old cached copy), `$run` says so.
+
+**Size.** The served script is one minified line: whitespace and comments go, strings, templates and
+regular expressions stay as they are. Names aren't shortened, since Brotli takes care of repetition.
+The .NET behaviour above comes from small runtime helpers (culture-aware numbers, checked indexes,
+list versions, casing, exception messages), and the script carries only the ones your methods
+use, plus the ones those need: an app that only toggles classes gets none of them.
+
+| Script | Minified | gzip | Brotli |
+|---|---|---|---|
+| One method that toggles a class | 682 bytes | 421 | 351 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,434 bytes | 2,112 | 1,843 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 31,452 bytes | 10,370 | 9,205 |
+
+Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
+(3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's
+pretty-print (`{}` in the Sources panel).
+
+**Content Security Policy.** The attributes are inline event handlers, which a strict CSP blocks
+unless it allows them (`'unsafe-hashes'` with their hashes, or `'unsafe-inline'`). The script
+itself is a normal same-origin file.
+
 ## How it works
 
 The generator runs in both projects and decides what to emit from what the project references:
@@ -1398,7 +1686,9 @@ The generator runs in both projects and decides what to emit from what the proje
 | Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
 | A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
-| Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
+| Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run; with public data types that need records (below), one `[assembly: ClientDefault]` saying they aren't recorded |
+| Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[assembly: ClientScript]` attributes; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
+| Any project with public data types | their property initializers and the constructors that run code, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: then one record saying so, and `[ClientOnly]` code elsewhere that uses the types is BAG032) |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 
@@ -1480,6 +1770,10 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
 | BAG029 | Warning | `[Remote]` on a method of a class or struct, where it has no effect: it belongs on an interface or an interface method |
 | BAG030 | Error | A `[RemoteException]` type the client can't create again: it must derive from `Exception`, be public (and so must any type it is nested in), not be abstract or generic, have a public constructor that takes only the message (`string`) and sets any `required` members, and have a `StatusCode` from 400 to 599 |
+| BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` with only methods and constants, no overloads, no generic or extension methods, and no member named `Js` |
+| BAG032 | Error | Code in a `[ClientOnly]` method has a JavaScript translation: the message names the expression and why it can't run in the browser |
+| BAG033 | Warning | A public `[ClientOnly]` method whose parameters can't all be written in an HTML attribute gets no `Js` helper |
+| BAG034 | Warning | A server project that has `[ClientOnly]` scripts calls `MapRemoteServices()`, which serves them |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see
@@ -1506,6 +1800,11 @@ severity settings both work.
 * Streaming is one way, server to client: an `IAsyncEnumerable<T>` parameter isn't streamed (it is
   sent as one JSON array).
 * Class-first authoring (`[Remote]` on a class instead of an interface) isn't supported.
+* `[ClientOnly]` methods run as JavaScript, so only the subset of C# listed under
+  [Client-only methods](#client-only-methods-clientonly-opt-in) is allowed, numbers are doubles
+  (integer overflow and division by zero behave as in JavaScript), and they can't be called from
+  .NET code through `IJSRuntime` yet. A standalone WebAssembly app or a Blazor Hybrid app has no
+  server to serve their script.
 * A remote interface or method can't be generic itself (BAG005, BAG002): an endpoint has one
   route and one set of types, and the client can't send a type argument. Inherit a closed generic
   interface instead (`IProductRepository : IRepository<Product>`).
@@ -1643,6 +1942,7 @@ streaming, files, OpenAPI, hand-written client methods):
 | Request validation (on by default) | `NewProduct`'s rules; Products: **Add** with an empty name answers 400 with the error |
 | Response compression (`o.CompressResponses = true`) | `SampleApp/Program.cs`; Products: **Load all** comes back Brotli-compressed |
 | An `IRemoteCallFilter` | `SampleApp.Client/Services/CallLog.cs` logs each call's HTTP method on the Products page |
+| `[ClientOnly]` methods: a panel, a click counter, a theme in `localStorage`, print, copy and `fetch` with no server round trip | `SampleApp.Client/BrowserUi.cs`; the static **Client-only** page, and **Count in the browser only** on Counter |
 
 ```powershell
 dotnet run --project samples/SampleApp --launch-profile http
