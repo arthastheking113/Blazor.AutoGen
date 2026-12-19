@@ -1534,7 +1534,9 @@ Where that can't reach:
   a `Task.Delay` or a `Task.WhenAll` that has finished, kept in a variable or through `ConfigureAwait` too) and `await Task.FromResult(x)`
   written where it's made keep .NET's order. An `async` method's task, and a `Task<T>` that isn't
   awaited where it's made, don't: `var t = F(); Log(); await t;` logs after `F`'s first `await` here,
-  even when `F` finished without waiting.
+  even when `F` finished without waiting. (A `Task.WhenAll` of such tasks waits its turn too.) And
+  when such a task fails before it's awaited, the browser's console logs an unhandled rejection
+  (`Uncaught (in promise)`) that .NET doesn't; the `await` still throws the failure as .NET does.
 * **Null dereferences outside a `catch`.** In a `catch (Exception e)`, reading a member of null gives
   .NET's `Object reference not set to an instance of an object.` (what a library called through `JsObject`
   throws keeps its own message); one that reaches
