@@ -536,20 +536,29 @@ namespace Blazor.AutoGen.Generator
             // t: the value as .NET writes it when $text can't tell (an enum's name, a float's digits).
             "const $noMatch = (v, t) => new Error(\"Non-exhaustive switch expression failed to match its input.\" + (v == null ? \"\" : \"\\nUnmatched value was \" + (t ?? $text(v)) + \".\"));\n" +
             // Task.Delay(-1) waits for ever; Task.WhenAll lets every task finish, then throws the failure that came first.
-            "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return ms === 0 ? $done : new Promise(r => { if (ms !== -1) setTimeout(r, ms); }); };\n" +
-            // Tasks that have finished (Task.CompletedTask, which is $done, Task.Delay(0), Task.WhenAll of such): await goes
-            // on at once for these, ($finished.has($w = task) || await $w), as .NET does ($w: read at once, before anything runs).
+            "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return ms === 0 ? $done : $finishes(new Promise(r => { if (ms !== -1) setTimeout(r, ms); })); };\n" +
+            // Tasks that have finished (Task.CompletedTask, which is $done, Task.Delay and Task.WhenAll once they have): await
+            // goes on at once for these, ($ready($w = task) || await $w), as .NET does ($w: read at once, before anything runs).
+            // A null task throws, as .NET's await does ($task).
             "const $finished = new WeakSet();\n" +
             "const $finish = p => { $finished.add(p); return p; };\n" +
+            "const $finishes = p => { p.then(() => $finished.add(p), () => {}); return p; };\n" +
             "const $done = $finish(Promise.resolve());\n" +
+            "const $task = t => t ?? $throw($nre());\n" +
+            "const $ready = t => $finished.has($task(t));\n" +
             "let $w;\n" +
             // byIndex: the Task<T> overloads, which throw the failure of the first task in their order instead.
-            "const $whenAll = (ps, byIndex, a = [...ps]) => !byIndex && a.every(p => $finished.has(p)) ? $finish(Promise.resolve()) : new Promise((ok, fail) => {\n" +
-            "  const out = new Array(a.length); let left = a.length, first = -1, failure;\n" +
-            "  if (left === 0) { ok(out); return; }\n" +
-            "  a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (first < 0 || byIndex && i < first) { first = i; failure = e; } })\n" +
-            "    .then(() => { if (--left === 0) first >= 0 ? fail(failure) : ok(out); }));\n" +
-            "});\n" +
+            "const $whenAll = (ps, byIndex) => {\n" +
+            "  if (ps == null) throw new Error(\"Value cannot be null. (Parameter 'tasks')\");\n" +
+            "  const a = [...ps];\n" +
+            "  if (a.some(p => p == null)) throw new Error(\"The tasks argument included a null value. (Parameter 'tasks')\");\n" +
+            "  return !byIndex && a.every(p => $finished.has(p)) ? $finish(Promise.resolve()) : (byIndex ? (p => p) : $finishes)(new Promise((ok, fail) => {\n" +
+            "    const out = new Array(a.length); let left = a.length, first = -1, failure;\n" +
+            "    if (left === 0) { ok(out); return; }\n" +
+            "    a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (first < 0 || byIndex && i < first) { first = i; failure = e; } })\n" +
+            "      .then(() => { if (--left === 0) first >= 0 ? fail(failure) : ok(out); }));\n" +
+            "  }));\n" +
+            "};\n" +
             Numbers;
 
         // The simple case mappings (one code point for one) of .NET 10 in the browser, which cases through the ICU it bundles,

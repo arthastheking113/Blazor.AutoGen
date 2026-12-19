@@ -294,7 +294,7 @@ namespace Blazor.AutoGen.Generator
                 // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
                 // that makes, reads or sends these types then fails the build instead of missing what they do.
                 spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(enabledHere && record
-                    ? defaults.ToList()
+                    ? defaults.Distinct().ToList() // (a partial property's two parts record the same)
                     : new List<ClientDefaultModel> { new("", "", "!not recorded") }));
             });
 

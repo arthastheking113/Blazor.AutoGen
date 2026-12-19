@@ -439,11 +439,13 @@ namespace Blazor.AutoGen.Generator
             }
             var code = Wrap(Expr(operand));
             // A Task (no result) may have finished ($w: read at once, before anything else can run); an async method's, or a
-            // browser API's but Delay's, never is.
+            // browser API's but Delay's, never is. Any other task may be null, which await throws for ($task, $ready).
             var fresh = symbol is IMethodSymbol { IsAsync: true } || symbol is IMethodSymbol m && m.Name != "Delay" && (IsBrowserType(m.ContainingType) || Attribute(m, TemplateAttributeName) is not null);
-            return !fresh && _model.GetTypeInfo(operand, _ct).Type?.ToDisplayString() is "System.Threading.Tasks.Task"
-                ? "($finished.has($w = " + code + ") || await $w)"
-                : "await " + code;
+            var type = _model.GetTypeInfo(operand, _ct).Type;
+            if (fresh || type is { IsValueType: true }) return "await " + code;
+            return type?.ToDisplayString() is "System.Threading.Tasks.Task"
+                ? "($ready($w = " + code + ") || await $w)"
+                : "await $task(" + code + ")";
         }
         private static bool IsChecked(IOperation operation) => operation switch
         {
@@ -2151,8 +2153,22 @@ namespace Blazor.AutoGen.Generator
             p.DeclaringSyntaxReferences.Length == 0
                 // compiled: computed when its getter was recorded, or its accessors' code ("set:Name")
                 ? RecordedScript(p.ContainingType, GetterKey(p)) is null && RecordedScript(p.ContainingType, SetterKey(p)) is null
-                : p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>()
-                    .All(d => d.ExpressionBody is null && d.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true);
+                : !RunsCode(p, _ct);
+
+        // Its declarations, with a partial property's other part (C# 13: the symbol is the one without bodies).
+        private static IEnumerable<PropertyDeclarationSyntax> Declarations(IPropertySymbol p, CancellationToken ct)
+        {
+            var own = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<PropertyDeclarationSyntax>().ToList();
+            if (!own.Any(d => d.Modifiers.Any(SyntaxKind.PartialKeyword))) return own;
+            return p.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<TypeDeclarationSyntax>()
+                .SelectMany(t => t.Members.OfType<PropertyDeclarationSyntax>())
+                .Where(d => d.Identifier.ValueText == p.Name && d.ExplicitInterfaceSpecifier is null && d.Modifiers.Any(SyntaxKind.PartialKeyword))
+                .Concat(own).Distinct();
+        }
+
+        // An accessor with a body (or an expression-bodied property) in any of its declarations.
+        private static bool RunsCode(IPropertySymbol p, CancellationToken ct) =>
+            Declarations(p, ct).Any(d => d.ExpressionBody is not null || d.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true);
 
         private bool UsedInItsType(IPropertySymbol p) =>
             p.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).Any(type =>
@@ -2195,8 +2211,7 @@ namespace Blazor.AutoGen.Generator
 
         /// <summary>For its assembly to record ("set:Name"): a settable property of a data type whose accessors run code.</summary>
         internal static bool HasAccessorCode(IPropertySymbol p, CancellationToken ct) =>
-            p.SetMethod is not null && p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<PropertyDeclarationSyntax>()
-                .Any(d => d.ExpressionBody is not null || d.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true);
+            p.SetMethod is not null && RunsCode(p, ct);
 
         private List<IPropertySymbol> Getters(INamedTypeSymbol type) => type.IsValueType ? new List<IPropertySymbol>() : Properties(type).Where(Getter).ToList();
 

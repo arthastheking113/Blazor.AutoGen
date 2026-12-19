@@ -723,6 +723,42 @@ public sealed class ClientOnlyTests
             Call(js, "BlazorAutoGen['Ops'].Run(0)").AsString());
     }
 
+    // await of a null task throws; Task.WhenAll checks its tasks; a Task.Delay (or a WhenAll) that has finished goes on at
+    // once, as .NET does.
+    [Fact]
+    public void Null_tasks_throw_and_finished_delays_go_on_at_once()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Ops
+            {
+                private static Task? NoTask() => null;
+                private static Task<int>? NoResult() => null;
+                public static async Task<string> Run(int one)
+                {
+                    var r = new List<string>();
+                    Task? t = null;
+                    try { await t!; r.Add("no"); } catch (Exception e) { r.Add(e.Message); }
+                    try { await NoTask()!; r.Add("no"); } catch (Exception e) { r.Add(e.Message); }
+                    try { await NoResult()!; r.Add("no"); } catch (Exception e) { r.Add(e.Message); }
+                    try { await Task.WhenAll(Task.CompletedTask, null!); r.Add("no"); } catch (Exception e) { r.Add(e.Message); }
+                    try { await Task.WhenAll((Task[])null!); r.Add("no"); } catch (Exception e) { r.Add(e.Message); }
+                    try { await Task.WhenAll(Task.FromResult(1), (Task<int>)null!); r.Add("no"); } catch (Exception e) { r.Add(e.Message); }
+                    var log = new List<string>();
+                    var d = Task.Delay(one); var all = Task.WhenAll(Task.Delay(one));
+                    await Task.Delay(50);
+                    async Task F() { log.Add("in"); await d; log.Add("a"); await all; log.Add("b"); }
+                    var x = F(); log.Add("caller"); await x;
+                    r.Add(string.Join(",", log));
+                    return string.Join("\n", r);
+                }
+            }
+            """);
+        var nre = "Object reference not set to an instance of an object.";
+        Assert.Equal(string.Join("\n", nre, nre, nre, "The tasks argument included a null value. (Parameter 'tasks')", "Value cannot be null. (Parameter 'tasks')",
+            "The tasks argument included a null value. (Parameter 'tasks')", "in,a,b,caller"), Call(js, "BlazorAutoGen['Ops'].Run(1)").AsString());
+    }
+
     // A property whose accessors run code: .NET runs it on every read and write, a JavaScript object's property doesn't.
     [Theory]
     [InlineData(false, "new T.C1 { X = 5 }.X")]
