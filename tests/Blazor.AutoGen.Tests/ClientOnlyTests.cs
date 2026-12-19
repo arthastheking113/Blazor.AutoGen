@@ -850,6 +850,7 @@ public sealed class ClientOnlyTests
     [InlineData("checks integer overflow", true, "[ClientOnly] public static partial class Ui { private static int M(int a) => a + 1; }")]
     [InlineData("checks integer overflow", true, "[ClientOnly] public static partial class Ui { private static int M(int a) { a++; return a; } }")]
     [InlineData("checks integer overflow", true, "[ClientOnly] public static partial class Ui { private static int M(double d) => (int)d; }")]
+    [InlineData("checks integer overflow", true, "[ClientOnly] public static partial class Ui { private static byte M(int i) => (byte)i; }")]
     [InlineData("can't be named Js", false, "namespace App { [ClientOnly] public static partial class Js { public static void Go() { } } }")]
     public void Projects_and_names_the_translation_cant_follow_fail_the_build(string message, bool checkOverflow, string source)
     {
@@ -863,7 +864,8 @@ public sealed class ClientOnlyTests
     [Fact]
     public void Unchecked_code_and_doubles_are_fine_in_a_project_that_checks_overflow()
     {
-        var compilation = (CSharpCompilation)Compile(Usings + "[ClientOnly] public static partial class Ui { public static double M(int a, double d) => unchecked(a + 1) + d * 2; }", ProjectKind.Server);
+        // (Division and conversions that can't overflow neither: int.MinValue / -1 throws either way, as the translation does.)
+        var compilation = (CSharpCompilation)Compile(Usings + "[ClientOnly] public static partial class Ui { public static double M(int a, double d, byte b, char c) { var q = a / 2; q %= 3; q /= 2; var m = a % 3; return unchecked(a + 1) + d * 2 + (double)a + (int)b + (int)c + (float)q + m; } }", ProjectKind.Server);
         Driver().RunGeneratorsAndUpdateCompilation(compilation.WithOptions(compilation.Options.WithOverflowChecks(true)), out _, out var diagnostics);
         Assert.DoesNotContain(diagnostics, d => d.Id == "BAG032");
     }
@@ -904,6 +906,41 @@ public sealed class ClientOnlyTests
             """);
         Assert.Equal("3,2,a,w|Collection was modified; enumeration operation may not execute.|Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')",
             Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
+    }
+
+    // A list's element is set after the value runs, as .NET's indexer does: one that shrank the list throws, and a
+    // foreach over it sees the change; an array's writes and a value that awaits are as before.
+    [Fact]
+    public void A_list_write_whose_value_shrinks_the_list_throws_as_dotnet_does()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Ops
+            {
+                private static string Shrink(List<string> l) { l.Clear(); return "x"; }
+                private static int Grow(List<int> l) { l.Add(9); return 2; }
+                private static int Two() => 2;
+                private static async Task<int> Later() { await Task.Delay(1); return 3; }
+                public static async Task<string> Run()
+                {
+                    var r = "";
+                    var s = new List<string> { "a", "b" };
+                    try { s[1] = Shrink(s); } catch (Exception e) { r += e.Message + "|"; }
+                    s = new List<string> { "a", "b" };
+                    try { s[1] += Shrink(s); } catch (Exception e) { r += e.Message + "|"; }
+                    var n = new List<int> { 1, 2 };
+                    try { foreach (var x in n) n[0] = Grow(n); } catch (Exception e) { r += e.Message + "|"; }
+                    var a = new[] { 1 };
+                    a[0] = Two();
+                    n[1] = await Later();
+                    n[0] += await Later();
+                    return r + string.Join(",", n) + "," + a[0];
+                }
+            }
+            """);
+        Assert.Equal("Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')|"
+                     + "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')|"
+                     + "Collection was modified; enumeration operation may not execute.|5,3,9,2", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
     }
 
     [Fact]

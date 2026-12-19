@@ -1578,8 +1578,8 @@ combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, a
 `Contains`/`IndexOf` on structs and records (which compare by value), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
 rules), a data type's settable property whose accessors run code (a body, or C# 14's `field`: .NET runs it on
-every read and write, a JavaScript object's property doesn't), integer arithmetic in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`
-(JavaScript's integers wrap, as unchecked C#'s do: write `unchecked(...)`), a `[ClientOnly]` class named `Js`,
+every read and write, a JavaScript object's property doesn't), integer arithmetic and conversions that can overflow in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`
+(JavaScript's integers wrap, as unchecked C#'s do: write `unchecked(...)`; `/`, `%` and conversions such as `(double)i` are fine), a `[ClientOnly]` class named `Js`,
 and calls into a `[ClientOnly]` class compiled in a project where Blazor.AutoGen didn't run (no script
 for the browser). Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
 what compiles runs.

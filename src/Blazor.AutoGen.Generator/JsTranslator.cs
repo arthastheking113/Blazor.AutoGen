@@ -451,15 +451,42 @@ namespace Blazor.AutoGen.Generator
                 ? "($ready($w = " + code + ") || await $w)"
                 : "await $task(" + code + ")";
         }
+        // An operation the checked context makes throw where the translation would wrap. Not / and % (int.MinValue / -1
+        // throws either way, as $div and $mod do), nor a conversion that can't overflow ((double)i, (long)b).
         private static bool IsChecked(IOperation operation) => operation switch
         {
-            IBinaryOperation b => b.IsChecked,
-            ICompoundAssignmentOperation c => c.IsChecked,
+            IBinaryOperation b => b.IsChecked && b.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder),
+            ICompoundAssignmentOperation c => c.IsChecked && c.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder),
             IIncrementOrDecrementOperation i => i.IsChecked,
             IUnaryOperation u => u.IsChecked,
-            IConversionOperation c => c.IsChecked,
+            IConversionOperation c => c.IsChecked && MayOverflow(c.Operand.Type, c.Type),
             _ => false,
         };
+
+        // Whether converting from one numeric type to another can overflow: to an integer, from one with a wider range or
+        // from a floating-point number.
+        private static bool MayOverflow(ITypeSymbol? from, ITypeSymbol? to)
+        {
+            static (decimal Min, decimal Max)? Range(ITypeSymbol? t)
+            {
+                var u = Underlying(t);
+                if (u is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } e }) u = e;
+                return u?.SpecialType switch
+                {
+                    SpecialType.System_SByte => (sbyte.MinValue, sbyte.MaxValue),
+                    SpecialType.System_Byte => (byte.MinValue, byte.MaxValue),
+                    SpecialType.System_Int16 => (short.MinValue, short.MaxValue),
+                    SpecialType.System_UInt16 or SpecialType.System_Char => (ushort.MinValue, ushort.MaxValue),
+                    SpecialType.System_Int32 => (int.MinValue, int.MaxValue),
+                    SpecialType.System_UInt32 => (uint.MinValue, uint.MaxValue),
+                    SpecialType.System_Int64 => (long.MinValue, long.MaxValue),
+                    SpecialType.System_UInt64 => (ulong.MinValue, ulong.MaxValue),
+                    _ => null,
+                };
+            }
+            if (Range(to) is not { } target) return false; // to a floating-point number (or not a number)
+            return Range(from) is not { } source || source.Min < target.Min || source.Max > target.Max;
+        }
 
         private string ExprCore(ExpressionSyntax e, bool statement)
         {
@@ -1515,10 +1542,14 @@ namespace Blazor.AutoGen.Generator
                 return Error(a, "&= |= ^= on bools give numbers in JavaScript; write x = x && y");
             if (a.Kind() is not (SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression) && IsChar(leftType))
                 return Error(a, "compound assignment on a char isn't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
-            // A list's l[i] ??= v changes the list (its version, which a foreach checks) only when it writes: through $ref,
-            // whose setter moves it.
-            var target = a.IsKind(SyntaxKind.CoalesceAssignmentExpression) && UnwrapParens(a.Left) is ElementAccessExpressionSyntax listed
+            // A list's element is written through $ref, whose setter checks the index and moves the version (which a foreach
+            // checks) when it writes: for l[i] ??= v, which changes the list only when it writes, and where the value runs
+            // code that may shrink the list (l[1] = Shrink(l) throws in .NET, which checks the index when it sets).
+            // (A compound assignment whose value awaits keeps the plain write: its held target can't wait.)
+            var target = UnwrapParens(a.Left) is ElementAccessExpressionSyntax listed
                          && _model.GetTypeInfo(listed.Expression, _ct).Type is { } listType && IsListLike(listType) && RangeKind(listType).Length > 0
+                         && (a.IsKind(SyntaxKind.CoalesceAssignmentExpression)
+                             || MayRunCode(a.Right) && (a.IsKind(SyntaxKind.SimpleAssignmentExpression) || !a.Right.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any()))
                 ? ElementAccess(listed, write: true, byRef: true)
                 : Target(a.Left);
             if (a.IsKind(SyntaxKind.AddAssignmentExpression) && IsString(leftType))
@@ -1534,6 +1565,13 @@ namespace Blazor.AutoGen.Generator
                        ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
             return target + " " + a.OperatorToken.Text + " " + value;
         }
+
+        // A value that may run the app's code (a call, a constructor, an assignment, ++ or --), which may change a list.
+        private static bool MayRunCode(ExpressionSyntax e) =>
+            e.DescendantNodesAndSelf(n => n is not (LambdaExpressionSyntax or AnonymousMethodExpressionSyntax)).Any(n =>
+                n is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or AssignmentExpressionSyntax or AwaitExpressionSyntax
+                    or PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PreIncrementExpression or (int)SyntaxKind.PreDecrementExpression }
+                    or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PostIncrementExpression or (int)SyntaxKind.PostDecrementExpression });
 
         private static ExpressionSyntax UnwrapParens(ExpressionSyntax e)
         {

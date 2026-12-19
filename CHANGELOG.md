@@ -40,8 +40,9 @@ All notable changes to this project are documented here. The format follows
   JSON body tell apart), `string.Join` takes a null separator as none, an `await` of a
   finished task (`Task.CompletedTask`, `Task.Delay(0)`, a `Task.Delay` or `Task.WhenAll` that has finished, one that failed throwing at once, `await Task.FromResult(x)`; `_ = value` evaluates the value) goes on at once,
   `await` of a null task and `Task.WhenAll` with null throw as .NET does, a `catch` sees a null dereference with
-  .NET's message, and `Console.WriteLine` writes .NET's text. A project with
-  `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`, a `[ClientOnly]` class named `Js` and a call into a
+  .NET's message, and `Console.WriteLine` writes .NET's text. A list's element is set after its value runs, as
+  .NET's indexer does (`l[1] = Shrink(l)` throws when the list shrank). Integer arithmetic and conversions that can
+  overflow in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>` (not `/`, `%` or `(double)i`), a `[ClientOnly]` class named `Js` and a call into a
   `[ClientOnly]` class compiled without its script are build errors, as is a data type's property whose accessors run code
   (a partial property's implementing part too) and a computed property of a type compiled in another project (which records
   it); an internal method's `Js` helper is internal.

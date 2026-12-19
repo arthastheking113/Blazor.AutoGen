@@ -384,7 +384,7 @@ namespace Blazor.AutoGen.Generator
             // from the start when made here, see $newList), not of an array behind the interface.
             "const $versioned = (a, k) => k === 1 || k === 2 && $ver in a;\n" +
             "const $at = (a, i, k) => a[$range(i, a.length, k)];\n" +
-            "const $ref = (a, i, k) => { $range(i, a.length, k); return { get v() { return a[i]; }, set v(x) { if ($versioned(a, k)) $bump(a); a[i] = x; } }; };\n" +
+            "const $ref = (a, i, k) => { $range(i, a.length, k); return { get v() { return a[i]; }, set v(x) { $range(i, a.length, k); if ($versioned(a, k)) $bump(a); a[i] = x; } }; };\n" +
             "const $sub = (s, i, n) => {\n" +
             // A number in a message is in the current culture, as .NET writes it ('−1' in Swedish).
             "  if (i < 0) throw new Error(\"startIndex ('\" + $numI(i) + \"') must be a non-negative value. (Parameter 'startIndex')\\nActual value was \" + $numI(i) + \".\");\n" +
