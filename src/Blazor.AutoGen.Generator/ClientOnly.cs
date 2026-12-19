@@ -32,11 +32,13 @@ namespace Blazor.AutoGen.Generator
             var partial = type.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<TypeDeclarationSyntax>()
                 .Any(d => d.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)));
             var fileLocal = type.IsFileLocal;
-            var canEmit = type.IsStatic && partial && type.ContainingType is null && !type.IsGenericType && !fileLocal && type.TypeKind == TypeKind.Class;
+            var canEmit = type.IsStatic && partial && type.ContainingType is null && !type.IsGenericType && !fileLocal && type.TypeKind == TypeKind.Class && type.Name != "Js";
             if (type.TypeKind != TypeKind.Class || !type.IsStatic || !partial)
                 Problem(type, $"[ClientOnly] class '{name}' must be a 'static partial class': the generator adds its Js helpers to it.");
             if (type.ContainingType is not null || type.IsGenericType || fileLocal)
                 Problem(type, $"[ClientOnly] class '{name}' can't be nested, generic or file-local.");
+            if (type.Name == "Js")
+                Problem(type, $"[ClientOnly] class '{name}' can't be named Js: the generator adds a Js class to it. Rename it.");
 
             var methods = new List<IMethodSymbol>();
             foreach (var member in type.GetMembers())
@@ -98,7 +100,7 @@ namespace Blazor.AutoGen.Generator
                         new EquatableArray<string>(new[] { $"{type.Name}.{m.Name}", type.Name, unsupported.Name })));
                     continue;
                 }
-                helpers.Add(new HelperModel(m.Name, new EquatableArray<HelperParameter>(parameters)));
+                helpers.Add(new HelperModel(m.Name, new EquatableArray<HelperParameter>(parameters), m.DeclaredAccessibility == Accessibility.Internal));
             }
 
             var hasErrors = diagnostics.Any(d => d.Id != Diagnostics.NoClientOnlyHelper.Id);
@@ -177,7 +179,8 @@ namespace Blazor.AutoGen.Generator
                     var body = args.Count == 0
                         ? SymbolDisplay.FormatLiteral(Entry(m.ScriptName, h.Name) + ")", quote: true)
                         : call + " + \",\" + " + string.Join(" + \",\" + ", args) + " + \")\"";
-                    sb.Append(indent).Append("        public static string ").Append(Identifier(h.Name)).Append('(').Append(parameters).Append(") => ").Append(body).Append(";\n");
+                    // An internal method's helper is internal: its parameter types may be.
+                    sb.Append(indent).Append(h.Internal ? "        internal static string " : "        public static string ").Append(Identifier(h.Name)).Append('(').Append(parameters).Append(") => ").Append(body).Append(";\n");
                 }
                 sb.Append(indent).Append("    }\n").Append(indent).Append("}\n");
                 if (m.Namespace.Length > 0) sb.Append("}\n");
@@ -350,6 +353,12 @@ namespace Blazor.AutoGen.Generator
         // throw as an expression, and the copy C# makes of a struct.
         private const string Runtime =
             "const $throw = e => { throw e; };\n" +
+            // string.Join: a null separator is none, null items throw .NET's ArgumentNullException (p: the parameter's name).
+            "const $join = (s, v, p, f) => { if (v == null) throw new Error(\"Value cannot be null. (Parameter '\" + p + \"')\"); v = [...v]; return (f ? v.map(x => f(x)) : v).join(s ?? \"\"); };\n" +
+            // What a catch sees: a null dereference (JavaScript's TypeError on null or undefined, in any engine's words, some of which
+            // name the list version's Symbol instead, or
+            // throw null) as .NET's NullReferenceException.
+            "const $nre = e => e == null || e instanceof TypeError && /null|undefined|not a function|not iterable|Symbol/.test(e.message) ? new Error(\"Object reference not set to an instance of an object.\") : e;\n" +
             "const $copy = s => s == null ? s : { ...s };\n" +
             "const $toInt = (x, min, max) => x == null ? x : Number.isNaN(x) ? 0 : Math.min(Math.max(Math.trunc(x), min), max) + 0;\n" +
             "const $text = v => v == null ? \"\" : typeof v === \"number\" ? $num(v) : typeof v === \"boolean\" ? (v ? \"True\" : \"False\") : String(v);\n" +
@@ -518,7 +527,9 @@ namespace Blazor.AutoGen.Generator
             // t: the value as .NET writes it when $text can't tell (an enum's name, a float's digits).
             "const $noMatch = (v, t) => new Error(\"Non-exhaustive switch expression failed to match its input.\" + (v == null ? \"\" : \"\\nUnmatched value was \" + (t ?? $text(v)) + \".\"));\n" +
             // Task.Delay(-1) waits for ever; Task.WhenAll lets every task finish, then throws the failure that came first.
-            "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return new Promise(r => { if (ms !== -1) setTimeout(r, ms); }); };\n" +
+            "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return ms === 0 ? null : new Promise(r => { if (ms !== -1) setTimeout(r, ms); }); };\n" +
+            // await Task.Delay(ms): (($w = $delay(ms)) && await $w), which doesn't wait when there's nothing to wait for.
+            "let $w;\n" +
             // byIndex: the Task<T> overloads, which throw the failure of the first task in their order instead.
             "const $whenAll = (ps, byIndex) => new Promise((ok, fail) => {\n" +
             "  const a = [...ps], out = new Array(a.length); let left = a.length, first = -1, failure;\n" +

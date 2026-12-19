@@ -317,6 +317,8 @@ namespace Blazor.AutoGen.Generator
                     Error(c.Declaration.Type, "catch only Exception: JavaScript errors don't carry .NET exception types");
                 var name = c.Declaration is not null && c.Declaration.Identifier != default ? Name(c.Declaration.Identifier.ValueText) : "$e" + _temp++;
                 w.Line($"}} catch ({name}) {{");
+                // A null dereference is JavaScript's TypeError; .NET's NullReferenceException has its own message.
+                if (c.Declaration is not null && c.Declaration.Identifier != default) w.Line("  " + name + " = $nre(" + name + ");");
                 _catches.Push(name);
                 Embedded(c.Block, w);
                 _catches.Pop();
@@ -404,6 +406,42 @@ namespace Blazor.AutoGen.Generator
             return (IsNullable(info.Type) ? "$fround(" : "Math.fround(") + code + ")";
         }
 
+        // await of a task that has finished goes on at once in .NET, where JavaScript's await always waits for its turn:
+        // Task.CompletedTask, Task.FromResult(x) and a Delay of 0 aren't awaited. (A method's task that has finished is,
+        // see the README.)
+        private string Await(AwaitExpressionSyntax aw)
+        {
+            var operand = aw.Expression;
+            while (operand is ParenthesizedExpressionSyntax p) operand = p.Expression;
+            var symbol = _model.GetSymbolInfo(operand, _ct).Symbol;
+            var name = symbol is null ? "" : symbol.ContainingType?.ToDisplayString() + "." + symbol.Name;
+            switch (name)
+            {
+                case "System.Threading.Tasks.Task.CompletedTask" or "System.Threading.Tasks.ValueTask.CompletedTask":
+                    return "void 0";
+                case "System.Threading.Tasks.Task.FromResult" or "System.Threading.Tasks.ValueTask.FromResult" when operand is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } fr:
+                    return Wrap(Value(fr.ArgumentList.Arguments[0].Expression));
+                case "System.Threading.Tasks.Task.Delay" or "Blazor.AutoGen.Browser.Window.Delay"
+                    when operand is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } delay && ((IMethodSymbol)symbol!).Parameters[0].Type.SpecialType == SpecialType.System_Int32:
+                    // A constant: 0 doesn't wait, another always does.
+                    if (_model.GetConstantValue(delay.ArgumentList.Arguments[0].Expression, _ct) is { HasValue: true, Value: int ms })
+                        return ms == 0 ? "void 0" : "await " + Expr(operand);
+                    // $delay gives null for 0 ($w: read at once, before anything else can run).
+                    return "(($w = " + Expr(operand) + ") && await $w)";
+            }
+            return "await " + Wrap(Expr(aw.Expression));
+        }
+
+        private static bool IsChecked(IOperation operation) => operation switch
+        {
+            IBinaryOperation b => b.IsChecked,
+            ICompoundAssignmentOperation c => c.IsChecked,
+            IIncrementOrDecrementOperation i => i.IsChecked,
+            IUnaryOperation u => u.IsChecked,
+            IConversionOperation c => c.IsChecked,
+            _ => false,
+        };
+
         private string ExprCore(ExpressionSyntax e, bool statement)
         {
             _ct.ThrowIfCancellationRequested();
@@ -418,6 +456,12 @@ namespace Blazor.AutoGen.Generator
             // Constants (literals, const fields and locals, enum members, nameof...) are written as their value.
             if (e is not InterpolatedStringExpressionSyntax && _model.GetConstantValue(e, _ct) is { HasValue: true } constant)
                 return Literal(constant.Value, e);
+
+            // In a checked context (<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>) .NET throws where an
+            // integer overflows; the translation wraps, as unchecked C# does.
+            if (e is BinaryExpressionSyntax or AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax or CastExpressionSyntax
+                && _model.GetOperation(e, _ct) is { } checkedOperation && IsChecked(checkedOperation))
+                return Error(e, "the project checks integer overflow (<CheckForOverflowUnderflow>), which the browser's integers can't: they wrap. Write unchecked(...) if wrapping is what you want");
 
             switch (e)
             {
@@ -456,7 +500,7 @@ namespace Blazor.AutoGen.Generator
                 case ConditionalExpressionSyntax c:
                     return Wrap(Expr(c.Condition)) + " ? " + Wrap(Expr(c.WhenTrue)) + " : " + Wrap(Expr(c.WhenFalse));
                 case AwaitExpressionSyntax aw:
-                    return "await " + Wrap(Expr(aw.Expression));
+                    return Await(aw);
                 case InterpolatedStringExpressionSyntax s:
                     return Interpolated(s);
                 case CastExpressionSyntax c:
@@ -607,8 +651,25 @@ namespace Blazor.AutoGen.Generator
         private string MethodGroup(IMethodSymbol method, SyntaxNode node) =>
             method.MethodKind == MethodKind.LocalFunction ? Name(method.Name)
             : IsClientOnly(method.ContainingType) && method.IsStatic
-                ? Ref(method)
+                ? NoScript(method, node) ?? Ref(method)
                 : Error(node, $"'{method.Name}' can only be called, not passed around: only [ClientOnly] methods can be");
+
+        // A [ClientOnly] class compiled in another project without its script (the generator didn't run there): the call
+        // would find nothing in the browser. Reported; null when the script is there.
+        private string? NoScript(IMethodSymbol method, SyntaxNode node)
+        {
+            var type = method.ContainingType;
+            if (type.DeclaringSyntaxReferences.Length > 0 || type.ContainingAssembly is not { } assembly) return null;
+            var name = ScriptName(type);
+            if (!_scripts.TryGetValue(assembly, out var names))
+                _scripts[assembly] = names = new HashSet<string>(assembly.GetAttributes()
+                    .Where(a => a.AttributeClass?.ToDisplayString() == "Blazor.AutoGen.ClientScriptAttribute" && a.ConstructorArguments.Length == 2)
+                    .Select(a => a.ConstructorArguments[0].Value as string ?? ""), StringComparer.Ordinal);
+            return names.Contains(name) ? null
+                : Error(node, $"'{name}' is compiled in '{assembly.Name}' without its script (Blazor.AutoGen didn't run there), so the browser has no '{method.Name}'");
+        }
+
+        private readonly Dictionary<IAssemblySymbol, HashSet<string>> _scripts = new(SymbolEqualityComparer.Default);
 
         private static string Ref(IMethodSymbol method) => "$B[" + Str(ScriptName(method.ContainingType)) + "]." + method.Name;
 
@@ -1007,6 +1068,10 @@ namespace Blazor.AutoGen.Generator
                         if (IsStructDto(symbol.ContainingType.TypeArguments[0]))
                             template = "{this}.map($v => " + Copy(symbol.ContainingType.TypeArguments[0], "$v") + ")";
                         break;
+                    // The value as .NET writes it ("True", 1E+21, null as ""), not JavaScript's console form of it.
+                    case var line when line.StartsWith("System.Console.WriteLine(", StringComparison.Ordinal) && args.Count == 1 && inv.ArgumentList.Arguments.Count == 1:
+                        args[0] = Text(inv.ArgumentList.Arguments[0].Expression);
+                        break;
                     // Items that aren't text are written as .NET writes them ("True", the culture's numbers, null as "").
                     case var join when join.StartsWith("string.Join(", StringComparison.Ordinal) && args.Count == 2:
                         var joined = symbol.Parameters[1].Type switch
@@ -1015,6 +1080,8 @@ namespace Blazor.AutoGen.Generator
                             INamedTypeSymbol { TypeArguments.Length: 1 } n => n.TypeArguments[0],
                             _ => null,
                         };
+                        // A null separator is none; null items are .NET's ArgumentNullException, named by the parameter.
+                        template = "$join({0}, {1}, " + Str(symbol.Parameters[1].Name) + ")";
                         if (joined is null || IsString(joined) || IsChar(joined)) break;
                         // Items written out (params): each as its own type writes itself (a float, an enum constant...).
                         // (params T[] or params ReadOnlySpan<T>: the items are the arguments after the separator.)
@@ -1031,7 +1098,7 @@ namespace Blazor.AutoGen.Generator
                         // .NET writes it (1.1f as "1.1", Color.Red as "Red").
                         if (joined.SpecialType == SpecialType.System_Object)
                             return Error(inv, "joining object items isn't supported: a float or an enum in them is only a number in JavaScript; join typed items, or write the items in the call");
-                        args[1] = "[..." + Wrap(args[1]) + "].map($v => " + (IsFloat(joined) ? "$numF" : "$text") + "($v))";
+                        template = "$join({0}, {1}, " + Str(symbol.Parameters[1].Name) + ", " + (IsFloat(joined) ? "$numF" : "$text") + ")";
                         break;
                     // .NET finds structs and records by value; JavaScript's includes and indexOf, by reference.
                     case "System.Collections.Generic.List<T>.Contains(T)":
@@ -1053,6 +1120,7 @@ namespace Blazor.AutoGen.Generator
             if (symbol.IsStatic && IsClientOnly(symbol.ContainingType))
             {
                 if (symbol.IsGenericMethod) return Error(inv, "generic methods aren't supported");
+                if (NoScript(symbol, inv) is { } missing) return missing;
                 return Ref(symbol) + "(" + string.Join(", ", args) + ")";
             }
             if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
@@ -1225,7 +1293,14 @@ namespace Blazor.AutoGen.Generator
             // from the receiver, the whole of it is guarded, as C# skips all of it.
             var guarded = _guard || !(result.StartsWith(name + "?", StringComparison.Ordinal) && IsAtomic(result));
             (_binding, _bindingType, _guard) = (savedBinding, savedType, savedGuard);
-            if (!guarded) return simple ? result : result.Replace(name, receiver);
+            if (!guarded)
+            {
+                var chain = simple ? result : result.Replace(name, receiver);
+                // JavaScript's a?.b is undefined when a is null, which a list's Contains/IndexOf and JSON tell from null.
+                // (Inside a longer ?. chain, or as a statement, the value isn't kept.)
+                return ca.Parent is ConditionalAccessExpressionSyntax outer && outer.WhenNotNull == ca || ca.Parent is ExpressionStatementSyntax
+                    ? chain : "(" + chain + " ?? null)";
+            }
             if (simple) return "(" + receiver + " == null ? null : " + result + ")";
             if (ca.WhenNotNull.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
                 return Error(ca, "assign it to a local first: this ?. awaits, and its receiver is read twice");

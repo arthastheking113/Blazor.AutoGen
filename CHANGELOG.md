@@ -18,7 +18,7 @@ All notable changes to this project are documented here. The format follows
   .NET code, which fail the build rather than the page. At runtime, an error in a method an attribute
   runs is reported (to `BlazorAutoGen.onError`, or the console) instead of left uncaught, and a
   missing script tag says what to add. The script is minified, carries only the runtime helpers
-  its methods use (a class that only toggles a menu gets a 674-byte script), and is served Brotli-
+  its methods use (a class that only toggles a menu gets a 682-byte script), and is served Brotli-
   or gzip-compressed. The JavaScript does what .NET 10 does where the two languages differ (integer and
   float arithmetic, casts, text and culture, nulls, struct copies, constructors, exceptions and their
   messages), and what it can't do faithfully is a build error. JSON read in the browser is what
@@ -36,7 +36,12 @@ All notable changes to this project are documented here. The format follows
   `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`, `JsonSerializer` and joining `object`
   items are build errors. A compound assignment or `++` on a target read through a call or an
   index (`points[0].X += 4`, `Get().Count++`, `a[i + 1] -= 2`) evaluates it once, as C# does, and `list[i] ??= v` changes the list (for a `foreach` over it) only when
-  it writes.
+  it writes. `?.` on null gives null (not JavaScript's `undefined`, which a list's `Contains(null)` and a
+  JSON body tell apart), `string.Join` takes a null separator as none, an `await` of
+  `Task.CompletedTask`/`Task.FromResult`/`Task.Delay(0)` goes on at once, a `catch` sees a null dereference with
+  .NET's message, and `Console.WriteLine` writes .NET's text. A project with
+  `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`, a `[ClientOnly]` class named `Js` and a call into a
+  `[ClientOnly]` class compiled without its script are build errors; an internal method's `Js` helper is internal.
 
 ## [1.1.0] - 2026-12-17
 

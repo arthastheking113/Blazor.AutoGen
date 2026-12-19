@@ -633,6 +633,116 @@ public sealed class ClientOnlyTests
         Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("whose project doesn't record its data types"));
     }
 
+    // What .NET 10 gives (see each line): ?. on null is null, not undefined; string.Join's null separator and items;
+    // await of a finished task goes on at once; a null dereference's message.
+    [Fact]
+    public void Nulls_joins_finished_awaits_and_null_dereferences_behave_as_in_dotnet()
+    {
+        var (js, _) = Run("""
+            public class Dto { public string? Name { get; set; } = "init"; public int? N { get; set; } = 5; }
+            [ClientOnly]
+            public static partial class Ops
+            {
+                private static Dto? Make(bool b) => b ? new Dto() : null;
+                private static string Try(Func<string> f) { try { return f(); } catch (Exception e) { return e.Message; } }
+                public static async Task<string> Run(int zero)
+                {
+                    var r = new List<string>();
+                    var d = Make(false);
+                    var l = new List<string?> { d?.Name, "a" };
+                    var ni = new List<int?> { d?.N };
+                    var g = new List<JsObject?> { JsObject.Global("notThere") };
+                    r.Add(l.Contains(null) + "," + l.IndexOf(null) + "," + ni.Contains(null) + "," + ni.IndexOf(null) + "," + g.Contains(null));
+                    string? sep = null;
+                    r.Add(string.Join(sep, new[] { "a", "b" }) + "|" + string.Join(sep, new List<string> { "c", "d" }) + "|" + string.Join(sep, new[] { 1, 2 }));
+                    r.Add(Try(() => { string[]? none = null; return string.Join(",", none!); }));
+                    r.Add(Try(() => { List<string>? none = null; return string.Join(",", none!); }));
+                    r.Add(Try(() => { int[]? none = null; return string.Join(",", none!); }));
+                    var log = new List<string>();
+                    async Task F(int z) { log.Add("in"); await Task.CompletedTask; log.Add("a"); var x = await Task.FromResult(2); log.Add("b" + x); await Task.Delay(0); await Task.Delay(z); log.Add("c"); }
+                    var t = F(zero); log.Add("caller"); await t;
+                    r.Add(string.Join(",", log));
+                    r.Add(Try(() => Make(false)!.Name!));
+                    r.Add(Try(() => { string? s = null; return s!.Length.ToString(); }));
+                    r.Add(Try(() => { Dto? x = null; x!.Name = "q"; return "no"; }));
+                    r.Add(Try(() => { List<int>? x = null; x!.Add(1); return "no"; }));
+                    r.Add(Try(() => { List<int>? x = null; foreach (var i in x!) { } return "no"; }));
+                    r.Add(Try(() => { Func<int>? f = null; return f!().ToString(); }));
+                    r.Add(Try(() => throw null!));
+                    r.Add(Try(() => throw new InvalidOperationException("kept")));
+                    return string.Join("\n", r);
+                }
+            }
+            """);
+        const string nre = "Object reference not set to an instance of an object.";
+        Assert.Equal(string.Join("\n",
+                "True,0,True,0,True", "ab|cd|12",
+                "Value cannot be null. (Parameter 'value')", "Value cannot be null. (Parameter 'values')", "Value cannot be null. (Parameter 'values')",
+                "in,a,b2,c,caller", nre, nre, nre, nre, nre, nre, nre, "kept"),
+            Call(js, "BlazorAutoGen['Ops'].Run(0)").AsString());
+    }
+
+    [Fact]
+    public void Console_writes_values_as_dotnet_does()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Ops
+            {
+                public static void Run(int? none, double big, bool yes) { Console.WriteLine(yes); Console.WriteLine(big); Console.WriteLine(none); Console.WriteLine("s"); }
+            }
+            """);
+        js.Execute("globalThis.logged = []; globalThis.console = { log: v => logged.push(v), error: v => logged.push(v) };");
+        Call(js, "BlazorAutoGen['Ops'].Run(null, 1e21, true)");
+        Assert.Equal("True|1E+21||s", js.Evaluate("logged.join('|')").AsString());
+    }
+
+    [Fact]
+    public void An_internal_method_with_an_internal_parameter_type_gets_an_internal_helper()
+    {
+        var (_, output) = Run("""
+            internal enum Mode { A, B }
+            [ClientOnly] public static partial class T { internal static void Set(Mode m) { } public static void Go() { } }
+            """);
+        Assert.Contains("internal static string Set(global::Mode m)", Generated(output));
+        Assert.Contains("public static string Go()", Generated(output));
+    }
+
+    // A project that checks overflow throws where JavaScript's integers wrap; a class named Js clashes with its helpers.
+    [Theory]
+    [InlineData("checks integer overflow", true, "[ClientOnly] public static partial class Ui { private static int M(int a) => a + 1; }")]
+    [InlineData("checks integer overflow", true, "[ClientOnly] public static partial class Ui { private static int M(int a) { a++; return a; } }")]
+    [InlineData("checks integer overflow", true, "[ClientOnly] public static partial class Ui { private static int M(double d) => (int)d; }")]
+    [InlineData("can't be named Js", false, "namespace App { [ClientOnly] public static partial class Js { public static void Go() { } } }")]
+    public void Projects_and_names_the_translation_cant_follow_fail_the_build(string message, bool checkOverflow, string source)
+    {
+        var compilation = (CSharpCompilation)Compile(Usings + source, ProjectKind.Server);
+        if (checkOverflow) compilation = compilation.WithOptions(compilation.Options.WithOverflowChecks(true));
+        Driver().RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id is "BAG031" or "BAG032" && d.GetMessage().Contains(message));
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error && d.Id.StartsWith("CS"));
+    }
+
+    [Fact]
+    public void Unchecked_code_and_doubles_are_fine_in_a_project_that_checks_overflow()
+    {
+        var compilation = (CSharpCompilation)Compile(Usings + "[ClientOnly] public static partial class Ui { public static double M(int a, double d) => unchecked(a + 1) + d * 2; }", ProjectKind.Server);
+        Driver().RunGeneratorsAndUpdateCompilation(compilation.WithOptions(compilation.Options.WithOverflowChecks(true)), out _, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Id == "BAG032");
+    }
+
+    // A [ClientOnly] class compiled in a project where the generator didn't run has no script for the browser.
+    [Fact]
+    public void Calling_a_referenced_class_without_its_script_fails_the_build()
+    {
+        var library = Compile(Usings + "namespace Lib { [ClientOnly] public static partial class X { public static int M(int a = 5) => a * 2; } }", ProjectKind.PlainClient, name: "Lib");
+        using var image = new MemoryStream();
+        Assert.True(library.Emit(image).Success);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "[ClientOnly] public static partial class Ui { public static int R() => Lib.X.M(); }",
+            ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("without its script"));
+    }
+
     // l[i] ??= v changes a list only when it writes, so a foreach over it goes on when nothing is written.
     [Fact]
     public void A_coalescing_assignment_that_writes_nothing_leaves_a_list_unchanged()

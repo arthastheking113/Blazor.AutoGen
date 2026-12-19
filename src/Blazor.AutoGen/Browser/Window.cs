@@ -194,7 +194,7 @@ namespace Blazor.AutoGen.Browser
         private JsObject() { }
 
         /// <summary>A global variable (<c>globalThis[name]</c>).</summary>
-        [JsTemplate("globalThis[{0}]")]
+        [JsTemplate("(globalThis[{0}] ?? null)")]
         public static JsObject Global(string name) => throw Browser.Only();
 
         /// <summary>Any value, as a JsObject.</summary>
@@ -202,7 +202,7 @@ namespace Blazor.AutoGen.Browser
         public static JsObject From(object? value) => throw Browser.Only();
 
         /// <summary>A property's value.</summary>
-        [JsTemplate("{this}[{0}]")]
+        [JsTemplate("({this}[{0}] ?? null)")]
         public T Get<T>(string name) => throw Browser.Only();
 
         /// <summary>Sets a property.</summary>
@@ -214,7 +214,7 @@ namespace Blazor.AutoGen.Browser
         public void Call(string name, params object?[] args) => throw Browser.Only();
 
         /// <summary>Calls a method and returns its result.</summary>
-        [JsTemplate("{this}[{0}](...{1})")]
+        [JsTemplate("({this}[{0}](...{1}) ?? null)")]
         public T Call<T>(string name, params object?[] args) => throw Browser.Only();
 
         /// <summary>Calls a method that returns a promise, to await.</summary>
@@ -222,11 +222,11 @@ namespace Blazor.AutoGen.Browser
         public Task<T> CallAsync<T>(string name, params object?[] args) => throw Browser.Only();
 
         /// <summary>Calls this value as a function.</summary>
-        [JsTemplate("{this}(...{0})")]
+        [JsTemplate("({this}(...{0}) ?? null)")]
         public T Invoke<T>(params object?[] args) => throw Browser.Only();
 
         /// <summary>Calls this value as a function that returns a promise, to await.</summary>
-        [JsTemplate("{this}(...{0})")]
+        [JsTemplate("({this}(...{0}) ?? null)")]
         public Task<T> InvokeAsync<T>(params object?[] args) => throw Browser.Only();
 
         /// <summary>The same value, as another type.</summary>

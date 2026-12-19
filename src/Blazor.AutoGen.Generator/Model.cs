@@ -110,7 +110,7 @@ namespace Blazor.AutoGen.Generator
         EquatableArray<HelperModel> Helpers, EquatableArray<DiagnosticInfo> Diagnostics);
 
     /// <summary>A [ClientOnly] method's Js helper: a C# method returning the JavaScript that calls it.</summary>
-    internal sealed record HelperModel(string Name, EquatableArray<HelperParameter> Parameters);
+    internal sealed record HelperModel(string Name, EquatableArray<HelperParameter> Parameters, bool Internal = false);
 
     /// <param name="Encoder">C# that writes the value as JavaScript, with {v} for the parameter; null for Element and Event.</param>
     /// <param name="Special">"this" or "event": the parameter isn't on the helper, the attribute passes it.</param>

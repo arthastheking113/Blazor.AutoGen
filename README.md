@@ -1529,6 +1529,13 @@ Where that can't reach:
   reads 3. A `-0` double or float is sent as `0`.
 * **Numbers JSON writes another way.** `5.0` and `1e2` for an `int` read as 5 and 100, where
   System.Text.Json throws. The browser's `JSON.parse` makes the same number of `5` and `5.0`.
+* **An `await` of a task that has already finished.** .NET goes on at once; the browser's `await`
+  always lets the caller run first. `Task.CompletedTask`, `Task.FromResult(x)` and `Task.Delay(0)` aren't
+  awaited, so they keep .NET's order, but an `async` method's task is: `var t = F(); Log(); await t;`
+  logs after `F`'s first `await` here, even when `F` finished without waiting.
+* **Null dereferences outside a `catch`.** In a `catch (Exception e)`, reading a member of null gives
+  .NET's `Object reference not set to an instance of an object.`; one that reaches
+  `BlazorAutoGen.onError` or the console is the browser's own `TypeError`.
 * **The end of the messages.** They stop at the path, without the line and byte position
   System.Text.Json adds, which a parsed object no longer has.
 
@@ -1565,7 +1572,10 @@ combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, a
 `string.Join` over `object` items held in a variable (a boxed `float` or enum is only a number there),
 `Contains`/`IndexOf` on structs and records (which compare by value), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
-rules). Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
+rules), integer arithmetic in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`
+(JavaScript's integers wrap, as unchecked C#'s do: write `unchecked(...)`), a `[ClientOnly]` class named `Js`,
+and calls into a `[ClientOnly]` class compiled in a project where Blazor.AutoGen didn't run (no script
+for the browser). Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
 what compiles runs.
 
 That includes reaching for the server. A client-only method can't call a `[Remote]` method or the
@@ -1576,8 +1586,9 @@ its body or in a lambda it passes on. It can read your DTOs' properties, but not
 (`Full => First + Last`: compute it in the method); a virtual or abstract one read through the base
 type calls the override, as in .NET, on objects made or read here, and it can't `new` a class that has methods or
 implements a `[Remote]` interface, only plain data. Two things the build can't look into: the URL
-you give `Http`, and the names you pass to `JsObject`. Calling a `[ClientOnly]` method or a browser type from .NET throws
-`NotSupportedException`.
+you give `Http`, and the names you pass to `JsObject`. A `[ClientOnly]` method called from .NET runs its C#
+(so a method that uses no browser type works on both sides); a browser type's members throw
+`NotSupportedException` there.
 
 A `Js` helper takes strings, chars, bools, numbers, enums and arrays of them, written as
 JavaScript literals (escaped, culture-independent). A public method with another parameter type
@@ -1648,9 +1659,9 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
-| One method that toggles a class | 674 bytes | 416 | 347 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,088 bytes | 1,959 | 1,706 |
-| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 30,671 bytes | 10,151 | 8,976 |
+| One method that toggles a class | 682 bytes | 421 | 351 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,310 bytes | 2,056 | 1,792 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 31,175 bytes | 10,284 | 9,136 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's

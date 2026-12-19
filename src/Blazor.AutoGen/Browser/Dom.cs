@@ -106,7 +106,7 @@ namespace Blazor.AutoGen.Browser
         public bool ToggleAttribute(string name) => throw Browser.Only();
 
         /// <summary>A <c>data-*</c> value: <c>GetData("userId")</c> reads <c>data-user-id</c>.</summary>
-        [JsTemplate("{this}.dataset[{0}]")]
+        [JsTemplate("({this}.dataset[{0}] ?? null)")]
         public string? GetData(string name) => throw Browser.Only();
 
         /// <summary>Sets a <c>data-*</c> value: <c>SetData("userId", "7")</c> sets <c>data-user-id</c>.</summary>

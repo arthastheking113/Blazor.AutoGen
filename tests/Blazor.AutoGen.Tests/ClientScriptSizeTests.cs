@@ -120,8 +120,8 @@ public sealed class ClientScriptSizeTests
 
     [Theory]
     [InlineData("toggle", 800, 450)]
-    [InlineData("sample", 4_200, 1_750)] // with the check that Http.GetJson<int> reads an int as .NET does
-    [InlineData("everything", 31_000, 9_000)] // with .NET's case tables (3.4 KB, 1 KB in Brotli), carried only by apps that change case
+    [InlineData("sample", 4_400, 1_850)] // with the check that Http.GetJson<int> reads an int as .NET does
+    [InlineData("everything", 31_500, 9_200)] // with .NET's case tables (3.4 KB, 1 KB in Brotli), carried only by apps that change case
     public void The_script_carries_only_the_helpers_its_methods_use(string app, int plainBudget, int brotliBudget)
     {
         var script = app switch
