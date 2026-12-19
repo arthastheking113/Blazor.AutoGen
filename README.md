@@ -1514,12 +1514,16 @@ would differ the generated code does what .NET does:
   initializers and constructors of each project's public data types (as
   `[assembly: ClientDefault]`, since compiled code doesn't keep them), and the project that reads
   them uses those. A project whose types no `[ClientOnly]` code elsewhere makes or reads can turn
-  this off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`.
+  this off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: it then
+  records only that it is off, and `[ClientOnly]` code elsewhere that makes, reads or sends its types
+  is a build error. So is a project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`.
 
 Where that can't reach:
 * **Packages without Blazor.AutoGen.** A data type from a package that doesn't use it gives a
-  missing property its type's default (`0`, `null`), not its initializer, and its constructors'
-  bodies don't run: nothing recorded them.
+  missing property its type's default (`0`, `null`), not its initializer, its parameterless
+  constructor's body doesn't run, and a virtual or override property computed by code reads as a
+  stored value: nothing recorded them. (A constructor with parameters from such a package is a build
+  error.)
 * **The JSON text itself.** `JSON.parse` keeps one value for a name written twice: the last, but in
   the first one's place. So the first isn't checked, and `{"A":1,"a":2,"A":3}` reads 2 where .NET
   reads 3. A `-0` double or float is sent as `0`.
@@ -1667,9 +1671,9 @@ The generator runs in both projects and decides what to emit from what the proje
 | Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
 | A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
-| Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run |
+| Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run; with public data types that need records (below), one `[assembly: ClientDefault]` saying they aren't recorded |
 | Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[assembly: ClientScript]` attributes; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
-| Any project with public data types | their property initializers and the constructors that run code, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`) |
+| Any project with public data types | their property initializers and the constructors that run code, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: then one record saying so, and `[ClientOnly]` code elsewhere that uses the types is BAG032) |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 

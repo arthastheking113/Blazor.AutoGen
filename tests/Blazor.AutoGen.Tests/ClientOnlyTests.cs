@@ -598,9 +598,65 @@ public sealed class ClientOnlyTests
         CSharpGeneratorDriver.Create([new Blazor.AutoGen.Generator.RemoteGenerator().AsSourceGenerator()], parseOptions: GeneratorTests.ParseOptions,
                 optionsProvider: new BuildProperties(new() { ["build_property.BlazorAutoGenRecordClientData"] = "false" }))
             .RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient), out var off, out _);
-        Assert.DoesNotContain(off.SyntaxTrees, t => t.FilePath.EndsWith("ClientDefaults.g.cs"));
+        // One record says the rest is off.
+        var marker = Assert.Single(off.SyntaxTrees, t => t.FilePath.EndsWith("ClientDefaults.g.cs")).ToString();
+        Assert.Contains("ClientDefaultAttribute(\"\", \"\", ", marker);
+        Assert.DoesNotContain("\"D\"", marker);
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient), out var on, out _);
-        Assert.Contains(on.SyntaxTrees, t => t.FilePath.EndsWith("ClientDefaults.g.cs"));
+        Assert.Contains("\"D\", \"N\"", Assert.Single(on.SyntaxTrees, t => t.FilePath.EndsWith("ClientDefaults.g.cs")).ToString());
+    }
+
+    // Code elsewhere that makes, reads or sends a type whose project doesn't record it fails the build: its
+    // initializers, constructors and getters aren't known.
+    [Theory]
+    [InlineData("new T.D().N", "build_property.BlazorAutoGenRecordClientData")]
+    [InlineData("(await Http.GetJson<T.D>(\"d\")).N", "build_property.BlazorAutoGenRecordClientData")]
+    [InlineData("((T.S)new T.Q()).Area", "build_property.BlazorAutoGenRecordClientData")]
+    [InlineData("new T.D().N", "build_property.BlazorAutoGenEnabled")]
+    public void Types_of_a_project_that_doesnt_record_them_fail_the_build_where_theyre_used(string use, string property)
+    {
+        const string types = """
+            namespace T
+            {
+                public class D { public int N { get; set; } = 5; }
+                public abstract class S { public abstract int Area { get; } public virtual string Kind => "s" + Area; }
+                public class Q : S { public int Side { get; set; } = 2; public override int Area => Side * Side; }
+            }
+            """;
+        CSharpGeneratorDriver.Create([new Blazor.AutoGen.Generator.RemoteGenerator().AsSourceGenerator()], parseOptions: GeneratorTests.ParseOptions,
+                optionsProvider: new BuildProperties(new() { [property] = "false" }))
+            .RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+        using var image = new MemoryStream();
+        Assert.True(compiled.Emit(image).Success);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "[ClientOnly] public static partial class Ui { public static async Task<int> R() { await Task.Yield(); return " + use + "; } }",
+            ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("whose project doesn't record its data types"));
+    }
+
+    // l[i] ??= v changes a list only when it writes, so a foreach over it goes on when nothing is written.
+    [Fact]
+    public void A_coalescing_assignment_that_writes_nothing_leaves_a_list_unchanged()
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Ops
+            {
+                private static int Zero(List<int> calls) { calls.Add(1); return 0; }
+                public static string Run()
+                {
+                    var l = new List<string?> { "a", null };
+                    var calls = new List<int>();
+                    var n = 0;
+                    foreach (var x in l) { l[0] ??= "z"; l[Zero(calls)] ??= "y"; n++; }
+                    var r = "";
+                    try { foreach (var x in l) { l[n - 1] ??= "w"; n++; } } catch (Exception e) { r = e.Message; }
+                    try { l[5] ??= "q"; } catch (Exception e) { r += "|" + e.Message; }
+                    return n + "," + calls.Count + "," + string.Join(",", l) + "|" + r;
+                }
+            }
+            """);
+        Assert.Equal("3,2,a,w|Collection was modified; enumeration operation may not execute.|Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')",
+            Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
     }
 
     [Fact]

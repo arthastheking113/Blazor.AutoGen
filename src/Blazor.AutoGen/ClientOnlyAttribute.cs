@@ -68,7 +68,7 @@ namespace Blazor.AutoGen
         /// <param name="type">The type's metadata name (<c>Namespace.Outer+Inner</c>).</param>
         /// <param name="property">The property's name, or the constructor's (<c>.ctor(System.Int32)</c>).</param>
         /// <param name="script">The JavaScript of its initializer, or the constructor as a function of the object and its
-        /// parameters (<c>!</c> and why, when it can't be translated).</param>
+        /// parameters (<c>!</c> and why, when it can't be translated). Type and property empty: the project doesn't record its types.</param>
         public ClientDefaultAttribute(string type, string property, string script)
         {
             Type = type;

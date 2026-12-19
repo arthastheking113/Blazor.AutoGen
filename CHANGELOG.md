@@ -28,12 +28,15 @@ All notable changes to this project are documented here. The format follows
   `[assembly: ClientDefault]`. That record is the one change an app that doesn't use `[ClientOnly]`
   sees: a project that references Blazor.AutoGen gets one attribute per public data type initializer
   or constructor that runs code; `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`
-  turns it off. Within `[ClientOnly]` code the translation is strict where JavaScript would differ:
+  turns it off (leaving one record that says so: `[ClientOnly]` code in another project that makes,
+  reads or sends those types is then a build error, as it is for a project with
+  `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`). Within `[ClientOnly]` code the translation is strict where JavaScript would differ:
   `Http.GetJson` throws where System.Text.Json would (a JSON value of the wrong kind, a null for a
   value that can't be null, a missing required property), and culture-sensitive
   `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`, `JsonSerializer` and joining `object`
   items are build errors. A compound assignment or `++` on a target read through a call or an
-  index (`points[0].X += 4`, `Get().Count++`, `a[i + 1] -= 2`) evaluates it once, as C# does.
+  index (`points[0].X += 4`, `Get().Count++`, `a[i + 1] -= 2`) evaluates it once, as C# does, and `list[i] ??= v` changes the list (for a `foreach` over it) only when
+  it writes.
 
 ## [1.1.0] - 2026-12-17
 

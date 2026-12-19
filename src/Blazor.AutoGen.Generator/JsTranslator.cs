@@ -1420,7 +1420,12 @@ namespace Blazor.AutoGen.Generator
                 return Error(a, "&= |= ^= on bools give numbers in JavaScript; write x = x && y");
             if (a.Kind() is not (SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression) && IsChar(leftType))
                 return Error(a, "compound assignment on a char isn't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
-            var target = Target(a.Left);
+            // A list's l[i] ??= v changes the list (its version, which a foreach checks) only when it writes: through $ref,
+            // whose setter moves it.
+            var target = a.IsKind(SyntaxKind.CoalesceAssignmentExpression) && UnwrapParens(a.Left) is ElementAccessExpressionSyntax listed
+                         && _model.GetTypeInfo(listed.Expression, _ct).Type is { } listType && IsListLike(listType) && RangeKind(listType).Length > 0
+                ? ElementAccess(listed, write: true, byRef: true)
+                : Target(a.Left);
             if (a.IsKind(SyntaxKind.AddAssignmentExpression) && IsString(leftType))
             {
                 // null + "x" is "x" in .NET and "nullx" in JavaScript.
@@ -1433,6 +1438,12 @@ namespace Blazor.AutoGen.Generator
                 return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = " + Arithmetic(binary, leftType, r, value))
                        ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
             return target + " " + a.OperatorToken.Text + " " + value;
+        }
+
+        private static ExpressionSyntax UnwrapParens(ExpressionSyntax e)
+        {
+            while (e is ParenthesizedExpressionSyntax p) e = p.Expression;
+            return e;
         }
 
         // What a compound assignment or ++ reads from its target: the target itself, or for a DTO's value-type property
@@ -2163,6 +2174,9 @@ namespace Blazor.AutoGen.Generator
         private string? Layout(INamedTypeSymbol type)
         {
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                if (Unrecorded(t))
+                    return $"'{t.ToDisplayString()}' is compiled in '{t.ContainingAssembly.Name}', whose project doesn't record its data types (<BlazorAutoGenRecordClientData> or <BlazorAutoGenEnabled> is false): its initializers, constructors and getters aren't known here";
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer && p.Name != "EqualityContract"))
                 {
                     // (Over an abstract property, or a computed one, the code is the only value: fine. One compiled
@@ -2640,14 +2654,25 @@ namespace Blazor.AutoGen.Generator
         {
             var assembly = type.ContainingAssembly;
             if (assembly is null || type.DeclaringSyntaxReferences.Length > 0) return null;
+            return Records(assembly).TryGetValue(MetadataName(type) + "|" + member, out var script) ? script : null;
+        }
+
+        private Dictionary<string, string> Records(IAssemblySymbol assembly)
+        {
             if (!_recorded.TryGetValue(assembly, out var scripts))
                 _recorded[assembly] = scripts = assembly.GetAttributes()
                     .Where(a => a.AttributeClass?.ToDisplayString() == ClientDefaultAttributeName && a.ConstructorArguments.Length == 3)
                     .Select(a => (Key: a.ConstructorArguments[0].Value + "|" + a.ConstructorArguments[1].Value, Script: a.ConstructorArguments[2].Value as string))
                     .Where(x => x.Script is not null)
                     .GroupBy(x => x.Key).ToDictionary(g => g.Key, g => g.First().Script!, StringComparer.Ordinal);
-            return scripts.TryGetValue(MetadataName(type) + "|" + member, out var script) ? script : null;
+            return scripts;
         }
+
+        // Whether a type compiled elsewhere comes from a project that turned its records off
+        // (<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>, recorded as type "" and property ""):
+        // its initializers, constructors and getters aren't known here.
+        private bool Unrecorded(INamedTypeSymbol type) =>
+            type.DeclaringSyntaxReferences.Length == 0 && type.ContainingAssembly is { } assembly && Records(assembly).ContainsKey("|");
 
         internal const string ClientDefaultAttributeName = "Blazor.AutoGen.ClientDefaultAttribute";
 

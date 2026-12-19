@@ -289,8 +289,12 @@ namespace Blazor.AutoGen.Generator
             context.RegisterSourceOutput(clientDefaults.Combine(enabled.Combine(recordClientData)), static (spc, input) =>
             {
                 var (defaults, (enabledHere, record)) = input;
-                var on = enabledHere && record;
-                if (on && defaults.Count > 0) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.ToList()));
+                if (defaults.Count == 0) return;
+                // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
+                // that makes, reads or sends these types then fails the build instead of missing what they do.
+                spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(enabledHere && record
+                    ? defaults.ToList()
+                    : new List<ClientDefaultModel> { new("", "", "!not recorded") }));
             });
 
             context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default }))),
