@@ -398,7 +398,7 @@ namespace Blazor.AutoGen.Generator
             // leave it out).
             "const $ver = Symbol(\"version\");\n" +
             "const $bump = l => { l[$ver] = (l[$ver] | 0) + 1; return l; };\n" +
-            "const $addRange = (l, v) => { for (const x of [...$chars(v)]) l.push(x); };\n" +
+            "const $addRange = (l, v) => { const a = [...$chars($notNull(v, \"collection\"))]; if (a.length) { $bump(l); for (const x of a) l.push(x); } };\n" +
             "const $chars = v => typeof v === \"string\" ? v.split(\"\") : v;\n" +
             // The index is checked first: a call that throws hasn't changed the list.
             "const $removeAt = (l, i) => { $range(i, l.length, 1); $bump(l).splice(i, 1); };\n" +

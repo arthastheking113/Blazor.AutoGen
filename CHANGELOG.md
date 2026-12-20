@@ -51,7 +51,12 @@ All notable changes to this project are documented here. The format follows
   one name in a server's projects, `Contains`/`IndexOf` on anonymous types and classes that define `Equals`, `==` between
   delegates and finding them in a list, and two properties of one JSON name or one named `"__proto__"`; a string used as
   a sequence of `char` (`new List<char>(s)`, `AddRange`, `[.. s]`, `foreach` over `IEnumerable<char>`, `string.Join`)
-  is its UTF-16 chars, `List.AddRange` takes any number of items, and a local named `Set` is renamed; `throw;` rethrows the exception caught after its variable is assigned; an internal
+  is its UTF-16 chars, `List.AddRange` takes any number of items (moving the list's version only when it adds), and a
+  local named `Set` is renamed; a `foreach` variable and a collection expression's elements convert items as C# does
+  (`foreach (int c in s)`, `int[] a = [c]`, `float[] f = [i]`), and an explicit conversion in a `foreach` is a build
+  error, as are System.Text.Json attributes the browser's JSON doesn't follow (`[JsonDerivedType]`, a custom
+  `[JsonConverter]`, `[JsonNumberHandling]`, `[JsonInclude]` on a non-public accessor...), JSON names that are numbers
+  or match ignoring case, and `Contains`/`IndexOf` on a class a derived class defines `Equals` in; `throw;` rethrows the exception caught after its variable is assigned; an internal
   method's `Js` helper is internal. The README notes that `Math.Sin`, `Cbrt` and the like may differ from .NET in the
   last bit.
 

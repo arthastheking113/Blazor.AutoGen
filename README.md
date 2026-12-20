@@ -1587,10 +1587,15 @@ generic methods, operators and conversions your types define (`operator +`, `imp
 combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, aren't JavaScript's `JSON`),
 `string.Join` over `object` items held in a variable (a boxed `float` or enum is only a number there),
 `Contains`/`IndexOf` on structs, records, anonymous types and classes that override `Equals` or implement
-`IEquatable<T>` (which compare by value), `==` between delegates and `Contains`/`IndexOf` among them (.NET makes a
+`IEquatable<T>`, or that a class deriving from them does (which compare by value), `==` between delegates and `Contains`/`IndexOf` among them (.NET makes a
 lambda that captures nothing once; JavaScript makes a new function each time), two properties of a data type with one
-JSON name (`URL` and `Url`, or a `[JsonPropertyName]` taken twice) or one named `"__proto__"` (a JavaScript object
-has one property of a name, and `__proto__` is its prototype), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
+JSON name, compared ignoring case (`URL` and `Url`, or a `[JsonPropertyName]` taken twice) or one named `"__proto__"` (a JavaScript object
+has one property of a name, and `__proto__` is its prototype), reading or writing JSON of a type with a JSON name that
+is a number (a JavaScript object puts it first), `[JsonDerivedType]`/`[JsonPolymorphic]`, a `[JsonConverter]` other
+than the string enum ones, `[JsonNumberHandling]`, `[JsonUnmappedMemberHandling]`, `[JsonObjectCreationHandling]`,
+`[JsonExtensionData]`, `[JsonStringEnumMemberName]` or `[JsonInclude]` on a non-public accessor, a `foreach` whose
+variable's type needs an explicit conversion of the items (`foreach (byte b in ints)`: write `var` and convert in the
+body), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
 rules), a data type's settable property whose accessors run code (a body, or C# 14's `field`: .NET runs it on
 every read and write, a JavaScript object's property doesn't), integer arithmetic and conversions that can overflow in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`

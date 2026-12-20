@@ -207,8 +207,14 @@ namespace Blazor.AutoGen.Generator
                     if (collection is not null && IsDictionary(collection)) Error(fe.Expression, "dictionaries aren't supported; use a list or an array");
                     var local = (ILocalSymbol?)_model.GetDeclaredSymbol(fe, _ct);
                     // foreach (Derived d in bases) casts each item, checking its type.
-                    if (_model.GetForEachStatementInfo(fe).ElementConversion is { IsUnboxing: true } or { IsReference: true, IsExplicit: true })
+                    var info = _model.GetForEachStatementInfo(fe);
+                    if (info.ElementConversion is { IsUnboxing: true } or { IsReference: true, IsExplicit: true })
                         Error(fe.Type, "a cast that checks the value's type (unboxing, or to a derived type or an interface) isn't supported: JavaScript values don't carry .NET types");
+                    // foreach (byte b in ints) casts each item: explicit conversions (numbers, nullables, enums) and your own
+                    // aren't done here; implicit ones (a char to int, an int to float) are, as Converted does them.
+                    else if (info.ElementConversion is { IsUserDefined: true } || info.ElementConversion is { IsExplicit: true } && !info.ElementConversion.IsIdentity)
+                        Error(fe.Type, "a foreach variable of another type than the items converts each one, which isn't supported here; write 'foreach (var x in ...)' and convert x in the body");
+                    var converted = Converted("$v", info.ElementType, local?.Type);
                     // A string's for...of yields code points; C# yields UTF-16 chars, as Length and the indexer count them.
                     // A list changed while it's enumerated (Add, Remove, a set...) throws in .NET; $each checks its version.
                     // An array can be written to meanwhile, so the check is only for the other collections.
@@ -216,14 +222,14 @@ namespace Blazor.AutoGen.Generator
                         : collection is IArrayTypeSymbol ? Wrap(Expr(fe.Expression))
                         : "$each(" + (IsChar(ElementType(collection)) ? "$chars(" + Expr(fe.Expression) + ")" : Expr(fe.Expression)) + ")";
                     var variable = Name(local?.Name ?? fe.Identifier.ValueText);
-                    if (IsStructDto(local?.Type) || IsFloat(local?.Type) && IsFloat(ElementType(collection)))
+                    if (IsStructDto(local?.Type) || IsFloat(local?.Type) && IsFloat(ElementType(collection)) || converted != "$v")
                     {
                         // The variable is a copy of the item: a struct, changed in the array meanwhile, isn't changed here.
                         // A float from JSON (a List<float> a server sent) is rounded to a float, as .NET reads it.
                         var item = "$it" + _temp++;
                         w.Line($"for (const {item} of {items}) {{");
                         w.Indent++;
-                        w.Line($"const {variable} = {(IsFloat(local!.Type) ? "$fround(" + item + ")" : Copy(local.Type, item))};");
+                        w.Line($"const {variable} = {(converted != "$v" ? converted.Replace("$v", item) : IsFloat(local!.Type) ? "$fround(" + item + ")" : Copy(local!.Type, item))};");
                         w.Indent--;
                     }
                     else w.Line($"for (const {variable} of {items}) {{");
@@ -868,7 +874,7 @@ namespace Blazor.AutoGen.Generator
 
             string ObjectShape(INamedTypeSymbol dto)
             {
-                if (Layout(dto) is { } layout) return Error(node, $"'{dto.Name}' can't be read in the browser: {layout}");
+                if ((Layout(dto) ?? JsonUnsupported(dto)) is { } layout) return Error(node, $"'{dto.Name}' can't be read in the browser: {layout}");
                 var properties = Properties(dto).Where(p => IsData(p) && !IgnoredAlways(p)).ToList();
                 // The constructor's parameters (name, type, default) and how it's called: a private [JsonConstructor]
                 // of a type compiled elsewhere isn't in its metadata, only in what its project recorded.
@@ -1006,7 +1012,7 @@ namespace Blazor.AutoGen.Generator
                 if (types.TryGetValue(dto, out var known)) return known;
                 var fn = "$w" + types.Count;
                 types[dto] = fn;
-                if (Layout(dto) is { } layout) Error(node, $"'{dto.Name}' can't be sent from the browser: {layout}");
+                if ((Layout(dto) ?? JsonUnsupported(dto)) is { } layout) Error(node, $"'{dto.Name}' can't be sent from the browser: {layout}");
                 var entries = new List<(int Order, string Code)>();
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 for (var x = dto; x is not null && x.SpecialType != SpecialType.System_Object && x.ToDisplayString() != "System.ValueType"; x = x.BaseType)
@@ -1058,6 +1064,47 @@ namespace Blazor.AutoGen.Generator
             INamedTypeSymbol n => MetadataName(n),
             _ => t.ToDisplayString(),
         };
+
+        // What System.Text.Json does with a type that the browser's reading and writing don't: polymorphism, custom
+        // converters, number handling, unmapped members, populating, [JsonInclude] of a non-public accessor, extension
+        // data, enum member names; and a JSON name that is a number, which a JavaScript object puts first. Null when none.
+        private static string? JsonUnsupported(INamedTypeSymbol type)
+        {
+            static string Short(AttributeData a) => "[" + a.AttributeClass!.Name.Replace("Attribute", "") + "]";
+            static bool StringEnumConverter(AttributeData a) =>
+                (a.ConstructorArguments.FirstOrDefault().Value as ITypeSymbol)?.OriginalDefinition.Name is "JsonStringEnumConverter" or "JsonStringEnumMemberConverter";
+            static AttributeData? Unsupported(ISymbol s, bool enumConverterFine) => s.GetAttributes().FirstOrDefault(a =>
+                a.AttributeClass?.ContainingNamespace?.ToDisplayString() == "System.Text.Json.Serialization"
+                && a.AttributeClass.Name switch
+                {
+                    "JsonDerivedTypeAttribute" or "JsonPolymorphicAttribute" or "JsonNumberHandlingAttribute" or "JsonUnmappedMemberHandlingAttribute"
+                        or "JsonObjectCreationHandlingAttribute" or "JsonExtensionDataAttribute" => true,
+                    "JsonConverterAttribute" => !(enumConverterFine && StringEnumConverter(a)),
+                    _ => false,
+                });
+            string? EnumIssue(ITypeSymbol? t)
+            {
+                if (Underlying(t) is not INamedTypeSymbol { TypeKind: TypeKind.Enum } e) return null;
+                if (Unsupported(e, true) is { } a) return $"its enum '{e.Name}' has {Short(a)}";
+                return e.GetMembers().OfType<IFieldSymbol>().Any(f => f.GetAttributes().Any(x => x.AttributeClass?.Name == "JsonStringEnumMemberNameAttribute"))
+                    ? $"its enum '{e.Name}' has [JsonStringEnumMemberName]" : null;
+            }
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+            {
+                if (Unsupported(t, false) is { } onType) return $"'{t.Name}' has {Short(onType)}, which the browser's JSON doesn't do";
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer))
+                {
+                    if (Unsupported(p, true) is { } onProperty) return $"'{t.Name}.{p.Name}' has {Short(onProperty)}, which the browser's JSON doesn't do";
+                    if (p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIncludeAttribute")
+                        && (p.DeclaredAccessibility != Accessibility.Public || p.GetMethod is { DeclaredAccessibility: not Accessibility.Public } || p.SetMethod is { DeclaredAccessibility: not Accessibility.Public }))
+                        return $"'{t.Name}.{p.Name}' has [JsonInclude] on a non-public accessor, which the browser's JSON doesn't do";
+                    if ((EnumIssue(p.Type) ?? EnumIssue(ElementType(p.Type))) is { } issue) return $"'{t.Name}.{p.Name}': {issue}, which the browser's JSON doesn't do";
+                    if (Regex.IsMatch(JsonName(p), "^(0|[1-9][0-9]{0,9})$") && ulong.Parse(JsonName(p), CultureInfo.InvariantCulture) < 4294967295)
+                        return $"'{t.Name}.{p.Name}' is \"{JsonName(p)}\" in JSON, a number, which a JavaScript object puts before the other properties; name it otherwise ([JsonPropertyName])";
+                }
+            }
+            return null;
+        }
 
         // An enum JSON carries as names (JsonStringEnumConverter on the type).
         private static bool StringEnumType(INamedTypeSymbol e) => e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute"
@@ -1128,7 +1175,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     // Structs are copied into and out of a list, as .NET does.
                     case "System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)" when args.Count == 1:
-                        args[0] = Items(symbol.ContainingType, args[0]);
+                        args[0] = Items(symbol.ContainingType, "$notNull(" + args[0] + ", \"collection\")");
                         break;
                     case "System.Collections.Generic.List<T>.ToArray()":
                         if (IsStructDto(symbol.ContainingType.TypeArguments[0]))
@@ -1171,7 +1218,7 @@ namespace Blazor.AutoGen.Generator
                     case "System.Collections.Generic.List<T>.IndexOf(T)":
                     case "System.Array.IndexOf(T[], T)":
                         var item = symbol.Parameters[symbol.Parameters.Length - 1].Type;
-                        if (IsStructDto(item) || IsRecord(item) || item.IsAnonymousType || HasOwnEquals(item))
+                        if (IsStructDto(item) || IsRecord(item) || item.IsAnonymousType || HasOwnEquals(item) || EqualsBelow(item))
                             return Error(inv, "structs, records, anonymous types and classes that define Equals are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
                         if (IsDelegate(item)) return Error(inv, DelegateEquality);
                         if (Untyped(item)) return Error(inv, UntypedReason);
@@ -1723,6 +1770,44 @@ namespace Blazor.AutoGen.Generator
                 if (b.GetMembers("Equals").OfType<IMethodSymbol>().Any(m => m.IsOverride && m.Parameters.Length == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Object))
                     return true;
             return t.AllInterfaces.Any(i => i.OriginalDefinition.ToDisplayString() == "System.IEquatable<T>");
+        }
+
+        // A class some type of this compilation or its (non-framework) references derives from and defines Equals in: an
+        // item of the class may be one of those.
+        private bool EqualsBelow(ITypeSymbol t)
+        {
+            if (t is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: false, SpecialType: SpecialType.None } item) return false;
+            if (_equalsBelow.TryGetValue(item, out var known)) return known;
+            var compilation = _model.Compilation;
+            var assemblies = new[] { compilation.Assembly }.Concat(compilation.SourceModule.ReferencedAssemblySymbols
+                .Where(a => !a.Name.StartsWith("System", StringComparison.Ordinal) && !a.Name.StartsWith("Microsoft", StringComparison.Ordinal)
+                            && a.Name is not ("mscorlib" or "netstandard")));
+            var found = assemblies.SelectMany(a => AllTypes(a.GlobalNamespace)).Any(d =>
+                !SymbolEqualityComparer.Default.Equals(d, item) && HasOwnEquals(d) && Derives(d, item));
+            _equalsBelow[item] = found;
+            return found;
+
+            static bool Derives(INamedTypeSymbol d, INamedTypeSymbol b)
+            {
+                for (var x = d.BaseType; x is not null; x = x.BaseType)
+                    if (SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, b.OriginalDefinition)) return true;
+                return false;
+            }
+        }
+
+        private readonly Dictionary<INamedTypeSymbol, bool> _equalsBelow = new(SymbolEqualityComparer.Default);
+
+        private static IEnumerable<INamedTypeSymbol> AllTypes(INamespaceSymbol ns)
+        {
+            foreach (var t in ns.GetTypeMembers())
+            {
+                yield return t;
+                foreach (var nested in Nested(t)) yield return nested;
+            }
+            foreach (var child in ns.GetNamespaceMembers())
+                foreach (var t in AllTypes(child)) yield return t;
+
+            static IEnumerable<INamedTypeSymbol> Nested(INamedTypeSymbol t) => t.GetTypeMembers().SelectMany(n => new[] { n }.Concat(Nested(n)));
         }
 
         private const string UntypedReason = "values of object, an interface or a type parameter don't carry their .NET type in JavaScript, which .NET's equality and patterns use (a boxed 5 isn't 5.0, two equal strings are two objects); compare values of their own types";
@@ -2440,7 +2525,8 @@ namespace Blazor.AutoGen.Generator
                 }
             // A property is the JavaScript property of its JSON name: two of one name ('URL' and 'Url', or a
             // [JsonPropertyName] taken twice) would share one value, and "__proto__" sets the object's prototype.
-            var names = new Dictionary<string, IPropertySymbol>(StringComparer.Ordinal);
+            // (Names are compared ignoring case: .NET's web JSON and the browser's reading match them so.)
+            var names = new Dictionary<string, IPropertySymbol>(StringComparer.OrdinalIgnoreCase);
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 // (A private property its type's code doesn't use isn't one, as for 'new' above.)
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer && !p.IsOverride && p.Name != "EqualityContract"
@@ -2450,7 +2536,7 @@ namespace Blazor.AutoGen.Generator
                     if (name == "__proto__")
                         return $"'{t.Name}.{p.Name}' is named \"__proto__\" in JSON, which in JavaScript is the object's prototype, not a property; name it otherwise ([JsonPropertyName])";
                     if (names.TryGetValue(name, out var other) && !SymbolEqualityComparer.Default.Equals(other, p))
-                        return $"'{other.ContainingType.Name}.{other.Name}' and '{t.Name}.{p.Name}' are both \"{name}\" in JSON, and a JavaScript object has one property of a name; rename one ([JsonPropertyName])";
+                        return $"'{other.ContainingType.Name}.{other.Name}' and '{t.Name}.{p.Name}' are both \"{name}\" in JSON (names match ignoring case), and a JavaScript object has one property of a name; rename one ([JsonPropertyName])";
                     names[name] = p;
                 }
             return null;
@@ -2528,16 +2614,39 @@ namespace Blazor.AutoGen.Generator
         {
             if (target is not null && !IsListLike(target) && !(target is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>"))
                 return Error(ce, "collection expressions work for arrays and lists only");
+            // Each item converted to the element type, as C# converts it (a char to its code, an int to a float).
+            var element = ElementType(target);
             var array = "[" + string.Join(", ", ce.Elements.Select(x => x switch
             {
-                ExpressionElementSyntax ee => Value(ee.Expression),
-                SpreadElementSyntax se => "..." + Wrap(Items(_model.GetTypeInfo(se.Expression, _ct).Type, Expr(se.Expression))),
+                ExpressionElementSyntax ee => Converted(Value(ee.Expression), _model.GetTypeInfo(ee.Expression, _ct).ConvertedType, element), // (as Expr left it)
+                SpreadElementSyntax se => "..." + Spread(se, element),
                 _ => Error(x, "unsupported element"),
             })) + "]";
             // For List<T>, IList<T> and ICollection<T> C# makes a List<T>, which has a version (see $versioned).
             return target is INamedTypeSymbol t && t.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>"
                        or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>"
                 ? "$newList(" + array + ")" : array;
+        }
+
+        private string Spread(SpreadElementSyntax se, ITypeSymbol? element)
+        {
+            var type = _model.GetTypeInfo(se.Expression, _ct).Type;
+            var items = Wrap(Items(type, Expr(se.Expression)));
+            var from = IsString(type) ? _model.Compilation.GetSpecialType(SpecialType.System_Char) : ElementType(type);
+            var each = Converted("$v", from, element);
+            return each == "$v" ? items : "[..." + items + "].map($v => " + each + ")";
+        }
+
+        // A value of one type used as another, as C# converts it implicitly: a char as its UTF-16 code, a number as a
+        // float rounded to one; other implicit conversions (int to long or double, to a nullable, to a base) change nothing.
+        private static string Converted(string code, ITypeSymbol? from, ITypeSymbol? to)
+        {
+            if (from is null || to is null) return code;
+            if (IsChar(from) && !IsChar(to) && IsNumeric(to))
+                return IsNullable(from) ? "$code(" + code + ")" : Wrap(code) + ".charCodeAt(0)";
+            if (IsFloat(to) && !IsFloat(from) && IsNumeric(from))
+                return (IsNullable(from) ? "$fround(" : "Math.fround(") + code + ")";
+            return code;
         }
 
         private string Lambda(LambdaExpressionSyntax lambda)
@@ -2715,7 +2824,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Threading.Tasks.Task.CompletedTask"] = "$done", // one finished task, as in .NET, which an await doesn't wait for
             // A change moves the list's version, which a foreach over it checks ($each).
             ["System.Collections.Generic.List<T>.Add(T)"] = "$bump({this}).push({0})",
-            ["System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)"] = "$addRange($bump({this}), $notNull({0}, \"collection\"))",
+            ["System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)"] = "$addRange({this}, {0})",
             ["System.Collections.Generic.List<T>.Clear()"] = "$bump({this}).splice(0)",
             ["System.Collections.Generic.List<T>.Contains(T)"] = "{this}.includes({0})",
             ["System.Collections.Generic.List<T>.IndexOf(T)"] = "$indexOf({this}, {0})", // finds NaN, as Equals does

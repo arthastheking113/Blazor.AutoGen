@@ -973,6 +973,17 @@ public sealed class ClientOnlyTests
     [InlineData("var d = new Named { A = 1 }; return d.A;", true)]
     [InlineData("var d = new Proto { P = 1 }; return d.P;", true)]
     [InlineData("var d = new DerTwo(); return d.Url;", true)]
+    [InlineData("var d = new CaseClash(); return d.A1;", true)]
+    [InlineData("var l = new List<Plain2> { new DerPlain2() }; return l.Contains(new Plain2()) ? 1 : 0;", true)]
+    [InlineData("var s = 0; foreach (byte b in new[] { 300 }) s += b; return s;", true)]
+    [InlineData("int?[] a = { 1 }; var s = 0; foreach (int x in a) s += x; return s;", true)]
+    [InlineData("_ = Http.GetJson<Poly>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new Conv()); return 0;", true)]
+    [InlineData("_ = Http.GetJson<Inc>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new NumName()); return 0;", true)]
+    [InlineData("_ = Http.GetJson<List<Strict>>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new Plain()); return 0;", false)]
+    [InlineData("var s = 0; foreach (double d in new[] { 1 }) s += (int)d; foreach (object o in new[] { 1 }) s++; return s;", false)]
     [InlineData("Func<int>? a = null; return a == null ? 1 : 0;", false)]
     [InlineData("var l = new List<string> { \"a\" }; return l.Contains(\"a\") ? 1 : 0;", false)]
     [InlineData("var l = new List<int> { 1 }; return l.IndexOf(1);", false)]
@@ -992,11 +1003,21 @@ public sealed class ClientOnlyTests
             public class DerTwo : BaseTwo { public int Url { get; set; } }
             public class BaseOver { public virtual int V { get; set; } }
             public class Over : BaseOver { public override int V { get; set; } }
+            public class CaseClash { [System.Text.Json.Serialization.JsonPropertyName("a")] public int A1 { get; set; } [System.Text.Json.Serialization.JsonPropertyName("A")] public int A2 { get; set; } }
+            public class Plain2 { public int X { get; set; } }
+            public class DerPlain2 : Plain2 { public override bool Equals(object? o) => o is Plain2; public override int GetHashCode() => 0; }
+            [System.Text.Json.Serialization.JsonDerivedType(typeof(DerPoly), "d")] public class Poly { public int X { get; set; } }
+            public class DerPoly : Poly { }
+            public class IntConv : System.Text.Json.Serialization.JsonConverter<int> { public override int Read(ref System.Text.Json.Utf8JsonReader r, Type t, System.Text.Json.JsonSerializerOptions o) => 0; public override void Write(System.Text.Json.Utf8JsonWriter w, int v, System.Text.Json.JsonSerializerOptions o) { } }
+            public class Conv { [System.Text.Json.Serialization.JsonConverter(typeof(IntConv))] public int X { get; set; } }
+            public class Inc { [System.Text.Json.Serialization.JsonInclude] public int X { get; private set; } }
+            public class NumName { [System.Text.Json.Serialization.JsonPropertyName("1")] public int One { get; set; } }
+            [System.Text.Json.Serialization.JsonNumberHandling(System.Text.Json.Serialization.JsonNumberHandling.Strict)] public class Strict { public int X { get; set; } }
             [ClientOnly] public static partial class Ui { public static void Nothing() { } public static int R() { BODY } }
             """.Replace("BODY", body);
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
         Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && !d.Id.StartsWith("BAG", StringComparison.Ordinal)));
-        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("by value") || d.GetMessage().Contains("delegates compare") || d.GetMessage().Contains("in JSON"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("by value") || d.GetMessage().Contains("delegates compare") || d.GetMessage().Contains("in JSON") || d.GetMessage().Contains("foreach variable") || d.GetMessage().Contains("browser's JSON"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
     }
 
     // A string's items are its UTF-16 chars wherever it's a sequence of char, as .NET's are; AddRange takes any number
@@ -1028,6 +1049,44 @@ public sealed class ClientOnlyTests
             """);
         Assert.Equal("6,3,3,5,600000,2", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
         Assert.Contains("Set$=2", Script(output, "Ops"));
+    }
+
+    // Items are converted to the type they're used as: a foreach variable's, a collection expression's element type.
+    // AddRange moves a list's version only when it adds, and checks for null first.
+    [Fact]
+    public void Items_are_converted_as_dotnet_converts_them()
+    {
+        var (js, _) = Run("""
+            public struct Pp { public int X { get; set; } }
+            [ClientOnly]
+            public static partial class Ops
+            {
+                public static string Run()
+                {
+                    var s = "";
+                    foreach (int c in "ab") s += c + ",";
+                    var i = 16777217;
+                    foreach (float f in new[] { i }) s += (f - 16777216f) + ",";
+                    char c2 = 'a';
+                    int[] a = [c2];
+                    List<int> l = [c2, .. new[] { c2 }, .. "b"];
+                    float[] fa = [i];
+                    List<float> fl = [.. new[] { i }];
+                    s += (a[0] + 1) + "," + string.Join(",", l) + "," + Array.IndexOf(fa, 16777216f) + "," + fl.Contains(16777216f) + ",";
+                    var n = new List<int> { 1, 2 };
+                    var sum = 0;
+                    foreach (var x in n) { n.AddRange(new int[0]); n.AddRange(new List<int>()); sum += x; }
+                    try { foreach (var x in n) { n.AddRange(null!); } } catch (Exception e) { s += e.Message + ","; }
+                    foreach (var x in n) sum += x;
+                    var p = new List<Pp>();
+                    Pp[]? none = null;
+                    try { p.AddRange(none!); } catch (Exception e) { s += e.Message; }
+                    return s + "," + sum;
+                }
+            }
+            """);
+        Assert.Equal("97,98,0,98,97,97,98,0,True,Value cannot be null. (Parameter 'collection'),Value cannot be null. (Parameter 'collection'),6",
+            Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
     }
 
     // l[i] ??= v changes a list only when it writes, so a foreach over it goes on when nothing is written.
