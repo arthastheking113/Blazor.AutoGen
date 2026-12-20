@@ -959,6 +959,77 @@ public sealed class ClientOnlyTests
         Assert.Equal("inner", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
     }
 
+    // Delegates and items .NET compares by value (anonymous types, classes defining Equals) are build errors where .NET
+    // compares them; so are two properties of one JSON name and one named "__proto__", which a JavaScript object can't hold.
+    [Theory]
+    [InlineData("Func<int> a = () => 1, b = a; return a == b ? 1 : 0;", true)]
+    [InlineData("Action a = () => { }; return a != Ui.Nothing ? 1 : 0;", true)]
+    [InlineData("var l = new List<Action>(); Action a = () => { }; return l.Contains(a) ? 1 : 0;", true)]
+    [InlineData("var l = new List<Eq> { new Eq() }; return l.Contains(new Eq()) ? 1 : 0;", true)]
+    [InlineData("var l = new List<EqT>(); return l.IndexOf(new EqT());", true)]
+    [InlineData("var l = new List<DerEq>(); return l.IndexOf(new DerEq());", true)]
+    [InlineData("var a = new[] { new { X = 1 } }; return Array.IndexOf(a, new { X = 1 });", true)]
+    [InlineData("var d = new Two { URL = 1, Url = 2 }; return d.URL;", true)]
+    [InlineData("var d = new Named { A = 1 }; return d.A;", true)]
+    [InlineData("var d = new Proto { P = 1 }; return d.P;", true)]
+    [InlineData("var d = new DerTwo(); return d.Url;", true)]
+    [InlineData("Func<int>? a = null; return a == null ? 1 : 0;", false)]
+    [InlineData("var l = new List<string> { \"a\" }; return l.Contains(\"a\") ? 1 : 0;", false)]
+    [InlineData("var l = new List<int> { 1 }; return l.IndexOf(1);", false)]
+    [InlineData("var l = new List<Plain> { new Plain() }; return l.Contains(new Plain()) ? 1 : 0;", false)]
+    [InlineData("var d = new Over { V = 2 }; return d.V;", false)]
+    public void Values_compared_by_value_and_clashing_json_names_fail_the_build(string body, bool fails)
+    {
+        var source = Usings + """
+            public class Eq { public override bool Equals(object? o) => o is Eq; public override int GetHashCode() => 0; }
+            public class DerEq : Eq { }
+            public class EqT : IEquatable<EqT> { public bool Equals(EqT? o) => o is not null; }
+            public class Plain { public int X { get; set; } }
+            public class Two { public int URL { get; set; } public int Url { get; set; } }
+            public class Named { [System.Text.Json.Serialization.JsonPropertyName("b")] public int A { get; set; } public int B { get; set; } }
+            public class Proto { [System.Text.Json.Serialization.JsonPropertyName("__proto__")] public int P { get; set; } }
+            public class BaseTwo { public int URL { get; set; } }
+            public class DerTwo : BaseTwo { public int Url { get; set; } }
+            public class BaseOver { public virtual int V { get; set; } }
+            public class Over : BaseOver { public override int V { get; set; } }
+            [ClientOnly] public static partial class Ui { public static void Nothing() { } public static int R() { BODY } }
+            """.Replace("BODY", body);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
+        Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && !d.Id.StartsWith("BAG", StringComparison.Ordinal)));
+        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("by value") || d.GetMessage().Contains("delegates compare") || d.GetMessage().Contains("in JSON"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+    }
+
+    // A string's items are its UTF-16 chars wherever it's a sequence of char, as .NET's are; AddRange takes any number
+    // of items; a local named Set doesn't hide JavaScript's Set.
+    [Fact]
+    public void A_string_is_its_chars_and_add_range_takes_many_items()
+    {
+        var (js, output) = Run("""
+            [ClientOnly]
+            public static partial class Ops
+            {
+                public static string Run()
+                {
+                    var s = "a😀";
+                    var l = new List<char>(s);
+                    l.AddRange(s);
+                    char[] a = [.. s];
+                    IEnumerable<char> e = s;
+                    var n = 0;
+                    foreach (var c in e) n++;
+                    var joined = string.Join(",", e);
+                    var big = new List<int>();
+                    big.AddRange(new int[300000]);
+                    big.AddRange(big);
+                    var Set = 2;
+                    return l.Count + "," + a.Length + "," + n + "," + joined.Length + "," + big.Count + "," + Set;
+                }
+            }
+            """);
+        Assert.Equal("6,3,3,5,600000,2", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
+        Assert.Contains("Set$=2", Script(output, "Ops"));
+    }
+
     // l[i] ??= v changes a list only when it writes, so a foreach over it goes on when nothing is written.
     [Fact]
     public void A_coalescing_assignment_that_writes_nothing_leaves_a_list_unchanged()

@@ -1586,7 +1586,11 @@ properties on the class (nothing it kept would be shared between the browser and
 generic methods, operators and conversions your types define (`operator +`, `implicit operator`),
 combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, aren't JavaScript's `JSON`),
 `string.Join` over `object` items held in a variable (a boxed `float` or enum is only a number there),
-`Contains`/`IndexOf` on structs and records (which compare by value), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
+`Contains`/`IndexOf` on structs, records, anonymous types and classes that override `Equals` or implement
+`IEquatable<T>` (which compare by value), `==` between delegates and `Contains`/`IndexOf` among them (.NET makes a
+lambda that captures nothing once; JavaScript makes a new function each time), two properties of a data type with one
+JSON name (`URL` and `Url`, or a `[JsonPropertyName]` taken twice) or one named `"__proto__"` (a JavaScript object
+has one property of a name, and `__proto__` is its prototype), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
 rules), a data type's settable property whose accessors run code (a body, or C# 14's `field`: .NET runs it on
 every read and write, a JavaScript object's property doesn't), integer arithmetic and conversions that can overflow in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`
@@ -1678,7 +1682,7 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 |---|---|---|---|
 | One method that toggles a class | 682 bytes | 421 | 351 |
 | The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,533 bytes | 2,138 | 1,866 |
-| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 31,983 bytes | 10,538 | 9,365 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 32,045 bytes | 10,563 | 9,375 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's

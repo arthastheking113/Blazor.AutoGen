@@ -214,7 +214,7 @@ namespace Blazor.AutoGen.Generator
                     // An array can be written to meanwhile, so the check is only for the other collections.
                     var items = IsString(collection) ? Wrap(Expr(fe.Expression)) + ".split(\"\")"
                         : collection is IArrayTypeSymbol ? Wrap(Expr(fe.Expression))
-                        : "$each(" + Expr(fe.Expression) + ")";
+                        : "$each(" + (IsChar(ElementType(collection)) ? "$chars(" + Expr(fe.Expression) + ")" : Expr(fe.Expression)) + ")";
                     var variable = Name(local?.Name ?? fe.Identifier.ValueText);
                     if (IsStructDto(local?.Type) || IsFloat(local?.Type) && IsFloat(ElementType(collection)))
                     {
@@ -653,6 +653,8 @@ namespace Blazor.AutoGen.Generator
                 INamedTypeSymbol { TypeArguments.Length: 1 } n => n.TypeArguments[0],
                 _ => null,
             };
+            // A string's items are its UTF-16 chars, where JavaScript's iterator yields code points.
+            if (IsString(collection) || IsChar(element)) return "$chars(" + code + ")";
             return IsStructDto(element) ? Wrap(code) + ".map($v => " + Copy(element!, "$v") + ")" : code;
         }
 
@@ -999,7 +1001,7 @@ namespace Blazor.AutoGen.Generator
                 if (t.SpecialType is SpecialType.System_String or SpecialType.System_Char) return "$wstr";
                 if ((t is IArrayTypeSymbol || IsListLike(t) || t.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.IEnumerable<T>")
                     && t.SpecialType != SpecialType.System_String && ElementType(t) is { } element)
-                    return Write(element) is { } each ? "(($x) => $x == null ? $x : $x.map(" + each + "))" : null;
+                    return Write(element) is { } each ? "(($x) => $x == null ? $x : " + (IsChar(element) ? "$chars($x)" : "$x") + ".map(" + each + "))" : null;
                 if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
                 if (types.TryGetValue(dto, out var known)) return known;
                 var fn = "$w" + types.Count;
@@ -1169,8 +1171,9 @@ namespace Blazor.AutoGen.Generator
                     case "System.Collections.Generic.List<T>.IndexOf(T)":
                     case "System.Array.IndexOf(T[], T)":
                         var item = symbol.Parameters[symbol.Parameters.Length - 1].Type;
-                        if (IsStructDto(item) || IsRecord(item))
-                            return Error(inv, "structs and records are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
+                        if (IsStructDto(item) || IsRecord(item) || item.IsAnonymousType || HasOwnEquals(item))
+                            return Error(inv, "structs, records, anonymous types and classes that define Equals are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
+                        if (IsDelegate(item)) return Error(inv, DelegateEquality);
                         if (Untyped(item)) return Error(inv, UntypedReason);
                         break;
                 }
@@ -1389,6 +1392,9 @@ namespace Blazor.AutoGen.Generator
             if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression
                 && (Untyped(_model.GetTypeInfo(b.Left, _ct).Type) || Untyped(_model.GetTypeInfo(b.Right, _ct).Type)))
                 return Error(b, UntypedReason);
+            if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression
+                && (IsDelegate(_model.GetTypeInfo(b.Left, _ct).Type) || IsDelegate(_model.GetTypeInfo(b.Right, _ct).Type)))
+                return Error(b, DelegateEquality);
             if (kind is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression && IsDelegateCombination(b.Left))
                 return Error(b, "combining delegates isn't supported: a JavaScript function holds one");
             var left = _model.GetTypeInfo(b.Left, _ct).Type;
@@ -1702,6 +1708,22 @@ namespace Blazor.AutoGen.Generator
         private static bool Untyped(ITypeSymbol? t) =>
             t is not null && (t.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum
                               || t.TypeKind is TypeKind.Interface or TypeKind.TypeParameter or TypeKind.Dynamic);
+
+        private static bool IsDelegate(ITypeSymbol? t) =>
+            t is { TypeKind: TypeKind.Delegate } || t?.ToDisplayString() is "System.Delegate" or "System.MulticastDelegate";
+
+        private const string DelegateEquality = "delegates compare by their method and target in .NET, where a lambda that captures nothing is made once, and by reference in JavaScript, where each evaluation makes a new function; compare something else";
+
+        // A class that overrides Equals or implements IEquatable<T> (itself or a base): List.Contains and IndexOf use it.
+        private static bool HasOwnEquals(ITypeSymbol t)
+        {
+            // (string and the numbers are found by value in JavaScript too.)
+            if (t.TypeKind != TypeKind.Class || t.SpecialType != SpecialType.None) return false;
+            for (var b = t as INamedTypeSymbol; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
+                if (b.GetMembers("Equals").OfType<IMethodSymbol>().Any(m => m.IsOverride && m.Parameters.Length == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Object))
+                    return true;
+            return t.AllInterfaces.Any(i => i.OriginalDefinition.ToDisplayString() == "System.IEquatable<T>");
+        }
 
         private const string UntypedReason = "values of object, an interface or a type parameter don't carry their .NET type in JavaScript, which .NET's equality and patterns use (a boxed 5 isn't 5.0, two equal strings are two objects); compare values of their own types";
 
@@ -2416,6 +2438,21 @@ namespace Blazor.AutoGen.Generator
                             && (hidden.DeclaredAccessibility != Accessibility.Private || UsedInItsType(hidden)))
                             return $"'{t.Name}.{p.Name}' hides '{hidden.ContainingType.Name}.{p.Name}' ('new'): .NET keeps two values, and a JavaScript object has one property of a name";
                 }
+            // A property is the JavaScript property of its JSON name: two of one name ('URL' and 'Url', or a
+            // [JsonPropertyName] taken twice) would share one value, and "__proto__" sets the object's prototype.
+            var names = new Dictionary<string, IPropertySymbol>(StringComparer.Ordinal);
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                // (A private property its type's code doesn't use isn't one, as for 'new' above.)
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer && !p.IsOverride && p.Name != "EqualityContract"
+                             && (p.DeclaredAccessibility != Accessibility.Private || UsedInItsType(p))))
+                {
+                    var name = JsonName(p);
+                    if (name == "__proto__")
+                        return $"'{t.Name}.{p.Name}' is named \"__proto__\" in JSON, which in JavaScript is the object's prototype, not a property; name it otherwise ([JsonPropertyName])";
+                    if (names.TryGetValue(name, out var other) && !SymbolEqualityComparer.Default.Equals(other, p))
+                        return $"'{other.ContainingType.Name}.{other.Name}' and '{t.Name}.{p.Name}' are both \"{name}\" in JSON, and a JavaScript object has one property of a name; rename one ([JsonPropertyName])";
+                    names[name] = p;
+                }
             return null;
         }
 
@@ -2678,7 +2715,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Threading.Tasks.Task.CompletedTask"] = "$done", // one finished task, as in .NET, which an await doesn't wait for
             // A change moves the list's version, which a foreach over it checks ($each).
             ["System.Collections.Generic.List<T>.Add(T)"] = "$bump({this}).push({0})",
-            ["System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)"] = "$bump({this}).push(...$notNull({0}, \"collection\"))",
+            ["System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)"] = "$addRange($bump({this}), $notNull({0}, \"collection\"))",
             ["System.Collections.Generic.List<T>.Clear()"] = "$bump({this}).splice(0)",
             ["System.Collections.Generic.List<T>.Contains(T)"] = "{this}.includes({0})",
             ["System.Collections.Generic.List<T>.IndexOf(T)"] = "$indexOf({this}, {0})", // finds NaN, as Equals does
@@ -3095,7 +3132,7 @@ namespace Blazor.AutoGen.Generator
             // globals the templates use
             "document", "window", "navigator", "location", "history", "localStorage", "sessionStorage", "console", "fetch",
             "JSON", "Math", "Number", "String", "Error", "Array", "Object", "Promise", "setTimeout", "clearTimeout",
-            "setInterval", "clearInterval", "globalThis",
+            "setInterval", "clearInterval", "globalThis", "Set",
         };
 
         private static string Name(string name) => Reserved.Contains(name) ? name + "$" : name;

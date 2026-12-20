@@ -48,7 +48,10 @@ All notable changes to this project are documented here. The format follows
   it), what needs a value's .NET type when it's held as `object`, an interface or a type parameter (`==`, constant
   patterns and `switch`, `Contains`/`IndexOf`, unboxing and casts to a derived type), array covariance (through `IList<T>`, `ICollection<T>` too), a `switch`
   expression with no `_` arm over a `[Flags]` enum or one with members of one value, and two `[ClientOnly]` classes of
-  one name in a server's projects; `throw;` rethrows the exception caught after its variable is assigned; an internal
+  one name in a server's projects, `Contains`/`IndexOf` on anonymous types and classes that define `Equals`, `==` between
+  delegates and finding them in a list, and two properties of one JSON name or one named `"__proto__"`; a string used as
+  a sequence of `char` (`new List<char>(s)`, `AddRange`, `[.. s]`, `foreach` over `IEnumerable<char>`, `string.Join`)
+  is its UTF-16 chars, `List.AddRange` takes any number of items, and a local named `Set` is renamed; `throw;` rethrows the exception caught after its variable is assigned; an internal
   method's `Js` helper is internal. The README notes that `Math.Sin`, `Cbrt` and the like may differ from .NET in the
   last bit.
 

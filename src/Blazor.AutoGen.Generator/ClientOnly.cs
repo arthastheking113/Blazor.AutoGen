@@ -361,7 +361,7 @@ namespace Blazor.AutoGen.Generator
         private const string Runtime =
             "const $throw = e => { throw e; };\n" +
             // string.Join: a null separator is none, null items throw .NET's ArgumentNullException (p: the parameter's name).
-            "const $join = (s, v, p, f) => { if (v == null) throw new Error(\"Value cannot be null. (Parameter '\" + p + \"')\"); v = [...v]; return (f ? v.map(x => f(x)) : v).join(s ?? \"\"); };\n" +
+            "const $join = (s, v, p, f) => { if (v == null) throw new Error(\"Value cannot be null. (Parameter '\" + p + \"')\"); v = $chars(v); v = [...v]; return (f ? v.map(x => f(x)) : v).join(s ?? \"\"); };\n" +
             // What a catch sees: a null dereference (JavaScript's TypeError on null or undefined, in any engine's words, some
             // of which name the list version's Symbol instead, or throw null) as .NET's NullReferenceException. An error
             // from other JavaScript (JsObject's calls, $ext) keeps its own message ($keep).
@@ -398,6 +398,8 @@ namespace Blazor.AutoGen.Generator
             // leave it out).
             "const $ver = Symbol(\"version\");\n" +
             "const $bump = l => { l[$ver] = (l[$ver] | 0) + 1; return l; };\n" +
+            "const $addRange = (l, v) => { for (const x of [...$chars(v)]) l.push(x); };\n" +
+            "const $chars = v => typeof v === \"string\" ? v.split(\"\") : v;\n" +
             // The index is checked first: a call that throws hasn't changed the list.
             "const $removeAt = (l, i) => { $range(i, l.length, 1); $bump(l).splice(i, 1); };\n" +
             "const $wi = (l, i, k) => { $range(i, l.length, k); if ($versioned(l, k)) $bump(l); return i; };\n" +
