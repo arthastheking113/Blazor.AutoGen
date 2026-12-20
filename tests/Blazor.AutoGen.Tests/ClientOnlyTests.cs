@@ -1122,10 +1122,15 @@ public sealed class ClientOnlyTests
             public class D0 : B0 { public int Y { get; set; } = Ops.Say("derived init"); }
             public abstract class Shape { public abstract int Sides { get; } }
             public class Tri : Shape { public override int Sides { get { Ops.Say("get"); return 3; } } }
+            public abstract class Sh { public abstract int[] Arr { get; } public abstract Box Inner { get; } }
+            public class Box { public int N { get; set; } }
+            public class Tr : Sh { public override int[] Arr => Ops.MakeArr(); public override Box Inner => Ops.MakeBox(); }
             [ClientOnly]
             public static partial class Ops
             {
                 public static int Say(string s) { Console.WriteLine(s); return 1; }
+                public static int[] MakeArr() { Say("arr"); return new int[2]; }
+                public static Box MakeBox() { Say("inner"); return new Box(); }
                 private static string? N() => null;
                 private static int[]? NA() => null;
                 private static List<int>? NL() => null;
@@ -1150,11 +1155,47 @@ public sealed class ClientOnlyTests
                     Shape s = new Tri();
                     var r = s.Sides > 2;
                     Console.WriteLine(r);
+                    Sh h = new Tr();
+                    h.Arr[0] = 5; h.Arr[1] += 2; h.Inner.N++; h.Inner.N += 2;
+                    T(() => double.Parse("NaN\0"));
+                    T(() => { List<double> b = [.. NA()!]; });
                 }
             }
             """);
-        Assert.Equal("x|Object reference not set to an instance of an object.|i1|Index was outside the bounds of the array.|i2|Object reference not set to an instance of an object.|i3|Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')|i4|Object reference not set to an instance of an object.|5,5,5|The input string '1e1,0' was not in a correct format.|Value cannot be null. (Parameter 'source')|Object reference not set to an instance of an object.|Object reference not set to an instance of an object.|Value cannot be null. (Parameter 'collection')|init A|value B|arg B|init A|value A|derived init|base init|get|True",
+        Assert.Equal("x|Object reference not set to an instance of an object.|i1|Index was outside the bounds of the array.|i2|Object reference not set to an instance of an object.|i3|Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')|i4|Object reference not set to an instance of an object.|5,5,5|The input string '1e1,0' was not in a correct format.|Value cannot be null. (Parameter 'source')|Object reference not set to an instance of an object.|Object reference not set to an instance of an object.|Value cannot be null. (Parameter 'collection')|init A|value B|arg B|init A|value A|derived init|base init|get|True|arr|arr|inner|inner|The input string 'NaN\0' was not in a correct format.|Object reference not set to an instance of an object.",
             Call(js, "(BlazorAutoGen['Ops'].Run(), logged.join('|'))").AsString());
+    }
+
+    // Initializers another project recorded run as .NET runs them: before the values given, the derived type's first.
+    [Fact]
+    public void Initializers_recorded_elsewhere_run_first_derived_first()
+    {
+        const string types = """
+            namespace T
+            {
+                [ClientOnly] public static partial class Lx { public static int Say(string s) { Console.WriteLine(s); return 1; } }
+                public class LB { public int B { get; set; } public int A { get; set; } = Lx.Say("lib init A"); }
+                public class LB0 { public int X { get; set; } = Lx.Say("lib base init"); }
+                public class LD0 : LB0 { public int Y { get; set; } = Lx.Say("lib derived init"); }
+            }
+            """;
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out var libDiagnostics);
+        Assert.DoesNotContain(libDiagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        using var image = new MemoryStream();
+        Assert.True(compiled.Emit(image).Success);
+        var app = Usings + """
+            [ClientOnly] public static partial class Ui
+            {
+                private static int Say(string s) { Console.WriteLine(s); return 2; }
+                public static void R() { _ = new T.LB { B = Say("value B") }; _ = new T.LD0(); }
+            }
+            """;
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(app, ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        var engine = new Engine();
+        engine.Execute(FakeBrowser);
+        engine.Execute(Bundle(output));
+        Assert.Equal("lib init A|value B|lib derived init|lib base init", Call(engine, "(BlazorAutoGen['Ui'].R(), logged.join('|'))").AsString());
     }
 
     // Items are converted to the type they're used as: a foreach variable's, a collection expression's element type.

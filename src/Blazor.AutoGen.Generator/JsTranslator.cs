@@ -1394,7 +1394,7 @@ namespace Blazor.AutoGen.Generator
             if (!write)
                 return IsFloat(ElementType(type)) ? (IsNullable(ElementType(type)) ? "$fround" : "Math.fround") + "($at(" + receiver + ", " + i + kind + "))" : "$at(" + receiver + ", " + i + kind + ")";
             // A list's write moves its version (after the check: a write that throws changes nothing); an array has none.
-            if (IsSimple(receiver) && !byRef)
+            if (IsSimple(receiver) && !byRef && !ComputedRead(ea.Expression))
                 return kind.Length == 0 ? receiver + "[$range(" + i + ", " + receiver + ".length)]" : receiver + "[$wi(" + receiver + ", " + i + kind + ")]";
             return "$ref(" + receiver + ", " + i + (kind.Length == 0 ? ", 0" : kind) + ").v";
         }
@@ -1598,7 +1598,7 @@ namespace Blazor.AutoGen.Generator
         // element's $ref, in a parameter. Null when it can't be held.
         private string? ReadWrite(ExpressionSyntax left, string target, ExpressionSyntax? value, SyntaxNode node, Func<string, string, string> build)
         {
-            if (ReadsTwice(target)) return build(target, ReadOf(left, target));
+            if (ReadsTwice(target) && !ComputedRead(left)) return build(target, ReadOf(left, target));
             while (left is ParenthesizedExpressionSyntax p) left = p.Expression;
             var held = "$h" + _temp++;
             string holder, heldTarget, heldRead;
@@ -2167,6 +2167,25 @@ namespace Blazor.AutoGen.Generator
             // The literal lists the properties in their declared order (as JSON does), which is the order JavaScript
             // evaluates them in. C# evaluates them as written: when the two differ and a value can tell (a call), the
             // values are evaluated first, in C#'s order, as a function's arguments.
+            // Initializers recorded by the project that compiled the type, which may run code (a call): .NET runs them
+            // before the values given, the derived type's before its base's, every one (a value given replaces its result).
+            var inits = new List<(string Name, string Code)>();
+            if (!zeros)
+                for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                    foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
+                        if (p.DeclaringSyntaxReferences.Length == 0 && properties.Any(x => SymbolEqualityComparer.Default.Equals(x, p))
+                            && Recorded(p) is { } recorded && !IsLiteralCode(recorded) && !IsSimple(recorded))
+                            inits.Add((p.Name, recorded));
+            if (inits.Count > 0)
+            {
+                var names = inits.Select((_, k) => "$i" + k).Concat(evaluated.Select((_, k) => "$v" + k)).ToList();
+                var initial = new Dictionary<string, string>(StringComparer.Ordinal);
+                for (var k = 0; k < inits.Count; k++) initial[inits[k].Name] = names[k];
+                for (var k = 0; k < evaluated.Count; k++) initial[evaluated[k].Name] = names[inits.Count + k];
+                var body = properties.Select(p => PropertyKey(p) + ": " + (initial.TryGetValue(p.Name, out var v) ? v : Initial(p)));
+                return "((" + string.Join(", ", names) + ") => ({ " + string.Join(", ", body) + " }))("
+                       + string.Join(", ", inits.Select(i => i.Code).Concat(evaluated.Select(e => e.Code))) + ")";
+            }
             var order = evaluated.Select(e => properties.FindIndex(p => p.Name == e.Name)).ToList();
             if (order.Zip(order.Skip(1), (x, y) => x > y).Any(b => b) && !evaluated.All(e => IsSimple(e.Code) || IsLiteralCode(e.Code)))
             {
@@ -2709,6 +2728,9 @@ namespace Blazor.AutoGen.Generator
         private static string? LoneSpreadNull(ITypeSymbol? source, ITypeSymbol? target)
         {
             static string? Definition(ITypeSymbol? t) => t is INamedTypeSymbol n ? n.OriginalDefinition.ToDisplayString() : null;
+            // (Items converted to another element type go through another lowering, which reads the source: NRE.)
+            var sourceElement = source?.SpecialType == SpecialType.System_String ? "char" : ElementType(source)?.ToDisplayString();
+            if (sourceElement is null || sourceElement != ElementType(target)?.ToDisplayString()) return null;
             var to = target is IArrayTypeSymbol ? "array" : Definition(target);
             var from = Definition(source);
             if (from == "System.Collections.Generic.List<T>") return to == from ? "source" : null;

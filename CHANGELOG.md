@@ -62,7 +62,8 @@ All notable changes to this project are documented here. The format follows
   throws what C# throws; initializers that run code run first, the derived type's before its base's; anonymous members
   of one JavaScript name, a `switch` or repeated pattern on a virtual property, `with` through a base whose derived
   record has a computed property, `Half`/`Int128`/`BigInteger` and the like, and another project's initializer it
-  couldn't translate are build errors, JSON names that are numbers
+  couldn't translate are build errors; initializers another project recorded run first too, and a write through a
+  virtual getter reads it once, JSON names that are numbers
   or match ignoring case, and `Contains`/`IndexOf` on a class a derived class defines `Equals` in; `throw;` rethrows the exception caught after its variable is assigned; an internal
   method's `Js` helper is internal. The README notes that `Math.Sin`, `Cbrt` and the like may differ from .NET in the
   last bit.

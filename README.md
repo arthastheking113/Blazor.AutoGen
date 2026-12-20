@@ -1695,7 +1695,7 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 |---|---|---|---|
 | One method that toggles a class | 682 bytes | 421 | 351 |
 | The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,606 bytes | 2,173 | 1,900 |
-| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 32,345 bytes | 10,668 | 9,454 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 32,400 bytes | 10,680 | 9,484 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's

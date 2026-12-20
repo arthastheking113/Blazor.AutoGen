@@ -644,6 +644,7 @@ namespace Blazor.AutoGen.Generator
               if (c.g === "\u00a0" || c.g === "\u202f") i = i.replace(/ /g, ""); // .NET takes a typed space for either no-break space
               const n = i + (k >= 0 ? "." + t.slice(k + c.d.length) : e >= 0 ? t.slice(e) : "");
               if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(n)) return Number(n);
+              if (/\0$/.test(String(s).replace($ws, ""))) throw $bad(s); // NULs only after digits
               const u = t.replace(/^[+-]/, "").toLowerCase();
               // Only the culture's own symbols: "Infinity" invariantly, "\u221e" in most languages.
               if (u === c.inf.toLowerCase()) return t[0] === "-" ? -Infinity : Infinity;
