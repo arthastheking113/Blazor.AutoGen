@@ -48,7 +48,14 @@ namespace Blazor.AutoGen.Generator
 
                 int start = i;
                 if (c == '"' || c == '\'') i = SkipString(js, i);
-                else if (c == '`') i = SkipTemplate(js, i);
+                else if (c == '`')
+                {
+                    // A template literal: its text as it is, its ${...} expressions minified.
+                    i = Template(js, i, sb);
+                    last = '`';
+                    word = "";
+                    continue;
+                }
                 else if (c == '/' && RegexMayStart(last, word)) i = SkipRegex(js, i);
                 else if (IsWord(c))
                 {
@@ -58,12 +65,63 @@ namespace Blazor.AutoGen.Generator
                     last = js[i - 1];
                     continue;
                 }
+                else if (c == '(' && "(,[=:?".IndexOf(last) >= 0 && NumberInParentheses(js, i) is { } end)
+                {
+                    // f((5), (-1)), a === (1): a number between delimiters needs no parentheses (where a . or an operator
+                    // may follow, as in (5).toString() or (-1) ** 2, they stay).
+                    sb.Append(js, i + 1, end - i - 1);
+                    last = js[end - 1];
+                    word = "";
+                    i = end + 1;
+                    continue;
+                }
                 else i++;
                 sb.Append(js, start, i - start);
                 last = js[i - 1];
                 word = "";
             }
             return sb.ToString();
+        }
+
+        // The end (the ')') of "(digits)" or "(-digits)" at i, with an optional fraction, when what follows is ) , ] ; : ? }
+        // or nothing.
+        private static int? NumberInParentheses(string js, int i)
+        {
+            var k = i + 1;
+            if (k < js.Length && js[k] == '-') k++;
+            var digits = k;
+            while (k < js.Length && char.IsDigit(js[k])) k++;
+            if (k == digits) return null;
+            if (k < js.Length && js[k] == '.')
+            {
+                var fraction = ++k;
+                while (k < js.Length && char.IsDigit(js[k])) k++;
+                if (k == fraction) return null;
+            }
+            if (k >= js.Length || js[k] != ')') return null;
+            var next = k + 1;
+            while (next < js.Length && js[next] == ' ') next++;
+            return next >= js.Length || "),];:?}".IndexOf(js[next]) >= 0 ? k : null;
+        }
+
+        // A template literal from its opening ` at i: copied, each ${...} expression minified. Returns the index after it.
+        private static int Template(string js, int i, StringBuilder sb)
+        {
+            sb.Append('`');
+            i++;
+            while (i < js.Length && js[i] != '`')
+            {
+                if (js[i] == '\\') { sb.Append(js, i, System.Math.Min(2, js.Length - i)); i += 2; }
+                else if (js[i] == '$' && i + 1 < js.Length && js[i + 1] == '{')
+                {
+                    var end = SkipExpression(js, i + 2); // after its }
+                    sb.Append("${").Append(Minify(js.Substring(i + 2, end - 1 - (i + 2)))).Append('}');
+                    i = end;
+                }
+                else sb.Append(js[i++]);
+            }
+            if (i < js.Length) { sb.Append('`'); i++; }
+            return i;
         }
 
         private static bool IsWord(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '$' || c > 127;

@@ -45,6 +45,8 @@ namespace Blazor.AutoGen.Generator
         private string? _self;                  // in a data type's constructor (or getter): the object, which 'this' and its own properties name
         private readonly HashSet<IMethodSymbol> _constructing = new(SymbolEqualityComparer.Default); // constructors being translated
         private INamedTypeSymbol? _concrete;    // the type of the object a constructor being translated makes
+        private bool _callsOwn;                 // a method of _class calls one of its own ($C)
+        private INamedTypeSymbol? _class;       // the [ClientOnly] class being translated (Translate), whose object is $C
         private bool _recording;                // translating a constructor for its project to record (RecordedConstructorScript)
 
         private JsTranslator(Compilation compilation, CancellationToken ct)
@@ -57,11 +59,14 @@ namespace Blazor.AutoGen.Generator
         public static (string Script, List<DiagnosticInfo> Diagnostics) Translate(INamedTypeSymbol type, IEnumerable<IMethodSymbol> methods,
             Compilation compilation, CancellationToken ct)
         {
-            var t = new JsTranslator(compilation, ct);
-            var sb = new StringBuilder();
-            sb.Append("$B[").Append(Str(ScriptName(type))).Append("] = {\n");
-            foreach (var m in methods) t.Method(m, sb);
-            sb.Append("};\n");
+            var t = new JsTranslator(compilation, ct) { _class = type };
+            var body = new StringBuilder();
+            foreach (var m in methods) t.Method(m, body);
+            // When its methods call each other, $C names the class's object, in a block of its own.
+            var calls = t._callsOwn;
+            var sb = new StringBuilder(calls ? "{\nconst $C = " : "");
+            sb.Append("$B[").Append(Str(ScriptName(type))).Append("] = {\n").Append(body).Append("};\n");
+            if (calls) sb.Append("}\n");
             return (sb.ToString(), t._diagnostics);
         }
 
@@ -742,7 +747,12 @@ namespace Blazor.AutoGen.Generator
 
         private readonly Dictionary<IAssemblySymbol, HashSet<string>> _scripts = new(SymbolEqualityComparer.Default);
 
-        private static string Ref(IMethodSymbol method) => "$B[" + Str(ScriptName(method.ContainingType)) + "]." + method.Name;
+        private string Ref(IMethodSymbol method)
+        {
+            if (!SymbolEqualityComparer.Default.Equals(method.ContainingType, _class)) return "$B[" + Str(ScriptName(method.ContainingType)) + "]." + method.Name;
+            _callsOwn = true;
+            return "$C." + method.Name;
+        }
 
         // A property: obj.Prop, Prop, or .Prop after ?. (receiver null: the member is reached through _binding).
         // receiverCode: the receiver already translated (a name that holds it, see Compound), instead of translating receiver.

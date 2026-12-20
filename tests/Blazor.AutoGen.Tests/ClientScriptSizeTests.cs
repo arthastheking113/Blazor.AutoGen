@@ -121,7 +121,7 @@ public sealed class ClientScriptSizeTests
     [Theory]
     [InlineData("toggle", 800, 450)]
     [InlineData("sample", 4_700, 2_000)] // with the check that Http.GetJson<int> reads an int as .NET does
-    [InlineData("everything", 32_500, 9_500)] // with .NET's case tables (3.4 KB, 1 KB in Brotli), carried only by apps that change case
+    [InlineData("everything", 27_600, 8_300)] // with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
     public void The_script_carries_only_the_helpers_its_methods_use(string app, int plainBudget, int brotliBudget)
     {
         var script = app switch
@@ -136,6 +136,25 @@ public sealed class ClientScriptSizeTests
         _output.WriteLine($"{app} helpers: {string.Join(" ", helpers)}");
         Assert.True(plain <= plainBudget, $"{app}: {plain} bytes, over {plainBudget}");
         Assert.True(brotli <= brotliBudget, $"{app}: {brotli} bytes after Brotli, over {brotliBudget}");
+    }
+
+    // The minifier drops a number's parentheses only between delimiters, and minifies a template literal's expressions,
+    // not its text.
+    [Theory]
+    [InlineData("f((5), (-1), (2.5))", "f(5,-1,2.5)")]
+    [InlineData("a === (1) ? (-1) : (0)", "a===1?-1:0")]
+    [InlineData("x -= (-1);", "x-=-1;")]
+    [InlineData("(5).toString()", "(5).toString()")]
+    [InlineData("f((-1) ** 2)", "f((-1)**2)")]
+    [InlineData("a - (-1)", "a-(-1)")]
+    [InlineData("return (5);", "return(5);")]
+    [InlineData("`a  b ${ f( x ,  1 ) } c`", "`a  b ${f(x,1)} c`")]
+    [InlineData("`${ `in ${ a + b }` }`", "`${`in ${a+b}`}`")]
+    [InlineData("s = \"(5)\" + `(5)`", "s=\"(5)\"+`(5)`")]
+    public void The_minifier_keeps_what_the_code_does(string js, string minified)
+    {
+        var minifier = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.JsMinifier", throwOnError: true)!;
+        Assert.Equal(minified, (string)minifier.GetMethod("Minify")!.Invoke(null, [js])!);
     }
 
     // The generator's ClientOnly.Helpers and HelpersFor, which are internal.

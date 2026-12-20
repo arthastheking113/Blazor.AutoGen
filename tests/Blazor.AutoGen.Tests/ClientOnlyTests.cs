@@ -1960,6 +1960,38 @@ public sealed class ClientOnlyTests
         Assert.True(unshared.Count <= 200, $"{unshared.Count} letters cased on one side only, more than Unicode versions explain: {string.Join(" ", unshared)}");
     }
 
+    // The script cases a code point as the browser does, one for one, corrected by UpperDiff / LowerDiff: in a browser's
+    // engine (node's V8 and ICU, when node is on the PATH), that gives .NET's tables, every code point.
+    [Theory]
+    [InlineData(true, "UpperRuns", "UpperDiff")]
+    [InlineData(false, "LowerRuns", "LowerDiff")]
+    public void The_browsers_case_mapping_with_the_differences_is_dotnets(bool upper, string field, string diffField)
+    {
+        var runtime = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.ClientOnly", throwOnError: true)!;
+        string Field(string name) => (string)runtime.GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        var script = $$"""
+            const parse = runs => { const m = new Map(); for (const run of runs.split(";")) { if (!run) continue; const [a, n, st, d] = run.split(" ");
+              let c = parseInt(a, 36); const delta = parseInt(d, 36); for (let k = n ? parseInt(n, 36) : 1; k > 0; k--, c += st ? 2 : 1) m.set(c, c + delta); } return m; };
+            const net = parse({{JsLiteral.String(Field(field))}}), diff = parse({{JsLiteral.String(Field(diffField))}});
+            const one = c => { const t = String.fromCodePoint(c), r = {{(upper ? "t.toUpperCase()" : "t.toLowerCase()")}}, d = r.codePointAt(0); return r.length === (d > 0xffff ? 2 : 1) ? d : c; };
+            const wrong = [];
+            for (let c = 0; c <= 0x10ffff; c++) { if (c >= 0xd800 && c <= 0xdfff) continue; if ((diff.get(c) ?? one(c)) !== (net.get(c) ?? c)) wrong.push(c.toString(16)); }
+            console.log(wrong.length + " " + wrong.slice(0, 40).join(" "));
+            """;
+        var file = Path.Combine(Path.GetTempPath(), "bag-case-" + Guid.NewGuid().ToString("N") + ".js");
+        File.WriteAllText(file, script);
+        try
+        {
+            System.Diagnostics.Process? node;
+            try { node = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("node", "\"" + file + "\"") { RedirectStandardOutput = true, UseShellExecute = false }); }
+            catch (System.ComponentModel.Win32Exception) { return; } // no node here
+            var output = node!.StandardOutput.ReadToEnd().Trim();
+            node.WaitForExit();
+            Assert.True(output.StartsWith("0 ", StringComparison.Ordinal) || output == "0", "code points cased otherwise than .NET does: " + output);
+        }
+        finally { File.Delete(file); }
+    }
+
     // Code point to delta, from runs written as CaseRuns writes them: "start count step delta;" in base 36.
     private static Dictionary<int, int> Mappings(string runs)
     {

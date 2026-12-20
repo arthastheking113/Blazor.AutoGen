@@ -1463,8 +1463,11 @@ would differ the generated code does what .NET does:
   `int?` makes arithmetic null and comparisons false; a `char` used as a number is its code
   (`c - '0'`, `counts[c]`, `(char)(c + 1)`).
 * **Text.** Text reads as .NET writes it (`null` is `""`, `true` is `"True"`, `1E+17`, `-0`,
-  `1.1f` is `"1.1"`); `ToUpper`/`ToLower` use .NET's own case tables (not the browser's Unicode version),
-  one char for one (`ß` stays), with the browser's language deciding Turkish `i`; `Trim` uses .NET's white space; `string.Join` writes each item as .NET does.
+  `1.1f` is `"1.1"`); `ToUpper`/`ToLower` case as .NET 10 in the browser does (its Unicode 13 tables),
+  one char for one (`ß` stays): the script takes the browser's mapping of each code point and carries only where .NET's
+  differs (0.3 KB: `µ`, the full mappings, letters a newer Unicode cases), so an engine older than Unicode 12 (before 2019)
+  may leave a newer letter as it is, and one newer than Unicode 17 may case a letter added since (as .NET's own casing
+  differs with the ICU it runs on), with the browser's language deciding Turkish `i`; `Trim` uses .NET's white space; `string.Join` writes each item as .NET does.
 * **Exceptions.** They throw where .NET throws, with .NET's messages: `int.Parse`/`double.Parse` on
   bad input, `Replace` on an empty search string, an index outside a string, array or list (and
   `Substring`, `RemoveAt`, `Insert` out of range), a list changed during its `foreach`, `.Value`
@@ -1685,8 +1688,10 @@ what the methods it calls throw, as in .NET. If the script tag is missing, a cli
 add instead of throwing `BlazorAutoGen is not defined`; if the loaded script doesn't have the
 method (an old cached copy), `$run` says so.
 
-**Size.** The served script is one minified line: whitespace and comments go, strings, templates and
-regular expressions stay as they are. Names aren't shortened, since Brotli takes care of repetition.
+**Size.** The served script is one minified line: whitespace and comments go (inside a template literal's
+`${...}` too), a number loses parentheses it doesn't need, strings, templates' text and regular expressions stay as
+they are. A class's methods call each other through a short name (`$C`); other names aren't shortened, since Brotli
+takes care of repetition (shortening the helpers' names saves 2.5% after Brotli).
 The .NET behaviour above comes from small runtime helpers (culture-aware numbers, checked indexes,
 list versions, casing, exception messages), and the script carries only the ones your methods
 use, plus the ones those need: an app that only toggles classes gets none of them.
@@ -1694,11 +1699,14 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
 | One method that toggles a class | 682 bytes | 421 | 351 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,606 bytes | 2,173 | 1,900 |
-| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 32,400 bytes | 10,680 | 9,484 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,564 bytes | 2,168 | 1,895 |
+| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,425 bytes | 8,998 | 8,164 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
-(3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's
+(3,706 with Brotli); before casing used the browser's mapping and the class's short name, the "nearly every helper"
+one was 32,400 bytes (9,484 with Brotli), 1,460 of them .NET's full case tables. What's left is mostly the methods'
+own code and .NET's exception messages, which the script needs to throw as .NET does. The script is downloaded once
+and then cached. To read it, use the browser's
 pretty-print (`{}` in the Sources panel).
 
 **Content Security Policy.** The attributes are inline event handlers, which a strict CSP blocks

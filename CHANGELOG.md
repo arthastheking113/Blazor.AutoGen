@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a smaller `[ClientOnly]` script.** Casing takes the browser's mapping of each code point and carries only
+  where .NET's differs (0.3 KB instead of 3.5 KB of tables), a class's methods call each other through `$C`, and the
+  minifier drops a number's needless parentheses and minifies template literals' expressions: the script of methods
+  using nearly every helper went from 32,400 bytes (9,484 with Brotli) to 27,425 (8,164).
+
 - **Added: `[ClientOnly]` methods, C# that runs in the browser as JavaScript** (opt-in). Mark a
   `static partial class` with `[ClientOnly]` and the generator translates its methods (a checked
   subset of C#, using the new `Blazor.AutoGen.Browser` types: `Dom`, `Element`, `Window`,
