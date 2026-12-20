@@ -1595,7 +1595,9 @@ has one property of a name, and `__proto__` is its prototype), reading or writin
 is a number (a JavaScript object puts it first), `[JsonDerivedType]`/`[JsonPolymorphic]`, a `[JsonConverter]` other
 than the string enum ones, `[JsonNumberHandling]`, `[JsonUnmappedMemberHandling]`, `[JsonObjectCreationHandling]`,
 `[JsonExtensionData]`, `[JsonStringEnumMemberName]`, `[JsonInclude]` on a field or a non-public accessor, a
-`[JsonConverter]` on an enum read or written (the string enum ones too), a `foreach` whose
+`[JsonConverter]` on an enum read or written (the string enum ones too), JSON sent of a value held as `object`, an
+interface or a class another class deriving from adds properties to (.NET writes by the value's own type, or by the
+static type's properties), JSON read as an interface or `object` (.NET throws, or makes a `JsonElement`), a `foreach` whose
 variable's type needs an explicit conversion of the items (`foreach (byte b in ints)`: write `var` and convert in the
 body), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison

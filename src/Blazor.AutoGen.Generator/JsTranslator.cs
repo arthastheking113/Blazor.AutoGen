@@ -863,6 +863,9 @@ namespace Blazor.AutoGen.Generator
                         or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IEnumerable<T>"
                         or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.IReadOnlyCollection<T>")
                     return "$items(" + (Read(list.TypeArguments[0]) ?? "0") + ", 1)";
+                // .NET can't make an interface (it throws), and makes a JsonElement of object.
+                if (Untyped(t) && ElementType(t) is null)
+                    return Error(node, $"'{t!.ToDisplayString()}' can't be read in the browser: .NET doesn't read JSON as an interface (it throws) and reads object as a JsonElement; read a class");
                 if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
                 // Written: by name. Being written (a type inside itself): through a function, as the name isn't defined yet.
                 if (types.TryGetValue(dto, out var known)) return done.Contains(known) ? known : "(($v, $p) => " + known + "($v, $p))";
@@ -1010,6 +1013,18 @@ namespace Blazor.AutoGen.Generator
                 if ((t is IArrayTypeSymbol || IsListLike(t) || t.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.IEnumerable<T>")
                     && t.SpecialType != SpecialType.System_String && ElementType(t) is { } element)
                     return Write(element) is { } each ? "(($x) => $x == null ? $x : " + (IsChar(element) ? "$chars($x)" : "$x") + ".map(" + each + "))" : null;
+                // .NET writes a value held as object by its own type, and one held as an interface or a base class by
+                // the properties of that type: a JavaScript value doesn't carry its type, nor which properties are whose.
+                if (Untyped(t) && ElementType(t) is null)
+                {
+                    Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: .NET writes a value held as object by its own type and one held as an interface by the interface's properties, and a JavaScript value doesn't carry its type; send a class");
+                    return null;
+                }
+                if (t is INamedTypeSymbol written && IsDto(written) && Below(written, d => d.GetMembers().OfType<IPropertySymbol>().Any(x => !x.IsStatic && !x.IsOverride)))
+                {
+                    Error(node, $"'{written.Name}' can't be sent from the browser: a class deriving from it adds properties, and .NET writes a value held as '{written.Name}' with its properties only, which a JavaScript object can't tell apart; send the derived type, or seal '{written.Name}'");
+                    return null;
+                }
                 if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
                 if (types.TryGetValue(dto, out var known)) return known;
                 var fn = "$w" + types.Count;
@@ -1785,18 +1800,22 @@ namespace Blazor.AutoGen.Generator
 
         // A class some type of this compilation or its (non-framework) references derives from and defines Equals in: an
         // item of the class may be one of those.
-        private bool EqualsBelow(ITypeSymbol t)
+        private bool EqualsBelow(ITypeSymbol t) => t is INamedTypeSymbol n && Below(n, d => HasOwnEquals(d));
+
+        // Whether a class some type of this compilation or its (non-framework) references derives from matches.
+        private bool Below(INamedTypeSymbol t, Func<INamedTypeSymbol, bool> match)
         {
-            if (t is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: false, SpecialType: SpecialType.None } item) return false;
-            if (_equalsBelow.TryGetValue(item, out var known)) return known;
-            var compilation = _model.Compilation;
-            var assemblies = new[] { compilation.Assembly }.Concat(compilation.SourceModule.ReferencedAssemblySymbols
-                .Where(a => !a.Name.StartsWith("System", StringComparison.Ordinal) && !a.Name.StartsWith("Microsoft", StringComparison.Ordinal)
-                            && a.Name is not ("mscorlib" or "netstandard")));
-            var found = assemblies.SelectMany(a => AllTypes(a.GlobalNamespace)).Any(d =>
-                !SymbolEqualityComparer.Default.Equals(d, item) && HasOwnEquals(d) && Derives(d, item));
-            _equalsBelow[item] = found;
-            return found;
+            if (t is not { TypeKind: TypeKind.Class, IsSealed: false, SpecialType: SpecialType.None } item) return false;
+            if (!_derived.TryGetValue(item, out var derived))
+            {
+                var compilation = _model.Compilation;
+                var assemblies = new[] { compilation.Assembly }.Concat(compilation.SourceModule.ReferencedAssemblySymbols
+                    .Where(a => !a.Name.StartsWith("System", StringComparison.Ordinal) && !a.Name.StartsWith("Microsoft", StringComparison.Ordinal)
+                                && a.Name is not ("mscorlib" or "netstandard")));
+                _derived[item] = derived = assemblies.SelectMany(a => AllTypes(a.GlobalNamespace))
+                    .Where(d => !SymbolEqualityComparer.Default.Equals(d, item) && Derives(d, item)).ToList();
+            }
+            return derived.Any(match);
 
             static bool Derives(INamedTypeSymbol d, INamedTypeSymbol b)
             {
@@ -1806,7 +1825,7 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
-        private readonly Dictionary<INamedTypeSymbol, bool> _equalsBelow = new(SymbolEqualityComparer.Default);
+        private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _derived = new(SymbolEqualityComparer.Default);
 
         private static IEnumerable<INamedTypeSymbol> AllTypes(INamespaceSymbol ns)
         {

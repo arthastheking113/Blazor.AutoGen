@@ -992,6 +992,13 @@ public sealed class ClientOnlyTests
     [InlineData("_ = Http.PostJson(\"/u\", new F1 { X = 1 }); return 0;", true)]
     [InlineData("_ = Http.PostJson(\"/u\", new List<Co> { Co.Blue }); return 0;", false)]
     [InlineData("_ = Http.PostJson(\"/u\", new Plain()); return 0;", false)]
+    [InlineData("object o = 1.5; _ = Http.PostJson(\"/u\", o); return 0;", true)]
+    [InlineData("Ba b = new De(); _ = Http.PostJson(\"/u\", b); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new H1()); return 0;", true)]
+    [InlineData("_ = Http.GetJson<H1>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.GetJson<object>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new De()); _ = Http.GetJson<Ba>(\"/u\"); return 0;", false)]
+    [InlineData("_ = Http.PostJson(\"/u\", new Ro()); _ = Http.GetJson<Ro>(\"/u\"); return 0;", false)]
     [InlineData("var s = 0; foreach (double d in new[] { 1 }) s += (int)d; foreach (object o in new[] { 1 }) s++; return s;", false)]
     [InlineData("Func<int>? a = null; return a == null ? 1 : 0;", false)]
     [InlineData("var l = new List<string> { \"a\" }; return l.Contains(\"a\") ? 1 : 0;", false)]
@@ -1014,6 +1021,11 @@ public sealed class ClientOnlyTests
             public class Over : BaseOver { public override int V { get; set; } }
             public class CaseClash { [System.Text.Json.Serialization.JsonPropertyName("a")] public int A1 { get; set; } [System.Text.Json.Serialization.JsonPropertyName("A")] public int A2 { get; set; } }
             public class Plain2 { public int X { get; set; } }
+            public class Ba { public int X { get; set; } }
+            public class De : Ba { public int Y { get; set; } }
+            public interface IShape { int A { get; set; } }
+            public class H1 { public IShape? S { get; set; } }
+            public class Ro { public IReadOnlyList<int> L { get; set; } = new List<int>(); public IEnumerable<string>? E { get; set; } }
             [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))] public enum Cs { Red, Blue }
             public enum Co { Red, Blue }
             public class F1 { [System.Text.Json.Serialization.JsonInclude] public int F; public int X { get; set; } }
@@ -1032,7 +1044,7 @@ public sealed class ClientOnlyTests
             """.Replace("BODY", body);
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
         Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && !d.Id.StartsWith("BAG", StringComparison.Ordinal)));
-        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("by value") || d.GetMessage().Contains("delegates compare") || d.GetMessage().Contains("in JSON") || d.GetMessage().Contains("foreach variable") || d.GetMessage().Contains("browser's JSON"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("by value") || d.GetMessage().Contains("delegates compare") || d.GetMessage().Contains("in JSON") || d.GetMessage().Contains("foreach variable") || d.GetMessage().Contains("browser's JSON") || d.GetMessage().Contains("carry its type") || d.GetMessage().Contains("as an interface") || d.GetMessage().Contains("adds properties"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
     }
 
     // A string's items are its UTF-16 chars wherever it's a sequence of char, as .NET's are; AddRange takes any number
