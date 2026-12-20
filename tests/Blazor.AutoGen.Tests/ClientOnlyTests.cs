@@ -982,6 +982,15 @@ public sealed class ClientOnlyTests
     [InlineData("_ = Http.GetJson<Inc>(\"/u\"); return 0;", true)]
     [InlineData("_ = Http.PostJson(\"/u\", new NumName()); return 0;", true)]
     [InlineData("_ = Http.GetJson<List<Strict>>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.GetJson<Cs>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.GetJson<List<Cs>>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.GetJson<G1>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new F2()); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new F3()); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new List<Cs> { Cs.Blue }); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", Cs.Blue); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new F1 { X = 1 }); return 0;", true)]
+    [InlineData("_ = Http.PostJson(\"/u\", new List<Co> { Co.Blue }); return 0;", false)]
     [InlineData("_ = Http.PostJson(\"/u\", new Plain()); return 0;", false)]
     [InlineData("var s = 0; foreach (double d in new[] { 1 }) s += (int)d; foreach (object o in new[] { 1 }) s++; return s;", false)]
     [InlineData("Func<int>? a = null; return a == null ? 1 : 0;", false)]
@@ -1005,6 +1014,12 @@ public sealed class ClientOnlyTests
             public class Over : BaseOver { public override int V { get; set; } }
             public class CaseClash { [System.Text.Json.Serialization.JsonPropertyName("a")] public int A1 { get; set; } [System.Text.Json.Serialization.JsonPropertyName("A")] public int A2 { get; set; } }
             public class Plain2 { public int X { get; set; } }
+            [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))] public enum Cs { Red, Blue }
+            public enum Co { Red, Blue }
+            public class F1 { [System.Text.Json.Serialization.JsonInclude] public int F; public int X { get; set; } }
+            public class F2 { [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))] public Co C { get; set; } }
+            public class F3 { public Cs C { get; set; } }
+            public class G1 { public List<Cs> L { get; set; } = new(); }
             public class DerPlain2 : Plain2 { public override bool Equals(object? o) => o is Plain2; public override int GetHashCode() => 0; }
             [System.Text.Json.Serialization.JsonDerivedType(typeof(DerPoly), "d")] public class Poly { public int X { get; set; } }
             public class DerPoly : Poly { }

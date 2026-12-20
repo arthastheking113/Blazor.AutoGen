@@ -828,6 +828,7 @@ namespace Blazor.AutoGen.Generator
             // is. owner: the object whose constructor takes the value, which .NET's message names for a simple one.
             string? Read(ITypeSymbol type, INamedTypeSymbol? owner = null)
             {
+                if (JsonEnum(type) is { } enumIssue) return Error(node, $"'{type.ToDisplayString()}' can't be read in the browser: {enumIssue}");
                 var (kind, range) = Kind(type);
                 var name = owner is not null && kind is not ("o" or "l") ? ClrTypeName(owner)
                     : kind is "o" ? ClrTypeName(Underlying(type)!) : ClrTypeName(type);
@@ -1002,6 +1003,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var t = Underlying(type);
                 if (t is null) return null;
+                if (JsonEnum(t) is { } enumIssue) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: {enumIssue}"); return null; }
                 if (t.SpecialType == SpecialType.System_Double) return "$fin";
                 if (t.SpecialType == SpecialType.System_Single) return "$f32";
                 if (t.SpecialType is SpecialType.System_String or SpecialType.System_Char) return "$wstr";
@@ -1071,40 +1073,49 @@ namespace Blazor.AutoGen.Generator
         private static string? JsonUnsupported(INamedTypeSymbol type)
         {
             static string Short(AttributeData a) => "[" + a.AttributeClass!.Name.Replace("Attribute", "") + "]";
-            static bool StringEnumConverter(AttributeData a) =>
-                (a.ConstructorArguments.FirstOrDefault().Value as ITypeSymbol)?.OriginalDefinition.Name is "JsonStringEnumConverter" or "JsonStringEnumMemberConverter";
-            static AttributeData? Unsupported(ISymbol s, bool enumConverterFine) => s.GetAttributes().FirstOrDefault(a =>
+            // (A converter on an enum too, the string enum ones included: the browser reads and writes an enum as its number.)
+            static AttributeData? Unsupported(ISymbol s) => s.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass?.ContainingNamespace?.ToDisplayString() == "System.Text.Json.Serialization"
                 && a.AttributeClass.Name switch
                 {
                     "JsonDerivedTypeAttribute" or "JsonPolymorphicAttribute" or "JsonNumberHandlingAttribute" or "JsonUnmappedMemberHandlingAttribute"
                         or "JsonObjectCreationHandlingAttribute" or "JsonExtensionDataAttribute" => true,
-                    "JsonConverterAttribute" => !(enumConverterFine && StringEnumConverter(a)),
+                    "JsonConverterAttribute" => true,
                     _ => false,
                 });
             string? EnumIssue(ITypeSymbol? t)
             {
                 if (Underlying(t) is not INamedTypeSymbol { TypeKind: TypeKind.Enum } e) return null;
-                if (Unsupported(e, true) is { } a) return $"its enum '{e.Name}' has {Short(a)}";
+                if (Unsupported(e) is { } a) return $"its enum '{e.Name}' has {Short(a)}";
                 return e.GetMembers().OfType<IFieldSymbol>().Any(f => f.GetAttributes().Any(x => x.AttributeClass?.Name == "JsonStringEnumMemberNameAttribute"))
                     ? $"its enum '{e.Name}' has [JsonStringEnumMemberName]" : null;
             }
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
             {
-                if (Unsupported(t, false) is { } onType) return $"'{t.Name}' has {Short(onType)}, which the browser's JSON doesn't do";
+                if (Unsupported(t) is { } onType) return $"'{t.Name}' has {Short(onType)}, which the browser's JSON doesn't do";
+                // A field .NET reads and writes ([JsonInclude]) or keeps the other members in ([JsonExtensionData]).
+                foreach (var f in t.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsImplicitlyDeclared))
+                    if (f.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() is "System.Text.Json.Serialization.JsonIncludeAttribute" or "System.Text.Json.Serialization.JsonExtensionDataAttribute") is { } onField)
+                        return $"'{t.Name}.{f.Name}' is a field with {Short(onField)}, which the browser's JSON doesn't do";
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer))
                 {
-                    if (Unsupported(p, true) is { } onProperty) return $"'{t.Name}.{p.Name}' has {Short(onProperty)}, which the browser's JSON doesn't do";
+                    if (Unsupported(p) is { } onProperty) return $"'{t.Name}.{p.Name}' has {Short(onProperty)}, which the browser's JSON doesn't do";
                     if (p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIncludeAttribute")
                         && (p.DeclaredAccessibility != Accessibility.Public || p.GetMethod is { DeclaredAccessibility: not Accessibility.Public } || p.SetMethod is { DeclaredAccessibility: not Accessibility.Public }))
                         return $"'{t.Name}.{p.Name}' has [JsonInclude] on a non-public accessor, which the browser's JSON doesn't do";
-                    if ((EnumIssue(p.Type) ?? EnumIssue(ElementType(p.Type))) is { } issue) return $"'{t.Name}.{p.Name}': {issue}, which the browser's JSON doesn't do";
+                    if ((EnumIssue(p.Type) ?? EnumIssue(ElementType(p.Type)) ?? EnumIssue(ElementType(ElementType(p.Type)))) is { } issue) return $"'{t.Name}.{p.Name}': {issue}, which the browser's JSON doesn't do";
                     if (Regex.IsMatch(JsonName(p), "^(0|[1-9][0-9]{0,9})$") && ulong.Parse(JsonName(p), CultureInfo.InvariantCulture) < 4294967295)
                         return $"'{t.Name}.{p.Name}' is \"{JsonName(p)}\" in JSON, a number, which a JavaScript object puts before the other properties; name it otherwise ([JsonPropertyName])";
                 }
             }
             return null;
         }
+
+        // An enum type JSON carries otherwise than as its number (a [JsonConverter] on it, the string enum ones too).
+        private static string? JsonEnum(ITypeSymbol? t) =>
+            Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e
+            && e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute")
+                ? $"the enum '{e.Name}' has [JsonConverter], and the browser's JSON reads and writes an enum as its number" : null;
 
         // An enum JSON carries as names (JsonStringEnumConverter on the type).
         private static bool StringEnumType(INamedTypeSymbol e) => e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute"

@@ -1570,7 +1570,8 @@ Your own DTOs work as the plain objects JSON makes of them: properties by their 
 names (or `[JsonPropertyName]`), `new Product { Name = "x" }`, records and `with`. Enums are their
 numbers, as JSON carries them by default: an app that adds `JsonStringEnumConverter` to its JSON
 options gets names (`"Blue"`) instead, which these methods would compare as numbers, so read such
-values as strings (a converter on the enum or the property is a build error at the read). Strings, lists,
+values as strings (a `[JsonConverter]` on the enum or the property is a build error where the browser reads or
+writes it as JSON, or reads the property). Strings, lists,
 arrays and `Math` have their common members. Your own browser APIs can be added with `[BrowserType]` and
 `[JsTemplate("...")]`, the way the types above are written.
 
@@ -1593,7 +1594,8 @@ JSON name, compared ignoring case (`URL` and `Url`, or a `[JsonPropertyName]` ta
 has one property of a name, and `__proto__` is its prototype), reading or writing JSON of a type with a JSON name that
 is a number (a JavaScript object puts it first), `[JsonDerivedType]`/`[JsonPolymorphic]`, a `[JsonConverter]` other
 than the string enum ones, `[JsonNumberHandling]`, `[JsonUnmappedMemberHandling]`, `[JsonObjectCreationHandling]`,
-`[JsonExtensionData]`, `[JsonStringEnumMemberName]` or `[JsonInclude]` on a non-public accessor, a `foreach` whose
+`[JsonExtensionData]`, `[JsonStringEnumMemberName]`, `[JsonInclude]` on a field or a non-public accessor, a
+`[JsonConverter]` on an enum read or written (the string enum ones too), a `foreach` whose
 variable's type needs an explicit conversion of the items (`foreach (byte b in ints)`: write `var` and convert in the
 body), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison

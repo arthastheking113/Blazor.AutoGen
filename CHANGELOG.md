@@ -55,7 +55,8 @@ All notable changes to this project are documented here. The format follows
   local named `Set` is renamed; a `foreach` variable and a collection expression's elements convert items as C# does
   (`foreach (int c in s)`, `int[] a = [c]`, `float[] f = [i]`), and an explicit conversion in a `foreach` is a build
   error, as are System.Text.Json attributes the browser's JSON doesn't follow (`[JsonDerivedType]`, a custom
-  `[JsonConverter]`, `[JsonNumberHandling]`, `[JsonInclude]` on a non-public accessor...), JSON names that are numbers
+  `[JsonConverter]`, `[JsonNumberHandling]`, `[JsonInclude]` on a field or a non-public accessor, a string enum converter on an enum
+  read or written...), JSON names that are numbers
   or match ignoring case, and `Contains`/`IndexOf` on a class a derived class defines `Equals` in; `throw;` rethrows the exception caught after its variable is assigned; an internal
   method's `Js` helper is internal. The README notes that `Math.Sin`, `Cbrt` and the like may differ from .NET in the
   last bit.
