@@ -983,6 +983,14 @@ public sealed class ClientOnlyTests
     [InlineData("_ = Http.PostJson(\"/u\", new NumName()); return 0;", true)]
     [InlineData("_ = Http.GetJson<List<Strict>>(\"/u\"); return 0;", true)]
     [InlineData("_ = Http.GetJson<Cs>(\"/u\"); return 0;", true)]
+    [InlineData("var a = new { X = 1, x = 2 }; return a.X;", true)]
+    [InlineData("var a = new { URL = 1, Url = 2 }; return a.URL;", true)]
+    [InlineData("var a = new { X = 1, Y = 2 }; return a.X;", false)]
+    [InlineData("Shape s = new Tri(); return s.Sides switch { 1 => 1, _ => 0 };", true)]
+    [InlineData("Shape s = new Tri(); var n = s.Sides; return n switch { 1 => 1, _ => 0 };", false)]
+    [InlineData("Animal a = new Dog { X = 2 }; var b = a with { X = 1 }; return b.X;", true)]
+    [InlineData("var h = (Half)1.1; return 0;", true)]
+    [InlineData("Int128 x = 3; return (int)x;", true)]
     [InlineData("_ = Http.GetJson<List<Cs>>(\"/u\"); return 0;", true)]
     [InlineData("_ = Http.GetJson<G1>(\"/u\"); return 0;", true)]
     [InlineData("_ = Http.PostJson(\"/u\", new F2()); return 0;", true)]
@@ -1021,6 +1029,10 @@ public sealed class ClientOnlyTests
             public class Over : BaseOver { public override int V { get; set; } }
             public class CaseClash { [System.Text.Json.Serialization.JsonPropertyName("a")] public int A1 { get; set; } [System.Text.Json.Serialization.JsonPropertyName("A")] public int A2 { get; set; } }
             public class Plain2 { public int X { get; set; } }
+            public abstract class Shape { public abstract int Sides { get; } }
+            public class Tri : Shape { public override int Sides { get { return 3; } } }
+            public abstract record Animal { public abstract string Kind { get; } public int X { get; init; } }
+            public record Dog : Animal { public override string Kind => "dog" + X; }
             public class Ba { public int X { get; set; } }
             public class De : Ba { public int Y { get; set; } }
             public interface IShape { int A { get; set; } }
@@ -1044,7 +1056,7 @@ public sealed class ClientOnlyTests
             """.Replace("BODY", body);
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
         Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && !d.Id.StartsWith("BAG", StringComparison.Ordinal)));
-        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("by value") || d.GetMessage().Contains("delegates compare") || d.GetMessage().Contains("in JSON") || d.GetMessage().Contains("foreach variable") || d.GetMessage().Contains("browser's JSON") || d.GetMessage().Contains("carry its type") || d.GetMessage().Contains("as an interface") || d.GetMessage().Contains("adds properties"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("by value") || d.GetMessage().Contains("delegates compare") || d.GetMessage().Contains("in JSON") || d.GetMessage().Contains("foreach variable") || d.GetMessage().Contains("browser's JSON") || d.GetMessage().Contains("carry its type") || d.GetMessage().Contains("as an interface") || d.GetMessage().Contains("adds properties") || d.GetMessage().Contains("another member's name") || d.GetMessage().Contains("reads it once per arm") || d.GetMessage().Contains("'with' on") || d.GetMessage().Contains("don't hold as .NET does"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
     }
 
     // A string's items are its UTF-16 chars wherever it's a sequence of char, as .NET's are; AddRange takes any number
@@ -1076,6 +1088,73 @@ public sealed class ClientOnlyTests
             """);
         Assert.Equal("6,3,3,5,600000,2", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
         Assert.Contains("Set$=2", Script(output, "Ops"));
+    }
+
+    // An initializer of a type compiled elsewhere that its project couldn't translate fails the build where the type is
+    // made or read; one of default is the type's default.
+    [Theory]
+    [InlineData("new T.LD().A", true)]
+    [InlineData("(await Http.GetJson<T.LD>(\"c\")).A", true)]
+    [InlineData("new T.LG<int>().A", false)]
+    public void An_initializer_its_project_couldnt_translate_fails_the_build(string use, bool fails)
+    {
+        const string types = "namespace T { public class LD { public int A { get; set; } = (int)System.Math.Round(7.4); } public class LG<TT> { public TT A { get; set; } = default!; } }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+        using var image = new MemoryStream();
+        Assert.True(compiled.Emit(image).Success);
+        var app = "[ClientOnly] public static partial class Ui { public static async Task<int> R() { await Task.Delay(1); return " + use + "; } }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app, ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
+        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && d.GetMessage().Contains("couldn't translate")), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+        Assert.DoesNotContain(diagnostics, d => d.Id == "BAG032" && !d.GetMessage().Contains("couldn't translate"));
+    }
+
+    // C#'s order: a call's receiver and arguments, then the call (which throws for a null receiver); an element write's
+    // value, then the index check. Parsing ignores trailing NULs and takes group separators only among the integer
+    // digits; a lone spread of null throws what C#'s lowering throws; initializers run first, the derived type's before
+    // its base's; a virtual getter is read once; 'with' through a base keeps a derived record's getter.
+    [Fact]
+    public void Evaluation_order_parsing_spreads_and_initializers_are_as_in_dotnet()
+    {
+        var (js, _) = Run("""
+            public class D1 { public int B { get; set; } public int A { get; set; } = Ops.Say("init A"); }
+            public record D3(int B) { public int A { get; set; } = Ops.Say("init A"); }
+            public class B0 { public int X { get; set; } = Ops.Say("base init"); }
+            public class D0 : B0 { public int Y { get; set; } = Ops.Say("derived init"); }
+            public abstract class Shape { public abstract int Sides { get; } }
+            public class Tri : Shape { public override int Sides { get { Ops.Say("get"); return 3; } } }
+            [ClientOnly]
+            public static partial class Ops
+            {
+                public static int Say(string s) { Console.WriteLine(s); return 1; }
+                private static string? N() => null;
+                private static int[]? NA() => null;
+                private static List<int>? NL() => null;
+                private static void T(Action a) { try { a(); } catch (Exception e) { Console.WriteLine(e.Message); } }
+                public static void Run()
+                {
+                    T(() => N()!.Contains(Say("x") == 1 ? "a" : "b"));
+                    var arr = new int[2];
+                    T(() => arr[5] = Say("i1"));
+                    T(() => NA()![0] = Say("i2"));
+                    T(() => new List<int>()[3] = Say("i3"));
+                    T(() => NL()!.Add(Say("i4")));
+                    T(() => Console.WriteLine(int.Parse("5\0") + "," + int.Parse("5 \0") + "," + double.Parse("5\0\0")));
+                    T(() => double.Parse("1e1,0"));
+                    T(() => { List<int> b = [.. NA()!]; });
+                    T(() => { int[] b = [.. NL()!]; });
+                    T(() => { IList<int> b = [.. NA()!]; });
+                    T(() => { IEnumerable<int> b = [.. (IEnumerable<int>)NA()!]; });
+                    T(() => new D1 { B = Say("value B") });
+                    T(() => new D3(Say("arg B")) { A = Say("value A") });
+                    T(() => new D0());
+                    Shape s = new Tri();
+                    var r = s.Sides > 2;
+                    Console.WriteLine(r);
+                }
+            }
+            """);
+        Assert.Equal("x|Object reference not set to an instance of an object.|i1|Index was outside the bounds of the array.|i2|Object reference not set to an instance of an object.|i3|Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')|i4|Object reference not set to an instance of an object.|5,5,5|The input string '1e1,0' was not in a correct format.|Value cannot be null. (Parameter 'source')|Object reference not set to an instance of an object.|Object reference not set to an instance of an object.|Value cannot be null. (Parameter 'collection')|init A|value B|arg B|init A|value A|derived init|base init|get|True",
+            Call(js, "(BlazorAutoGen['Ops'].Run(), logged.join('|'))").AsString());
     }
 
     // Items are converted to the type they're used as: a foreach variable's, a collection expression's element type.

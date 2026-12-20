@@ -384,7 +384,7 @@ namespace Blazor.AutoGen.Generator
             // from the start when made here, see $newList), not of an array behind the interface.
             "const $versioned = (a, k) => k === 1 || k === 2 && $ver in a;\n" +
             "const $at = (a, i, k) => a[$range(i, a.length, k)];\n" +
-            "const $ref = (a, i, k) => { $range(i, a.length, k); return { get v() { return a[i]; }, set v(x) { $range(i, a.length, k); if ($versioned(a, k)) $bump(a); a[i] = x; } }; };\n" +
+            "const $ref = (a, i, k) => ({ get v() { $range(i, a.length, k); return a[i]; }, set v(x) { $range(i, a.length, k); if ($versioned(a, k)) $bump(a); a[i] = x; } });\n" +
             "const $sub = (s, i, n) => {\n" +
             // A number in a message is in the current culture, as .NET writes it ('−1' in Swedish).
             "  if (i < 0) throw new Error(\"startIndex ('\" + $numI(i) + \"') must be a non-negative value. (Parameter 'startIndex')\\nActual value was \" + $numI(i) + \".\");\n" +
@@ -627,7 +627,7 @@ namespace Blazor.AutoGen.Generator
             const $sign = (t, c) => c.m !== "-" && t.startsWith(c.m) ? "-" + t.slice(c.m.length) : t;
             const $parseInt = (s, inv) => {
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
-              const t = $sign(String(s).replace($ws, ""), $culture(inv));
+              const t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), $culture(inv)); // .NET ignores trailing NULs
               if (!/^[+-]?\d+$/.test(t)) throw $bad(s);
               const n = Number(t) + 0;
               if (n < -2147483648 || n > 2147483647) throw new Error("Value was either too large or too small for an Int32.");
@@ -635,12 +635,14 @@ namespace Blazor.AutoGen.Generator
             };
             const $parseDouble = (s, inv) => {
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
-              const c = $culture(inv), t = $sign(String(s).replace($ws, ""), c), k = t.indexOf(c.d);
-              if ((k < 0 ? t : t.slice(0, k)).replace(/^[+-]/, "").startsWith(c.g)) throw $bad(s); // a group separator comes after a digit
+              const c = $culture(inv), t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), c), k = t.indexOf(c.d);
+              // Group separators only among the integer digits: not after the decimal separator, nor in the exponent.
+              const e = k < 0 ? t.search(/[eE]/) : -1, head = k >= 0 ? t.slice(0, k) : e >= 0 ? t.slice(0, e) : t;
+              if (head.replace(/^[+-]/, "").startsWith(c.g)) throw $bad(s); // a group separator comes after a digit
               if (c.d !== "." && c.g !== "." && t.includes(".")) throw $bad(s); // "1.5" isn't a number in French
-              let i = (k < 0 ? t : t.slice(0, k)).split(c.g).join("");
+              let i = head.split(c.g).join("");
               if (c.g === "\u00a0" || c.g === "\u202f") i = i.replace(/ /g, ""); // .NET takes a typed space for either no-break space
-              const n = i + (k < 0 ? "" : "." + t.slice(k + c.d.length));
+              const n = i + (k >= 0 ? "." + t.slice(k + c.d.length) : e >= 0 ? t.slice(e) : "");
               if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(n)) return Number(n);
               const u = t.replace(/^[+-]/, "").toLowerCase();
               // Only the culture's own symbols: "Infinity" invariantly, "\u221e" in most languages.

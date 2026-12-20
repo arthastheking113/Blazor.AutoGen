@@ -1597,7 +1597,11 @@ than the string enum ones, `[JsonNumberHandling]`, `[JsonUnmappedMemberHandling]
 `[JsonExtensionData]`, `[JsonStringEnumMemberName]`, `[JsonInclude]` on a field or a non-public accessor, a
 `[JsonConverter]` on an enum read or written (the string enum ones too), JSON sent of a value held as `object`, an
 interface or a class another class deriving from adds properties to (.NET writes by the value's own type, or by the
-static type's properties), JSON read as an interface or `object` (.NET throws, or makes a `JsonElement`), a `foreach` whose
+static type's properties), JSON read as an interface or `object` (.NET throws, or makes a `JsonElement`), an anonymous type with two members of
+one camelCase name (`X` and `x`) or one named `__proto__`, a `switch` or a repeated pattern on a virtual or abstract
+property (an override's getter may run code: assign it to a local first), `with` on a record through a base type that
+a derived record computes a property of, `Half`, `Int128`, `UInt128`, `BigInteger` and `Complex`, a data type of
+another project with an initializer its project couldn't translate, a `foreach` whose
 variable's type needs an explicit conversion of the items (`foreach (byte b in ints)`: write `var` and convert in the
 body), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
 (pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
@@ -1690,8 +1694,8 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
 | One method that toggles a class | 682 bytes | 421 | 351 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,533 bytes | 2,138 | 1,866 |
-| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 32,045 bytes | 10,563 | 9,375 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,606 bytes | 2,173 | 1,900 |
+| Methods using nearly every helper (the tests' `Parity` class), .NET's case tables included | 32,345 bytes | 10,668 | 9,454 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli). The script is downloaded once and then cached. To read it, use the browser's
