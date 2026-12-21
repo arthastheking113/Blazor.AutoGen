@@ -1504,7 +1504,9 @@ would differ the generated code does what .NET does:
   * An explicit `null` stays `null`.
   * Lists are lists (a change during their `foreach` throws) and arrays are arrays.
   * A DTO may have properties the methods can't use: `long`, `ulong`, `decimal`, `Guid`, `Uri`, dates and
-    times, dictionaries. They are read, a value of the wrong kind throws, and a missing one gets .NET's default.
+    times, dictionaries. They are read, a value of the wrong kind throws, and a missing one gets .NET's default
+    or its initializer: a constant, `Guid.Empty`, `Guid.NewGuid()`, `DateTime.MinValue`, `DateTime.UtcNow` or `Now`,
+    `TimeSpan.Zero`, `new()` and an empty dictionary are known.
 
   What `Http.PostJson` sends is what System.Text.Json writes:
   * Properties come in its order: the type's own first, then its base's, then by
@@ -1536,7 +1538,8 @@ Where that can't reach:
   the first one's place. So the first isn't checked, and `{"A":1,"a":2,"A":3}` reads 2 where .NET
   reads 3. A `-0` double or float is sent as `0`.
 * **What a date's text or a dictionary holds, when read.** `"nonsense"` for a `DateTime` and `{"a":"x"}` for a
-  `Dictionary<string, int>` are read, where System.Text.Json throws. The methods can't use either.
+  `Dictionary<string, int>` are read, where System.Text.Json throws. The methods can't use either. An invalid
+  `Uri` (`"http://"`) is read too, and so is the number one past a `long`'s, `ulong`'s or `decimal`'s largest.
 * **JSON nested deeper than 64.** System.Text.Json refuses it, reading and writing, and an object that holds
   itself; the browser reads and sends the deep one, and for the other throws its own stack overflow message.
 * **Numbers JSON writes another way.** `5.0` and `1e2` for an `int` read as 5 and 100, where
@@ -1612,7 +1615,10 @@ interface or a class another class deriving from adds properties to (.NET writes
 static type's properties), JSON read as an interface or `object` (.NET throws, or makes a `JsonElement`), JSON sent with a `long`, a `decimal`,
 a date or time, a dictionary or a `JsonElement` in it, a `byte[]` (base64 in .NET's JSON) or a collection other than arrays,
 `List<T>` and their interfaces (`HashSet<T>`, `Stack<T>`) read or sent as JSON, an enum over `long` read or sent, an
-override with another JSON name than the property it overrides, an anonymous type with two members of
+override with another JSON name than the property it overrides, a property JSON reads as a delegate, a `Type` or a `Half`,
+a virtual computed property that reads a primary constructor's parameter (keep it in a property), an exception class
+that overrides `Message`, an exception's actual value that isn't a number, a bool, a string or an enum with one name
+per value, `Contains`/`IndexOf` on dates, times and other framework structs (`Guid` and `DateOnly` are fine), a task of a task, an anonymous type with two members of
 one camelCase name (`X` and `x`) or one named `__proto__`, a `switch` or a repeated pattern on a virtual or abstract
 property (an override's getter may run code: assign it to a local first), `with` on a record through a base type that
 a derived record computes a property of, `Half`, `Int128`, `UInt128`, `BigInteger` and `Complex`, a data type of
@@ -1712,7 +1718,7 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 |---|---|---|---|
 | One method that toggles a class | 682 bytes | 421 | 351 |
 | The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,564 bytes | 2,168 | 1,895 |
-| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,479 bytes | 9,040 | 8,221 |
+| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,431 bytes | 9,013 | 8,180 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli); before casing used the browser's mapping and the class's short name, the "nearly every helper"

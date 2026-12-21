@@ -959,6 +959,177 @@ public sealed class ClientOnlyTests
         Assert.Equal("inner", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
     }
 
+    // The same method, run by .NET and as its script: exceptions made with every kind of actual value and by an app's own
+    // classes, ?? between types, and element writes whose value throws first.
+    [Fact]
+    public void Exceptions_coalescing_and_element_writes_are_dotnets()
+    {
+        if (Environment.Version.Major < 10) return; // .NET 10's text for a null message
+        var (js, output) = Run("""
+            namespace R
+            {
+                public enum Kd { A, B, C = 5 }
+                public class Ex2 : Exception { public Ex2(string m, int c) : base(m) { } }
+                public class Ex3 : ArgumentException { public Ex3(string m) : base(m, m) { } }
+                public class Pex(string m) : InvalidOperationException(m);
+                public class Aex(object? v) : ArgumentOutOfRangeException("p", v, "bad");
+                public class Outer { public class Ex4 : Exception { } public class Ex5<T> : Exception { } }
+                [ClientOnly]
+                public static partial class Ops
+                {
+                    private static int N(List<string> l, string s) { l.Add(s); return 1; }
+                    private static string S(List<string> l, string s) { l.Add(s); return s; }
+                    private static string M(Action f) { try { f(); return "none"; } catch (Exception e) { return e.Message; } }
+                    private static int Pick(Kd k) => k switch { Kd.A => 1, _ => throw new ArgumentOutOfRangeException(nameof(k), k, null) };
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        var l = new List<string>();
+                        r.Add(M(() => Pick(Kd.B)));
+                        r.Add(M(() => Pick((Kd)3)));
+                        Kd? none = null; float? nf = null; object boxed = 5;
+                        r.Add(M(() => throw new ArgumentOutOfRangeException("x", none, "m")));
+                        r.Add(M(() => throw new ArgumentOutOfRangeException("x", nf, "m")));
+                        r.Add(M(() => throw new ArgumentOutOfRangeException("x", 1.1f, "m")));
+                        r.Add(M(() => throw new ArgumentOutOfRangeException("x", 1.5, "m")));
+                        r.Add(M(() => throw new ArgumentOutOfRangeException("x", (object)true, "m")));
+                        r.Add(M(() => throw new ArgumentOutOfRangeException("x", 'c', "m")));
+                        r.Add(M(() => throw new Aex(Kd.C)));
+                        r.Add(M(() => throw new ArgumentOutOfRangeException(S(l, "p1"), N(l, "p2"), S(l, "p3"))));
+                        r.Add(M(() => throw new Ex2("m", N(l, "n"))));
+                        r.Add(M(() => throw new Ex3(S(l, "s"))));
+                        r.Add(M(() => throw new Pex("prim")));
+                        r.Add(M(() => throw new Outer.Ex4()));
+                        r.Add(M(() => throw new Outer.Ex5<int>()));
+                        char? c = 'a'; char? cn = null; var s = "a"; string? sn = null; int? n = 16777217; var arr = new int[98];
+                        int i = c ?? 0; int j = s?[0] ?? 7; double h = c ?? 1.5; float f = n ?? 1.5f; int k = cn ?? 9; int q = sn?[0] ?? 7; char cc = c ?? 'z'; int cz = c ?? 'z';
+                        arr[c ?? 0] = 4;
+                        r.Add(i + "," + j + "," + h + "," + (f - 16777216f) + "," + k + "," + q + "," + cc + "," + cz + "," + arr[97]);
+                        var a = new int[2]; var z = 0; var li = new List<int> { 1 }; int[]? na = null;
+                        r.Add(M(() => a[5] = 1 / z));
+                        r.Add(M(() => li[5] = a[3]));
+                        r.Add(M(() => a[N(l, "i") + 4] = a[N(l, "v")]));
+                        r.Add(M(() => na![0] = a[1] + 1));
+                        r.Add(M(() => { foreach (var x in li) li[0] = x + 1; }));
+                        var last = a[0] = a[1] + 3; li[0] = last + 1; a[1] = a[0];
+                        r.Add(last + "," + a[0] + "," + a[1] + "," + li[0]);
+                        return string.Join("\n", r) + "\n" + string.Join(",", l);
+                    }
+                }
+            }
+            """);
+        using var image = new MemoryStream();
+        Assert.True(output.Emit(image).Success);
+        var expected = (string)System.Reflection.Assembly.Load(image.ToArray()).GetType("R.Ops", throwOnError: true)!.GetMethod("Run")!.Invoke(null, null)!;
+        expected = expected.Replace("\r\n", "\n"); // Environment.NewLine, "\n" in the browser
+        Assert.Contains("Actual value was B.", expected);
+        Assert.Equal(expected, Call(js, "BlazorAutoGen['R.Ops'].Run()").AsString());
+    }
+
+    // The usual initial values of properties the methods can't use, in the app's project and in another.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Usual_initial_values_of_unused_properties_are_read(bool compiledElsewhere)
+    {
+        const string types = """
+            namespace T
+            {
+                public class In
+                {
+                    public int A { get; set; }
+                    public Dictionary<string, string> Tags { get; set; } = new();
+                    public IDictionary<string, int> More { get; set; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    public Dictionary<int, int> Lit { get; set; } = [];
+                    public decimal Price { get; set; } = 1.50m;
+                    public long Big { get; set; } = 5;
+                    public Guid None { get; set; } = Guid.Empty;
+                    public DateTime Min { get; set; } = DateTime.MinValue;
+                    public DateTime? Now { get; set; } = DateTime.UtcNow;
+                    public TimeSpan Zero { get; set; } = TimeSpan.Zero;
+                }
+                public class New { public Guid Id { get; set; } = Guid.NewGuid(); public Guid Other { get; set; } = Guid.NewGuid(); }
+                public record Rg(Guid Id = default, string N = "a");
+                public record Rl(int N, long Id = 7, decimal P = 2.5m);
+            }
+            """;
+        const string app = """
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static async Task<string> R()
+                {
+                    var x = await Http.GetJson<T.In>("a");
+                    var made = new T.In { A = 4 };
+                    await Http.PostJson("out", new T.New());
+                    await Http.PostJson("out", new T.Rg());
+                    await Http.PostJson("out", await Http.GetJson<T.Rg>("a"));
+                    var l = await Http.GetJson<T.Rl>("a");
+                    return x.A + "," + (x.Tags != null) + "," + (x.Now != null) + "," + made.A + "," + (made.Tags == null) + "," + l.N;
+                }
+            }
+            """;
+        var extra = new List<MetadataReference>();
+        if (compiledElsewhere)
+        {
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+            using var image = new MemoryStream();
+            Assert.True(compiled.Emit(image).Success);
+            extra.Add(MetadataReference.CreateFromImage(image.ToArray()));
+        }
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + (compiledElsewhere ? "" : types) + app, ProjectKind.Server, extra: [.. extra]), out var output, out var diagnostics);
+        Assert.True(diagnostics.All(d => d.Severity != DiagnosticSeverity.Error), string.Join("\n", diagnostics));
+        var js = new Engine();
+        js.Execute(FakeBrowser);
+        js.Execute("globalThis.crypto = { getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return a; } };");
+        js.Execute(Bundle(output));
+        js.Execute("responses.a = { a: 3 }; responses.out = null;");
+        Assert.Equal("3,True,True,4,False,0", Call(js, "BlazorAutoGen['Ui'].R()").AsString());
+        Assert.Matches("""^\{"id":"([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})","other":"(?!\1)[0-9a-f-]{36}"\}$""", js.Evaluate("requests[1].init.body").AsString());
+        const string empty = """{"id":"00000000-0000-0000-0000-000000000000","n":"a"}""";
+        Assert.Equal(empty + empty, js.Evaluate("requests[2].init.body + requests[4].init.body").AsString());
+    }
+
+    // What the script would get wrong without a word fails the build.
+    [Theory]
+    [InlineData("return new G1(1).V;", "a parameter of the primary constructor")]
+    [InlineData("return new G2(1).V;", "a parameter of the primary constructor")]
+    [InlineData("throw new Over();", "overrides Message")]
+    [InlineData("throw new Under();", "overrides Message")]
+    [InlineData("object o = 1; throw new ArgumentOutOfRangeException(\"p\", o, \"m\");", "whose text")]
+    [InlineData("throw new ArgumentOutOfRangeException(\"p\", Fl.A, \"m\");", "[Flags]")]
+    [InlineData("_ = Http.GetJson<Act>(\"u\"); return 0;", "can't be read")]
+    [InlineData("_ = Http.GetJson<Ty>(\"u\"); return 0;", "can't be read")]
+    [InlineData("_ = Http.GetJson<Wn>(\"u\"); return 0;", "never null")]
+    [InlineData("_ = Http.GetJson<Rq>(\"u\"); return 0;", "is required and")]
+    [InlineData("var d = new Da(); return d.L.IndexOf(d.L[0]);", "found by value")]
+    [InlineData("var t = Out(); return 0;", "a task of a task")]
+    public void What_would_differ_silently_fails_the_build(string body, string reason)
+    {
+        var source = Usings + $$"""
+            using System.Text.Json.Serialization;
+            public class B1(int x) { public virtual int V => x; }
+            public class G1(int x) : B1(x + 1) { }
+            public class G2(int y) : B1(y + 1) { }
+            public class Over : Exception { public override string Message => "over"; }
+            public class Under : Over { }
+            [Flags] public enum Fl { A = 1, B = 2 }
+            public class Act { public Action? A { get; set; } }
+            public class Ty { public Type? A { get; set; } }
+            public class Wn { [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int X { get; set; } }
+            public class Rq { [JsonIgnore] public required string A { get; set; } }
+            public class Da { public List<DateTime> L { get; set; } = new(); }
+            [ClientOnly] public static partial class Ui
+            {
+                private static async Task<Task<int>> Out() { await Task.Delay(1); return Task.FromResult(1); }
+                public static int R() { {{body}} }
+            }
+            """;
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
+        Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && !d.Id.StartsWith("BAG", StringComparison.Ordinal)));
+        Assert.True(diagnostics.Any(d => d.Id == "BAG032" && d.GetMessage().Contains(reason)), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+    }
+
     private const string JsonTypes = """
         namespace J
         {
@@ -1035,6 +1206,7 @@ public sealed class ClientOnlyTests
                 [System.Text.Json.Serialization.JsonIgnore(Condition = (System.Text.Json.Serialization.JsonIgnoreCondition)5)] public int R { get; set; } = 2;
                 public int Z { get; set; } = 3;
             }
+            public record Wr([property: System.Text.Json.Serialization.JsonIgnore(Condition = (System.Text.Json.Serialization.JsonIgnoreCondition)5)] int R = 5, int Z = 6);
             [ClientOnly]
             public static partial class Ops
             {
@@ -1042,12 +1214,13 @@ public sealed class ClientOnlyTests
                 {
                     await Http.PostJson("out", new Ig());
                     var x = await Http.GetJson<Ig>("a");
-                    return x.W + "," + x.R + "," + x.Z;
+                    var w = await Http.GetJson<Wr>("a"); // a constructor's parameter is read all the same
+                    return x.W + "," + x.R + "," + x.Z + "," + w.R + "," + w.Z;
                 }
             }
             """);
         js.Execute("responses.out = null; responses.a = { w: 10, r: 20, z: 30 };");
-        Assert.Equal("10,2,30", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
+        Assert.Equal("10,2,30,20,30", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
         Assert.Equal("""{"r":2,"z":3}""", js.Evaluate("requests[0].init.body").AsString());
     }
 

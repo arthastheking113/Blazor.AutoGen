@@ -102,9 +102,22 @@ namespace Blazor.AutoGen.Generator
                 return name + " = " + DefaultArgument(p, list?.Parameters[p.Ordinal]);
             }));
 
-        // An optional parameter's default: its constant, or for Point p = default a Point of zeros, not null.
+        // An optional parameter's default: its constant, or for Point p = default a Point of zeros, not null (a Guid's zeros
+        // too). A long's or a decimal's, which only a data type's constructor has: a method's parameter can't be one.
         private string DefaultArgument(IParameterSymbol p, SyntaxNode? node) =>
-            p.ExplicitDefaultValue is null && !IsNullable(p.Type) && IsStructDto(p.Type) ? Default(p.Type, node) : Literal(p.ExplicitDefaultValue, node);
+            p.ExplicitDefaultValue is null && !IsNullable(p.Type) && (IsStructDto(p.Type) || IsWide(p.Type) || TextDefault(p.Type) is not null) ? Default(p.Type, node)
+            : IsWide(Underlying(p.Type)) && WideNumber(p.ExplicitDefaultValue) is { } wide ? wide
+            : Literal(p.ExplicitDefaultValue, node);
+
+        private static bool IsWide(ITypeSymbol? t) => t?.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Decimal;
+
+        // A constant long, ulong or decimal, for a data type's property the methods can't use (nor JSON send).
+        private static string? WideNumber(object? value) => value switch
+        {
+            char c => ((int)c).ToString(CultureInfo.InvariantCulture),
+            sbyte or byte or short or ushort or int or uint or long or ulong or decimal => ((IFormattable)value).ToString(null, CultureInfo.InvariantCulture),
+            _ => null,
+        };
 
         // A method's, local function's or lambda's body. An expression body returns its value unless there is none.
         private void Body(IMethodSymbol m, BlockSyntax? block, ExpressionSyntax? expression, Writer w)
@@ -839,6 +852,8 @@ namespace Blazor.AutoGen.Generator
             string? Read(ITypeSymbol type, INamedTypeSymbol? owner = null)
             {
                 if ((JsonEnum(type) ?? JsonCollection(type)) is { } issue) return Error(node, $"'{type.ToDisplayString()}' can't be read in the browser: {issue}");
+                if (IsDelegate(Underlying(type)) || ClrTypeName(Underlying(type)!) is "System.Type" or "System.Half" or "System.Int128" or "System.UInt128")
+                    return Error(node, $"'{type.ToDisplayString()}' can't be read in the browser: .NET's JSON doesn't read it, or as a number JavaScript doesn't have; ignore the property ([JsonIgnore])");
                 var (kind, range) = Kind(type);
                 var name = owner is not null && kind is not ("o" or "l") ? ClrTypeName(owner)
                     : kind is "o" ? ClrTypeName(Underlying(type)!) : ClrTypeName(type);
@@ -890,7 +905,8 @@ namespace Blazor.AutoGen.Generator
             string ObjectShape(INamedTypeSymbol dto)
             {
                 if ((Layout(dto) ?? JsonUnsupported(dto)) is { } layout) return Error(node, $"'{dto.Name}' can't be read in the browser: {layout}");
-                var properties = Properties(dto).Where(p => IsData(p) && !IgnoredReading(p)).ToList();
+                // (A WhenReading one is still read when it's a constructor's parameter, as .NET reads it.)
+                var properties = Properties(dto).Where(p => IsData(p) && IgnoreCondition(p) != 1).ToList();
                 // The constructor's parameters (name, type, default) and how it's called: a private [JsonConstructor]
                 // of a type compiled elsewhere isn't in its metadata, only in what its project recorded.
                 List<(string Name, ITypeSymbol? Type, string Fallback)> signature;
@@ -913,9 +929,10 @@ namespace Blazor.AutoGen.Generator
                     // .NET refuses to read the type at all.
                     if (match is null)
                         return "($v, $p) => { if ($v != null) throw new Error(" + Str($"Each parameter in the deserialization constructor on type '{ClrTypeName(dto)}' must bind to an object property or field on deserialization. Each parameter name and type must match with a property or field on the object. Fields are only considered when 'JsonSerializerOptions.IncludeFields' is enabled. The name match can be case-insensitive.") + "); return $v; }";
-                    bound.Add(IgnoredReading(match) ? null : match);
+                    bound.Add(IgnoreCondition(match) == 1 ? null : match);
                 }
                 var parameters = new HashSet<IPropertySymbol>(bound.Where(p => p is not null)!, SymbolEqualityComparer.Default);
+                properties.RemoveAll(p => IgnoreCondition(p) == 5 && !parameters.Contains(p));
                 var entries = new List<string>();
                 foreach (var p in properties)
                 {
@@ -1026,9 +1043,6 @@ namespace Blazor.AutoGen.Generator
             Error(node, $"System.Text.Json can't make '{type.ToDisplayString()}': it has no public parameterless constructor and not exactly one public constructor; mark the one to use [JsonConstructor]");
             return null;
         }
-
-        // [JsonIgnore] with Condition Always (its default) or, since .NET 10, WhenReading: never read. The others only skip writing.
-        private static bool IgnoredReading(IPropertySymbol p) => IgnoreCondition(p) is 1 or 5;
 
         // A property's [JsonIgnore] Condition: 1 Always, 2 WhenWritingDefault, 3 WhenWritingNull, 4 WhenWriting, 5 WhenReading;
         // 0 none (or Never).
@@ -1165,6 +1179,11 @@ namespace Blazor.AutoGen.Generator
                         return $"'{t.Name}.{f.Name}' is a field with {Short(onField)}, which the browser's JSON doesn't do";
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer))
                 {
+                    // System.Text.Json refuses these at once, whatever the JSON.
+                    if (IgnoreCondition(p) == 3 && p.Type.IsValueType && !IsNullable(p.Type))
+                        return $"'{t.Name}.{p.Name}' has [JsonIgnore(Condition = WhenWritingNull)] and is never null, which .NET's JSON refuses";
+                    if (IgnoreCondition(p) == 1 && p.IsRequired)
+                        return $"'{t.Name}.{p.Name}' is required and [JsonIgnore]d, which .NET's JSON refuses";
                     // Not in the JSON: ignored, or not public.
                     if (IgnoreCondition(p) == 1 || p.DeclaredAccessibility != Accessibility.Public
                         && !p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() is "System.Text.Json.Serialization.JsonIncludeAttribute" or "System.Text.Json.Serialization.JsonExtensionDataAttribute")) continue;
@@ -1302,6 +1321,9 @@ namespace Blazor.AutoGen.Generator
                         if (IsStructDto(item) || IsRecord(item) || item.IsAnonymousType || HasOwnEquals(item) || EqualsBelow(item))
                             return Error(inv, "structs, records, anonymous types and classes that define Equals are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
                         if (IsDelegate(item)) return Error(inv, DelegateEquality);
+                        if (item.IsValueType && !IsNumeric(item) && !IsBool(item) && !IsChar(item) && Underlying(item) is { TypeKind: not TypeKind.Enum } framework
+                            && framework.ToDisplayString() is not ("System.Guid" or "System.DateOnly"))
+                            return Error(inv, $"'{item.ToDisplayString()}' items are found by value in .NET, and here they are JSON's text or objects, which one value may have several of");
                         if (Untyped(item)) return Error(inv, UntypedReason);
                         break;
                 }
@@ -1568,6 +1590,9 @@ namespace Blazor.AutoGen.Generator
                         return "(($a, $b) => $a != null && $b != null && $a " + op + " $b)(" + Expr(b.Left) + ", " + Expr(b.Right) + ")";
                     break;
             }
+            // c ?? 0 with a char? c is an int: the left converted, which Roslyn's converted type of it doesn't always say.
+            if (kind == SyntaxKind.CoalesceExpression)
+                return Wrap(Converted(Expr(b.Left), _model.GetTypeInfo(b.Left, _ct).ConvertedType ?? left, result)) + " " + op + " " + Wrap(Expr(b.Right));
             return Wrap(Expr(b.Left)) + " " + op + " " + Wrap(Expr(b.Right));
         }
 
@@ -1717,6 +1742,11 @@ namespace Blazor.AutoGen.Generator
                 return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = (" + r + " ?? \"\") + " + text) ?? target + " += " + text;
             }
             var value = Value(a.Right);
+            // a[i] = v checks the array and the index once v has run, or thrown.
+            if (a.IsKind(SyntaxKind.SimpleAssignmentExpression) && !IsSimple(value) && !IsLiteralCode(value) && UnwrapParens(a.Left) is ElementAccessExpressionSyntax
+                && ElementAccess((ElementAccessExpressionSyntax)UnwrapParens(a.Left), write: true, byRef: true) is { } element
+                && element.StartsWith("$ref(", StringComparison.Ordinal) && element.EndsWith(").v", StringComparison.Ordinal))
+                return "$set(" + element.Substring(5, element.Length - 8) + ", " + value + ")";
             if (Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType)))
                 return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = " + Arithmetic(binary, leftType, r, value))
                        ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
@@ -1980,8 +2010,7 @@ namespace Blazor.AutoGen.Generator
             // value no member has, by its number), a float by its own digits.
             var governing = _model.GetTypeInfo(se.GoverningExpression, _ct).Type;
             var shown = Underlying(governing) is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType
-                ? "({ " + string.Join(", ", enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
-                    .GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Select(g => Str(g.Key!) + ": " + Str(g.First().Name))) + " })[" + subject + "]"
+                ? EnumNames(enumType) + "[" + subject + "]"
                 : IsFloat(governing) ? "$numF(" + subject + ")" : "undefined";
             var fallback = "$throw($noMatch(" + subject + ", " + shown + "))";
             foreach (var arm in se.Arms)
@@ -1993,9 +2022,7 @@ namespace Blazor.AutoGen.Generator
             }
             // .NET names a [Flags] value by its flags ("A, C") and picks among members of one value its own way: the message
             // couldn't be the same, so such a switch needs an arm for everything else.
-            if (fallback.StartsWith("$throw($noMatch(", StringComparison.Ordinal) && Underlying(governing) is INamedTypeSymbol { TypeKind: TypeKind.Enum } flagged
-                && (flagged.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute")
-                    || flagged.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Any(g => g.Count() > 1)))
+            if (fallback.StartsWith("$throw($noMatch(", StringComparison.Ordinal) && Underlying(governing) is INamedTypeSymbol { TypeKind: TypeKind.Enum } flagged && !OneNameEach(flagged))
                 return Error(se, $"'{flagged.Name}' is a [Flags] enum or has members of one value, which .NET's message for a value no arm matches names in a way JavaScript can't; add a '_ =>' arm");
             var result = fallback;
             for (var i = arms.Count - 1; i >= 0; i--) result = "(" + arms[i].Test + " ? " + arms[i].Value + " : " + result + ")";
@@ -2072,7 +2099,19 @@ namespace Blazor.AutoGen.Generator
             if (IsException(type))
             {
                 if (oc.Initializer is not null) Error(oc.Initializer, "exception initializers aren't supported");
-                return ctor is null ? Error(oc, "the constructor can't be resolved") : "new Error(" + ExceptionMessage(type, ctor, args, oc, 0) + ")";
+                if (ctor is null) return Error(oc, "the constructor can't be resolved");
+                for (var t = type; t is not null && IsAppCode(t); t = t.BaseType)
+                    if (t.GetMembers("Message").OfType<IPropertySymbol>().Any(p => p.IsOverride))
+                        return Error(oc, $"'{t.Name}' overrides Message with .NET code, which isn't in the browser; pass the message to the base constructor");
+                var values = operation is null ? new List<IOperation?>()
+                    : args.Select((_, i) => operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == i)?.Value).ToList();
+                // Each argument once, in order, whatever the constructors do with it (drop it, use it twice).
+                if (!args.All(a => IsSimple(a) || IsLiteralCode(a)) && (args.Count > 1 || IsAppCode(type)))
+                {
+                    var names = args.Select((_, i) => "$x" + i).ToList();
+                    return "((" + string.Join(", ", names) + ") => new Error(" + ExceptionMessage(type, ctor, names, values, oc, 0) + "))(" + string.Join(", ", args) + ")";
+                }
+                return "new Error(" + ExceptionMessage(type, ctor, args, values, oc, 0) + ")";
             }
             if (IsList(type))
             {
@@ -2108,7 +2147,8 @@ namespace Blazor.AutoGen.Generator
         // The Message .NET gives an exception made with this constructor: the message (or the type's default), then the
         // parameter, the actual value or the object name the framework adds. An app's own exception class works when its
         // constructors only pass their parameters on (: base(message), : this(...)); anything else in them is .NET code.
-        private string ExceptionMessage(INamedTypeSymbol created, IMethodSymbol ctor, IReadOnlyList<string> args, SyntaxNode node, int depth)
+        // values: the arguments as C# has them, for the actual value's text.
+        private string ExceptionMessage(INamedTypeSymbol created, IMethodSymbol ctor, IReadOnlyList<string> args, IReadOnlyList<IOperation?> values, SyntaxNode node, int depth)
         {
             var type = ctor.ContainingType;
             if (depth > 16) return Error(node, $"'{type.Name}'s constructors call each other too deeply");
@@ -2118,29 +2158,32 @@ namespace Blazor.AutoGen.Generator
                 if (ctor.Parameters.FirstOrDefault(p => p.Name is not ("message" or "paramName" or "innerException" or "actualValue" or "objectName")) is { } other)
                     return Error(node, $"the constructor of '{type.ToDisplayString()}' with '{other.Name}' isn't supported; use one that takes a message");
                 var name = type.ToDisplayString();
-                var fallback = name == "System.Exception" ? $"Exception of type '{created.ToDisplayString()}' was thrown."
+                var fallback = name == "System.Exception" ? $"Exception of type '{ClrTypeName(created)}' was thrown."
                     : DefaultMessages.TryGetValue(name, out var known) ? known : null;
                 var message = Arg("message");
                 if (fallback is null && message is null)
                     return Error(node, $"'{name}' has a default message this translator doesn't know; give it a message");
                 return "$exMsg(" + (message ?? "null") + ", " + (fallback is null ? "null" : Str(fallback)) + ", " + (Arg("paramName") ?? "null")
-                       + ", " + (Arg("actualValue") ?? "null") + ", " + (Arg("objectName") ?? "null") + ")";
+                       + ", " + (ctor.Parameters.FirstOrDefault(p => p.Name == "actualValue") is { } actual && actual.Ordinal < args.Count
+                           ? ActualValue(args[actual.Ordinal], actual.Ordinal < values.Count ? values[actual.Ordinal] : null, node) : "null") + ", " + (Arg("objectName") ?? "null") + ")";
             }
 
             // The app's: its constructor must hand its parameters (or constants) to another, and do nothing else.
             if (ctor.IsImplicitlyDeclared)
                 return type.BaseType?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0) is { } implicitBase
-                    ? ExceptionMessage(created, implicitBase, new List<string>(), node, depth + 1)
+                    ? ExceptionMessage(created, implicitBase, new List<string>(), new List<IOperation?>(), node, depth + 1)
                     : Error(node, $"'{type.Name}' has no parameterless base constructor");
-            var declaration = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<ConstructorDeclarationSyntax>().FirstOrDefault();
-            if (declaration is null)
+            var syntax = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault();
+            var declaration = syntax as ConstructorDeclarationSyntax;
+            if (declaration is null && syntax is not TypeDeclarationSyntax) // (a type's: its primary constructor)
                 return Error(node, $"'{type.ToDisplayString()}' is compiled .NET code: its constructor, which makes the message, can't be read");
-            if (declaration.ExpressionBody is not null || declaration.Body is { Statements.Count: > 0 })
+            if (declaration?.ExpressionBody is not null || declaration?.Body is { Statements.Count: > 0 })
                 return Error(node, $"'{type.Name}'s constructor runs .NET code, which isn't in the browser; give it only ': base(message)' and an empty body");
-            if (!_models.TryGetValue(declaration.SyntaxTree, out var model)) _models[declaration.SyntaxTree] = model = _compilation.GetSemanticModel(declaration.SyntaxTree);
+            if (!_models.TryGetValue(syntax!.SyntaxTree, out var model)) _models[syntax.SyntaxTree] = model = _compilation.GetSemanticModel(syntax.SyntaxTree);
             IMethodSymbol? next;
             var passed = new List<string>();
-            if (declaration.Initializer is { } initializer)
+            var passedValues = new List<IOperation?>();
+            if (((SyntaxNode?)declaration?.Initializer ?? (syntax as TypeDeclarationSyntax)?.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault()) is { } initializer)
             {
                 next = model.GetSymbolInfo(initializer, _ct).Symbol as IMethodSymbol;
                 if (next is null) return Error(node, $"'{type.Name}'s base constructor can't be resolved");
@@ -2148,6 +2191,8 @@ namespace Blazor.AutoGen.Generator
                 foreach (var a in (operation?.Arguments ?? ImmutableArray<IArgumentOperation>.Empty).Where(a => a.Parameter is not null).OrderBy(a => a.Parameter!.Ordinal))
                 {
                     var value = a.Value is IConversionOperation { IsImplicit: true } conversion ? conversion.Operand : a.Value;
+                    var origin = value is IParameterReferenceOperation from && from.Parameter.Ordinal < values.Count ? values[from.Parameter.Ordinal] : value;
+                    passedValues.Add(origin);
                     if (value is IParameterReferenceOperation parameter && parameter.Parameter.Ordinal < args.Count) passed.Add(args[parameter.Parameter.Ordinal]);
                     else if (value.ConstantValue is { HasValue: true } constant) passed.Add(Literal(constant.Value, node));
                     else if (a.ArgumentKind == ArgumentKind.DefaultValue && a.Parameter!.HasExplicitDefaultValue) passed.Add(Literal(a.Parameter.ExplicitDefaultValue, node));
@@ -2159,8 +2204,33 @@ namespace Blazor.AutoGen.Generator
                 next = type.BaseType?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
                 if (next is null) return Error(node, $"'{type.Name}' has no parameterless base constructor");
             }
-            return ExceptionMessage(created, next, passed, node, depth + 1);
+            return ExceptionMessage(created, next, passed, passedValues, node, depth + 1);
         }
+
+        // An exception's actual value, as .NET's message writes it: by the type it had before it was boxed (an enum's name,
+        // a float's digits). Null leaves it out.
+        private string ActualValue(string code, IOperation? value, SyntaxNode node)
+        {
+            while (value is IConversionOperation { IsImplicit: true } or IConversionOperation { Type.SpecialType: SpecialType.System_Object }) value = ((IConversionOperation)value).Operand;
+            if (value is null || value.ConstantValue is { HasValue: true, Value: null } || code == "null") return "null";
+            var type = value.Type;
+            if (Underlying(type) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e)
+                return OneNameEach(e) ? "(($n) => " + EnumNames(e) + "[$n] ?? $n)(" + code + ")"
+                    : Error(node, $"'{e.Name}' is a [Flags] enum or has members of one value, whose name .NET's message picks in a way JavaScript can't; cast the value to int");
+            if (IsFloat(type)) return IsNullable(type) ? "(($n) => $n == null ? null : $numF($n))(" + code + ")" : "$numF(" + code + ")";
+            if (IsNumeric(type) || IsBool(type) || IsChar(type) || IsString(type)) return code;
+            return Error(node, $"the actual value is a '{type?.ToDisplayString()}', whose text .NET's message has and JavaScript doesn't; pass a number, a bool, a string or an enum");
+        }
+
+        // { "0": "Red", "1": "Blue" }: an enum's member names by value. (One name each: see OneNameEach.)
+        private static string EnumNames(INamedTypeSymbol e) =>
+            "({ " + string.Join(", ", e.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
+                .GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Select(g => Str(g.Key!) + ": " + Str(g.First().Name))) + " })";
+
+        // Whether an enum's value has one name in .NET: not [Flags], and no two members of one value.
+        private static bool OneNameEach(INamedTypeSymbol e) =>
+            !e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute")
+            && !e.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Any(g => g.Count() > 1);
 
         // The Message of framework exceptions made without one, as .NET 10 writes them.
         private static readonly Dictionary<string, string> DefaultMessages = new(StringComparer.Ordinal)
@@ -2597,6 +2667,13 @@ namespace Blazor.AutoGen.Generator
             try
             {
                 Use(declaration.SyntaxTree);
+                // The object keeps the parameter in .NET; here the getter would read whatever has its name where it's defined.
+                if (((SyntaxNode?)expression ?? block!).DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                        .FirstOrDefault(id => _model.GetSymbolInfo(id, _ct).Symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } }) is { } captured)
+                {
+                    Error(node, $"'{p.ContainingType.Name}.{p.Name}' reads '{captured.Identifier.ValueText}', a parameter of the primary constructor that .NET keeps in the object; keep it in a property");
+                    return null;
+                }
                 if (expression is not null) return "() => " + Wrap(Value(expression));
                 var body = new Writer(0);
                 body.Line("{");
@@ -3190,7 +3267,31 @@ namespace Blazor.AutoGen.Generator
                 value = value is PostfixUnaryExpressionSyntax s ? s.Operand : ((ParenthesizedExpressionSyntax)value).Expression;
             if (value is DefaultExpressionSyntax || value.IsKind(SyntaxKind.DefaultLiteralExpression))
                 return Underlying(p.Type) is ITypeParameterSymbol ? null : Default(p.Type, null);
-            return Value(init.Value);
+            return UnusedValue(p.Type, value) ?? Value(init.Value);
+        }
+
+        // The usual initial values of properties the methods can't use but JSON reads (see Kind): a long or decimal
+        // constant, Guid.Empty and Guid.NewGuid(), a date's MinValue and now, an empty dictionary. Null for others.
+        private string? UnusedValue(ITypeSymbol property, ExpressionSyntax value)
+        {
+            var t = Underlying(property)!;
+            if (IsWide(t)) return _model.GetConstantValue(value, _ct) is { HasValue: true } constant ? WideNumber(constant.Value) : null;
+            if (IsDictionary(t) && IsFramework(t.ContainingNamespace?.ToDisplayString()))
+                return value is CollectionExpressionSyntax { Elements.Count: 0 }
+                       || value is BaseObjectCreationExpressionSyntax { Initializer: null or { Expressions.Count: 0 } } made && (made.ArgumentList?.Arguments ?? default).All(a =>
+                           _model.GetSymbolInfo(a.Expression, _ct).Symbol is IPropertySymbol { IsStatic: true, ContainingType: { } comparer } && comparer.ToDisplayString() == "System.StringComparer")
+                    ? "{}" : null;
+            if (TextDefault(t) is not { } zero) return null;
+            if (value is BaseObjectCreationExpressionSyntax { ArgumentList: null or { Arguments.Count: 0 } }) return Str(zero);
+            var symbol = _model.GetSymbolInfo(value, _ct).Symbol;
+            if (symbol is null || !symbol.IsStatic || symbol.ContainingType?.ToDisplayString() is not { } owner || TextDefault(symbol.ContainingType) is null) return null;
+            return (owner, symbol.Name) switch
+            {
+                ("System.Guid", "Empty") or ("System.TimeSpan", "Zero") or (_, "MinValue") when owner != "System.TimeSpan" || symbol.Name == "Zero" => Str(TextDefault(symbol.ContainingType)!),
+                ("System.Guid", "NewGuid") when symbol is IMethodSymbol { Parameters.Length: 0 } => "$newGuid()",
+                ("System.DateTime" or "System.DateTimeOffset", "UtcNow" or "Now") => "$now()",
+                _ => null,
+            };
         }
 
         private EqualsValueClauseSyntax? Initializer(IPropertySymbol p) =>
@@ -3266,7 +3367,7 @@ namespace Blazor.AutoGen.Generator
             var value = init.Value;
             while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } bang) value = bang.Operand;
             if (value is DefaultExpressionSyntax || value.IsKind(SyntaxKind.DefaultLiteralExpression)) return null;
-            return t.Quietly(() => t.Expr(init.Value)) is { } code ? JsMinifier.Minify(code) : UntranslatedInitializer;
+            return t.Quietly(() => t.UnusedValue(p.Type, value) ?? t.Expr(init.Value)) is { } code ? JsMinifier.Minify(code) : UntranslatedInitializer;
         }
 
         internal const string UntranslatedInitializer = "!its initializer can't run in the browser";
@@ -3318,6 +3419,8 @@ namespace Blazor.AutoGen.Generator
                 Error(node, $"{what ?? "the value"} is {t.ToDisplayString()}, which JavaScript numbers can't hold exactly; use int or double");
             else if (t.ToDisplayString() is "System.Half" or "System.Int128" or "System.UInt128" or "System.Numerics.BigInteger" or "System.Numerics.Complex")
                 Error(node, $"{what ?? "the value"} is {t.ToDisplayString()}, which JavaScript numbers don't hold as .NET does; use int or double");
+            else if (IsTask(t) && t is INamedTypeSymbol { TypeArguments.Length: 1 } outer && IsTask(outer.TypeArguments[0]))
+                Error(node, $"{what ?? "the value"} is a task of a task, which JavaScript's promises make one: awaiting it would await both");
             else if (t.TypeKind == TypeKind.Dynamic)
                 Error(node, "dynamic isn't supported");
             else if (t.TypeKind == TypeKind.Pointer)
