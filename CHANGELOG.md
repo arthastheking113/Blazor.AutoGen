@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
 - **Fixed: `[ClientOnly]` exceptions, `??` and element writes.** An exception's actual value is written by its type (an
   enum's name, a float's digits), an app's exception classes evaluate each argument once and may have a primary
   constructor, `char? ?? int` is a number, and `a[i] = v` checks the index after `v`, which may throw first.
+- **Fixed: a `char` in parentheses used as a number in a `[ClientOnly]` method** (`(ok ? c : d) - 'a'`, `(c ?? 'z') == 'x'`)
+  threw in the browser. `sbyte` and `short` `/= -1` wrap, numbers have the signs and separators of Hebrew, Arabic, Persian
+  and French as .NET has them, a `Js` helper keeps `params`, and the script loads in Safari before 16.4 when it sends text as JSON.
 
 - **Added: `[ClientOnly]` methods, C# that runs in the browser as JavaScript** (opt-in). Mark a
   `static partial class` with `[ClientOnly]` and the generator translates its methods (a checked

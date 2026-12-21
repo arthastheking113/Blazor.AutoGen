@@ -93,7 +93,7 @@ namespace Blazor.AutoGen.Generator
                     };
                     var encoder = special is null ? Encoder(p.Type) : null;
                     if (special is null && encoder is null) { unsupported = p; break; }
-                    parameters.Add(new HelperParameter(Identifier(p.Name), p.Type.ToDisplayString(TypeFormat), encoder, special, special is null ? CSharpDefault(p) : null));
+                    parameters.Add(new HelperParameter(Identifier(p.Name), (p.IsParams ? "params " : "") + p.Type.ToDisplayString(TypeFormat), encoder, special, special is null ? CSharpDefault(p) : null));
                 }
                 if (unsupported is not null)
                 {
@@ -476,7 +476,7 @@ namespace Blazor.AutoGen.Generator
             "const $out = (v, props) => { if (v == null) return v; const o = {}; for (const [k, w, c] of props) { const x = v[k]; if (c === 1 ? x == null : c && c(x)) continue; o[k] = w ? w(x) : x; } return o; };\n" +
             "const $fin = x => { if (x != null && !Number.isFinite(x)) throw new Error(\".NET number values such as positive and negative infinity cannot be written as valid JSON. To make it work when using 'JsonSerializer', consider specifying 'JsonNumberHandling.AllowNamedFloatingPointLiterals' (see https://learn.microsoft.com/dotnet/api/system.text.json.serialization.jsonnumberhandling).\"); return x; };\n" +
             // .NET writes half a surrogate pair as U+FFFD.
-            "const $wstr = s => s == null ? s : s.replace(/[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]/g, \"\\ufffd\");\n" +
+            "const $wstr = s => s == null ? s : s.replace(/[\\ud800-\\udbff][\\udc00-\\udfff]|[\\ud800-\\udfff]/g, m => m[1] ? m : \"\\ufffd\");\n" +
             "const $f32 = x => { if ($fin(x) == null) return x; const a = Math.fround(x); for (let n = 1; n <= 9; n++) { const t = Number(a.toPrecision(n)); if (Math.fround(t) === a) return t; } return a; };\n" +
             "const $jsonNull = (type, path) => new Error(\"The JSON value could not be converted to \" + type + \". Path: \" + path + \".\");\n" +
             "const $required = (seen, type, keys) => { const missing = keys.filter(k => !seen.has(k)); if (missing.length) throw new Error(\"JSON deserialization for type '\" + type + \"' was missing required properties including: \" + missing.map(k => \"'\" + k + \"'\").join(\", \") + \".\"); };\n" +
@@ -601,16 +601,17 @@ namespace Blazor.AutoGen.Generator
         // browser's language (read once from Intl), or the invariant culture when the code asks for it. Text is .NET's
         // shortest round-trip form: "1.5" (or "1,5"), "1E+17", "1E-05", "-0", "∞" or "Infinity", "NaN".
         private const string Numbers = """
-            const $invariant = { d: ".", g: ",", m: "-", inf: "Infinity", nan: "NaN" };
+            const $invariant = { d: ".", g: ",", m: "-", p: "+", inf: "Infinity", nan: "NaN" };
             let $current;
             const $culture = inv => inv ? $invariant : $current ??= (() => {
               try {
                 const f = new Intl.NumberFormat(), c = { ...$invariant };
                 for (const p of f.formatToParts(-1234.5)) {
                   if (p.type === "decimal") c.d = p.value;
-                  else if (p.type === "group") c.g = p.value;
-                  else if (p.type === "minusSign") c.m = p.value;
+                  else if (p.type === "group") c.g = p.value === "\u202f" ? "\u00a0" : p.value; // as .NET has it (French)
                 }
+                c.m = f.format(-1).replace(f.format(1), ""); // with the direction mark of Hebrew's, Arabic's and Persian's signs
+                c.p = c.m.replace(/[-\u2212]/, "+");
                 c.inf = f.format(Infinity);
                 c.nan = f.format(NaN);
                 return c;
@@ -626,7 +627,7 @@ namespace Blazor.AutoGen.Generator
               else if (a !== 0 && (a >= big || a < 1e-4)) {
                 const [m, e] = a.toExponential().split("e");
                 const n = Math.abs(Number(e));
-                s = m.replace(".", c.d) + "E" + (e[0] === "-" ? c.m : "+") + (n < 10 ? "0" : "") + n;
+                s = m.replace(".", c.d) + "E" + (e[0] === "-" ? c.m : c.p) + (n < 10 ? "0" : "") + n;
               } else s = String(a).replace(".", c.d);
               return (x < 0 || Object.is(x, -0) ? c.m : "") + s;
             };
@@ -642,7 +643,8 @@ namespace Blazor.AutoGen.Generator
             };
             const $ws = /^[\t-\r ]+|[\t-\r ]+$/g;
             const $bad = s => new Error("The input string '" + s + "' was not in a correct format.");
-            const $sign = (t, c) => c.m !== "-" && t.startsWith(c.m) ? "-" + t.slice(c.m.length) : t;
+            // A number's sign as - or +. .NET takes a bare one for a sign of one character (Swedish's U+2212) only: "!" isn't a number.
+            const $sign = (t, c) => t.startsWith(c.m) ? "-" + t.slice(c.m.length) : t.startsWith(c.p) ? "+" + t.slice(c.p.length) : c.m[1] && /^[+-]/.test(t) ? "!" : t;
             const $parseInt = (s, inv) => {
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
               const t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), $culture(inv)); // .NET ignores trailing NULs
@@ -653,7 +655,7 @@ namespace Blazor.AutoGen.Generator
             };
             const $parseDouble = (s, inv) => {
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
-              const c = $culture(inv), t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), c), k = t.indexOf(c.d);
+              const c = $culture(inv), t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), c).replace(/^([^e]*e)(.+)/i, (_, a, b) => a + $sign(b, c)), k = t.indexOf(c.d);
               // Group separators only among the integer digits: not after the decimal separator, nor in the exponent.
               const e = k < 0 ? t.search(/[eE]/) : -1, head = k >= 0 ? t.slice(0, k) : e >= 0 ? t.slice(0, e) : t;
               if (head.replace(/^[+-]/, "").startsWith(c.g)) throw $bad(s); // a group separator comes after a digit
@@ -662,10 +664,10 @@ namespace Blazor.AutoGen.Generator
               if (c.g === "\u00a0" || c.g === "\u202f") i = i.replace(/ /g, ""); // .NET takes a typed space for either no-break space
               const n = i + (k >= 0 ? "." + t.slice(k + c.d.length) : e >= 0 ? t.slice(e) : "");
               if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(n)) return Number(n);
-              if (/\0$/.test(String(s).replace($ws, ""))) throw $bad(s); // NULs only after digits
+              if (/\0$/.test(s)) throw $bad(s); // NULs only after digits
               const u = t.replace(/^[+-]/, "").toLowerCase();
               // Only the culture's own symbols: "Infinity" invariantly, "\u221e" in most languages.
-              if (u === c.inf.toLowerCase()) return t[0] === "-" ? -Infinity : Infinity;
+              if (u === c.inf.toLowerCase() && (t[0] !== "-" || s.replace($ws, "").startsWith(c.m))) return t[0] === "-" ? -Infinity : Infinity;
               if (u === c.nan.toLowerCase()) return NaN;
               throw $bad(s);
             };

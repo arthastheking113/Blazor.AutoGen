@@ -121,7 +121,7 @@ public sealed class ClientScriptSizeTests
     [Theory]
     [InlineData("toggle", 800, 450)]
     [InlineData("sample", 4_700, 2_000)] // with the check that Http.GetJson<int> reads an int as .NET does
-    [InlineData("everything", 27_600, 8_300)] // with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
+    [InlineData("everything", 27_700, 8_300)] // with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
     public void The_script_carries_only_the_helpers_its_methods_use(string app, int plainBudget, int brotliBudget)
     {
         var script = app switch
@@ -163,6 +163,14 @@ public sealed class ClientScriptSizeTests
     {
         var minifier = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.JsMinifier", throwOnError: true)!;
         Assert.Equal(minified, (string)minifier.GetMethod("Minify")!.Invoke(null, [js])!);
+    }
+
+    // A regular expression's lookbehind is a syntax error in Safari before 16.4, which then loads none of the script.
+    [Fact]
+    public void The_runtime_has_no_lookbehind()
+    {
+        var helpers = (System.Collections.IEnumerable)Runtime.GetField("Helpers", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        foreach (var helper in helpers) Assert.DoesNotMatch(@"\(\?<[=!]", (string)helper.GetType().GetProperty("Code")!.GetValue(helper)!);
     }
 
     // The generator's ClientOnly.Helpers and HelpersFor, which are internal.

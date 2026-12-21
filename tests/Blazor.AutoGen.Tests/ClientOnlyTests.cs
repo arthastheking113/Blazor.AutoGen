@@ -349,7 +349,7 @@ public sealed class ClientOnlyTests
             globalThis.Intl = { NumberFormat: function () { return {
                 formatToParts: () => [{ type: 'minusSign', value: '-' }, { type: 'integer', value: '1' }, { type: 'group', value: '.' },
                                       { type: 'integer', value: '234' }, { type: 'decimal', value: ',' }, { type: 'fraction', value: '5' }],
-                format: x => Number.isNaN(x) ? 'NaN' : '∞' }; } };
+                format: x => Number.isNaN(x) ? 'NaN' : x === Infinity ? '∞' : String(x) }; } };
             """);
         Assert.Equal("1,5|-3|1,5|1,5|-3", Call(js, "BlazorAutoGen['Num'].Show(1.5, -3)").AsString());
         Assert.Equal("1.5px|1.5|1.5", Call(js, "BlazorAutoGen['Num'].Invariant(1.5)").AsString());
@@ -1018,12 +1018,99 @@ public sealed class ClientOnlyTests
                 }
             }
             """);
+        Assert.Contains("Actual value was B.", SameAsDotnet(js, output, "R.Ops"));
+    }
+
+    // The class's Run() by .NET and as its script; its text, which is the same.
+    private static string SameAsDotnet(Engine js, Compilation output, string type)
+    {
         using var image = new MemoryStream();
         Assert.True(output.Emit(image).Success);
-        var expected = (string)System.Reflection.Assembly.Load(image.ToArray()).GetType("R.Ops", throwOnError: true)!.GetMethod("Run")!.Invoke(null, null)!;
+        var expected = (string)System.Reflection.Assembly.Load(image.ToArray()).GetType(type, throwOnError: true)!.GetMethod("Run")!.Invoke(null, null)!;
         expected = expected.Replace("\r\n", "\n"); // Environment.NewLine, "\n" in the browser
-        Assert.Contains("Actual value was B.", expected);
-        Assert.Equal(expected, Call(js, "BlazorAutoGen['R.Ops'].Run()").AsString());
+        Assert.Equal(expected, Call(js, "BlazorAutoGen['" + type + "'].Run()").AsString());
+        return expected;
+    }
+
+    // A char in parentheses, before ! or unchecked, used as a number is converted once; sbyte and short /= -1 wrap; an
+    // exception's actual value has the type of the constructor parameters it came through; x.Y is read before a[i]'s check.
+    [Fact]
+    public void Parenthesized_chars_and_values_passed_on_are_dotnets()
+    {
+        if (Environment.Version.Major < 10) return; // .NET 10's text for a null message
+        var (js, output) = Run("""
+            namespace Q
+            {
+                public enum Co { Red, Green }
+                public class Od(double v) : ArgumentOutOfRangeException("p", v, "m");
+                public class Of(float f) : Od(f);
+                public class Oi(int v) : ArgumentOutOfRangeException("p", v, "m");
+                public class Oc(char c) : Oi(c);
+                public class Oe(Co c = Co.Green) : ArgumentOutOfRangeException("p", c, "m");
+                public class Oo(object? v) : ArgumentOutOfRangeException("p", v, "m");
+                public class Op(Co c) : Oo(c);
+                public class Nd { public int V { get; set; } }
+                [ClientOnly]
+                public static partial class Ops
+                {
+                    private static string M(Action f) { try { f(); return "none"; } catch (Exception e) { return e.Message.Replace("\r\n", "\n"); } }
+                    private static int Id(int x) => x;
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        char c = 'c', d = 'd'; char? n = 'c'; char? z = null; var s = "abc"; var b = true; string? sn = null; var a = new int[120];
+                        r.Add(((c) + 1) + "," + ((s[0]) - 'a') + "," + ((b ? c : d) + 1) + "," + ((n ?? 'z') + 1) + "," + ((s?[1] ?? 'z') - 'a') + "," + ((sn?[1] ?? 'z') - 'a'));
+                        int k = (c); int k2 = ((b ? c : d)); a[(c)] = 3; int k3 = (c = 'e'); int k4 = c switch { 'e' => 5, _ => 6 };
+                        r.Add(k + "," + k2 + "," + a[99] + "," + k3 + "," + c + "," + k4 + "," + ((c switch { 'e' => 'g', _ => 'h' }) - 'a'));
+                        r.Add(((c) == 'e') + "," + ((d) >= '0' && (d) <= '9') + "," + ((n ?? 'z') == 'c') + "," + ((z ?? d) == 'd') + "," + ((n) == 'c') + "," + ((z) == null));
+                        r.Add((n! + 1) + "," + (n!.Value + 1) + "," + (unchecked(c) + 1) + "," + ((n) ?? 5) + "," + ((z) ?? 5) + "," + (((n)) ?? 5) + "," + Id((c)) + "," + (double)(c) + "," + -(c) + "," + ~(c) + "," + ((int)(c)) + "," + (char)((c) + 1));
+                        float f = (16777217); float f2 = (b ? 16777217 : 0); int i = 16777217; float f3 = (i); r.Add((f - 16777216f) + "," + (f2 - 16777216f) + "," + (f3 - 16777216f));
+                        k += (c); k -= (d); r.Add(k + "," + new List<int> { (c), c }[0] + "," + new int[] { (c) }[0] + "," + (b ? (c) : 1) + "," + $"{(c)}{(c) + 1}" + "," + (s + (c)) + "," + ((c) + s));
+                        sbyte sb = -128; sb /= -1; short h = short.MinValue; h /= -1; sbyte? sq = -128; sq /= -1; short[] ha = { short.MinValue }; ha[0] /= -1; byte by = 200; by /= 3;
+                        r.Add(sb + "," + h + "," + sq + "," + ha[0] + "," + by);
+                        r.Add(M(() => throw new Od(1.1f)) + M(() => throw new Of(1.1f)) + M(() => throw new Oc('a')) + M(() => throw new Oe()) + M(() => throw new Oe(Co.Red)) + M(() => throw new Op(Co.Green)) + M(() => throw new Oo(1.1f)) + M(() => throw new Oo(null)));
+                        Nd? nd = null; string? ns = null; var li = new List<int>();
+                        r.Add(M(() => a[500] = nd!.V) + M(() => a[500] = ns!.Length) + M(() => li[5] = nd!.V));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        Assert.StartsWith("100,0,100,100,1,25", SameAsDotnet(js, output, "Q.Ops"));
+    }
+
+    // Languages whose signs have a direction mark (Hebrew, Persian: .NET takes no bare sign there), Swedish's U+2212 and
+    // French's no-break space: Intl's parts as browsers give them, .NET 10's text and parsing.
+    [Theory]
+    [InlineData("\u200e", "-", ",", ".", "\u200e-1.5E\u200e+20", "\u200e-1.5=-1.5;-1.5=x;+2=x;\u200e+2=2;1e\u200e-2=0.01;1e-2=x;\u200e-∞=-Infinity;-∞=x")]
+    [InlineData("\u200e", "\u2212", "\u066c", "\u066b", "\u200e\u22121\u066b5E\u200e+20", "\u200e\u22121\u066b5=-1.5;-1=x;\u22121=x;∞=Infinity")]
+    [InlineData("", "\u2212", "\u00a0", ",", "\u22121,5E+20", "\u22121,5=-1.5;-1,5=-1.5;+2=2;1e\u22122=0.01;1e-2=0.01;\u2212∞=-Infinity;-∞=x;+∞=Infinity")]
+    [InlineData("", "-", "\u202f", ",", "-1,5E+20", "1\u00a0234,5=1234.5;1 234,5=1234.5;-∞=-Infinity")]
+    public void Signs_and_separators_of_other_languages(string mark, string minus, string group, string point, string text, string parses)
+    {
+        var (js, _) = Run(CultureSource);
+        js.Execute($$"""
+            globalThis.Intl = { NumberFormat: function () { return {
+                formatToParts: () => [{ type: 'literal', value: '{{mark}}' }, { type: 'minusSign', value: '{{minus}}' }, { type: 'integer', value: '1' }, { type: 'group', value: '{{group}}' },
+                                      { type: 'integer', value: '234' }, { type: 'decimal', value: '{{point}}' }, { type: 'fraction', value: '5' }],
+                format: x => Number.isNaN(x) ? 'NaN' : x === Infinity ? '∞' : (x < 0 ? '{{mark}}{{minus}}' : '') + Math.abs(x) }; } };
+            """);
+        Assert.Equal(text, Call(js, "BlazorAutoGen['Num'].Text(-1.5e20)").AsString());
+        foreach (var parse in parses.Split(';'))
+        {
+            var (written, value) = (parse[..parse.LastIndexOf('=')], parse[(parse.LastIndexOf('=') + 1)..]);
+            Assert.Equal(parse, written + "=" + js.Evaluate("(() => { try { return String(BlazorAutoGen['Num'].Parse(" + JsLiteral.String(written) + ")); } catch (e) { return 'x'; } })()").AsString());
+        }
+    }
+
+    [Fact]
+    public void A_js_helper_takes_params()
+    {
+        var (_, output) = Run("""
+            [ClientOnly] public static partial class Ops { public static int Sum(string a, params int[] b) => b.Length; }
+            public static class Uses { public static string A() => Ops.Js.Sum("x", 1, 2) + Ops.Js.Sum("x") + Ops.Js.Sum("x", new[] { 3 }); }
+            """);
+        Assert.Contains("params int[] b", Generated(output));
     }
 
     // The usual initial values of properties the methods can't use, in the app's project and in another.

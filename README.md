@@ -1717,8 +1717,8 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
 | One method that toggles a class | 682 bytes | 421 | 351 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,564 bytes | 2,168 | 1,895 |
-| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,431 bytes | 9,013 | 8,180 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,690 bytes | 2,229 | 1,955 |
+| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,630 bytes | 9,115 | 8,247 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli); before casing used the browser's mapping and the class's short name, the "nearly every helper"

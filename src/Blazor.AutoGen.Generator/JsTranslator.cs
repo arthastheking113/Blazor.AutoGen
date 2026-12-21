@@ -497,7 +497,9 @@ namespace Blazor.AutoGen.Generator
         private static bool IsChecked(IOperation operation) => operation switch
         {
             IBinaryOperation b => b.IsChecked && b.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder),
-            ICompoundAssignmentOperation c => c.IsChecked && c.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder),
+            // (sbyte and short /= -1 can overflow when the result is cut to them.)
+            ICompoundAssignmentOperation c => c.IsChecked && (c.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder)
+                || c.OperatorKind == BinaryOperatorKind.Divide && Underlying(c.Target.Type)?.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16),
             IIncrementOrDecrementOperation i => i.IsChecked,
             IUnaryOperation u => u.IsChecked,
             IConversionOperation c => c.IsChecked && MayOverflow(c.Operand.Type, c.Type),
@@ -552,8 +554,10 @@ namespace Blazor.AutoGen.Generator
 
             switch (e)
             {
+                // What's inside ( ), and before !, has the whole's converted type: Expr converts the whole (a char to its
+                // code), once.
                 case ParenthesizedExpressionSyntax p:
-                    return "(" + Expr(p.Expression) + ")";
+                    return "(" + ExprCore(p.Expression, false) + ")";
                 case LiteralExpressionSyntax l when l.IsKind(SyntaxKind.DefaultLiteralExpression):
                     return Default(info.ConvertedType, e);
                 case DefaultExpressionSyntax:
@@ -582,7 +586,7 @@ namespace Blazor.AutoGen.Generator
                 case PrefixUnaryExpressionSyntax u:
                     return Prefix(u);
                 case PostfixUnaryExpressionSyntax u:
-                    if (u.IsKind(SyntaxKind.SuppressNullableWarningExpression)) return Expr(u.Operand);
+                    if (u.IsKind(SyntaxKind.SuppressNullableWarningExpression)) return ExprCore(u.Operand, false);
                     return Step(u, u.Operand, u.IsKind(SyntaxKind.PostIncrementExpression), postfix: !statement);
                 case ConditionalExpressionSyntax c:
                     return Wrap(Expr(c.Condition)) + " ? " + Wrap(Expr(c.WhenTrue)) + " : " + Wrap(Expr(c.WhenFalse));
@@ -616,7 +620,7 @@ namespace Blazor.AutoGen.Generator
                     return SwitchExpression(se);
                 // The translation is unchecked C#: integers wrap.
                 case CheckedExpressionSyntax ch when ch.IsKind(SyntaxKind.UncheckedExpression):
-                    return Expr(ch.Expression, statement);
+                    return ExprCore(ch.Expression, statement);
                 case CheckedExpressionSyntax:
                     return Error(e, "'checked' isn't supported: integers wrap, as in unchecked C#");
                 case ThisExpressionSyntax or BaseExpressionSyntax:
@@ -1182,7 +1186,8 @@ namespace Blazor.AutoGen.Generator
                     // System.Text.Json refuses these at once, whatever the JSON.
                     if (IgnoreCondition(p) == 3 && p.Type.IsValueType && !IsNullable(p.Type))
                         return $"'{t.Name}.{p.Name}' has [JsonIgnore(Condition = WhenWritingNull)] and is never null, which .NET's JSON refuses";
-                    if (IgnoreCondition(p) == 1 && p.IsRequired)
+                    if (IgnoreCondition(p) == 1 && p.IsRequired
+                        && !type.InstanceConstructors.Any(c => c.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute")))
                         return $"'{t.Name}.{p.Name}' is required and [JsonIgnore]d, which .NET's JSON refuses";
                     // Not in the JSON: ignored, or not public.
                     if (IgnoreCondition(p) == 1 || p.DeclaredAccessibility != Accessibility.Public
@@ -1626,7 +1631,7 @@ namespace Blazor.AutoGen.Generator
                 var unsigned = IntRange(type) == (uint.MinValue, uint.MaxValue);
                 switch (kind)
                 {
-                    case SyntaxKind.DivideExpression: return "$div(" + x + ", " + y + ")";
+                    case SyntaxKind.DivideExpression: return Underlying(type)?.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 ? Fit(type, "$div(" + x + ", " + y + ")") : "$div(" + x + ", " + y + ")";
                     case SyntaxKind.ModuloExpression: return "$mod(" + x + ", " + y + ")";
                     case SyntaxKind.MultiplyExpression: return Fit(type, "Math.imul(" + x + ", " + y + ")");
                     case SyntaxKind.RightShiftExpression when unsigned: op = ">>>"; break;
@@ -1743,7 +1748,7 @@ namespace Blazor.AutoGen.Generator
             }
             var value = Value(a.Right);
             // a[i] = v checks the array and the index once v has run, or thrown.
-            if (a.IsKind(SyntaxKind.SimpleAssignmentExpression) && !IsSimple(value) && !IsLiteralCode(value) && UnwrapParens(a.Left) is ElementAccessExpressionSyntax
+            if (a.IsKind(SyntaxKind.SimpleAssignmentExpression) && !Regex.IsMatch(value, @"^[A-Za-z_$][\w$]*$") && !IsLiteralCode(value) && UnwrapParens(a.Left) is ElementAccessExpressionSyntax
                 && ElementAccess((ElementAccessExpressionSyntax)UnwrapParens(a.Left), write: true, byRef: true) is { } element
                 && element.StartsWith("$ref(", StringComparison.Ordinal) && element.EndsWith(").v", StringComparison.Ordinal))
                 return "$set(" + element.Substring(5, element.Length - 8) + ", " + value + ")";
@@ -2103,8 +2108,8 @@ namespace Blazor.AutoGen.Generator
                 for (var t = type; t is not null && IsAppCode(t); t = t.BaseType)
                     if (t.GetMembers("Message").OfType<IPropertySymbol>().Any(p => p.IsOverride))
                         return Error(oc, $"'{t.Name}' overrides Message with .NET code, which isn't in the browser; pass the message to the base constructor");
-                var values = operation is null ? new List<IOperation?>()
-                    : args.Select((_, i) => operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == i)?.Value).ToList();
+                var values = operation is null ? new List<ITypeSymbol?>()
+                    : args.Select((_, i) => operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == i) is { } a ? PassedType(a, null) : null).ToList();
                 // Each argument once, in order, whatever the constructors do with it (drop it, use it twice).
                 if (!args.All(a => IsSimple(a) || IsLiteralCode(a)) && (args.Count > 1 || IsAppCode(type)))
                 {
@@ -2147,8 +2152,8 @@ namespace Blazor.AutoGen.Generator
         // The Message .NET gives an exception made with this constructor: the message (or the type's default), then the
         // parameter, the actual value or the object name the framework adds. An app's own exception class works when its
         // constructors only pass their parameters on (: base(message), : this(...)); anything else in them is .NET code.
-        // values: the arguments as C# has them, for the actual value's text.
-        private string ExceptionMessage(INamedTypeSymbol created, IMethodSymbol ctor, IReadOnlyList<string> args, IReadOnlyList<IOperation?> values, SyntaxNode node, int depth)
+        // values: the arguments' types before they are boxed, for the actual value's text.
+        private string ExceptionMessage(INamedTypeSymbol created, IMethodSymbol ctor, IReadOnlyList<string> args, IReadOnlyList<ITypeSymbol?> values, SyntaxNode node, int depth)
         {
             var type = ctor.ContainingType;
             if (depth > 16) return Error(node, $"'{type.Name}'s constructors call each other too deeply");
@@ -2171,7 +2176,7 @@ namespace Blazor.AutoGen.Generator
             // The app's: its constructor must hand its parameters (or constants) to another, and do nothing else.
             if (ctor.IsImplicitlyDeclared)
                 return type.BaseType?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0) is { } implicitBase
-                    ? ExceptionMessage(created, implicitBase, new List<string>(), new List<IOperation?>(), node, depth + 1)
+                    ? ExceptionMessage(created, implicitBase, new List<string>(), new List<ITypeSymbol?>(), node, depth + 1)
                     : Error(node, $"'{type.Name}' has no parameterless base constructor");
             var syntax = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault();
             var declaration = syntax as ConstructorDeclarationSyntax;
@@ -2182,7 +2187,7 @@ namespace Blazor.AutoGen.Generator
             if (!_models.TryGetValue(syntax!.SyntaxTree, out var model)) _models[syntax.SyntaxTree] = model = _compilation.GetSemanticModel(syntax.SyntaxTree);
             IMethodSymbol? next;
             var passed = new List<string>();
-            var passedValues = new List<IOperation?>();
+            var passedValues = new List<ITypeSymbol?>();
             if (((SyntaxNode?)declaration?.Initializer ?? (syntax as TypeDeclarationSyntax)?.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault()) is { } initializer)
             {
                 next = model.GetSymbolInfo(initializer, _ct).Symbol as IMethodSymbol;
@@ -2191,12 +2196,13 @@ namespace Blazor.AutoGen.Generator
                 foreach (var a in (operation?.Arguments ?? ImmutableArray<IArgumentOperation>.Empty).Where(a => a.Parameter is not null).OrderBy(a => a.Parameter!.Ordinal))
                 {
                     var value = a.Value is IConversionOperation { IsImplicit: true } conversion ? conversion.Operand : a.Value;
-                    var origin = value is IParameterReferenceOperation from && from.Parameter.Ordinal < values.Count ? values[from.Parameter.Ordinal] : value;
-                    passedValues.Add(origin);
+                    var origin = value is IParameterReferenceOperation from ? from.Parameter.Ordinal < values.Count ? values[from.Parameter.Ordinal] : null : value.Type;
+                    passedValues.Add(PassedType(a, origin));
                     if (value is IParameterReferenceOperation parameter && parameter.Parameter.Ordinal < args.Count) passed.Add(args[parameter.Parameter.Ordinal]);
                     else if (value.ConstantValue is { HasValue: true } constant) passed.Add(Literal(constant.Value, node));
                     else if (a.ArgumentKind == ArgumentKind.DefaultValue && a.Parameter!.HasExplicitDefaultValue) passed.Add(Literal(a.Parameter.ExplicitDefaultValue, node));
                     else return Error(node, $"'{type.Name}'s constructor computes the message in .NET code; pass its parameters to the base constructor as they are");
+                    passed[passed.Count - 1] = Converted(passed[passed.Count - 1], origin, a.Parameter!.Type); // a char to an int, an int to a float
                 }
             }
             else
@@ -2207,13 +2213,22 @@ namespace Blazor.AutoGen.Generator
             return ExceptionMessage(created, next, passed, passedValues, node, depth + 1);
         }
 
+        // The type of the value a parameter gets: the parameter's own, but for an object the type that is boxed (known: when
+        // the caller knows it, for a parameter passed on).
+        private static ITypeSymbol? PassedType(IArgumentOperation a, ITypeSymbol? known)
+        {
+            if (a.Parameter!.Type.SpecialType != SpecialType.System_Object) return a.Parameter.Type;
+            if (known is not null) return known;
+            var value = a.Value;
+            while (value is IConversionOperation { Type.SpecialType: SpecialType.System_Object } boxed) value = boxed.Operand;
+            return value.ConstantValue is { HasValue: true, Value: null } ? null : value.Type;
+        }
+
         // An exception's actual value, as .NET's message writes it: by the type it had before it was boxed (an enum's name,
         // a float's digits). Null leaves it out.
-        private string ActualValue(string code, IOperation? value, SyntaxNode node)
+        private string ActualValue(string code, ITypeSymbol? type, SyntaxNode node)
         {
-            while (value is IConversionOperation { IsImplicit: true } or IConversionOperation { Type.SpecialType: SpecialType.System_Object }) value = ((IConversionOperation)value).Operand;
-            if (value is null || value.ConstantValue is { HasValue: true, Value: null } || code == "null") return "null";
-            var type = value.Type;
+            if (type is null || code == "null") return "null";
             if (Underlying(type) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e)
                 return OneNameEach(e) ? "(($n) => " + EnumNames(e) + "[$n] ?? $n)(" + code + ")"
                     : Error(node, $"'{e.Name}' is a [Flags] enum or has members of one value, whose name .NET's message picks in a way JavaScript can't; cast the value to int");
