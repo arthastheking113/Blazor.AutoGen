@@ -151,11 +151,6 @@ namespace Blazor.AutoGen.Generator
                     if (d.UsingKeyword != default || d.AwaitKeyword != default) { Error(d, "'using' needs IDisposable, which JavaScript doesn't have"); break; }
                     if (Declaration(d.Declaration, d.IsConst ? "const" : "let") is { Length: > 0 } declared) w.Line(declared + ";");
                     break;
-                // Id = id; in a data type's constructor, for a long, a date... (see UnusedValue).
-                case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } kept }
-                    when _self == "$this" && _model.GetSymbolInfo(kept.Left, _ct).Symbol is IPropertySymbol { IsStatic: false } own && UnusedValue(own.Type, kept.Right) is { } unused:
-                    w.Line(Target(kept.Left) + " = " + unused + ";");
-                    break;
                 case ExpressionStatementSyntax e:
                 {
                     // _ = value; evaluates the value and keeps nothing.
@@ -539,6 +534,10 @@ namespace Blazor.AutoGen.Generator
         private string ExprCore(ExpressionSyntax e, bool statement)
         {
             _ct.ThrowIfCancellationRequested();
+            // order.Id = 5; for a data type's long, date... (see UnusedValue), as a statement: nothing uses the assignment's value.
+            if (statement && e is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } kept
+                && _model.GetSymbolInfo(kept.Left, _ct).Symbol is IPropertySymbol { IsStatic: false } own && IsDto(own.ContainingType) && UnusedValue(own.Type, kept.Right) is { } unused)
+                return Target(kept.Left) + " = " + unused;
             var info = _model.GetTypeInfo(e, _ct);
             if (info.Type is { } type && e is not LambdaExpressionSyntax) CheckType(type, e, null);
 
@@ -791,7 +790,7 @@ namespace Blazor.AutoGen.Generator
                     return Error(node, "events aren't supported; use Element.AddEventListener");
                 case IPropertySymbol p:
                 {
-                    var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiverCode ?? (receiver is null ? _self : Wrap(Expr(receiver)));
+                    var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiverCode ?? (receiver is null ? _self : Wrap(p.Name == "HasValue" && IsNullable(p.ContainingType) ? NullTested(receiver) : Expr(receiver)));
                     if (PropertyTemplate(p, write) is { } template) return Substitute(template, self, new List<string>(), node);
                     if (p.IsStatic && IsClientOnly(p.ContainingType)) return Error(node, $"'{p.ContainingType.Name}.{p.Name}': a [ClientOnly] class keeps no state");
                     if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
@@ -1575,6 +1574,7 @@ namespace Blazor.AutoGen.Generator
                 case SyntaxKind.NotEqualsExpression:
                     var loose = IsNullLiteral(b.Left) || IsNullLiteral(b.Right); // == null also matches undefined
                     op = kind == SyntaxKind.EqualsExpression ? (loose ? "==" : "===") : (loose ? "!=" : "!==");
+                    if (loose) return Wrap(NullTested(b.Left)) + " " + op + " " + Wrap(NullTested(b.Right));
                     // Both may be null: one may be undefined instead (a missing data-* value, a ?. that stopped), which ===
                     // tells apart from null. ?? null makes them the same, as .NET's one null.
                     if (!loose && MayBeNull(b.Left) && MayBeNull(b.Right))
@@ -2004,7 +2004,8 @@ namespace Blazor.AutoGen.Generator
         // x is null, x is not null, x is 3, x is > 0 and < 10...
         private string Pattern(ExpressionSyntax subject, PatternSyntax pattern)
         {
-            var code = Wrap(Expr(subject));
+            var constant = (pattern is UnaryPatternSyntax not ? not.Pattern : pattern) as ConstantPatternSyntax;
+            var code = Wrap(constant is not null && IsNullLiteral(constant.Expression) ? NullTested(subject) : Expr(subject));
             var nullable = IsNullable(_model.GetTypeInfo(subject, _ct).Type);
             if ((Repeats(pattern) || nullable && Relational(pattern)) && (!IsSimple(code) || ComputedRead(subject)))
                 return Error(subject, "assign it to a local first: the pattern reads it more than once");
@@ -3363,12 +3364,24 @@ namespace Blazor.AutoGen.Generator
             return UnusedValue(p.Type, value) ?? Value(init.Value);
         }
 
+        // A read of a data object's long, ulong or decimal property, where only the value as a whole matters (given to
+        // another such property, or compared with null); null for anything else.
+        private string? WideProperty(ExpressionSyntax e)
+        {
+            e = UnwrapParens(e);
+            return e is MemberAccessExpressionSyntax ma && _model.GetSymbolInfo(ma, _ct).Symbol is IPropertySymbol { IsStatic: false } p
+                   && IsWide(Underlying(p.Type)) && IsDto(p.ContainingType) && IsData(p) ? Member(ma, ma.Expression, write: false) : null;
+        }
+
+        // An expression compared with null: a long? property too.
+        private string NullTested(ExpressionSyntax e) => WideProperty(e) ?? Expr(e);
+
         // A value given to a data type's property or constructor.
         private string DataValue(ITypeSymbol type, ExpressionSyntax value) => UnusedValue(type, value) ?? Value(value);
 
         // The usual initial values of properties the methods can't use but JSON reads (see Kind): a long or decimal
         // constant, Guid.Empty and Guid.NewGuid(), a date's MinValue and now, an empty dictionary, and in the type's
-        // constructor its parameter as it is. Null for others.
+        // constructor its parameter as it is; for a long or decimal, an int or another data object's property too. Null for others.
         private string? UnusedValue(ITypeSymbol property, ExpressionSyntax value)
         {
             var t = Underlying(property)!;
@@ -3376,7 +3389,14 @@ namespace Blazor.AutoGen.Generator
             if ((IsWide(t) || TextDefault(t) is not null) && value is IdentifierNameSyntax && _model.GetSymbolInfo(value, _ct).Symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } } given
                 && (SymbolEqualityComparer.Default.Equals(Underlying(given.Type), t) || IsWide(t) && (IsWide(Underlying(given.Type)) || IntRange(given.Type) is not null)))
                 return Name(given.Name);
-            if (IsWide(t)) return _model.GetConstantValue(value, _ct) is { HasValue: true } constant ? WideNumber(constant.Value) : null;
+            if (IsWide(t))
+            {
+                if (IsNullLiteral(value)) return "null";
+                if (_model.GetConstantValue(value, _ct) is { HasValue: true, Value: { } constant }) return WideNumber(constant);
+                if (MayRunCode(value) || _model.GetTypeInfo(value, _ct).Type is not { } from) return null;
+                if (WideProperty(value) is { } copied) return copied;
+                return IntRange(from) is not null && Underlying(from)!.TypeKind != TypeKind.Enum ? Value(value) : null;
+            }
             if (IsDictionary(t) && IsFramework(t.ContainingNamespace?.ToDisplayString()))
                 return value is CollectionExpressionSyntax { Elements.Count: 0 }
                        || value is BaseObjectCreationExpressionSyntax { Initializer: null or { Expressions.Count: 0 } } made && (made.ArgumentList?.Arguments ?? default).All(a =>

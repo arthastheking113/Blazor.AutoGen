@@ -1205,6 +1205,48 @@ public sealed class ClientOnlyTests
         Assert.StartsWith("1,2,9,1,2\n0,1,9,1,2\n9,1,2,9,1,2,2\n1,9,1,2\n", SameAsDotnet(js, output, "Z.Ops"));
     }
 
+    // A method sets a DTO's long, decimal, Guid, date and dictionary properties: what it can see and send of them is .NET's.
+    [Fact]
+    public void Properties_the_methods_cant_use_can_be_set()
+    {
+        var (js, output) = Run("""
+            namespace U
+            {
+                public class Or { public Guid Id { get; set; } public Guid? Ref { get; set; } public int N { get; set; } }
+                public class Wd { public long Big { get; set; } public long? Opt { get; set; } public decimal P { get; set; } public DateTime? At { get; set; } public Dictionary<string, int>? D { get; set; } public int N { get; set; } }
+                public struct Sw { public long Big { get; set; } public int N { get; set; } }
+                [ClientOnly]
+                public static partial class Ops
+                {
+                    private static string M(Action f) { try { f(); return "none"; } catch (Exception e) { return e.Message; } }
+                    public static string Run()
+                    {
+                        var r = new List<string>(); short sh = 3; int count = 4; int? ni = null; Wd? none = null;
+                        var a = new Wd(); a.Big = 5; a.Opt = count; a.P = 1.5m; a.P = sh; a.At = DateTime.UtcNow; a.D = new(); a.N = 1;
+                        r.Add((a.At != null) + "," + (a.D != null) + "," + (a.Opt == null));
+                        var b = new Wd { Big = a.Big, Opt = a.Opt, P = a.P, N = a.N + 1 }; b.Big = a.Big; b.Opt = a.Big; b.P = a.P; b.At = a.At; b.D = a.D; b.P = a.Big;
+                        r.Add((b.Opt == null) + "," + (b.D == a.D) + "," + b.N); b.Opt = null; r.Add((b.Opt == null) + ""); b.Opt = ni; r.Add((b.Opt == null) + "," + (b.Opt is null) + (a.Opt is not null) + a.Opt.HasValue + (b.Opt != null) + (null == b.Opt));
+                        b.At = null; b.D = null; r.Add((b.At == null) + "," + (b.D == null));
+                        Action set = () => a.Opt = null; set(); r.Add((a.Opt == null) + "");
+                        r.Add(M(() => none!.Big = 5)); r.Add(M(() => a.Big = none!.Big)); r.Add(M(() => none!.D = new()));
+                        var s = new Sw { Big = count, N = 2 }; var t = s; t.Big = 7; t.N = 3; r.Add(s.N + "," + t.N);
+                        var l = new List<Wd>(); foreach (var x in new[] { a, b }) l.Add(new Wd { Big = x.Big, P = x.P, N = x.N }); r.Add(l[0].N + "," + l[1].N);
+                        return string.Join("|", r);
+                    }
+                    public static async Task Send()
+                    {
+                        var o = new Or(); o.Id = Guid.NewGuid(); o.Ref = o.Id; o.N = 1; await Http.PostJson("out", o);
+                        o.Id = Guid.Empty; o.Ref = null; await Http.PostJson("out", o);
+                    }
+                }
+            }
+            """);
+        Assert.StartsWith("True,True,False|False,True,2|True|True,TrueTrueTrueFalseTrue|True,True|True|Object reference", SameAsDotnet(js, output, "U.Ops"));
+        js.Execute("globalThis.crypto = { getRandomValues(a) { a[0] = Math.floor(Math.random() * 256); return a; } }; responses.out = null;");
+        Call(js, "BlazorAutoGen['U.Ops'].Send()");
+        Assert.Matches("""^\{"id":"([0-9a-f-]{36})","ref":"\1","n":1\}\{"id":"00000000-0000-0000-0000-000000000000","ref":null,"n":1\}$""", js.Evaluate("requests.map(r => r.init.body).join('')").AsString());
+    }
+
     [Fact]
     public void A_js_helper_takes_params()
     {
