@@ -196,7 +196,7 @@ public sealed class ClientOnlyAuditTests
         {
             var compilation = Compile("", ProjectKind.PlainClient, name: "Types").AddSyntaxTrees(CSharpSyntaxTree.ParseText(source, GeneratorTests.ParseOptions, path: "T.cs"));
             Driver().RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
-            Assert.Equal(count, output.Assembly.GetAttributes().Count(a => a.AttributeClass?.Name == "ClientDefaultAttribute"));
+            Assert.Equal(count, output.Assembly.GetTypeByMetadataName("Blazor.AutoGen.Generated.ClientDefaults")?.GetAttributes().Count(a => a.AttributeClass?.Name == "ClientDefaultAttribute") ?? 0);
         }
     }
 
@@ -607,6 +607,75 @@ public sealed class ClientOnlyAuditTests
             """);
         SameInvariantly(js, output, "N2.Ops");
         Assert.Equal("a44", Call(js, "BlazorAutoGen['N2.Ops'].G()").AsString());
+    }
+
+    // Each arm of a switch expression has an n of its own; a constructor written twice declares its out variables twice; a
+    // struct's comparison gets copies. (The script is strict: an undeclared name throws.)
+    [Fact]
+    public void Out_variables_are_declared_wherever_their_code_is_written()
+    {
+        var (js, output) = Run("""
+            namespace N4
+            {
+                public class K { public int V { get; set; } public string L { get; set; } = ""; public K(string s) { if (int.TryParse(s, out var n)) V = n; else V = -1; foreach (var c in new[] { "1", "x" }) if (int.TryParse(c, out var q)) L += q; switch (V) { case 6: if (int.TryParse("8", out var z)) L += z; break; default: int.TryParse("9", out z); L += z; break; } } }
+                public class K1 : K { public K1(string s) : base(s) { } }
+                public class K2 : K { public K2(string s) : base(s) { int.TryParse(s + "0", out var n); L += n; } }
+                public class E1 { public int V { get; set; } public E1(string s) => V = int.TryParse(s, out var n) ? n : 7; }
+                public abstract class Gb { public abstract int G { get; } }
+                public class Gd : Gb { public string S { get; set; } = "4"; public override int G { get { return int.TryParse(S, out var n) ? n : 0; } } }
+                public struct Pt { public int X { get; set; } }
+                [ClientOnly]
+                public static partial class Ops
+                {
+                    private static bool Valid(string kind, string v) => kind switch { "qty" => int.TryParse(v, out var n) && n > 0, "price" => double.TryParse(v, out var n) && n >= 0, _ => true };
+                    public static string Run()
+                    {
+                        var r = $"{Valid("qty", "3")}{Valid("qty", "0")}{Valid("price", "0.5")}{Valid("price", "x")}{Valid("z", "x")}";
+                        var k = "a";
+                        var u = k switch { "a" => int.TryParse("5", out var n) ? n : 0, _ => int.TryParse("6", out var n) ? n : 1 };
+                        var w = k switch { "b" => int.TryParse("5", out var n) ? n : 0, _ => int.TryParse("6", out var n) ? n : 1 };
+                        r += u + "" + w + new K("5").V + new K("6").V + new K("6").L + new K1("q").V + new K2("7").L + new K1("8").L + new E1("3").V + new E1("z").V + new Gd().G + new Gd { S = "12" }.G;
+                        var l = new List<Pt> { new() { X = -3 }, new() { X = 1 }, new() { X = -2 } };
+                        l.Sort((a, b) => { if (a.X < 0) a.X = -a.X; if (b.X < 0) b.X = -b.X; return a.X.CompareTo(b.X); });
+                        foreach (var p in l) r += p.X;
+                        var fs = new List<Func<int>>();
+                        for (var ok = int.TryParse("4", out var first); ok; ok = false) fs.Add(() => first);
+                        var m = 5;
+                        int H(string t) { if (m > 1) return m; else if (int.TryParse(t, out var m)) return m; return 0; }
+                        return r + fs[0]() + H("3") + string.Compare("\uFF21", "\U0001F600", StringComparison.OrdinalIgnoreCase) + string.CompareOrdinal("abc", "abcd") + string.CompareOrdinal("", "\0");
+                    }
+                }
+            }
+            """);
+        SameInvariantly(js, output, "N4.Ops");
+    }
+
+    // Anyone can read the script: a private property's value that nothing there reads isn't in it.
+    [Fact]
+    public void An_unread_private_value_isnt_in_the_script()
+    {
+        var (js, output) = Run("""
+            public class Acc { public string Name { get; set; } = "n"; private string Key { get; set; } = "SECRET"; private int Seed { get; set; } = 7; public virtual int Next => Seed + 1; public bool Is(string s) => s == Key; }
+            public class Plain { public string Name { get; set; } = "p"; private string Key { get; set; } = "SECRET"; }
+            [ClientOnly] public static partial class Ui { public static async Task<string> M() => (await Http.GetJson<Acc>("a")).Next + new Plain().Name; }
+            """);
+        Assert.DoesNotContain("SECRET", Bundle(output));
+        js.Execute("responses.a = {};");
+        Assert.Equal("8p", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
+    }
+
+    // Hot Reload restarts the app for a changed attribute of the assembly or a changed constant, not for a type's
+    // attributes and a property's body: what the generator writes for data types and scripts is only the latter.
+    [Fact]
+    public void What_changes_with_the_code_can_be_hot_reloaded()
+    {
+        var (_, output) = Run("public class D { public int N { get; set; } = 5; } [ClientOnly] public static partial class Ui { public static int M() => new D().N; }");
+        var generated = output.SyntaxTrees.Where(t => t.FilePath.EndsWith(".g.cs")).ToList();
+        Assert.All(generated.Where(t => !t.FilePath.EndsWith("Server.g.cs")), t => Assert.DoesNotContain("[assembly:", t.ToString()));
+        var scripts = output.GetTypeByMetadataName("BlazorAutoGenScripts")!;
+        Assert.Empty(scripts.GetMembers().OfType<IFieldSymbol>());
+        Assert.Single(output.Assembly.GetTypeByMetadataName("Blazor.AutoGen.Generated.ClientScripts")!.GetAttributes(), a => a.AttributeClass?.Name == "ClientScriptAttribute");
+        Assert.Contains(output.Assembly.GetTypeByMetadataName("Blazor.AutoGen.Generated.ClientDefaults")!.GetAttributes(), a => a.AttributeClass?.Name == "ClientDefaultAttribute");
     }
 
     // The records are written in every project with data types: in any C# version, and only when they're turned on.

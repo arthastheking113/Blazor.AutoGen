@@ -34,10 +34,11 @@ namespace Blazor.AutoGen
 
     /// <summary>
     /// The JavaScript translated from a <see cref="ClientOnlyAttribute"/> class. Written by the generator into the
-    /// assembly that declares the class, so the server project that references it can serve it. Not for your code.
+    /// assembly that declares the class (on a type it adds, <c>Blazor.AutoGen.Generated.ClientScripts</c>), so the server
+    /// project that references it can serve it. Not for your code.
     /// </summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
-    [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
     public sealed class ClientScriptAttribute : Attribute
     {
         /// <param name="name">The class's full name, the key of its methods in <c>globalThis.BlazorAutoGen</c>.</param>
@@ -57,12 +58,13 @@ namespace Blazor.AutoGen
 
     /// <summary>
     /// A data type's property initializer, or a constructor that runs code, translated to JavaScript. Written by the
-    /// generator into the assembly that declares the type, because compiled code doesn't keep them: a
+    /// generator into the assembly that declares the type (on a type it adds, <c>Blazor.AutoGen.Generated.ClientDefaults</c>),
+    /// because compiled code doesn't keep them: a
     /// <see cref="ClientOnlyAttribute"/> method in a project that references it makes the type, and reads it from JSON,
     /// as .NET does. Not for your code.
     /// </summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
-    [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
     public sealed class ClientDefaultAttribute : Attribute
     {
         /// <param name="type">The type's metadata name (<c>Namespace.Outer+Inner</c>).</param>

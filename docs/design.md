@@ -109,7 +109,7 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `UnusedLibrary` | `build_property.OutputType` (made visible by the package's props) + invocations named `AddRemoteClients` | `true` for a library project that never calls `AddRemoteClients()`: the client code isn't emitted there | per changed tree, equatable `bool` |
 | diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices` + `ClientClasses` + `UnusedLibrary`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022, BAG025 (only where the client is generated), BAG026; maps locations to real syntax trees | re-runs, but only reports |
 | `ClientOnlyClasses` | `ForAttributeWithMetadataName` on classes marked `[ClientOnly]` | `ClientOnlyModel`: the translated script (null while it has errors), the `Js` helpers' signatures, BAG031-BAG033. Translation runs here, with the semantic model, so the model holds only text | per attributed class |
-| `ClientScripts` | `ClientOnlyClasses` + `[assembly: ClientScript]` attributes of referenced assemblies (read in the same walk as `ReferencedInterfaces`) | the scripts the server serves, by class name | equatable; walks references once |
+| `ClientScripts` | `ClientOnlyClasses` + `[ClientScript]` attributes (on `Blazor.AutoGen.Generated.ClientScripts`) of referenced assemblies (read in the same walk as `ReferencedInterfaces`) | the scripts the server serves, by class name | equatable; walks references once |
 | `EmitInput` → emit | interfaces + classes + capabilities + the usable `ClientClasses`, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
 | enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `Blazor.AutoGen.props` (in `build/` and `buildTransitive/`) | `false` turns the emit step off; diagnostics still run | tiny |
 
@@ -124,8 +124,8 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | `IEndpointRouteBuilder` + `HttpRequestJsonExtensions` (ASP.NET Core) | `AddRemoteServices`, `MapRemoteServices`, one handler per remote method |
 | otherwise `IServiceCollection` + `ServiceCollectionDescriptorExtensions` + `HttpClientJsonExtensions` | proxies, `RemoteHttp`, `AddRemoteClients` |
 | neither | nothing |
-| a `[ClientOnly]` class, in any project | its `Js` helpers and an `[assembly: ClientScript]` attribute holding its script (`ClientOnly.g.cs`); a server project also serves every script it sees |
-| a public data type with property initializers or constructors that run code, in any project | an `[assembly: ClientDefault("Ns.Type", "Property", "<JavaScript>")]` attribute per translatable initializer, and one per such constructor (`".ctor(System.Int32)"`, a function `($this, ...parameters)`, or `"!"` and why it can't be translated) (`ClientDefaults.g.cs`): compiled code doesn't keep them, so a `[ClientOnly]` method in another project makes the type, and reads it from JSON, as .NET does. `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` (or `BlazorAutoGenEnabled` false) leaves one `ClientDefault("", "", "!not recorded")` instead, and a `[ClientOnly]` method elsewhere that makes, reads or sends the types is BAG032 |
+| a `[ClientOnly]` class, in any project | its `Js` helpers and a `[ClientScript]` attribute on a generated type holding its script (`ClientOnly.g.cs`); a server project also serves every script it sees |
+| a public data type with property initializers or constructors that run code, in any project | a `[ClientDefault("Ns.Type", "Property", "<JavaScript>")]` attribute per translatable initializer, and one per such constructor (`".ctor(System.Int32)"`, a function `($this, ...parameters)`, or `"!"` and why it can't be translated) (`ClientDefaults.g.cs`): compiled code doesn't keep them, so a `[ClientOnly]` method in another project makes the type, and reads it from JSON, as .NET does. `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` (or `BlazorAutoGenEnabled` false) leaves one `ClientDefault("", "", "!not recorded")` instead, and a `[ClientOnly]` method elsewhere that makes, reads or sends the types is BAG032 |
 | the client case, in a library project (`OutputType` `Library`) that never calls `AddRemoteClients()` | nothing: the proxies are internal, so only that call could use them; the apps that reference the library generate their own |
 | any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only), but a `[ClientOnly]` class's helpers and script, which the project's markup calls, and one `ClientDefault` record saying the data types aren't recorded |
 | any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121). Unless it declares `[Remote]` interfaces of its own: then it generates, so they get code, and reports BAG022 at each of them |
@@ -303,13 +303,16 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   `string.Create(CultureInfo.InvariantCulture, ...)` and the `IFormatProvider` overloads of `Parse`
   and `ToString` select the invariant culture.
 - **Carrying it to the server.** A generator can only add C#, and the class usually lives in the
-  `.Client` project while the server serves the page. So the script travels as an assembly
-  attribute, `[assembly: ClientScript("Ns.Class", "...")]`, which the server project's generator
+  `.Client` project while the server serves the page. So the script travels as an attribute, `[ClientScript("Ns.Class", "...")]` on a generated public type, which the server project's generator
   reads from its references (the walk that finds referenced `[Remote]` interfaces). The server
-  emits the bundle as a `const string` in `BlazorAutoGenScripts`, with an FNV-1a hash as its
+  emits the bundle as a property of `BlazorAutoGenScripts`, with an FNV-1a hash as its
   version, and `MapRemoteServices()` maps `GET _blazor-autogen/client.js` on the app's endpoints
   (not the group, so `RequireAuthorization()` on the group doesn't hide it), with `AllowAnonymous`,
-  an ETag, and `immutable` caching for the versioned URL.
+  an ETag, and `immutable` caching for the versioned URL. Attributes of a type and properties, not of the
+  assembly and constants: Hot Reload applies changes to the first two and restarts the app for the others,
+  which would hit every edit of a data type's initializer, `[ClientOnly]` in use or not. (Checked with
+  `dotnet watch`: an initializer, a constructor, a new property and a `[ClientOnly]` method all apply, and the
+  endpoint then serves the new script.)
 - **The helpers.** A nested `public static class Js` in the user's class returns, per public or
   internal method, `(globalThis.BlazorAutoGen??{$run:...}).$run("Ns.Class","M",...)` with the arguments as JavaScript literals
   (`JsLiteral` in the runtime library: escaped so the text is safe in an attribute or a script,
@@ -654,7 +657,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 1,209 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 1,225 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

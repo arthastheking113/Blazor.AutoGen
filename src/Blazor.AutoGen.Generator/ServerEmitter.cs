@@ -1210,14 +1210,22 @@ namespace Blazor.AutoGen.Generator
                 sb.AppendLine($$"""
                             private static void MapClientScript(global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints)
                             {
-                                // The script is minified by the generator, and compressed here once, as small as Brotli and gzip make it.
-                                var plain = global::System.Text.Encoding.UTF8.GetBytes(global::BlazorAutoGenScripts.Script);
-                                var brotli = Compressed(plain, static s => new global::System.IO.Compression.BrotliStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true));
-                                var gzip = Compressed(plain, static s => new global::System.IO.Compression.GZipStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true));
+                                // The script is minified by the generator, and compressed here once, as small as Brotli and gzip make it
+                                // (and again when Hot Reload changes it).
+                                static global::System.Tuple<string, byte[], byte[], byte[]> Compress(string script)
+                                {
+                                    var plain = global::System.Text.Encoding.UTF8.GetBytes(script);
+                                    return global::System.Tuple.Create(script, plain,
+                                        Compressed(plain, static s => new global::System.IO.Compression.BrotliStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true)),
+                                        Compressed(plain, static s => new global::System.IO.Compression.GZipStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true)));
+                                }
+                                var served = Compress(global::BlazorAutoGenScripts.Script);
                                 var endpoint = global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.MapMethods(endpoints, "{{ClientOnly.Route}}", new[] { "GET", "HEAD" }, (global::Microsoft.AspNetCore.Http.RequestDelegate)(context =>
                                 {
                                     var response = context.Response;
                                     var encoding = ChooseEncoding(context.Request.Headers.AcceptEncoding);
+                                    var now = served;
+                                    if (!ReferenceEquals(now.Item1, global::BlazorAutoGenScripts.Script)) served = now = Compress(global::BlazorAutoGenScripts.Script);
                                     // A strong ETag per representation: the Brotli, gzip and plain bytes differ.
                                     var etag = encoding == "br" ? "\"" + global::BlazorAutoGenScripts.Version + "-br\""
                                         : encoding == "gzip" ? "\"" + global::BlazorAutoGenScripts.Version + "-gzip\""
@@ -1235,7 +1243,7 @@ namespace Blazor.AutoGen.Generator
                                         return global::System.Threading.Tasks.Task.CompletedTask;
                                     }
                                     response.ContentType = "text/javascript; charset=utf-8";
-                                    var bytes = encoding == "br" ? brotli : encoding == "gzip" ? gzip : plain;
+                                    var bytes = encoding == "br" ? now.Item3 : encoding == "gzip" ? now.Item4 : now.Item2;
                                     if (encoding is not null) response.Headers.ContentEncoding = encoding;
                                     response.ContentLength = bytes.Length;
                                     return global::Microsoft.AspNetCore.Http.HttpMethods.IsHead(context.Request.Method)
@@ -1270,13 +1278,13 @@ namespace Blazor.AutoGen.Generator
                         /// The script's address, for App.razor: <c>&lt;script src="@BlazorAutoGenScripts.Src"&gt;&lt;/script&gt;</c>,
                         /// after blazor.web.js. It changes whenever the script does, so browsers can keep each version.
                         /// </summary>
-                        public const string Src = "{{ClientOnly.Route}}?v={{version}}";
+                        public static string Src => "{{ClientOnly.Route}}?v={{version}}";
 
                         /// <summary>The script's version: a hash of its content.</summary>
-                        public const string Version = "{{version}}";
+                        public static string Version => "{{version}}";
 
                         /// <summary>The script.</summary>
-                        public const string Script = {{Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(bundle, quote: true)}};
+                        public static string Script => {{Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(bundle, quote: true)}};
                     }
                     """);
             }

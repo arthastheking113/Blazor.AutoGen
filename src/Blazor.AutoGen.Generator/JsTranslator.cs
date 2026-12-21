@@ -148,14 +148,27 @@ namespace Blazor.AutoGen.Generator
                 : code.DescendantNodesAndSelf(n => n is not (AnonymousFunctionExpressionSyntax or StatementSyntax)).OfType<SingleVariableDesignationSyntax>()
                     .Where(d => d.Parent is DeclarationExpressionSyntax).Select(d => _model.GetDeclaredSymbol(d, _ct)).OfType<ILocalSymbol>().ToList();
 
-        private readonly HashSet<ILocalSymbol> _outs = new(SymbolEqualityComparer.Default); // those declared in the JavaScript
+        private HashSet<ILocalSymbol> _outs = new(SymbolEqualityComparer.Default); // those declared in the JavaScript
 
         // let n; before the code that sets it.
-        private string DeclareOuts(IEnumerable<ILocalSymbol> outs)
+        private string DeclareOuts(IEnumerable<ILocalSymbol> outs, bool apart = false)
         {
-            var names = outs.Where(o => _outs.Add(o)).Select(o => Name(o.Name)).ToList();
+            var names = outs.Where(o => _outs.Add(o)).Select(o => OutName(o, apart)).ToList();
             return names.Count == 0 ? "" : "let " + string.Join(", ", names) + ";";
         }
+
+        // Each switch arm's n is another variable in C#, as is one of a loop's condition or an else if (apart): declared
+        // together in JavaScript, they get names of their own (n$3).
+        private string OutName(ILocalSymbol o, bool apart)
+        {
+            apart |= o.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).Any(d => d.Ancestors()
+                .TakeWhile(n => n is not (StatementSyntax or AnonymousFunctionExpressionSyntax or MemberDeclarationSyntax)).Any(n => n is SwitchExpressionArmSyntax));
+            return _outNames[o] = apart ? Name(o.Name) + "$" + _temp++ : Name(o.Name);
+        }
+
+        private readonly Dictionary<ILocalSymbol, string> _outNames = new(SymbolEqualityComparer.Default);
+
+        private string LocalName(ILocalSymbol local) => _outNames.TryGetValue(local, out var name) ? name : Name(local.Name);
 
         private void Statement(StatementSyntax s, Writer w)
         {
@@ -179,16 +192,17 @@ namespace Blazor.AutoGen.Generator
             {
                 WhileStatementSyntax x => Outs(x.Condition),
                 DoStatementSyntax x => Outs(x.Condition),
-                ForStatementSyntax x => Outs(x.Condition).Concat(x.Incrementors.SelectMany(Outs)).Concat(x.Initializers.SelectMany(Outs)).Concat(Outs(x.Declaration)).ToList(),
+                ForStatementSyntax x => Outs(x.Condition).Concat(x.Incrementors.SelectMany(Outs)).ToList(),
                 _ => new List<ILocalSymbol>(),
             };
             // (C# makes a loop's anew each time round, which only a lambda that keeps it can tell.)
             if (looped.Count > 0 && _model.AnalyzeDataFlow(s) is { Succeeded: true } flowed && looped.Any(o => flowed.Captured.Contains(o, SymbolEqualityComparer.Default)))
                 Error(s, "a lambda keeps an out variable of the loop's condition; declare it in the loop's body");
             within.AddRange(looped);
+            if (s is ForStatementSyntax started) within.AddRange(started.Initializers.SelectMany(Outs).Concat(Outs(started.Declaration)));
             within.AddRange(Outs((s as ForEachStatementSyntax)?.Expression));
             within.AddRange(Outs((s as SwitchStatementSyntax)?.Expression));
-            if (DeclareOuts(within) is { Length: > 0 } declaresWithin)
+            if (DeclareOuts(within, apart: true) is { Length: > 0 } declaresWithin)
             {
                 w.Line("{");
                 w.Indent++;
@@ -447,12 +461,12 @@ namespace Blazor.AutoGen.Generator
                 {
                     ExpressionStatementSyntax y => y.Expression, LocalDeclarationStatementSyntax y => y.Declaration, IfStatementSyntax y => y.Condition,
                     ReturnStatementSyntax y => y.Expression, ThrowStatementSyntax y => y.Expression, _ => null,
-                })).Where(o => _outs.Add(o))).ToList();
+                })).Where(o => _outs.Add(o)).Select(o => { OutName(o, apart: false); return o; })).ToList();
             if (locals.Count > 0)
             {
                 w.Line("{");
                 w.Indent++;
-                w.Line("let " + string.Join(", ", locals.Select(l => Name(l.Name))) + ";");
+                w.Line("let " + string.Join(", ", locals.Select(LocalName)) + ";");
                 foreach (var l in locals) _hoisted.Add(l);
             }
             if (Untyped(_model.GetTypeInfo(sw.Expression, _ct).Type)) Error(sw.Expression, UntypedReason);
@@ -770,7 +784,7 @@ namespace Blazor.AutoGen.Generator
             switch (symbol)
             {
                 case ILocalSymbol local:
-                    return Name(local.Name);
+                    return LocalName(local);
                 case IParameterSymbol parameter:
                     return Name(parameter.Name);
                 case IMethodSymbol method:
@@ -837,9 +851,7 @@ namespace Blazor.AutoGen.Generator
             if (type.DeclaringSyntaxReferences.Length > 0 || type.ContainingAssembly is not { } assembly) return null;
             var name = ScriptName(type);
             if (!_scripts.TryGetValue(assembly, out var names))
-                _scripts[assembly] = names = new HashSet<string>(assembly.GetAttributes()
-                    .Where(a => a.AttributeClass?.ToDisplayString() == "Blazor.AutoGen.ClientScriptAttribute" && a.ConstructorArguments.Length == 2)
-                    .Select(a => a.ConstructorArguments[0].Value as string ?? ""), StringComparer.Ordinal);
+                _scripts[assembly] = names = new HashSet<string>(ClientOnly.FromAssembly(assembly).Select(s => s.Name), StringComparer.Ordinal);
             return names.Contains(name) ? null
                 : Error(node, $"'{name}' is compiled in '{assembly.Name}' without its script (Blazor.AutoGen didn't run there), so the browser has no '{method.Name}'");
         }
@@ -1438,6 +1450,9 @@ namespace Blazor.AutoGen.Generator
                     case "System.Collections.Generic.List<T>.Sort(System.Comparison<T>)":
                         // (The message for a comparison that contradicts itself names its type.)
                         template = template.Substring(0, template.Length - 1) + ", " + Str(ClrTypeName(symbol.ContainingType.TypeArguments[0])) + ")";
+                        // (A struct's comparison gets copies.)
+                        if (IsStructDto(symbol.ContainingType.TypeArguments[0]))
+                            template = template.Replace("$notNull({0}, \"comparison\")", "(($f) => ($a, $b) => $f(" + Copy(symbol.ContainingType.TypeArguments[0], "$a") + ", " + Copy(symbol.ContainingType.TypeArguments[0], "$b") + "))($notNull({0}, \"comparison\"))");
                         break;
                     case "System.Collections.Generic.List<T>.Remove(T)":
                     case "System.Collections.Generic.List<T>.Contains(T)":
@@ -1537,7 +1552,7 @@ namespace Blazor.AutoGen.Generator
             };
             if (variable is not (ILocalSymbol or IParameterSymbol)) return Error(target ?? node, "give the out argument a variable: out var n");
             if (target is DeclarationExpressionSyntax && !_outs.Contains((ILocalSymbol)variable)) return Error(target, "an out variable can't be declared here; declare it in a statement");
-            return ", $v => " + Name(variable.Name) + " = $v";
+            return ", $v => " + (variable is ILocalSymbol set ? LocalName(set) : Name(variable.Name)) + " = $v";
         }
 
         // "true" for the invariant culture, "false" for the current one (the browser's language).
@@ -2701,6 +2716,8 @@ namespace Blazor.AutoGen.Generator
         {
             if (!_constructing.Add(ctor)) { Error(node, $"'{type.Name}'s constructors make a '{type.Name}' again, endlessly"); return false; }
             var (model, self, binding, bindingType, guard, concrete) = (_model, _self, _binding, _bindingType, _guard, _concrete);
+            var outs = _outs;
+            _outs = new(SymbolEqualityComparer.Default); // written again at each new T(...), its out variables with it
             _self = "$this";
             _concrete = type;
             (_binding, _bindingType, _guard) = (null, null, false);
@@ -2710,6 +2727,7 @@ namespace Blazor.AutoGen.Generator
             }
             finally
             {
+                _outs = outs;
                 (_model, _self, _binding, _bindingType, _guard, _concrete) = (model, self, binding, bindingType, guard, concrete);
                 _constructing.Remove(ctor);
             }
@@ -2769,7 +2787,7 @@ namespace Blazor.AutoGen.Generator
                 // Recorded for other projects, which don't see its private and internal properties: their defaults, and
                 // its internal virtual getters (unless a derived type's constructor, which runs first, defined them).
                 if (_recording)
-                    foreach (var p in type.GetMembers().OfType<IPropertySymbol>().Where(p => Hidden(p) && p.GetMethod is not null && p.DeclaredAccessibility is not (Accessibility.Protected or Accessibility.ProtectedOrInternal)))
+                    foreach (var p in type.GetMembers().OfType<IPropertySymbol>().Where(p => Hidden(p) && p.GetMethod is not null && !Unused(p) && p.DeclaredAccessibility is not (Accessibility.Protected or Accessibility.ProtectedOrInternal)))
                         if (!type.IsValueType && Getter(p))
                         {
                             if (GetterFunction(p, node) is not { } get) return false;
@@ -2781,7 +2799,7 @@ namespace Blazor.AutoGen.Generator
                     foreach (var p in ctor.Parameters)
                         if (Positional(type, p) is { } positional)
                             w.Line(Self(positional) + " = " + Name(p.Name) + ";");
-                foreach (var p in type.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic))
+                foreach (var p in type.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !Unused(p)))
                 {
                     // An auto-property a derived type overrides keeps its value in the derived type's own field: this
                     // initializer sets a field nobody reads. (Recorded for other projects: their derived types say.)
@@ -2815,7 +2833,11 @@ namespace Blazor.AutoGen.Generator
                     return false;
                 }
                 if (body.Body is not null) foreach (var s in body.Body.Statements) Statement(s, w);
-                else if (body.ExpressionBody is not null) w.Line(StatementOf(Expr(body.ExpressionBody.Expression, statement: true)) + ";");
+                else if (body.ExpressionBody is not null)
+                {
+                    if (DeclareOuts(Outs(body.ExpressionBody.Expression)) is { Length: > 0 } declares) w.Line(declares);
+                    w.Line(StatementOf(Expr(body.ExpressionBody.Expression, statement: true)) + ";");
+                }
             }
             return true;
         }
@@ -2824,7 +2846,8 @@ namespace Blazor.AutoGen.Generator
         private bool Nested(INamedTypeSymbol type, IMethodSymbol ctor, List<string> args, Writer w, SyntaxNode node)
         {
             if (!_constructing.Add(ctor)) { Error(node, $"'{type.Name}'s constructors call each other endlessly"); return false; }
-            var model = _model;
+            var (model, outs) = (_model, _outs);
+            _outs = new(SymbolEqualityComparer.Default);
             try
             {
                 var inner = new Writer(w.Indent + 1);
@@ -2838,7 +2861,7 @@ namespace Blazor.AutoGen.Generator
             }
             finally
             {
-                _model = model;
+                (_model, _outs) = (model, outs);
                 _constructing.Remove(ctor);
             }
         }
@@ -2941,8 +2964,10 @@ namespace Blazor.AutoGen.Generator
                 Error(node, $"'{p.ContainingType.Name}.{p.Name}' is virtual and makes an object that has it too, endlessly; make it a method, or not virtual");
                 return null;
             }
+            var outs = _outs;
+            _outs = new(SymbolEqualityComparer.Default);
             try { return SourceGetter(p, node); }
-            finally { _getting.Remove(p.OriginalDefinition); }
+            finally { _getting.Remove(p.OriginalDefinition); _outs = outs; }
         }
 
         private readonly HashSet<ISymbol> _getting = new(SymbolEqualityComparer.Default);
@@ -3324,8 +3349,8 @@ namespace Blazor.AutoGen.Generator
                     return "$mathSign({0})";
                 // To even by default; (x, digits), (x, mode), (x, digits, mode).
                 if (d.Name == "Round" && first?.SpecialType == SpecialType.System_Double)
-                    return d.Parameters.Length == 1 ? "$round({0})" : d.Parameters.Length == 3 ? "$round({0}, {2}, {1})"
-                        : d.Parameters[1].Type.TypeKind == TypeKind.Enum ? "$round({0}, {1})" : "$round({0}, 0, {1})";
+                    return d.Parameters.Length == 1 ? "$round({0})" : d.Parameters.Length == 3 ? "$round({0}, {1}, {2})"
+                        : d.Parameters[1].Type.TypeKind == TypeKind.Enum ? "$round({0}, undefined, {1})" : "$round({0}, {1})";
                 if (d.Name == "Clamp" && d.Parameters.Length == 3 && IsNumeric(first))
                     return IsFloat(first) ? "$clamp({0}, {1}, {2}, $numF)" : "$clamp({0}, {1}, {2})";
                 if (MathNames.TryGetValue(d.Name, out var js) && !d.Parameters.Any(p => p.Type.SpecialType is SpecialType.System_Decimal or SpecialType.System_Int64 or SpecialType.System_UInt64))
@@ -3599,19 +3624,35 @@ namespace Blazor.AutoGen.Generator
         // Its other properties too: the type's own code, and code that can see an internal one, reads and sets them. JSON
         // doesn't, and each has a name of its own on the object (ObjectName): a base's private V isn't a derived type's V.
         // (Those of a type compiled elsewhere that aren't in its metadata are set by its recorded constructor.)
-        private static IEnumerable<IPropertySymbol> Members(INamedTypeSymbol type)
+        private IEnumerable<IPropertySymbol> Members(INamedTypeSymbol type)
         {
             var found = Properties(type).ToList();
             var at = new Dictionary<string, int>();
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
-                    if (Hidden(p) && p.GetMethod is not null && !at.ContainsKey(ObjectName(p))) // the most derived override first
+                    if (Hidden(p) && p.GetMethod is not null && !Unused(p) && !at.ContainsKey(ObjectName(p))) // the most derived override first
                     {
                         at[ObjectName(p)] = found.Count;
                         found.Add(p);
                     }
             return found;
         }
+
+        // A private property only the type's methods use, if anything, with a constant for its initial value or none: no
+        // code here reads it, and what it holds has no business in a script anyone can read.
+        private bool Unused(IPropertySymbol p)
+        {
+            if (p.DeclaredAccessibility != Accessibility.Private || p.DeclaringSyntaxReferences.Length == 0) return false;
+            if (_unused.TryGetValue(p.OriginalDefinition, out var known)) return known;
+            SemanticModel Model(SyntaxTree tree) => _models.TryGetValue(tree, out var m) ? m : _models[tree] = _compilation.GetSemanticModel(tree);
+            var own = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).ToList();
+            return _unused[p.OriginalDefinition] = (Initializer(p) is not { } init || Model(init.SyntaxTree).GetConstantValue(init.Value, _ct).HasValue)
+                && !p.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).SelectMany(t => t.DescendantNodes())
+                    .Where(n => n is ConstructorDeclarationSyntax or PropertyDeclarationSyntax && !own.Contains(n))
+                    .Any(n => n.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => id.Identifier.ValueText == p.Name));
+        }
+
+        private readonly Dictionary<ISymbol, bool> _unused = new(SymbolEqualityComparer.Default);
 
         internal static bool Hidden(IPropertySymbol p) =>
             !p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility != Accessibility.Public && p.Name != "EqualityContract" && p.ExplicitInterfaceImplementations.Length == 0;
@@ -3781,7 +3822,7 @@ namespace Blazor.AutoGen.Generator
         private Dictionary<string, string> Records(IAssemblySymbol assembly)
         {
             if (!_recorded.TryGetValue(assembly, out var scripts))
-                _recorded[assembly] = scripts = assembly.GetAttributes()
+                _recorded[assembly] = scripts = ClientOnly.Carried(assembly, ClientOnly.DefaultsType)
                     .Where(a => a.AttributeClass?.ToDisplayString() == ClientDefaultAttributeName && a.ConstructorArguments.Length == 3)
                     .Select(a => (Key: a.ConstructorArguments[0].Value + "|" + a.ConstructorArguments[1].Value, Script: a.ConstructorArguments[2].Value as string))
                     .Where(x => x.Script is not null)
@@ -3859,7 +3900,7 @@ namespace Blazor.AutoGen.Generator
             var t = new JsTranslator(compilation, ct) { _recording = true };
             var type = ctor.ContainingType;
             var node = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).FirstOrDefault() ?? at;
-            always |= HasHidden(type);
+            always |= t.HasHidden(type);
             // (A record struct's primary constructor even when plain: compiled, it doesn't show it's a record, whose
             // parameters are its properties.)
             if (node is null || !always && t.Plain(type, ctor) && !(type.IsRecord && type.IsValueType && node is TypeDeclarationSyntax)) return null;
@@ -3884,7 +3925,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         // Properties other projects don't see: its constructors, even plain ones, are recorded for what they give them.
-        internal static bool HasHidden(INamedTypeSymbol type) => type.GetMembers().OfType<IPropertySymbol>().Any(p => Hidden(p) && p.GetMethod is not null);
+        private bool HasHidden(INamedTypeSymbol type) => type.GetMembers().OfType<IPropertySymbol>().Any(p => Hidden(p) && p.GetMethod is not null && !Unused(p));
 
         /// <summary>An optional parameter's default, as JavaScript, for its assembly to record.</summary>
         public static string RecordedArgument(IParameterSymbol p, Compilation compilation, CancellationToken ct) =>

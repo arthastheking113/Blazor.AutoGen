@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,209 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,225 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -34,6 +34,7 @@ and the DI registrations.
 * **JSON and DI:** [JSON on the wire](#json-systemtextjson-on-the-wire-newtonsoft-next-to-it) ·
   [Smaller responses](#smaller-responses-compression-opt-in) ·
   [Registering services yourself](#registering-services-yourself)
+* **In the browser:** [Client-only methods](#client-only-methods-clientonly-opt-in), C# that runs as JavaScript, without the server
 * **Reference:** [How it works](#how-it-works) ·
   [Where the generated code lives](#where-the-generated-code-lives-and-why-it-isnt-in-git) ·
   [Rules the generator checks](#rules-the-generator-checks) ·
@@ -1451,9 +1452,16 @@ it to `App.razor` once, after `blazor.web.js`:
 when it changes. The endpoint allows anonymous access even when the remote endpoints require a
 user (`MapRemoteServices().RequireAuthorization()`), since public pages need it too.
 
+So the script is public: keep secrets out of what it's made from. That's the `[ClientOnly]` methods, and, for each data
+type they make or read, its constructors and its properties' initial values, `[JsonIgnore]`d and `internal` ones too (a
+constant for a `private` property is left out when only the type's own methods could read it).
+
+Under a prefix, `app.MapGroup("/api").MapRemoteServices()`, the script is there too: write
+`<script src="@("api/" + BlazorAutoGenScripts.Src)"></script>`.
+
 **What you can write.** Locals, `if`, `switch` on constants, `for`, `foreach`, `while`, `try`/`catch
 (Exception)`/`finally`, `throw`, `async`/`await`, lambdas, local functions, string interpolation,
-`?.`, `??`, `is null` and relational patterns, switch expressions, calls between `[ClientOnly]`
+`?.`, `??`, `is null`, constant and relational patterns, switch expressions, `int.TryParse(s, out var n)`, calls between `[ClientOnly]`
 methods (also across classes), constants and enums. It behaves as .NET 10 does, and where JavaScript
 would differ the generated code does what .NET does:
 
@@ -1527,7 +1535,7 @@ would differ the generated code does what .NET does:
 
   This holds for types compiled in another project too. The generator records the
   initializers and constructors of each project's public data types (as
-  `[assembly: ClientDefault]`, since compiled code doesn't keep them), and the project that reads
+  `[ClientDefault]` attributes of a type it adds, since compiled code doesn't keep them), and the project that reads
   them uses those. A project whose types no `[ClientOnly]` code elsewhere makes or reads can turn
   this off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: it then
   records only that it is off, and `[ClientOnly]` code elsewhere that makes, reads or sends its types
@@ -1681,7 +1689,7 @@ time, in four steps:
  .Client project: [ClientOnly] class Ui                     <script src="_blazor-autogen/client.js?v=…">
    ├─ each method translated to JavaScript, minified        <button onclick='BlazorAutoGen.$run("Ns.Ui","ToggleMenu","menu")'>
    ├─ Ui.Js.ToggleMenu("menu") → that onclick text                │ click
-   └─ [assembly: ClientScript("Ns.Ui", "<the JavaScript>")]       ▼
+   └─ [ClientScript("Ns.Ui", "<the JavaScript>")] on a type        ▼
  server project:                                            the browser runs it: no SignalR, no circuit,
    ├─ reads the ClientScript attributes of its references   no WebAssembly
    ├─ BlazorAutoGenScripts.Src / .Script (one bundle)
@@ -1701,7 +1709,7 @@ time, in four steps:
    passes `this` (the element) and `event`.
 3. **Carry the script to the server.** A generator can only add C#, and the class usually lives in
    the `.Client` project while the server serves the page, so each script is stored in the compiled
-   assembly as `[assembly: ClientScript("Ns.Ui", "...")]`. The server project's generator reads
+   assembly as `[ClientScript("Ns.Ui", "...")]` on a type it adds. The server project's generator reads
    those attributes from its references (and its own `[ClientOnly]` classes), joins them into one
    script and emits `BlazorAutoGenScripts`.
 4. **Serve and run.** The script is minified when it's generated. `MapRemoteServices()` compresses
@@ -1765,9 +1773,9 @@ The generator runs in both projects and decides what to emit from what the proje
 | Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
 | A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
-| Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run; a `[ClientOnly]` class keeps its `Js` helpers and script (your markup calls them); with public data types that need records (below), one `[assembly: ClientDefault]` saying they aren't recorded |
-| Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[assembly: ClientScript]` attributes; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
-| Any project with public data types | their property initializers and the constructors that run code, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: then one record saying so, and `[ClientOnly]` code elsewhere that uses the types is BAG032) |
+| Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run; a `[ClientOnly]` class keeps its `Js` helpers and script (your markup calls them); with public data types that need records (below), one `[ClientDefault]` record saying they aren't recorded |
+| Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[ClientScript]` attributes of a type it adds; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
+| Any project with public data types | their property initializers and the constructors that run code, translated, as `[ClientDefault]` attributes of a type it adds, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: then one record saying so, and `[ClientOnly]` code elsewhere that uses the types is BAG032) |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 

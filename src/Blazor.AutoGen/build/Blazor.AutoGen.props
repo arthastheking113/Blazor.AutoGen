@@ -6,7 +6,7 @@
     <CompilerVisibleProperty Include="OutputType" />
     <!-- A test project isn't told to map the [ClientOnly] script (BAG034). -->
     <CompilerVisibleProperty Include="IsTestProject" />
-    <!-- <BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>: no [assembly: ClientDefault] records of this
+    <!-- <BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>: no [ClientDefault] records of this
          project's data types, for a project whose types no [ClientOnly] code in another project makes or reads (one record says so, and such code fails the build). -->
     <CompilerVisibleProperty Include="BlazorAutoGenRecordClientData" />
   </ItemGroup>

@@ -39,9 +39,9 @@ public sealed class ClientOnlyTests
 
     // The bundle the server serves: BlazorAutoGenScripts.Script.
     internal static string Bundle(Compilation output) =>
-        output.SyntaxTrees.Where(t => t.FilePath.EndsWith("Server.g.cs")).SelectMany(t => t.GetRoot().DescendantNodes().OfType<VariableDeclaratorSyntax>())
-            .Single(v => v.Identifier.ValueText == "Script" && v.Parent?.Parent is FieldDeclarationSyntax f && f.Parent is ClassDeclarationSyntax { Identifier.ValueText: "BlazorAutoGenScripts" })
-            .Initializer!.Value is LiteralExpressionSyntax literal ? literal.Token.ValueText : throw new InvalidOperationException("no script");
+        output.SyntaxTrees.Where(t => t.FilePath.EndsWith("Server.g.cs")).SelectMany(t => t.GetRoot().DescendantNodes().OfType<PropertyDeclarationSyntax>())
+            .Single(p => p.Identifier.ValueText == "Script" && p.Parent is ClassDeclarationSyntax { Identifier.ValueText: "BlazorAutoGenScripts" })
+            .ExpressionBody!.Expression is LiteralExpressionSyntax literal ? literal.Token.ValueText : throw new InvalidOperationException("no script");
 
     private static string Script(Compilation output, string name) =>
         output.SyntaxTrees.Where(t => t.FilePath.EndsWith("ClientOnly.g.cs")).SelectMany(t => t.GetRoot().DescendantNodes().OfType<AttributeSyntax>())
@@ -1658,7 +1658,7 @@ public sealed class ClientOnlyTests
     [InlineData("new T.LG<int>().A", false)]
     public void An_initializer_its_project_couldnt_translate_fails_the_build(string use, bool fails)
     {
-        const string types = "namespace T { public class LD { public int A { get; set; } = (int)System.Math.Round(7.4); } public class LG<TT> { public TT A { get; set; } = default!; } }";
+        const string types = "namespace T { public class LD { public int A { get; set; } = System.Environment.ProcessorCount; } public class LG<TT> { public TT A { get; set; } = default!; } }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
         using var image = new MemoryStream();
         Assert.True(compiled.Emit(image).Success);

@@ -244,6 +244,8 @@ namespace Blazor.AutoGen.Generator
                         continue;
                     }
                     var tree = d.Location is null ? null : x.Right.SyntaxTrees.FirstOrDefault(t => t.FilePath == d.Location.Path);
+                    // (Two files of one path: the span may be the other's.)
+                    if (tree is not null && d.Location!.Span.End > tree.Length) tree = null;
                     var location = tree is not null ? Location.Create(tree, d.Location!.Span) : d.Location?.ToLocation();
                     spc.ReportDiagnostic(Diagnostic.Create(Diagnostics.ById[d.Id], location, d.Arguments.Cast<object>().ToArray()));
                 }
