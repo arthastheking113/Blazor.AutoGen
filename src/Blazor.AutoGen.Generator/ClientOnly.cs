@@ -407,7 +407,7 @@ namespace Blazor.AutoGen.Generator
             // JSON read: the value once shape has made it what System.Text.Json makes (see JsTranslator.JsonShape).
             "const $json = (p, shape) => p.then(v => shape(v, \"$\"));\n" +
             // A JSON value checked against its .NET type, as System.Text.Json reads it: k is i(nteger, with its range),
-            // e(num, a number in its underlying range), d(ouble), f(loat), b(ool), s(tring), c(har), o(bject), l(ist or
+            // e(num, a number in its underlying range), d(ouble), f(loat), m (decimal), b(ool), s(tring), c(har), o(bject), l(ist or
             // array). A number may come as a string ("5", "+5", "1e3", "NaN"), not with spaces. Null and undefined pass.
             // (Three helpers, by kind, so a script carries only the ones its types need.)
             // An unsigned integer (u) has no sign, not even "-0"; a number from a string must be finite ("1e400" isn't a
@@ -424,9 +424,11 @@ namespace Blazor.AutoGen.Generator
             "  if (s) { if (!/^([+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?|NaN|-?Infinity)$/.test(v)) throw $jsonNull(type, path); }\n" +
             "  else if (typeof v !== \"number\") throw $jsonNull(type, path);\n" +
             "  const n = k === \"f\" ? Math.fround(Number(v)) : Number(v);\n" +
-            "  if (s && !Number.isFinite(n) && /\\d/.test(v)) throw $jsonNull(type, path);\n" +
+            "  if (k === \"m\" ? !(Math.abs(n) <= 79228162514264337593543950335) : s && !Number.isFinite(n) && /\\d/.test(v)) throw $jsonNull(type, path);\n" +
             "  return n;\n" +
             "};\n" +
+            // A Guid: its "D" form only, in either case, written in lower case.
+            "const $jvGuid = (v, k, type, path) => { if (v == null) return v; if (typeof v !== \"string\" || !/^[\\da-f]{8}(-[\\da-f]{4}){3}-[\\da-f]{12}$/i.test(v)) throw $jsonNull(type, path); return v.toLowerCase(); };\n" +
             "const $jv = (v, k, type, path) => {\n" +
             "  if (v == null) return v;\n" +
             "  const ok = k === \"b\" ? typeof v === \"boolean\" : k === \"s\" || k === \"c\" ? typeof v === \"string\" && (k === \"s\" || v.length === 1)\n" +

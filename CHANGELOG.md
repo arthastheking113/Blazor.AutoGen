@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows
   where .NET's differs (0.3 KB instead of 3.5 KB of tables), a class's methods call each other through `$C`, and the
   minifier drops a number's needless parentheses and minifies template literals' expressions: the script of methods
   using nearly every helper went from 32,400 bytes (9,484 with Brotli) to 27,425 (8,164).
+- **Changed: JSON of properties `[ClientOnly]` methods can't use.** `long`, `decimal`, `Guid`, `Uri`, date and dictionary
+  properties are checked when read and get .NET's defaults; sending them is a build error, but for `Guid` and `Uri`, as
+  are `byte[]`, sets, stacks, enums over `long` and overrides under another JSON name. `JsonIgnoreCondition.WhenWriting`
+  and `WhenReading`, `[SetsRequiredMembers]` and `IEnumerable<T>` read as System.Text.Json reads them.
 
 - **Added: `[ClientOnly]` methods, C# that runs in the browser as JavaScript** (opt-in). Mark a
   `static partial class` with `[ClientOnly]` and the generator translates its methods (a checked

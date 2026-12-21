@@ -959,6 +959,139 @@ public sealed class ClientOnlyTests
         Assert.Equal("inner", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
     }
 
+    private const string JsonTypes = """
+        namespace J
+        {
+            using System.Text.Json.Serialization;
+            public class G { public Guid Id { get; set; } public Guid? N { get; set; } public Uri? U { get; set; } [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public Guid D { get; set; } }
+            public class L { public long l { get; set; } public ulong U { get; set; } public decimal M { get; set; } }
+            public class T { public DateTime t { get; set; } public DateTimeOffset O { get; set; } public DateOnly D { get; set; } public TimeOnly H { get; set; } public TimeSpan S { get; set; } public DateTime? N { get; set; } }
+            public class X { public Dictionary<string, int>? D { get; set; } public IDictionary<string, int>? I { get; set; } public IReadOnlyDictionary<string, int>? R { get; set; } }
+            public class E { public IEnumerable<string>? e { get; set; } }
+            public record P(int A, DateTime At, Guid Id, long Big);
+            public class Sr { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public Sr() { A = 3; } public required int A { get; set; } }
+            public class Sq { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public Sq() { A = 3; } [JsonRequired] public required int A { get; set; } }
+            [JsonConverter(typeof(JsonStringEnumConverter))] public enum Se { A }
+            public class Skipped { public int A { get; set; } [JsonIgnore] public Se S { get; set; } [JsonIgnore] public byte[]? B { get; set; } [JsonIgnore] public DateTime At { get; set; } internal Se I { get; set; } }
+        }
+        """;
+
+    // What the script reads and sends is what System.Text.Json reads and writes, message for message, for types the
+    // methods can't use but a DTO has. (Dates, long, decimal and dictionaries are read, not sent.)
+    [Theory]
+    [InlineData("G", true, "{}", "{\"id\":\"ABCDEF00-0000-0000-0000-00000000000A\",\"u\":\"http://A.com\",\"d\":\"ABCDEF00-0000-0000-0000-00000000000A\"}", "{\"id\":\"{ABCDEF00-0000-0000-0000-00000000000A}\"}", "{\"id\":\"ABCDEF000000000000000000000000AA\"}", "{\"id\":5}", "{\"id\":null}", "{\"n\":null,\"u\":null}", "{\"n\":\"x\"}", "{\"u\":5}")]
+    [InlineData("L", false, "{}", "{\"l\":\"12\",\"u\":1,\"m\":\"1e3\"}", "{\"l\":\"+12\"}", "{\"l\":5000000000}", "{\"l\":1.5}", "{\"l\":true}", "{\"l\":\"1e2\"}", "{\"l\":1e30}", "{\"u\":-1}", "{\"u\":18446744073709551615}", "{\"m\":\"NaN\"}", "{\"m\":1e30}", "{\"m\":-1.5}", "{\"m\":\" 5\"}", "{\"m\":null}")]
+    [InlineData("T", false, "{}", "{\"t\":\"2024-01-02\"}", "{\"t\":5}", "{\"o\":5}", "{\"d\":5}", "{\"h\":true}", "{\"s\":{}}", "{\"n\":5}", "{\"n\":null}", "{\"t\":null}")]
+    [InlineData("X", false, "{}", "{\"d\":{\"a\":1},\"i\":{\"a\":1},\"r\":{\"a\":1}}", "{\"d\":[1]}", "{\"i\":5}", "{\"r\":\"a\"}")]
+    [InlineData("E", true, "{}", "{\"e\":[\"a\",\"b\"]}", "{\"e\":\"abc\"}", "{\"e\":5}", "{\"e\":{}}", "{\"e\":[1]}")]
+    [InlineData("P", false, "{\"a\":1}", "{\"a\":1,\"at\":\"2024-01-02\",\"big\":3}", "{\"id\":\"x\"}")]
+    [InlineData("Sr", true, "{}", "{\"a\":5}")]
+    [InlineData("Sq", true, "{}", "{\"a\":5}")]
+    [InlineData("Skipped", true, "{\"a\":1,\"s\":\"zz\",\"b\":5,\"at\":5,\"i\":7}")]
+    public void Json_of_types_the_methods_dont_use_is_system_text_jsons(string type, bool sends, params string[] texts)
+    {
+        if (type == "Sq" && Environment.Version.Major < 10) return; // .NET 10's wording of a missing required property
+        var (js, output) = Run(JsonTypes + $$"""
+
+            [ClientOnly]
+            public static partial class Ops
+            {
+                public static async Task<string> Run(string url)
+                {
+                    try { var x = await Http.GetJson<J.{{type}}>(url); {{(sends ? "await Http.PostJson(\"out\", x);" : "")}} return "read"; }
+                    catch (Exception e) { return e.Message; }
+                }
+            }
+            """);
+        using var image = new MemoryStream();
+        Assert.True(output.Emit(image).Success);
+        var clr = System.Reflection.Assembly.Load(image.ToArray()).GetType("J." + type, throwOnError: true)!;
+        var web = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        js.Execute("responses.out = null;");
+        foreach (var text in texts)
+        {
+            string expected;
+            try
+            {
+                var value = System.Text.Json.JsonSerializer.Deserialize(text, clr, web);
+                expected = sends ? "read " + System.Text.Json.JsonSerializer.Serialize(value, clr, web) : "read";
+            }
+            catch (System.Text.Json.JsonException e) { expected = e.Message.Split(" | ")[0].TrimEnd('.'); }
+            js.Execute("requests.length = 0; responses.a = " + text);
+            var read = Call(js, "BlazorAutoGen['Ops'].Run('a')").AsString();
+            if (read == "read" && sends) read += " " + js.Evaluate("requests[1].init.body").AsString();
+            Assert.Equal(text + " " + expected, text + " " + read.TrimEnd('.'));
+        }
+    }
+
+    // JsonIgnoreCondition.WhenWriting (4) and WhenReading (5), .NET 10's: expected as .NET 10 reads and writes them.
+    [Fact]
+    public void Ignored_when_writing_or_reading()
+    {
+        var (js, _) = Run("""
+            public class Ig
+            {
+                [System.Text.Json.Serialization.JsonIgnore(Condition = (System.Text.Json.Serialization.JsonIgnoreCondition)4)] public int W { get; set; } = 1;
+                [System.Text.Json.Serialization.JsonIgnore(Condition = (System.Text.Json.Serialization.JsonIgnoreCondition)5)] public int R { get; set; } = 2;
+                public int Z { get; set; } = 3;
+            }
+            [ClientOnly]
+            public static partial class Ops
+            {
+                public static async Task<string> Run()
+                {
+                    await Http.PostJson("out", new Ig());
+                    var x = await Http.GetJson<Ig>("a");
+                    return x.W + "," + x.R + "," + x.Z;
+                }
+            }
+            """);
+        js.Execute("responses.out = null; responses.a = { w: 10, r: 20, z: 30 };");
+        Assert.Equal("10,2,30", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
+        Assert.Equal("""{"r":2,"z":3}""", js.Evaluate("requests[0].init.body").AsString());
+    }
+
+    // What JSON can't carry here as .NET carries it fails the build: sending dates, long, decimal and dictionaries, a
+    // byte[] and sets both ways, and an override under another JSON name than its base's.
+    [Theory]
+    [InlineData("DateTime V", false, true)]
+    [InlineData("DateOnly? V", false, true)]
+    [InlineData("TimeSpan V", false, true)]
+    [InlineData("long V", false, true)]
+    [InlineData("List<decimal> V", false, true)]
+    [InlineData("Dictionary<string, string> V", false, true)]
+    [InlineData("IReadOnlyDictionary<string, string> V", false, true)]
+    [InlineData("System.Text.Json.JsonElement V", false, true)]
+    [InlineData("byte[] V", true, true)]
+    [InlineData("List<byte[]> V", true, true)]
+    [InlineData("HashSet<int> V", true, true)]
+    [InlineData("ISet<int> V", true, true)]
+    [InlineData("Stack<int> V", true, true)]
+    [InlineData("Items V", true, true)]
+    [InlineData("Big V", true, true)]
+    [InlineData("Named V", true, true)]
+    [InlineData("List<byte> V", false, false)]
+    [InlineData("Guid V", false, false)]
+    [InlineData("Uri V", false, false)]
+    [InlineData("List<int[]> V", false, false)]
+    public void Json_the_browser_cant_carry_fails_the_build(string property, bool readFails, bool sendFails)
+    {
+        foreach (var (use, fails) in new[] { ("Http.GetJson<Dto>(\"u\")", readFails), ("Http.PostJson(\"u\", new Dto())", sendFails) })
+        {
+            var source = Usings + $$"""
+                public class Items : List<int> { }
+                public enum Big : long { A }
+                public class NamedBase { public virtual int N { get; set; } }
+                public class Named : NamedBase { [System.Text.Json.Serialization.JsonPropertyName("other")] public override int N { get; set; } }
+                public class Dto { public {{property}} { get; set; } = default!; }
+                [ClientOnly] public static partial class Ui { public static async Task R() { await {{use}}; } }
+                """;
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
+            Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && !d.Id.StartsWith("BAG", StringComparison.Ordinal)));
+            Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032"), use + ": " + string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+        }
+    }
+
     // Delegates and items .NET compares by value (anonymous types, classes defining Equals) are build errors where .NET
     // compares them; so are two properties of one JSON name and one named "__proto__", which a JavaScript object can't hold.
     [Theory]

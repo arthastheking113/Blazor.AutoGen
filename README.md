@@ -1503,12 +1503,17 @@ would differ the generated code does what .NET does:
   * A constructor parameter no property matches throws .NET's error.
   * An explicit `null` stays `null`.
   * Lists are lists (a change during their `foreach` throws) and arrays are arrays.
+  * A DTO may have properties the methods can't use: `long`, `ulong`, `decimal`, `Guid`, `Uri`, dates and
+    times, dictionaries. They are read, a value of the wrong kind throws, and a missing one gets .NET's default.
 
   What `Http.PostJson` sends is what System.Text.Json writes:
   * Properties come in its order: the type's own first, then its base's, then by
     `[JsonPropertyOrder]`.
   * `[JsonIgnore]`d properties are left out. So are `WhenWritingNull` and `WhenWritingDefault`
-    properties that hold their default.
+    properties that hold their default, and .NET 10's `WhenWriting` ones (`WhenReading` ones aren't read).
+  * A `Guid` and a `Uri` are sent as .NET writes them. Sending a `long`, a `decimal`, a date or time, or a
+    dictionary is a build error: the browser could change its digits, format or order without a word. Leave it
+    out of the type you send, or send it as a string.
   * A `float` has its fewest digits (`0.1`), and half a surrogate pair in a string becomes U+FFFD.
   * A NaN or infinite `double` throws, since .NET can't write it.
   * A computed property in the body is a build error, since .NET would send it.
@@ -1530,6 +1535,10 @@ Where that can't reach:
 * **The JSON text itself.** `JSON.parse` keeps one value for a name written twice: the last, but in
   the first one's place. So the first isn't checked, and `{"A":1,"a":2,"A":3}` reads 2 where .NET
   reads 3. A `-0` double or float is sent as `0`.
+* **What a date's text or a dictionary holds, when read.** `"nonsense"` for a `DateTime` and `{"a":"x"}` for a
+  `Dictionary<string, int>` are read, where System.Text.Json throws. The methods can't use either.
+* **JSON nested deeper than 64.** System.Text.Json refuses it, reading and writing, and an object that holds
+  itself; the browser reads and sends the deep one, and for the other throws its own stack overflow message.
 * **Numbers JSON writes another way.** `5.0` and `1e2` for an `int` read as 5 and 100, where
   System.Text.Json throws. The browser's `JSON.parse` makes the same number of `5` and `5.0`.
 * **An `await` of a task that has already finished.** .NET goes on at once; the browser's `await`
@@ -1600,7 +1609,10 @@ than the string enum ones, `[JsonNumberHandling]`, `[JsonUnmappedMemberHandling]
 `[JsonExtensionData]`, `[JsonStringEnumMemberName]`, `[JsonInclude]` on a field or a non-public accessor, a
 `[JsonConverter]` on an enum read or written (the string enum ones too), JSON sent of a value held as `object`, an
 interface or a class another class deriving from adds properties to (.NET writes by the value's own type, or by the
-static type's properties), JSON read as an interface or `object` (.NET throws, or makes a `JsonElement`), an anonymous type with two members of
+static type's properties), JSON read as an interface or `object` (.NET throws, or makes a `JsonElement`), JSON sent with a `long`, a `decimal`,
+a date or time, a dictionary or a `JsonElement` in it, a `byte[]` (base64 in .NET's JSON) or a collection other than arrays,
+`List<T>` and their interfaces (`HashSet<T>`, `Stack<T>`) read or sent as JSON, an enum over `long` read or sent, an
+override with another JSON name than the property it overrides, an anonymous type with two members of
 one camelCase name (`X` and `x`) or one named `__proto__`, a `switch` or a repeated pattern on a virtual or abstract
 property (an override's getter may run code: assign it to a local first), `with` on a record through a base type that
 a derived record computes a property of, `Half`, `Int128`, `UInt128`, `BigInteger` and `Complex`, a data type of
@@ -1700,7 +1712,7 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 |---|---|---|---|
 | One method that toggles a class | 682 bytes | 421 | 351 |
 | The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,564 bytes | 2,168 | 1,895 |
-| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,425 bytes | 8,998 | 8,164 |
+| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,479 bytes | 9,040 | 8,221 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli); before casing used the browser's mapping and the class's short name, the "nearly every helper"

@@ -838,7 +838,7 @@ namespace Blazor.AutoGen.Generator
             // is. owner: the object whose constructor takes the value, which .NET's message names for a simple one.
             string? Read(ITypeSymbol type, INamedTypeSymbol? owner = null)
             {
-                if (JsonEnum(type) is { } enumIssue) return Error(node, $"'{type.ToDisplayString()}' can't be read in the browser: {enumIssue}");
+                if ((JsonEnum(type) ?? JsonCollection(type)) is { } issue) return Error(node, $"'{type.ToDisplayString()}' can't be read in the browser: {issue}");
                 var (kind, range) = Kind(type);
                 var name = owner is not null && kind is not ("o" or "l") ? ClrTypeName(owner)
                     : kind is "o" ? ClrTypeName(Underlying(type)!) : ClrTypeName(type);
@@ -848,11 +848,12 @@ namespace Blazor.AutoGen.Generator
                 // $rd(check, kind, type, null allowed, inner, min, max), trailing defaults left out.
                 var args = new List<string>
                 {
-                    kind is null ? "0" : kind is "i" or "u" or "e" ? "$jvInt" : kind is "d" or "f" ? "$jvReal" : "$jv",
+                    kind is null ? "0" : kind is "i" or "u" or "e" ? "$jvInt" : kind is "d" or "f" or "m" ? "$jvReal" : kind is "g" ? "$jvGuid" : "$jv",
                     kind is null ? "0" : "\"" + kind + "\"", Str(name), nullable ? "1" : "0", inner ?? "0",
                 };
                 if (range is { } b && b != (int.MinValue, int.MaxValue))
                     args.AddRange(new[] { b.Item1.ToString(CultureInfo.InvariantCulture), b.Item2.ToString(CultureInfo.InvariantCulture) });
+                if (Underlying(type)?.SpecialType == SpecialType.System_UInt64) args.AddRange(new[] { "0", "18446744073709551615" });
                 while (args.Count > 3 && args[args.Count - 1] == "0") args.RemoveAt(args.Count - 1);
                 var code = "$rd(" + string.Join(", ", args) + ")";
                 if (!reads.TryGetValue(code, out var fn))
@@ -874,7 +875,7 @@ namespace Blazor.AutoGen.Generator
                         or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.IReadOnlyCollection<T>")
                     return "$items(" + (Read(list.TypeArguments[0]) ?? "0") + ", 1)";
                 // .NET can't make an interface (it throws), and makes a JsonElement of object.
-                if (Untyped(t) && ElementType(t) is null)
+                if (Untyped(t) && ElementType(t) is null && !IsDictionary(t!))
                     return Error(node, $"'{t!.ToDisplayString()}' can't be read in the browser: .NET doesn't read JSON as an interface (it throws) and reads object as a JsonElement; read a class");
                 if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
                 // Written: by name. Being written (a type inside itself): through a function, as the name isn't defined yet.
@@ -889,11 +890,12 @@ namespace Blazor.AutoGen.Generator
             string ObjectShape(INamedTypeSymbol dto)
             {
                 if ((Layout(dto) ?? JsonUnsupported(dto)) is { } layout) return Error(node, $"'{dto.Name}' can't be read in the browser: {layout}");
-                var properties = Properties(dto).Where(p => IsData(p) && !IgnoredAlways(p)).ToList();
+                var properties = Properties(dto).Where(p => IsData(p) && !IgnoredReading(p)).ToList();
                 // The constructor's parameters (name, type, default) and how it's called: a private [JsonConstructor]
                 // of a type compiled elsewhere isn't in its metadata, only in what its project recorded.
                 List<(string Name, ITypeSymbol? Type, string Fallback)> signature;
                 Func<List<string>, string> make;
+                var setsRequired = false; // the constructor's [SetsRequiredMembers]: only [JsonRequired] is then checked
                 if (HiddenJsonConstructor(dto, node) is { } hidden) (signature, make) = hidden;
                 else
                 {
@@ -901,6 +903,7 @@ namespace Blazor.AutoGen.Generator
                     signature = (ctor?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty)
                         .Select(x => (x.Name, (ITypeSymbol?)x.Type, x.HasExplicitDefaultValue ? DefaultArgument(x, node) : Default(x.Type, node))).ToList();
                     make = args => Construct(dto, ctor ?? Parameterless(dto), args, node);
+                    setsRequired = (ctor ?? Parameterless(dto))?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute") == true;
                 }
                 var bound = new List<IPropertySymbol?>();
                 foreach (var parameter in signature)
@@ -910,7 +913,7 @@ namespace Blazor.AutoGen.Generator
                     // .NET refuses to read the type at all.
                     if (match is null)
                         return "($v, $p) => { if ($v != null) throw new Error(" + Str($"Each parameter in the deserialization constructor on type '{ClrTypeName(dto)}' must bind to an object property or field on deserialization. Each parameter name and type must match with a property or field on the object. Fields are only considered when 'JsonSerializerOptions.IncludeFields' is enabled. The name match can be case-insensitive.") + "); return $v; }";
-                    bound.Add(IgnoredAlways(match) ? null : match);
+                    bound.Add(IgnoredReading(match) ? null : match);
                 }
                 var parameters = new HashSet<IPropertySymbol>(bound.Where(p => p is not null)!, SymbolEqualityComparer.Default);
                 var entries = new List<string>();
@@ -925,7 +928,7 @@ namespace Blazor.AutoGen.Generator
                 var args = signature.Select((parameter, i) =>
                     bound[i] is { } p ? "(" + Str(JsonName(p)) + " in $j ? $j[" + Str(JsonName(p)) + "] : " + parameter.Fallback + ")" : parameter.Fallback).ToList();
                 var made = make(args);
-                var required = properties.Where(p => p.IsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute")).ToList();
+                var required = properties.Where(p => p.IsRequired && !setsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute")).ToList();
                 var fold = properties.All(p => JsonName(p).All(c => c < 128)) ? "$fa" : "$ci";
                 return "$obj(" + fold + ", [" + string.Join(", ", entries) + "], ($j) => " + (made.StartsWith("{", StringComparison.Ordinal) ? "(" + made + ")" : made)
                        + (required.Count == 0 ? "" : ", " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(JsonName(p)))) + "]") + ")";
@@ -959,7 +962,9 @@ namespace Blazor.AutoGen.Generator
         internal const string JsonConstructorKey = ".json";
 
         // The JSON kind a .NET type reads: i(nteger, with its range), e(num, a number in its underlying range), d(ouble),
-        // f(loat), u (an unsigned integer, no sign), b(ool), s(tring), c(har), o(bject), l(ist or array); null for others.
+        // f(loat), m (decimal), u (an unsigned integer, no sign), b(ool), s(tring), c(har), g(uid), o(bject), l(ist or
+        // array); null for others. A date or a time is text whose format isn't checked, a dictionary an object whose
+        // items aren't (see the README): the methods can't use them, and JsonWrite doesn't send them.
         private (string? Kind, (long, long)? Range) Kind(ITypeSymbol type)
         {
             var t = Underlying(type);
@@ -972,11 +977,39 @@ namespace Blazor.AutoGen.Generator
                 { SpecialType: SpecialType.System_Boolean } => ("b", null),
                 { SpecialType: SpecialType.System_String } => ("s", null),
                 { SpecialType: SpecialType.System_Char } => ("c", null),
+                { SpecialType: SpecialType.System_Int64 } => ("i", (long.MinValue, long.MaxValue)),
+                { SpecialType: SpecialType.System_UInt64 } => ("u", null),
+                { SpecialType: SpecialType.System_Decimal } => ("m", null),
                 IArrayTypeSymbol => ("l", null),
-                INamedTypeSymbol n when IsListLike(n) && n.SpecialType != SpecialType.System_String => ("l", null),
+                INamedTypeSymbol n when IsListLike(n) || n.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T => ("l", null),
+                INamedTypeSymbol n when n.ToDisplayString() == "System.Guid" => ("g", null),
+                INamedTypeSymbol n when ClrTypeName(n) == "System.Uri" || TextDefault(n) is not null => ("s", null),
+                INamedTypeSymbol n when IsDictionary(n) => ("o", null),
                 INamedTypeSymbol n when IsDto(n) => ("o", null),
                 _ => (null, null),
             };
+        }
+
+        // The default of a type JSON carries as text, as .NET writes it; null for others.
+        private static string? TextDefault(ITypeSymbol t) => t.ToDisplayString() switch
+        {
+            "System.Guid" => "00000000-0000-0000-0000-000000000000",
+            "System.DateTime" => "0001-01-01T00:00:00",
+            "System.DateTimeOffset" => "0001-01-01T00:00:00+00:00",
+            "System.DateOnly" => "0001-01-01",
+            "System.TimeOnly" or "System.TimeSpan" => "00:00:00",
+            _ => null,
+        };
+
+        // Why a collection can't be read or sent as JSON: a byte[] is base64 text, and a set, a stack or the like isn't its
+        // JSON's items as they are. Null for an array, a list, the interfaces they are read as, a dictionary, and others.
+        private static string? JsonCollection(ITypeSymbol? type)
+        {
+            var t = Underlying(type);
+            if (t is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte }) return "a byte[] is base64 text in .NET's JSON, and an array here; use a string or a List<byte>";
+            if (t is not INamedTypeSymbol n || IsListLike(n) || IsDictionary(n) && IsFramework(n.ContainingNamespace?.ToDisplayString()) || n.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T) return null;
+            return n.SpecialType == SpecialType.System_Collections_IEnumerable || n.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerable)
+                ? "only arrays, List<T>, their interfaces and dictionaries are read from JSON as .NET reads them (a set drops duplicates, a stack turns the items around); use a List<T>" : null;
         }
 
         // The constructor System.Text.Json makes a type with: the [JsonConstructor] one; else a struct's parameterless
@@ -994,10 +1027,11 @@ namespace Blazor.AutoGen.Generator
             return null;
         }
 
-        // [JsonIgnore] with Condition Always (its default): never read nor written. WhenWritingNull/Default only skip writing.
-        private static bool IgnoredAlways(IPropertySymbol p) => IgnoreCondition(p) == 1;
+        // [JsonIgnore] with Condition Always (its default) or, since .NET 10, WhenReading: never read. The others only skip writing.
+        private static bool IgnoredReading(IPropertySymbol p) => IgnoreCondition(p) is 1 or 5;
 
-        // A property's [JsonIgnore] Condition: 1 Always, 2 WhenWritingDefault, 3 WhenWritingNull; 0 none (or Never).
+        // A property's [JsonIgnore] Condition: 1 Always, 2 WhenWritingDefault, 3 WhenWritingNull, 4 WhenWriting, 5 WhenReading;
+        // 0 none (or Never).
         private static int IgnoreCondition(IPropertySymbol p) =>
             p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute") is { } ignore
                 ? ignore.NamedArguments.FirstOrDefault(n => n.Key == "Condition").Value.Value is int condition ? condition : 1
@@ -1016,7 +1050,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var t = Underlying(type);
                 if (t is null) return null;
-                if (JsonEnum(t) is { } enumIssue) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: {enumIssue}"); return null; }
+                if ((JsonEnum(t) ?? JsonCollection(t)) is { } issue) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: {issue}"); return null; }
                 if (t.SpecialType == SpecialType.System_Double) return "$fin";
                 if (t.SpecialType == SpecialType.System_Single) return "$f32";
                 if (t.SpecialType is SpecialType.System_String or SpecialType.System_Char) return "$wstr";
@@ -1025,7 +1059,7 @@ namespace Blazor.AutoGen.Generator
                     return Write(element) is { } each ? "(($x) => $x == null ? $x : " + (IsChar(element) ? "$chars($x)" : "$x") + ".map(" + each + "))" : null;
                 // .NET writes a value held as object by its own type, and one held as an interface or a base class by
                 // the properties of that type: a JavaScript value doesn't carry its type, nor which properties are whose.
-                if (Untyped(t) && ElementType(t) is null)
+                if (Untyped(t) && ElementType(t) is null && !IsDictionary(t))
                 {
                     Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: .NET writes a value held as object by its own type and one held as an interface by the interface's properties, and a JavaScript value doesn't carry its type; send a class");
                     return null;
@@ -1035,7 +1069,13 @@ namespace Blazor.AutoGen.Generator
                     Error(node, $"'{written.Name}' can't be sent from the browser: a class deriving from it adds properties, and .NET writes a value held as '{written.Name}' with its properties only, which a JavaScript object can't tell apart; send the derived type, or seal '{written.Name}'");
                     return null;
                 }
-                if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
+                if (t is not INamedTypeSymbol dto || !IsDto(dto))
+                {
+                    // Numbers, bools and enums are written as they are, a Guid and a Uri as the text they were read as.
+                    if (IntRange(t) is null && !IsBool(t) && t.TypeKind != TypeKind.Enum && ClrTypeName(t) is not ("System.Guid" or "System.Uri"))
+                        Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: a JavaScript value doesn't keep it as .NET writes it (a long's or a decimal's digits, a date's format, a dictionary's order); leave it out of what you send, or send it as a string");
+                    return null;
+                }
                 if (types.TryGetValue(dto, out var known)) return known;
                 var fn = "$w" + types.Count;
                 types[dto] = fn;
@@ -1048,7 +1088,7 @@ namespace Blazor.AutoGen.Generator
                         if (p.IsStatic || p.IsIndexer || p.DeclaredAccessibility != Accessibility.Public || p.GetMethod is not { DeclaredAccessibility: Accessibility.Public }
                             || p.Name == "EqualityContract" || !seen.Add(p.Name)) continue;
                         var condition = IgnoreCondition(p);
-                        if (condition == 1) continue;
+                        if (condition is 1 or 4) continue;
                         if (!IsData(p) && !Getter(p))
                         {
                             Error(node, $"'{dto.Name}.{p.Name}' is computed by .NET code, which isn't in the browser, and .NET would send it; send an object without it");
@@ -1071,6 +1111,7 @@ namespace Blazor.AutoGen.Generator
                 if (type.IsReferenceType || IsNullable(type)) return value + " == null";
                 if (IsBool(type)) return value + " === false";
                 if (IsChar(type)) return value + " === \"\\0\"";
+                if (TextDefault(type) is { } text) return value + " === " + Str(text);
                 if (Underlying(type) is INamedTypeSymbol s && IsStructDto(s))
                     return Properties(s).Where(IsData).Select(p => "(" + IsDefault(p.Type, value + (PropertyKey(p).StartsWith("\"", StringComparison.Ordinal) ? "[" + PropertyKey(p) + "]" : "." + PropertyKey(p))) + ")")
                         .DefaultIfEmpty("true").Aggregate((a, b) => a + " && " + b);
@@ -1124,6 +1165,9 @@ namespace Blazor.AutoGen.Generator
                         return $"'{t.Name}.{f.Name}' is a field with {Short(onField)}, which the browser's JSON doesn't do";
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer))
                 {
+                    // Not in the JSON: ignored, or not public.
+                    if (IgnoreCondition(p) == 1 || p.DeclaredAccessibility != Accessibility.Public
+                        && !p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() is "System.Text.Json.Serialization.JsonIncludeAttribute" or "System.Text.Json.Serialization.JsonExtensionDataAttribute")) continue;
                     if (Unsupported(p) is { } onProperty) return $"'{t.Name}.{p.Name}' has {Short(onProperty)}, which the browser's JSON doesn't do";
                     if (p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIncludeAttribute")
                         && (p.DeclaredAccessibility != Accessibility.Public || p.GetMethod is { DeclaredAccessibility: not Accessibility.Public } || p.SetMethod is { DeclaredAccessibility: not Accessibility.Public }))
@@ -1138,9 +1182,10 @@ namespace Blazor.AutoGen.Generator
 
         // An enum type JSON carries otherwise than as its number (a [JsonConverter] on it, the string enum ones too).
         private static string? JsonEnum(ITypeSymbol? t) =>
-            Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e
-            && e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute")
-                ? $"the enum '{e.Name}' has [JsonConverter], and the browser's JSON reads and writes an enum as its number" : null;
+            Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e ? e.EnumUnderlyingType?.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64
+                ? $"the enum '{e.Name}' is a {e.EnumUnderlyingType.ToDisplayString()}, which a JavaScript number can't hold exactly"
+            : e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute")
+                ? $"the enum '{e.Name}' has [JsonConverter], and the browser's JSON reads and writes an enum as its number" : null : null;
 
         // An enum JSON carries as names (JsonStringEnumConverter on the type).
         private static bool StringEnumType(INamedTypeSymbol e) => e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute"
@@ -2609,7 +2654,12 @@ namespace Blazor.AutoGen.Generator
                     // JSON that lacks the property.
                     if (p.DeclaringSyntaxReferences.Length == 0 && RecordedScript(t, p.Name) is { } recorded && recorded.StartsWith("!", StringComparison.Ordinal))
                         return $"'{t.Name}.{p.Name}' is compiled in '{t.ContainingAssembly.Name}', and {recorded.Substring(1)} (its project couldn't translate it)";
-                    if (p.IsOverride) continue;
+                    if (p.IsOverride)
+                    {
+                        if (p.OverriddenProperty is { } overridden && JsonName(overridden) != JsonName(p))
+                            return $"'{t.Name}.{p.Name}' is \"{JsonName(p)}\" in JSON and the property it overrides \"{JsonName(overridden)}\": one value under two names, which a JavaScript object doesn't have; give both the same [JsonPropertyName]";
+                        continue;
+                    }
                     for (var b = t.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
                         if (b.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => !x.IsStatic) is { } hidden
                             // A base's private property is another of its own, unless its code reads or sets it: then the
@@ -3255,6 +3305,9 @@ namespace Blazor.AutoGen.Generator
             if (IsNumeric(t) || t.TypeKind == TypeKind.Enum) return "0";
             if (IsChar(t)) return "\"\\0\"";
             if (t is INamedTypeSymbol n && IsDto(n)) return Zeros(n, node); // default(T) runs no constructor
+            // A property's, which the methods can't use but JSON (and a JsObject) shows.
+            if (TextDefault(t) is { } text) return Str(text);
+            if (t.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Decimal) return "0";
             return node is null ? "null" : Error(node, $"'{t.ToDisplayString()}' has no default in JavaScript");
         }
 
