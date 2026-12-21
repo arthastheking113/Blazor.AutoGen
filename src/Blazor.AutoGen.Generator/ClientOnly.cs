@@ -586,7 +586,7 @@ namespace Blazor.AutoGen.Generator
             "  if (a == null || b == null) return (b == null) - (a == null);\n" +
             "  if (ci) { a = $ci(a); b = $ci(b); }\n" +
             "  const n = Math.min(a.length, b.length), at = (s, i) => s.charCodeAt(i) || 0, pair = (s, i) => s.codePointAt(i) > 0xffff;\n" +
-            "  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return ci && pair(a, i) !== pair(b, i) ? (pair(a, i) ? 1 : -1) : at(a, i) - at(b, i);\n" +
+            "  for (let i = 0; i < n; i++) if (a[i] !== b[i] || ci && pair(a, i) !== pair(b, i)) return ci && pair(a, i) !== pair(b, i) ? (pair(a, i) ? 1 : -1) : at(a, i) - at(b, i);\n" +
             // (.NET reads two chars at a time, the \0 after an odd length too: "a" and "ab" differ by -98, "ab" and "abc" by -1.)
             "  return !ci && (n % 2 || !n) && at(a, n) - at(b, n) || a.length - b.length;\n" +
             "};\n" +
@@ -834,10 +834,11 @@ namespace Blazor.AutoGen.Generator
               const n = i + (k >= 0 ? "." + t.slice(k + c.d.length) : e >= 0 ? t.slice(e) : "");
               if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(n)) return Number(n);
               if (/\0$/.test(s)) throw $bad(s); // NULs only after digits
-              const u = t.replace(/^[+-]/, "").toLowerCase();
+              // Around these .NET trims any white space, a no-break space too.
+              const w = s.trim(), z = $sign(w, c), u = z.replace(/^[+-]/, "").toLowerCase();
               // Only the culture's own symbols: "Infinity" invariantly, "\u221e" in most languages.
-              if (t[0] === "-" && !s.replace($ws, "").startsWith(c.m)) throw $bad(s);
-              if (u === c.inf.toLowerCase()) return t[0] === "-" ? -Infinity : Infinity;
+              if (z[0] === "-" && !w.startsWith(c.m)) throw $bad(s);
+              if (u === c.inf.toLowerCase()) return z[0] === "-" ? -Infinity : Infinity;
               if (u === c.nan.toLowerCase()) return NaN;
               throw $bad(s);
             };

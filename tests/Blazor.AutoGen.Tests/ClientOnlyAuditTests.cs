@@ -1,3 +1,4 @@
+using System.Globalization;
 using Jint;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -810,5 +811,74 @@ public sealed class ClientOnlyAuditTests
     {
         var minifier = typeof(Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.JsMinifier", throwOnError: true)!;
         Assert.Equal(result, new Engine().Evaluate((string)minifier.GetMethod("Minify")!.Invoke(null, [js])!).ToString());
+    }
+
+    // An edit in a method's body doesn't translate the project's data types again (which took 0.2 s with 200 of them); any
+    // other edit does, and either way the records are those of a generator that starts afresh.
+    [Theory]
+    [InlineData("var q = 1;", "var q = 2; Other();", true)]
+    [InlineData("=> 5;", "=> 6 + 1;", true)]
+    [InlineData("var q = 1;", "\n#nullable disable\nvar q = 1;", false)]
+    [InlineData("N { get; set; } = 1;", "N { get; set; } = 2;", false)]
+    [InlineData("S = \"a\";", "S = \"b\";", false)]
+    [InlineData("Max = 3", "Max = 4", false)]
+    [InlineData("return \"k\";", "return \"kk\";", false)]
+    [InlineData("public int Expr() =>", "public long Expr() =>", false)]
+    [InlineData("class Data", "class Data2", false)]
+    [InlineData("class Later", "internal class Hidden { } public class Later", false)]
+    public void Only_edits_outside_method_bodies_translate_the_data_types_again(string text, string edit, bool kept)
+    {
+        const string code = """
+            public static class Defaults { public const int Max = 3; }
+            public class Data
+            {
+                public void Other() { var q = 1; }
+                public int N { get; set; } = 1;
+                public int M { get; set; } = Defaults.Max;
+                public string S { get; set; }
+                public virtual string K { get { return "k"; } }
+                public int Expr() => 5;
+                public Data() { S = "a"; }
+            }
+            public class Later { public string T { get; set; } = "t"; }
+            """;
+        var options = GeneratorTests.ParseOptions;
+        var compilation = Compile("public class Unedited { public int U { get; set; } = 7; }", ProjectKind.PlainClient).AddSyntaxTrees(CSharpSyntaxTree.ParseText(code, options, path: "Data.cs"));
+        var driver = Driver().RunGenerators(compilation);
+        Assert.Contains(text, code);
+        var edited = compilation.ReplaceSyntaxTree(compilation.SyntaxTrees.Last(), CSharpSyntaxTree.ParseText(code.Replace(text, edit), options, path: "Data.cs"));
+        // (Twice: the second edit is compared with the input that was kept.)
+        foreach (var next in new[] { edited, edited.ReplaceSyntaxTree(edited.SyntaxTrees.Last(), CSharpSyntaxTree.ParseText(code.Replace(text, edit).Replace("= 7", "= 8"), options, path: "Data.cs")) })
+        {
+            driver = driver.RunGenerators(next);
+            var run = driver.GetRunResult().Results[0];
+            if (next == edited)
+                Assert.Equal(kept, run.TrackedSteps["ClientDefaults"].SelectMany(s => s.Outputs).All(o => o.Reason == IncrementalStepRunReason.Cached));
+            string Records(GeneratorDriver d) => d.GetRunResult().Results[0].GeneratedSources.Single(g => g.HintName.EndsWith("ClientDefaults.g.cs")).SourceText.ToString();
+            Assert.Equal(Records(Driver().RunGenerators(next)), Records(driver));
+        }
+    }
+
+    // Text cut in the middle of a surrogate pair, compared ignoring case as .NET compares it (by code point); and ∞ and NaN
+    // parsed with a no-break space around them.
+    [Fact]
+    public void Half_a_pair_compares_and_infinity_parses_as_in_dotnet()
+    {
+        string[] texts = ["\ud83d", "\ud83d\ude00", "\ud83dA", "\ud83d\uffff", "Z\ud83d", "z\ud83d\ude00b", "a", ""];
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Ops
+            {
+                public static int Compare(string a, string b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+                public static string Parse(string s) => double.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, out var d) + "," + d.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            """);
+        foreach (var a in texts)
+            foreach (var b in texts)
+                Assert.Equal(string.Compare(a, b, StringComparison.OrdinalIgnoreCase), Call(js, $"BlazorAutoGen['Ops'].Compare({Escaped(a)}, {Escaped(b)})").AsNumber());
+        foreach (var s in new[] { "\u00a0Infinity ", " -Infinity\u00a0", "NaN\u2003", "- Infinity", "Infinity x", "\u00a05" })
+            Assert.Equal(double.TryParse(s, CultureInfo.InvariantCulture, out var d) + "," + d.ToString(CultureInfo.InvariantCulture), Call(js, $"BlazorAutoGen['Ops'].Parse({Escaped(s)})").AsString());
+
+        static string Escaped(string s) => "'" + string.Concat(s.Select(c => "\\u" + ((int)c).ToString("x4"))) + "'";
     }
 }

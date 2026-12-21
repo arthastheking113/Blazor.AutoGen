@@ -313,10 +313,14 @@ namespace Blazor.AutoGen.Generator
             var isExecutable = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
                 o.GlobalOptions.TryGetValue("build_property.OutputType", out var v) && string.Equals(v.Trim(), "Exe", System.StringComparison.OrdinalIgnoreCase));
             var isServerApp = capabilities.Select(static (c, _) => c.IsServer).Combine(isExecutable).Select(static (x, _) => x.Left && x.Right);
+            // Nor for an edit in a method's body, which none of it depends on: most edits, and with hundreds of data types
+            // translating them all again takes longer than everything else here (see DeclarationsComparer).
             var clientDefaults = clientDefaultNodes.Combine(enabled.Combine(recordClientData)).Combine(isServerApp).Combine(context.CompilationProvider)
+                .Select(static (x, _) => new ClientDefaultsInput(x.Left.Left.Left, x.Left.Left.Right.Left, x.Left.Left.Right.Right, x.Left.Right, x.Right))
+                .WithComparer(DeclarationsComparer.Instance)
                 .Select(static (x, ct) =>
                 {
-                    var (((nodes, (enabledHere, record)), serverApp), compilation) = x;
+                    var (nodes, enabledHere, record, serverApp, compilation) = x;
                     if (serverApp || nodes.IsEmpty || compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return (Write: false, Records: default(EquatableArray<ClientDefaultModel>));
                     // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
                     // that makes, reads or sends these types then fails the build instead of missing what they do.
@@ -795,6 +799,56 @@ namespace Blazor.AutoGen.Generator
             foreach (var name in needed)
                 if (c.GetTypeByMetadataName(name) is null) return name;
             return null;
+        }
+
+        /// <summary>What the records of a project's data types are made from. (Kept while only method bodies change, with the
+        /// compilation it came with: the spans are of that one's trees.)</summary>
+        private sealed record ClientDefaultsInput(System.Collections.Immutable.ImmutableArray<(string Path, Microsoft.CodeAnalysis.Text.TextSpan Span)> Nodes, bool Enabled, bool Record, bool ServerApp, Compilation Compilation);
+
+        /// <summary>
+        /// Two inputs give the same records when their code differs only inside methods: initializers, constructors and
+        /// getters can call a method, but what they mean doesn't depend on its body.
+        /// </summary>
+        private sealed class DeclarationsComparer : IEqualityComparer<ClientDefaultsInput>
+        {
+            public static readonly DeclarationsComparer Instance = new();
+
+            public bool Equals(ClientDefaultsInput? x, ClientDefaultsInput? y)
+            {
+                if (ReferenceEquals(x, y)) return true;
+                if (x is null || y is null || (x.Enabled, x.Record, x.ServerApp) != (y.Enabled, y.Record, y.ServerApp) || x.Nodes.Length != y.Nodes.Length) return false;
+                var (a, b) = (x.Compilation, y.Compilation);
+                return ReferenceEquals(a, b)
+                       || a.AssemblyName == b.AssemblyName && a.Options.Equals(b.Options) && a.References.SequenceEqual(b.References, ReferenceEqualityComparer)
+                       && a.SyntaxTrees.Count() == b.SyntaxTrees.Count() && a.SyntaxTrees.Zip(b.SyntaxTrees, SameTree).All(same => same);
+            }
+
+            // (The same reference objects: another project's edit gives a new one.)
+            private static readonly IEqualityComparer<MetadataReference> ReferenceEqualityComparer = new SameObject();
+
+            private sealed class SameObject : IEqualityComparer<MetadataReference>
+            {
+                public bool Equals(MetadataReference? x, MetadataReference? y) => ReferenceEquals(x, y);
+                public int GetHashCode(MetadataReference obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+            }
+
+            public int GetHashCode(ClientDefaultsInput obj) => obj.Nodes.Length;
+
+            private static bool SameTree(SyntaxTree a, SyntaxTree b) =>
+                ReferenceEquals(a, b) || a.FilePath == b.FilePath && a.Options.Equals(b.Options) && Same(a.GetRoot(), b.GetRoot());
+
+            private static bool Same(SyntaxNode a, SyntaxNode b)
+            {
+                if (a.IsEquivalentTo(b)) return true;
+                if (a.RawKind != b.RawKind || a is not (CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax or MethodDeclarationSyntax)) return false;
+                var (left, right) = (Parts(a), Parts(b));
+                return left.Count == right.Count && left.Zip(right, static (l, r) =>
+                    l.AsNode() is { } m && r.AsNode() is { } n ? Same(m, n) : l.IsToken && r.IsToken && l.AsToken().IsEquivalentTo(r.AsToken())).All(same => same);
+            }
+
+            // A method's all but its body. (With a directive in it, #nullable or #if, the body reaches the code after it.)
+            private static List<SyntaxNodeOrToken> Parts(SyntaxNode node) =>
+                node.ChildNodesAndTokens().Where(c => node is not MethodDeclarationSyntax { ContainsDirectives: false } method || c.AsNode() is not { } part || part != method.Body && part != method.ExpressionBody).ToList();
         }
 
         // [JsonInclude] or [JsonExtensionData], by name.

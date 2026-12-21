@@ -110,11 +110,13 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices` + `ClientClasses` + `UnusedLibrary`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022, BAG025 (only where the client is generated), BAG026; maps locations to real syntax trees | re-runs, but only reports |
 | `ClientOnlyClasses` | `ForAttributeWithMetadataName` on classes marked `[ClientOnly]` | `ClientOnlyModel`: the translated script (null while it has errors), the `Js` helpers' signatures, BAG031-BAG033. Translation runs here, with the semantic model, so the model holds only text | per attributed class |
 | `ClientScripts` | `ClientOnlyClasses` + `[ClientScript]` attributes (on `Blazor.AutoGen.Generated.ClientScripts`) of referenced assemblies (read in the same walk as `ReferencedInterfaces`) | the scripts the server serves, by class name | equatable; walks references once |
+| `ClientDefaults` | `CreateSyntaxProvider` over data types' members + the switches + `CompilationProvider`, compared by `DeclarationsComparer` | the `[ClientDefault]` records of the project's data types (none in a server app). Translating them needs the whole compilation, which every edit replaces, so the step compares the code instead: while it differs only in method bodies, which no record depends on, the last records (and the compilation they came from) are kept | compares the edited file; an edit outside a method body translates every data type again |
 | `EmitInput` → emit | interfaces + classes + capabilities + the usable `ClientClasses`, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
 | enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `Blazor.AutoGen.props` (in `build/` and `buildTransitive/`) | `false` turns the emit step off; diagnostics still run | tiny |
 
 The model holds only strings, value types and `EquatableArray<T>` (a hand-written wrapper with
-sequence equality), never symbols or syntax nodes, so Roslyn can cache every step. Tests assert
+sequence equality), never symbols or syntax nodes, so Roslyn can cache every step (but for
+`ClientDefaults`' input, see its row). Tests assert
 that `EmitInput` stays cached after an unrelated edit and after a method-body edit.
 
 ### Which code a project gets
@@ -315,7 +317,8 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   apply, and the endpoint then serves the new script.) The script of a class in another project is in the server's
   generated code, which Hot Reload doesn't send for an edit elsewhere: `ClientScripts` has a constant there that
   changes with the script, so that such an edit restarts the app instead of leaving it on the old script.
-- **What the records cost.** The step that writes them reads every data type again on each edit: about 40 ms for 100 plain
+- **What the records cost.** The step that writes them reads every data type again on each edit outside a method's body (see
+  `DeclarationsComparer`; one inside costs a few ms, whatever their number): about 40 ms for 100 plain
   DTOs, 0.3 s for 1,000, and up to four times that for classes with constructors and bases. A server app skips it (nothing
   references its types), and `BlazorAutoGenRecordClientData` turns it off elsewhere.
 - **Other projects are compiled code, whatever form they come in.** A build passes the generator their DLLs, an IDE
