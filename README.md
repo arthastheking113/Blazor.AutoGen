@@ -1637,7 +1637,8 @@ a virtual computed property that reads a primary constructor's parameter (keep i
 that overrides `Message`, an exception's actual value that isn't a number, a bool, a string or an enum with one name
 per value, `Contains`/`IndexOf` on dates, times and other framework structs (`Guid` and `DateOnly` are fine), a task of a task, an anonymous type with two members of
 one camelCase name (`X` and `x`) or one named `__proto__`, a `switch` expression on
-something other than a name whose arms `await` (assign it to a local first), `&`, `|` and `^` on bools (`&&`, `||`, `!=` do it), `with` on a record through a base type that
+something other than a name whose arms `await` (assign it to a local first), `&`, `|` and `^` on bools (`&&`, `||`, `!=` do it), `when` and property patterns, a `switch` expression over objects with no `_` arm
+(but `null` and `not null` together are enough), `with` on a record through a base type that
 a derived record computes a property of, `Half`, `Int128`, `UInt128`, `BigInteger` and `Complex`, a data type of
 another project with an initializer its project couldn't translate, a `foreach` whose
 variable's type needs an explicit conversion of the items (`foreach (byte b in ints)`: write `var` and convert in the

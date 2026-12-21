@@ -1934,7 +1934,8 @@ namespace Blazor.AutoGen.Generator
             if (IsChar(from) && IsNumeric(to))
             {
                 var code = nullSafe ? "$code(" + value + ")" : Wrap(value) + ".charCodeAt(0)";
-                return IntRange(to) is { } narrow && (narrow.Min > 0 || narrow.Max < 65535) ? Fit(to, code) : code;
+                return IntRange(to) is not { } narrow || narrow.Min <= 0 && narrow.Max >= 65535 ? code
+                    : nullSafe ? "(($a) => $a == null ? $a : " + Fit(to, "$a") + ")(" + code + ")" : Fit(to, code); // Fit would make null 0
             }
             if (IsChar(to) && IsNumeric(from))
             {
@@ -2147,6 +2148,12 @@ namespace Blazor.AutoGen.Generator
             // couldn't be the same, so such a switch needs an arm for everything else.
             if (fallback.StartsWith("$throw($noMatch(", StringComparison.Ordinal) && Underlying(governing) is INamedTypeSymbol { TypeKind: TypeKind.Enum } flagged && !OneNameEach(flagged))
                 return Error(se, $"'{flagged.Name}' is a [Flags] enum or has members of one value, which .NET's message for a value no arm matches names in a way JavaScript can't; add a '_ =>' arm");
+            // (null and not null leave nothing to match.)
+            var typed = Underlying(governing);
+            if (fallback.StartsWith("$throw($noMatch(", StringComparison.Ordinal) && !(IsNumeric(typed) || IsBool(typed) || IsChar(typed) || IsString(typed) || typed?.TypeKind == TypeKind.Enum)
+                && !(se.Arms.Any(a => a.Pattern is ConstantPatternSyntax c && IsNullLiteral(c.Expression))
+                     && se.Arms.Any(a => a.Pattern is UnaryPatternSyntax { Pattern: ConstantPatternSyntax n } && IsNullLiteral(n.Expression))))
+                return Error(se, "add a '_ =>' arm: .NET's message for a value no arm matches names an object by its type, which a JavaScript object doesn't carry");
             var result = fallback;
             for (var i = arms.Count - 1; i >= 0; i--) result = "(" + arms[i].Test + " ? " + arms[i].Value + " : " + result + ")";
             return held is null ? result : "((" + subject + ") => " + (result.StartsWith("{", StringComparison.Ordinal) ? "(" + result + ")" : result) + ")(" + held + ")";
@@ -2464,7 +2471,7 @@ namespace Blazor.AutoGen.Generator
                        + string.Join(", ", inits.Select(i => i.Code).Concat(evaluated.Select(e => e.Code))) + ")";
             }
             var order = evaluated.Select(e => properties.FindIndex(p => p.Name == e.Name)).ToList();
-            if (order.Zip(order.Skip(1), (x, y) => x > y).Any(b => b) && !evaluated.All(e => IsSimple(e.Code) || IsLiteralCode(e.Code)))
+            if (order.Zip(order.Skip(1), (x, y) => x >= y).Any(b => b) && (order.Distinct().Count() < order.Count || !evaluated.All(e => IsSimple(e.Code) || IsLiteralCode(e.Code))))
             {
                 var parameters = evaluated.Select((_, k) => "$v" + k).ToList();
                 // Every value is evaluated (one given twice, to the constructor and in the initializer, too); the last wins.
@@ -2980,6 +2987,7 @@ namespace Blazor.AutoGen.Generator
             // The structs it holds are copied too, as .NET copies their fields.
             var source = Expr(we.Expression);
             if (Underlying(type) is INamedTypeSymbol copied && Members(copied).Any(p => IsData(p) && IsStructDto(p.Type))) source = Copy(copied, source);
+            if (type is { IsReferenceType: true }) source = "$self(" + source + ")"; // null with { ... } throws
             var parts = new List<string> { "..." + Wrap(source) };
             foreach (var x in we.Initializer.Expressions)
             {

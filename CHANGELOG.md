@@ -23,7 +23,8 @@ All notable changes to this project are documented here. The format follows
   `o?.Handler(x)` on a delegate property; `{(ok ? n : null)}` in text and copies of structs written that way; `default`,
   `??=` and `o?.Total == null` on `long`, `decimal` and `Guid` properties; a `JsonElement` property; the text of a
   `float` halfway between two; `null` strings' `ToString()`; `order.Status is Status.Live`; C# 14's `element?.TextContent = text`;
-  a `long` or `decimal` property given what a call returns as an `int`.
+  a `long` or `decimal` property given what a call returns as an `int`; `with` on a null record throws; a record argument
+  whose property the initializer sets again still runs; a null `char?` cast to `byte?` or `short?` stays null.
 - **Changed: BAG034** isn't reported in libraries and test projects. Turning the records of data types off
   (`BlazorAutoGenRecordClientData`) now also skips their cost on each edit.
 - **Changed: a smaller `[ClientOnly]` script.** Casing takes the browser's mapping of each code point and carries only

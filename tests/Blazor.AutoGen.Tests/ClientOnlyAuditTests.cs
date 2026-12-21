@@ -38,6 +38,7 @@ public sealed class ClientOnlyAuditTests
     [InlineData("its branches have none in common", "public class A1 { public int X { get; set; } } public class B1 { public int Y { get; set; } } public static Task M(bool b) => Http.PostJson(\"u\", b ? new A1() : new B1());")]
     [InlineData("can't be sent", "public class A1 { public decimal X { get; set; } } public static Task M(A1? a) => Http.PostJson(\"u\", a!);")]
     [InlineData("an arm awaits", "private static async Task<int> F() { await Task.Delay(1); return 1; } public static async Task<int> M(int n) => (n % 2) switch { 0 => await F(), _ => 2 };")]
+    [InlineData("add a '_ =>' arm", "public class K { } public static string M(K? k) => k switch { null => \"n\" };")]
     [InlineData("holds more than", "public class Rc<T> { public T? V { get; set; } public Rc<Rc<T>>? X { get; set; } } public static async Task M() { await Http.GetJson<Rc<int>>(\"u\"); }")]
     [InlineData("[JsonRequired] and no setter", "public class Rq { [JsonConstructor] public Rq(string a) { A = a; } [JsonRequired] public string A { get; } } public static async Task M() { await Http.GetJson<Rq>(\"u\"); }")]
     public void Refused(string reason, string members)
@@ -343,6 +344,46 @@ public sealed class ClientOnlyAuditTests
         thread.Join();
         Assert.Empty(found!);
         Assert.True(recorded);
+    }
+
+    // Found by comparing random programs: a constructor's argument runs though the initializer replaces its value, a null
+    // record in 'with' throws, a null char? cast to a narrow nullable stays null.
+    [Fact]
+    public void Random_programs_agree_with_dotnet()
+    {
+        var (js, output) = Run("""
+            namespace F
+            {
+                public record Rec(int Id, string Name);
+                public record Rx(int Id, int B = 3);
+                public class K { }
+                [ClientOnly]
+                public static partial class Ops
+                {
+                    private static Rec? None() => null;
+                    private static char? Ch(char? c) => c;
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return e.Message; } }
+                    private static string Kind(K? k) => k switch { null => "none", not null => "some" };
+                    public static string Run()
+                    {
+                        var i = 0;
+                        string N() { i++; return "n"; }
+                        var r = new Rec(1, N()) { Name = "q" };
+                        var x = new Rx(i++, i++) { B = i };
+                        int? no = null;
+                        return string.Join("\n", new List<string>
+                        {
+                            r.Name + i, $"{x.Id} {x.B} {i}",
+                            M(() => (new Rec(1, "" + no!.Value) { Name = "z" }).Name),
+                            M(() => "made " + (None()! with { Id = 3 }).Id),
+                            $"{(byte?)Ch(null) == null}{(short?)Ch(null) == null}{(sbyte?)Ch('\u00ff')}{(byte?)Ch('\u0141')}",
+                            Kind(null) + Kind(new K()),
+                        });
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "F.Ops");
     }
 
     // The records are written in every project with data types: in any C# version, and only when they're turned on.
