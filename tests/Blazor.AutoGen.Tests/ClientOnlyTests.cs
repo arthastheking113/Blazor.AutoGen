@@ -1857,6 +1857,28 @@ public sealed class ClientOnlyTests
                      + "Collection was modified; enumeration operation may not execute.|5,3,9,2", Call(js, "BlazorAutoGen['Ops'].Run()").AsString());
     }
 
+    // A char given to a data type's long or decimal property is its UTF-16 code, as C# converts it, however it's given.
+    [Fact]
+    public void A_char_given_to_a_long_or_decimal_property_is_its_code()
+    {
+        var (js, _) = Run("""
+            public class Wide { public long L { get; set; } public long? N { get; set; } public decimal M { get; set; } }
+            public class Made(long id, decimal m) { public long Id { get; } = id; public decimal M { get; } = m; }
+            [ClientOnly]
+            public static partial class Ops
+            {
+                private static char Next() => 'd';
+                public static Wide Initializer(char c) => new Wide { L = c, N = Next(), M = (c) };
+                public static Wide Assigned(char c, char? none) { var w = new Wide { N = 1 }; w.L = c; w.N = none; w.M = none ?? c; return w; }
+                public static Made Constructor(char c) => new Made(c, c);
+            }
+            """);
+        string Json(string call) => Call(js, $"JSON.stringify(BlazorAutoGen['Ops'].{call})").AsString();
+        Assert.Equal("""{"l":97,"n":100,"m":97}""", Json("Initializer('a')"));
+        Assert.Equal("""{"l":97,"n":null,"m":97}""", Json("Assigned('a', null)"));
+        Assert.Equal("""{"id":97,"m":97}""", Json("Constructor('a')"));
+    }
+
     [Fact]
     public void Patterns_on_null_split_and_lambdas_keep_dotnet_semantics()
     {

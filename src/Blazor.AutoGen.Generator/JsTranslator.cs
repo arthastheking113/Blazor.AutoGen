@@ -436,8 +436,9 @@ namespace Blazor.AutoGen.Generator
             if (info.Type is IArrayTypeSymbol fromArray && WritableAs(info.ConvertedType) is { } written
                 && !SymbolEqualityComparer.Default.Equals(fromArray.ElementType, written) && !ToBrowser(e))
                 return Error(e, "an array used as an array of a base type (covariance) isn't supported: .NET checks the type of what's written to it");
-            // A char used as a number (int code = s[0]; c >= 48; counts[c]) is its UTF-16 code, as C# converts it.
-            if (IsChar(info.Type) && !IsChar(info.ConvertedType) && IsNumeric(info.ConvertedType))
+            // A char used as a number (int code = s[0]; c >= 48; counts[c]) is its UTF-16 code, as C# converts it (for a data
+            // type's long or decimal property too).
+            if (IsChar(info.Type) && !IsChar(info.ConvertedType) && (IsNumeric(info.ConvertedType) || IsWide(Underlying(info.ConvertedType))))
             {
                 if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: char constantChar }) return ((int)constantChar).ToString(CultureInfo.InvariantCulture);
                 var code0 = ExprCore(e, statement);
@@ -3381,7 +3382,7 @@ namespace Blazor.AutoGen.Generator
 
         // The usual initial values of properties the methods can't use but JSON reads (see Kind): a long or decimal
         // constant, Guid.Empty and Guid.NewGuid(), a date's MinValue and now, an empty dictionary, and in the type's
-        // constructor its parameter as it is; for a long or decimal, an int or another data object's property too. Null for others.
+        // constructor its parameter as it is; for a long or decimal, an int, a char or another data object's property too. Null for others.
         private string? UnusedValue(ITypeSymbol property, ExpressionSyntax value)
         {
             var t = Underlying(property)!;
@@ -3395,7 +3396,7 @@ namespace Blazor.AutoGen.Generator
                 if (_model.GetConstantValue(value, _ct) is { HasValue: true, Value: { } constant }) return WideNumber(constant);
                 if (MayRunCode(value) || _model.GetTypeInfo(value, _ct).Type is not { } from) return null;
                 if (WideProperty(value) is { } copied) return copied;
-                return IntRange(from) is not null && Underlying(from)!.TypeKind != TypeKind.Enum ? Value(value) : null;
+                return IsChar(from) || IntRange(from) is not null && Underlying(from)!.TypeKind != TypeKind.Enum ? Value(value) : null;
             }
             if (IsDictionary(t) && IsFramework(t.ContainingNamespace?.ToDisplayString()))
                 return value is CollectionExpressionSyntax { Elements.Count: 0 }
