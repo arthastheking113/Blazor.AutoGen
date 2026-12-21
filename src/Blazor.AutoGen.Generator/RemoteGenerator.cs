@@ -352,14 +352,14 @@ namespace Blazor.AutoGen.Generator
                     if (models.Count > 0) spc.AddSource("Blazor.AutoGen.ClientOnly.g.cs", ClientOnly.Emit(models.ToList(), served: server && !noPages));
                 });
 
-            context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary).Combine(exceptions).Combine(scripts), static (spc, input) =>
+            context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary).Combine(exceptions).Combine(scripts).Combine(clientOnly.Select(static (x, _) => x.Any(m => m.Script is null))), static (spc, input) =>
             {
-                var ((((x, on), unused), marked), served) = input;
+                var (((((x, on), unused), marked), served), scriptErrors) = input;
                 // A referenced assembly's generated code is visible here (InternalsVisibleTo, as test projects often get):
                 // a second copy would make every AddRemoteServices()/MapRemoteServices()/AddRemoteClients() call ambiguous.
                 var generates = on && x.Caps.Supported && !x.Caps.FromReference;
                 if (generates && x.Caps.IsServer)
-                    spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps, marked.ToList(), served.ToList()));
+                    spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps, marked.ToList(), served.ToList(), scriptErrors));
                 if (generates && x.Caps.IsClient && !x.Caps.IsServer && !unused)
                     spc.AddSource("Blazor.AutoGen.Client.g.cs", ClientEmitter.Emit(x.Interfaces.ToList(), x.Caps, x.Clients.ToList(), x.Stubs.ToList(), marked.ToList()));
                 // No client here (a server project, a library that never calls AddRemoteClients(), generation off, or a

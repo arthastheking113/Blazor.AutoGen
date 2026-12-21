@@ -9,7 +9,7 @@ namespace Blazor.AutoGen.Generator
         private const string Nl = "\n";
 
         public static string Emit(IReadOnlyList<InterfaceModel> interfaces, IReadOnlyList<ImplementationModel> registrations, Capabilities caps,
-            IReadOnlyList<ExceptionModel> exceptions, IReadOnlyList<ClientScriptModel>? scripts = null)
+            IReadOnlyList<ExceptionModel> exceptions, IReadOnlyList<ClientScriptModel>? scripts = null, bool scriptErrors = false)
         {
             scripts ??= new List<ClientScriptModel>();
             var sb = new StringBuilder();
@@ -1264,9 +1264,10 @@ namespace Blazor.AutoGen.Generator
 
             sb.AppendLine("    }");
             sb.AppendLine("}");
-            if (scripts.Count > 0)
+            // (Every [ClientOnly] class has errors: the script tag in App.razor still compiles, so they are the only ones shown.)
+            if (scripts.Count > 0 || scriptErrors)
             {
-                var bundle = ClientOnly.Bundle(scripts);
+                var bundle = scripts.Count > 0 ? ClientOnly.Bundle(scripts) : "";
                 var version = ClientOnly.Version(bundle);
                 sb.AppendLine($$"""
 

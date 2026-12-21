@@ -881,4 +881,32 @@ public sealed class ClientOnlyAuditTests
 
         static string Escaped(string s) => "'" + string.Concat(s.Select(c => "\\u" + ((int)c).ToString("x4"))) + "'";
     }
+
+    // What a user tries first gives the errors it should, and no others: a static field (whose constructor the compiler
+    // writes), and forms of a supported member that aren't.
+    [Theory]
+    [InlineData("private static readonly string[] Names = [\"a\"]; public static void X() { }", "holds only methods and constants")]
+    [InlineData("static Ui() { } public static void X() { }", "can't have a static constructor")]
+    [InlineData("public static string X(double d) => d.ToString(\"F2\");", "'double.ToString' has no JavaScript equivalent with these parameters")]
+    [InlineData("public static string X(int d) => d.ToString(\"N0\");", "'int.ToString' has no JavaScript equivalent with these parameters")]
+    [InlineData("public static bool X(string s) => double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d);", "'double.TryParse' has no JavaScript equivalent with these parameters")]
+    [InlineData("public static bool X(string s) => long.TryParse(s, out var d);", "'long.TryParse' has no JavaScript equivalent")]
+    public void An_unsupported_member_is_one_clear_error(string code, string message)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "[ClientOnly] public static partial class Ui { " + code + " }", ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(message, Assert.Single(diagnostics).GetMessage());
+    }
+
+    // While its only [ClientOnly] class has errors, App.razor's BlazorAutoGenScripts.Src still compiles: the errors shown are the class's.
+    [Fact]
+    public void A_class_with_errors_doesnt_break_the_script_tag()
+    {
+        const string app = "public static class App { public static string Tag => BlazorAutoGenScripts.Src; } ";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app + "[ClientOnly] public static partial class Ui { public static string M() => System.DateTime.Now.ToString(); }", ProjectKind.Server), out var output, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032");
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        // (An app without such classes gets no such type.)
+        Driver().RunGeneratorsAndUpdateCompilation(Compile("public class Other { }", ProjectKind.Server), out var none, out _);
+        Assert.Null(none.GetTypeByMetadataName("BlazorAutoGenScripts"));
+    }
 }

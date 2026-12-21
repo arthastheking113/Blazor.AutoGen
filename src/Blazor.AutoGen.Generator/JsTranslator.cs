@@ -826,7 +826,15 @@ namespace Blazor.AutoGen.Generator
                 return name + " runs on the server: from the browser, call its endpoint with Http.GetJson<T>(url) or Http.PostJson(url, body)";
             if (IsAppCode(m.ContainingType))
                 return name + " is .NET code, which isn't in the browser: mark its class [ClientOnly] to translate it too, or reach the server through Http";
-            return name + (Builtins.Keys.Any(k => k.StartsWith(TypeKey(m.ContainingType.OriginalDefinition) + "." + m.Name + "(", StringComparison.Ordinal))
+            // (Those of the numbers and Math that depend on their types are in Culture and MethodTemplate, not in Builtins.)
+            var other = m.Name switch
+            {
+                "Parse" or "TryParse" => m.ContainingType.SpecialType is SpecialType.System_Int32 or SpecialType.System_Double,
+                "ToString" => IsNumeric(m.ContainingType),
+                "Round" or "Clamp" or "Abs" or "Sign" => m.ContainingType.ToDisplayString() == "System.Math",
+                _ => false,
+            };
+            return name + (other || Builtins.Keys.Any(k => k.StartsWith(TypeKey(m.ContainingType.OriginalDefinition) + "." + m.Name + "(", StringComparison.Ordinal))
                 ? " has no JavaScript equivalent with these parameters (another form of it does)" : " has no JavaScript equivalent");
         }
 
@@ -1385,6 +1393,8 @@ namespace Blazor.AutoGen.Generator
                 return symbol.IsGenericMethod ? Error(inv, "generic local functions aren't supported") : Name(symbol.Name) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
 
             if (Culture(symbol, operation, inv) is { } cultured) return cultured;
+            // One error, not another for each argument (the out variable, a NumberStyles).
+            if (symbol.Parameters.Any(p => p.RefKind is RefKind.Out or RefKind.Ref) && IsFramework(symbol.ContainingType.ContainingNamespace?.ToDisplayString())) return Error(inv, NotInBrowser(symbol));
 
             var args = Arguments(operation, inv);
             string? self = null;

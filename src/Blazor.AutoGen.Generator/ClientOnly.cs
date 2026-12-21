@@ -63,7 +63,7 @@ namespace Blazor.AutoGen.Generator
                         else if (m.IsPartialDefinition && m.PartialImplementationPart is null) Problem(m, $"[ClientOnly] method '{name}.{m.Name}' needs a body to translate.");
                         else methods.Add(m);
                         break;
-                    case IMethodSymbol { MethodKind: MethodKind.StaticConstructor } m:
+                    case IMethodSymbol { MethodKind: MethodKind.StaticConstructor, IsImplicitlyDeclared: false } m: // (not the one for a static field, which is reported)
                         Problem(m, $"[ClientOnly] class '{name}' can't have a static constructor: it keeps no state.");
                         break;
                     case IMethodSymbol:
