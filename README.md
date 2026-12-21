@@ -1490,7 +1490,8 @@ would differ the generated code does what .NET does:
     parameterless one, else a class's only public one), whose parameters take the JSON values
     of the properties of the same names, or their defaults, and whose body runs. Then the JSON
     sets the properties with a public setter. Others (get-only, private setters,
-    `[JsonIgnore]`) keep what the constructor made.
+    `[JsonIgnore]`) keep what the constructor made. A type with methods beside its data is read the same way,
+    though a method can't `new` it or call them.
   * Names match ignoring case. When a name appears twice, the last one wins, and both are
     checked. A property may be named like a JavaScript built-in (`Constructor`, `ValueOf`).
   * A number may come as a string (`"5"`), but not with a sign for an unsigned type, and not
@@ -1622,8 +1623,8 @@ override with another JSON name than the property it overrides, a property JSON 
 a virtual computed property that reads a primary constructor's parameter (keep it in a property), an exception class
 that overrides `Message`, an exception's actual value that isn't a number, a bool, a string or an enum with one name
 per value, `Contains`/`IndexOf` on dates, times and other framework structs (`Guid` and `DateOnly` are fine), a task of a task, an anonymous type with two members of
-one camelCase name (`X` and `x`) or one named `__proto__`, a `switch` or a repeated pattern on a virtual or abstract
-property (an override's getter may run code: assign it to a local first), `with` on a record through a base type that
+one camelCase name (`X` and `x`) or one named `__proto__`, a `switch` expression on
+something other than a name whose arms `await` (assign it to a local first), `&`, `|` and `^` on bools (`&&`, `||`, `!=` do it), `with` on a record through a base type that
 a derived record computes a property of, `Half`, `Int128`, `UInt128`, `BigInteger` and `Complex`, a data type of
 another project with an initializer its project couldn't translate, a `foreach` whose
 variable's type needs an explicit conversion of the items (`foreach (byte b in ints)`: write `var` and convert in the
@@ -1745,7 +1746,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | Blazor Hybrid (MAUI, WPF, WinForms) and other .NET clients with DI | the same proxies; `AddRemoteClients(httpClient)` requires the `HttpClient` factory, since there's no server address to default to |
 | Plain class library (shared contracts) | nothing; the projects that reference it generate the code |
 | A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
-| Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run; with public data types that need records (below), one `[assembly: ClientDefault]` saying they aren't recorded |
+| Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run; a `[ClientOnly]` class keeps its `Js` helpers and script (your markup calls them); with public data types that need records (below), one `[assembly: ClientDefault]` saying they aren't recorded |
 | Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[assembly: ClientScript]` attributes; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
 | Any project with public data types | their property initializers and the constructors that run code, translated, as `[assembly: ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: then one record saying so, and `[ClientOnly]` code elsewhere that uses the types is BAG032) |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
@@ -1832,7 +1833,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` with only methods and constants, no overloads, no generic or extension methods, and no member named `Js` |
 | BAG032 | Error | Code in a `[ClientOnly]` method has a JavaScript translation: the message names the expression and why it can't run in the browser |
 | BAG033 | Warning | A public `[ClientOnly]` method whose parameters can't all be written in an HTML attribute gets no `Js` helper |
-| BAG034 | Warning | A server project that has `[ClientOnly]` scripts calls `MapRemoteServices()`, which serves them |
+| BAG034 | Warning | A server project that has `[ClientOnly]` scripts calls `MapRemoteServices()`, which serves them (a library or a test project doesn't have to) |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see

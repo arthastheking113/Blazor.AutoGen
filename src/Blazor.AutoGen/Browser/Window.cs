@@ -142,8 +142,8 @@ namespace Blazor.AutoGen.Browser
     }
 
     /// <summary>
-    /// HTTP from the browser (<c>fetch</c>), with the browser's cookies. JSON is read and written as is, so property
-    /// names are camelCase like the web defaults of System.Text.Json.
+    /// HTTP from the browser (<c>fetch</c>), with the browser's cookies. JSON is read and written as System.Text.Json
+    /// does it with its web defaults: camelCase names, values checked against their types.
     /// </summary>
     public static class Http
     {

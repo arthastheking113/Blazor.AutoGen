@@ -41,7 +41,8 @@ namespace Blazor.AutoGen.Generator
                 // Whitespace before this token: a line break where it may end a statement, a space between two words.
                 if (sb.Length > 0 && (space || newline))
                 {
-                    if (newline && ";{},".IndexOf(last) < 0) sb.Append('\n');
+                    // (A } may end an expression, f = x => { ... }, which the line break then ends as a statement.)
+                    if (newline && ";{,".IndexOf(last) < 0 && !(last == '}' && "}),];:".IndexOf(c) >= 0)) sb.Append('\n');
                     else if (Joins(last, c)) sb.Append(' ');
                 }
                 space = newline = false;
@@ -131,7 +132,8 @@ namespace Blazor.AutoGen.Generator
 
         // Two tokens that would read as one without the space: words, numbers, and + +, - -, / /.
         private static bool Joins(char before, char after) =>
-            IsWord(before) && IsWord(after) || before == after && (before == '+' || before == '-' || before == '/') || before == '.' && char.IsDigit(after);
+            IsWord(before) && IsWord(after) || before == after && (before == '+' || before == '-' || before == '/') || before == '.' && char.IsDigit(after)
+            || char.IsDigit(before) && after == '.'; // 5 .toString()
 
         // A '/' starts a regular expression after an operator or punctuation, or after a keyword that takes an expression.
         private static bool RegexMayStart(char last, string word) =>

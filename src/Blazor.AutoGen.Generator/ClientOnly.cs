@@ -135,7 +135,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (!p.HasExplicitDefaultValue) return null;
             var value = p.ExplicitDefaultValue;
-            if (value is null) return "default";
+            if (value is null) return "default!"; // (string s = null, in a project without nullable annotations)
             // Cast to the type itself, not its Nullable: (int)(5) is a constant, (int?)(5) isn't (CS1736).
             var underlying = p.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : p.Type;
             var type = underlying.ToDisplayString(TypeFormat);
@@ -166,7 +166,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var indent = m.Namespace.Length == 0 ? "" : "    ";
                 if (m.Namespace.Length > 0) sb.Append("namespace ").Append(m.Namespace).Append("\n{\n");
-                sb.Append(indent).Append("static partial class ").Append(m.Name).Append('\n').Append(indent).Append("{\n");
+                sb.Append(indent).Append("static partial class ").Append(Identifier(m.Name)).Append('\n').Append(indent).Append("{\n");
                 sb.Append(indent).Append("    /// <summary>The JavaScript that calls each [ClientOnly] method in the browser, for an HTML event attribute:\n");
                 sb.Append(indent).Append("    /// <c>onclick=\"@(").Append(m.Name).Append(".Js.Method(...))\"</c>. Runs without the server; needs the script from MapRemoteServices() on the page.</summary>\n");
                 sb.Append(indent).Append("    [global::System.CodeDom.Compiler.GeneratedCode(\"Blazor.AutoGen\", null)]\n");
@@ -204,15 +204,15 @@ namespace Blazor.AutoGen.Generator
                 var ctor = syntax is TypeDeclarationSyntax td
                     ? (model.GetDeclaredSymbol(td, ct) as INamedTypeSymbol)?.InstanceConstructors.FirstOrDefault(c => c.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct) == td))
                     : model.GetDeclaredSymbol(syntax, ct) as IMethodSymbol;
-                if (ctor is null || ctor.IsStatic || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsPlainData(ctor.ContainingType)) return none;
+                if (ctor is null || ctor.IsStatic || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsRecordedData(ctor.ContainingType)) return none;
                 // A non-public one only when System.Text.Json reads the type with it ([JsonConstructor]): other projects
                 // can't see it in metadata, so its parameters are recorded too (".json").
                 var json = ctor.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConstructorAttribute");
                 // Public ones, protected ones (a derived type calls them, an abstract base's included), and a
                 // [JsonConstructor] of any access.
                 var visible = ctor.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal;
-                if (!visible && !(json && ctor.Parameters.Length > 0)) return none;
-                if (JsTranslator.RecordedConstructorScript(ctor, model.Compilation, ct) is not { } body) return none;
+                if (!visible && !json) return none;
+                if (JsTranslator.RecordedConstructorScript(ctor, model.Compilation, ct, always: !visible) is not { } body) return none;
                 var type = JsTranslator.MetadataName(ctor.ContainingType);
                 var key = JsTranslator.ConstructorKey(ctor);
                 var made = new ClientDefaultModel(type, key, body);
@@ -229,16 +229,25 @@ namespace Blazor.AutoGen.Generator
             if (p.SetMethod is null && !p.IsVirtual && !p.IsOverride && !p.IsAbstract && JsTranslator.RunsCode(p, ct))
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.ComputedKey(p), "!computed") };
             // A virtual computed property: its getter, which an object of the type made in another project carries.
-            if (JsTranslator.IsPlainData(p.ContainingType) && JsTranslator.RecordedGetterScript(p, model.Compilation, ct) is { } getter)
+            if (JsTranslator.IsRecordedData(p.ContainingType) && JsTranslator.RecordedGetterScript(p, model.Compilation, ct) is { } getter)
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.GetterKey(p), getter) };
             return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), p.Name, script) } : none;
         }
 
-        // A public data type other assemblies can read as JSON.
-        private static bool IsRecordedType(INamedTypeSymbol type)
+        // A data type other assemblies can read as JSON: a public one, or an internal one of an assembly that shows its own
+        // to others ([InternalsVisibleTo]).
+        private static bool IsRecordedType(INamedTypeSymbol type) =>
+            RecordedTypes.GetValue(type.ContainingAssembly, static _ => new(SymbolEqualityComparer.Default)).GetOrAdd(type, static t => ReadIsRecordedType((INamedTypeSymbol)t));
+
+        // By assembly symbol, which lives as long as its compilation: asked for every property of a type.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, System.Collections.Concurrent.ConcurrentDictionary<ISymbol, bool>> RecordedTypes = new();
+
+        private static bool ReadIsRecordedType(INamedTypeSymbol type)
         {
             for (var t = type; t is not null; t = t.ContainingType)
-                if (t.DeclaredAccessibility != Accessibility.Public) return false; // (a generic one by its open name: Page`1)
+                if (t.DeclaredAccessibility != Accessibility.Public
+                    && !(t.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal && type.ContainingAssembly.GetAttributes().Any(a =>
+                        a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InternalsVisibleToAttribute"))) return false; // (a generic one by its open name: Page`1)
             if (type.IsStatic || type.TypeKind is not (TypeKind.Class or TypeKind.Struct) || JsTranslator.IsClientOnly(type) || JsTranslator.IsBrowserType(type))
                 return false;
             // Data derives from object or from the app's own types: not a component, a controller, an exception, a DbContext.
@@ -250,7 +259,8 @@ namespace Blazor.AutoGen.Generator
         /// <summary>The C# that records this project's data types' initializers: [assembly: ClientDefault(type, property, script)].</summary>
         public static string EmitDefaults(IReadOnlyList<ClientDefaultModel> defaults)
         {
-            var sb = new StringBuilder(Shared.Header);
+            // (No #nullable: this file is written in every project with data types, whatever its C# version.)
+            var sb = new StringBuilder("// <auto-generated/> by Blazor.AutoGen\n");
             foreach (var d in defaults)
                 sb.Append("[assembly: global::Blazor.AutoGen.ClientDefaultAttribute(").Append(SymbolDisplay.FormatLiteral(d.Type, quote: true)).Append(", ")
                     .Append(SymbolDisplay.FormatLiteral(d.Property, quote: true)).Append(", ").Append(SymbolDisplay.FormatLiteral(d.Script, quote: true)).Append(")]\n");
@@ -482,7 +492,7 @@ namespace Blazor.AutoGen.Generator
             "const $fin = x => { if (x != null && !Number.isFinite(x)) throw new Error(\".NET number values such as positive and negative infinity cannot be written as valid JSON. To make it work when using 'JsonSerializer', consider specifying 'JsonNumberHandling.AllowNamedFloatingPointLiterals' (see https://learn.microsoft.com/dotnet/api/system.text.json.serialization.jsonnumberhandling).\"); return x; };\n" +
             // .NET writes half a surrogate pair as U+FFFD.
             "const $wstr = s => s == null ? s : s.replace(/[\\ud800-\\udbff][\\udc00-\\udfff]|[\\ud800-\\udfff]/g, m => m[1] ? m : \"\\ufffd\");\n" +
-            "const $f32 = x => { if ($fin(x) == null) return x; const a = Math.fround(x); for (let n = 1; n <= 9; n++) { const t = Number(a.toPrecision(n)); if (Math.fround(t) === a) return t; } return a; };\n" +
+            "const $f32 = x => { if ($fin(x) == null) return x; const a = $short(Math.abs(Math.fround(x))); return x < 0 ? -a : a; };\n" +
             "const $jsonNull = (type, path) => new Error(\"The JSON value could not be converted to \" + type + \". Path: \" + path + \".\");\n" +
             "const $required = (seen, type, keys) => { const missing = keys.filter(k => !seen.has(k)); if (missing.length) throw new Error(\"JSON deserialization for type '\" + type + \"' was missing required properties including: \" + missing.map(k => \"'\" + k + \"'\").join(\", \") + \".\"); };\n" +
             "const $insert = (l, i, x) => { if (!(i <= l.length && i >= 0)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
@@ -499,7 +509,7 @@ namespace Blazor.AutoGen.Generator
             // Math where .NET throws, or gives another value.
             "const $abs = (x, min) => { if (x === min) throw new Error(\"Negating the minimum value of a twos complement number is invalid.\"); return Math.abs(x); };\n" +
             "const $mathSign = x => { if (Number.isNaN(x)) throw new Error(\"Function does not accept floating point Not-a-Number values.\"); return Math.sign(x) + 0; };\n" +
-            "const $clamp = (x, min, max) => { if (min > max) throw new Error(\"'\" + $num(min) + \"' cannot be greater than \" + $num(max) + \".\"); return x < min ? min : x > max ? max : x; };\n" +
+            "const $clamp = (x, min, max, f = $num) => { if (min > max) throw new Error(\"'\" + f(min) + \"' cannot be greater than \" + f(max) + \".\"); return x < min ? min : x > max ? max : x; };\n" +
             "const $pow = (x, y) => x === 1 || x === -1 && (y === Infinity || y === -Infinity) ? 1 : Math.pow(x, y);\n" +
             // IndexOf finds as Equals does: NaN finds NaN.
             "const $indexOf = (a, x) => a.findIndex(v => v === x || v !== v && x !== x);\n" +
@@ -638,12 +648,21 @@ namespace Blazor.AutoGen.Generator
             };
             const $num = (x, inv) => $fmt(x, inv, 1e17);
             const $numI = (x, inv) => x == null ? "" : x < 0 ? $culture(inv).m + String(x).slice(1) : String(x); // not -x: an engine may keep -2147483648 as an int32, whose negation overflows
-            // A float: the fewest digits that read back as the same float (0.1f, not 0.100000001), E+ from 1E+09.
+            // A positive float's fewest digits that read back as it (0.1, not 0.100000001). Halfway between two (3333333.25),
+            // .NET takes the even digit and toPrecision the larger one.
+            const $short = a => {
+              for (let p = 1; p <= 9; p++) {
+                const s = a.toPrecision(p), t = Number(s), h = a.toPrecision(p + 1);
+                if (Math.fround(t) !== a) continue;
+                const u = /[13579](e|$)/.test(s) && /5(e|$)/.test(h) && Number(h) === a ? Number((2 * a - t).toPrecision(p)) : t;
+                return Math.fround(u) === a ? u : t;
+              }
+              return a;
+            };
+            // A float, E+ from 1E+09.
             const $numF = (x, inv) => {
               if (x == null || !Number.isFinite(x)) return $fmt(x, inv, 1e9);
-              const f = Math.fround(x), a = Math.abs(f);
-              let n = a;
-              for (let p = 1; p <= 9; p++) { const t = Number(a.toPrecision(p)); if (Math.fround(t) === a) { n = t; break; } }
+              const f = Math.fround(x), n = $short(Math.abs(f));
               return $fmt(f < 0 || Object.is(f, -0) ? -n : n, inv, 1e9);
             };
             const $ws = /^[\t-\r ]+|[\t-\r ]+$/g;

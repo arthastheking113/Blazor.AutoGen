@@ -199,12 +199,16 @@ namespace Blazor.AutoGen.Generator
                     static (_, _) => true)
                 .Collect()
                 .Select(static (calls, _) => calls.Length > 0);
-            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled).Combine(scriptClashes)
+            // A library or a test project serves no pages: the app that references it maps the script.
+            var servesNoPages = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                o.GlobalOptions.TryGetValue("build_property.OutputType", out var type) && string.Equals(type.Trim(), "Library", System.StringComparison.OrdinalIgnoreCase)
+                || o.GlobalOptions.TryGetValue("build_property.IsTestProject", out var test) && string.Equals(test.Trim(), "true", System.StringComparison.OrdinalIgnoreCase));
+            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled).Combine(scriptClashes).Combine(servesNoPages)
                 .Select(static (x, _) =>
                 {
-                    var (((((models, served), caps), maps), on), clashes) = x;
+                    var ((((((models, served), caps), maps), on), clashes), noPages) = x;
                     var found = models.SelectMany(m => m.Diagnostics).ToList();
-                    if (on && caps.IsServer && caps.Supported && !caps.FromReference && served.Count > 0 && !maps)
+                    if (on && caps.IsServer && caps.Supported && !caps.FromReference && served.Count > 0 && !maps && !noPages)
                         found.Add(Diag(Diagnostics.ClientScriptNotServed, null, string.Join(", ", served.Select(s => s.Name))));
                     if (on && caps.IsServer && caps.Supported && !caps.FromReference)
                         foreach (var name in clashes)
@@ -282,30 +286,45 @@ namespace Blazor.AutoGen.Generator
             // Property initializers and constructors (those that run code) of this project's data types, as JavaScript:
             // compiled code doesn't keep them, so a project that references this one reads them here to make the types,
             // and read them from JSON, as .NET does.
-            var clientDefaults = context.SyntaxProvider
+            var clientDefaultNodes = context.SyntaxProvider
                 .CreateSyntaxProvider(
                     static (node, _) => node is PropertyDeclarationSyntax { Parent: TypeDeclarationSyntax } p
                         ? p.Initializer is not null || p.ExpressionBody is not null || p.Modifiers.Any(m => m.Text is "virtual" or "override")
                           || p.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true
                         : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null },
-                    static (ctx, ct) => new EquatableArray<ClientDefaultModel>(ClientOnly.ReadDefault(ctx.Node, ctx.SemanticModel, ct)))
-                .SelectMany(static (x, _) => x)
-                .Collect()
-                .Select(static (x, _) => new EquatableArray<ClientDefaultModel>(x.OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)))
-                .WithTrackingName("ClientDefaults");
+                    static (ctx, _) => (Path: ctx.Node.SyntaxTree.FilePath, ctx.Node.Span))
+                .Collect();
             // <BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData> turns the records off.
             var recordClientData = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
                 !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenRecordClientData", out var v)
                   && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
-            context.RegisterSourceOutput(clientDefaults.Combine(enabled.Combine(recordClientData)), static (spc, input) =>
+            // The translation, with the semantic model, runs here and not in the step above, which can't see the switches:
+            // turned off, a project pays nothing for it on each edit.
+            var clientDefaults = clientDefaultNodes.Combine(enabled.Combine(recordClientData)).Combine(context.CompilationProvider)
+                .Select(static (x, ct) =>
+                {
+                    var ((nodes, (enabledHere, record)), compilation) = x;
+                    if (nodes.IsEmpty || compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return default;
+                    // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
+                    // that makes, reads or sends these types then fails the build instead of missing what they do.
+                    if (!enabledHere || !record) return new EquatableArray<ClientDefaultModel>(new[] { new ClientDefaultModel("", "", "!not recorded") });
+                    var found = new List<ClientDefaultModel>();
+                    var spans = nodes.ToLookup(n => n.Path, n => n.Span);
+                    foreach (var tree in compilation.SyntaxTrees)
+                    {
+                        if (!spans.Contains(tree.FilePath)) continue;
+                        var root = tree.GetRoot(ct);
+                        var model = compilation.GetSemanticModel(tree);
+                        foreach (var span in spans[tree.FilePath])
+                            if (root.FullSpan.Contains(span)) found.AddRange(ClientOnly.ReadDefault(root.FindNode(span, getInnermostNodeForTie: true), model, ct));
+                    }
+                    return new EquatableArray<ClientDefaultModel>(found.Distinct() // (a partial property's two parts record the same)
+                        .OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal));
+                })
+                .WithTrackingName("ClientDefaults");
+            context.RegisterSourceOutput(clientDefaults, static (spc, defaults) =>
             {
-                var (defaults, (enabledHere, record)) = input;
-                if (defaults.Count == 0) return;
-                // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
-                // that makes, reads or sends these types then fails the build instead of missing what they do.
-                spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(enabledHere && record
-                    ? defaults.Distinct().ToList() // (a partial property's two parts record the same)
-                    : new List<ClientDefaultModel> { new("", "", "!not recorded") }));
+                if (defaults.Count > 0) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.ToList()));
             });
 
             context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default }))),

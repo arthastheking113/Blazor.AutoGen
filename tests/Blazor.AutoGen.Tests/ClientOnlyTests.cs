@@ -25,7 +25,7 @@ public sealed class ClientOnlyTests
     // ---- Translation, run ----
 
     // Runs the generator on the source, then the bundle in a fresh engine with a fake document, clipboard, storage and fetch.
-    private static (Engine Engine, Compilation Output) Run(string source, ProjectKind kind = ProjectKind.Server)
+    internal static (Engine Engine, Compilation Output) Run(string source, ProjectKind kind = ProjectKind.Server)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, kind), out var output, out var diagnostics);
         Assert.True(diagnostics.All(d => d.Severity != DiagnosticSeverity.Error), string.Join("\n", diagnostics));
@@ -52,9 +52,9 @@ public sealed class ClientOnlyTests
     private static string Generated(Compilation output) =>
         output.SyntaxTrees.Single(t => t.FilePath.EndsWith("ClientOnly.g.cs")).ToString();
 
-    private static JsValue Call(Engine engine, string js) => engine.Evaluate(js).UnwrapIfPromise();
+    internal static JsValue Call(Engine engine, string js) => engine.Evaluate(js).UnwrapIfPromise();
 
-    private const string FakeBrowser = """
+    internal const string FakeBrowser = """
         globalThis.window = globalThis;
         globalThis.logged = [];
         globalThis.console = { log: x => logged.push(x), warn: x => logged.push(x), error: (...a) => logged.push(a.map(String).join(' ')) };
@@ -501,7 +501,7 @@ public sealed class ClientOnlyTests
         Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error
                                                         || d.Severity == DiagnosticSeverity.Warning && d.Location.SourceTree?.FilePath.EndsWith(".g.cs") == true));
         var generated = Generated(output);
-        Assert.Contains("public static string Show(string id, int count, double ratio, bool on, char c, global::App.Size size, string[] tags, int? maybe = default, string label = \"a\\\"b\")", generated);
+        Assert.Contains("public static string Show(string id, int count, double ratio, bool on, char c, global::App.Size size, string[] tags, int? maybe = default!, string label = \"a\\\"b\")", generated);
         Assert.DoesNotContain("string Hidden(", generated); // private: translated, but no helper
 
         // The call goes through BlazorAutoGen.$run, which reports errors; this and event are passed as they are.
@@ -1022,7 +1022,7 @@ public sealed class ClientOnlyTests
     }
 
     // The class's Run() by .NET and as its script; its text, which is the same.
-    private static string SameAsDotnet(Engine js, Compilation output, string type)
+    internal static string SameAsDotnet(Engine js, Compilation output, string type)
     {
         using var image = new MemoryStream();
         Assert.True(output.Emit(image).Success);
@@ -1546,7 +1546,7 @@ public sealed class ClientOnlyTests
     [InlineData("var a = new { X = 1, x = 2 }; return a.X;", true)]
     [InlineData("var a = new { URL = 1, Url = 2 }; return a.URL;", true)]
     [InlineData("var a = new { X = 1, Y = 2 }; return a.X;", false)]
-    [InlineData("Shape s = new Tri(); return s.Sides switch { 1 => 1, _ => 0 };", true)]
+    [InlineData("Shape s = new Tri(); return s.Sides switch { 1 => 1, _ => 0 };", false)]
     [InlineData("Shape s = new Tri(); var n = s.Sides; return n switch { 1 => 1, _ => 0 };", false)]
     [InlineData("Animal a = new Dog { X = 2 }; var b = a with { X = 1 }; return b.X;", true)]
     [InlineData("var h = (Half)1.1; return 0;", true)]
@@ -3041,7 +3041,7 @@ public sealed class ClientOnlyTests
 
     // The types compiled in a project of their own, with Blazor.AutoGen (which records what the reader can't see in
     // metadata), and the [ClientOnly] code in another that references it.
-    private static Engine Elsewhere(string types, string code)
+    internal static Engine Elsewhere(string types, string code)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
         using var image = new MemoryStream();

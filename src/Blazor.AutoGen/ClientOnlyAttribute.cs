@@ -9,15 +9,15 @@ namespace Blazor.AutoGen
     /// <c>MapRemoteServices()</c> serves at <c>_blazor-autogen/client.js</c>, and adds a nested <c>Js</c> class whose
     /// methods return the JavaScript that calls them, for HTML event attributes. The class must be a non-nested,
     /// non-generic <c>static partial</c> class holding only methods and constants. Use the browser through the types in
-    /// <c>Blazor.AutoGen.Browser</c> (Dom, Element, Clipboard, LocalStorage, Http...); calling these methods from .NET
-    /// throws.
+    /// <c>Blazor.AutoGen.Browser</c> (Dom, Element, Clipboard, LocalStorage, Http...). Called from .NET, a method runs its
+    /// C#, and those types' members throw <see cref="NotSupportedException"/>.
     /// </summary>
     /// <example>
     /// <code>
     /// [ClientOnly]
     /// public static partial class Ui
     /// {
-    ///     public static void ToggleMenu(string id) => Dom.GetById(id).ClassList.Toggle("open");
+    ///     public static void ToggleMenu(string id) => Dom.GetById(id)!.ClassList.Toggle("open");
     /// }
     ///
     /// &lt;!-- in a component: runs in the browser, in every render mode, static SSR included --&gt;
