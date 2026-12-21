@@ -1590,8 +1590,21 @@ names (or `[JsonPropertyName]`), `new Product { Name = "x" }`, records and `with
 numbers, as JSON carries them by default: an app that adds `JsonStringEnumConverter` to its JSON
 options gets names (`"Blue"`) instead, which these methods would compare as numbers, so read such
 values as strings (a `[JsonConverter]` on the enum or the property is a build error where the browser reads or
-writes it as JSON, or reads the property). Strings, lists,
-arrays and `Math` have their common members. Your own browser APIs can be added with `[BrowserType]` and
+writes it as JSON, or reads the property).
+
+Of .NET's own members, these work:
+
+* **`string`:** `Length`, `[i]`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `Substring`, `Replace`,
+  `Split`, `Trim`, `TrimStart`, `TrimEnd`, `PadLeft`, `PadRight`, `ToUpper`, `ToLower` (and `Invariant`), `Equals`,
+  `ToString`, `string.Join`, `IsNullOrEmpty`, `IsNullOrWhiteSpace`, `Empty`.
+* **Lists and arrays:** `Count`, `Length`, `[i]`, `foreach`, `Add`, `AddRange`, `Insert`, `RemoveAt`, `Clear`, `Contains`,
+  `IndexOf`, `Reverse`, `ToArray`, `Array.IndexOf`, `Array.Empty`, collection expressions and spreads.
+* **Numbers:** `int.Parse`, `double.Parse`, `double.IsNaN`, `ToString`, and `Math`'s `Abs`, `Min`, `Max`, `Clamp`, `Sign`,
+  `Floor`, `Ceiling`, `Truncate`, `Sqrt`, `Cbrt`, `Pow`, `Exp`, the logarithms and the trigonometric ones.
+* **Tasks:** `Task.Delay`, `WhenAll`, `FromResult`, `CompletedTask`, `ConfigureAwait`.
+
+Among those that don't yet: `Math.Round`, `List.Remove`, `Sort` and `Find`, `int.TryParse` (no `out`), `char.IsDigit`, `s[1..]`,
+`is { } x` and `Uri.EscapeDataString` (for a URL, `JsObject.Global("globalThis").Call<string>("encodeURIComponent", text)`). Your own browser APIs can be added with `[BrowserType]` and
 `[JsTemplate("...")]`, the way the types above are written.
 
 **What you can't.** Anything else in .NET: LINQ, `DateTime`, dictionaries, reflection, `long` and

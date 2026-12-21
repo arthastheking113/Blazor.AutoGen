@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 - **Fixed: a compiler crash with structs from packages.** A data type holding a package's struct that has a property of
   its own type (`Money.Negated`) overflowed the compiler's stack, in projects without any `[ClientOnly]` class too.
+  So did a virtual property that makes an object of its own family (`virtual Money Negated => new Money(-V)`) and a very
+  long expression in an initializer: `[ClientOnly]` code that needs such a type is now a build error, other code builds.
+- **Fixed: data types' properties that aren't public** in `[ClientOnly]` methods: a `protected` or `internal` virtual one read
+  as nothing, a `private` or `internal` one lost its initializer, and a base's shared its value with a derived type's of the
+  same name. `[JsonInclude]` with a private setter on another project's type is the build error it is on the project's own.
 - **Fixed: libraries on C# 7.3 build again.** The recorded initializers' file had `#nullable enable`.
 - **Fixed: `Http.PostJson(url, item!)` and `(item)`** sent the object as it was, `[JsonIgnore]`d properties included.
   `double.Parse(s!, CultureInfo.InvariantCulture)` threw, and named arguments with `!` escaped the order check.
@@ -17,7 +22,8 @@ All notable changes to this project are documented here. The format follows
 - **Fixed in `[ClientOnly]` methods:** `string.Empty`; `(n % 2) switch { ... }` and `s[0] is 'a' or 'b'` without a local;
   `o?.Handler(x)` on a delegate property; `{(ok ? n : null)}` in text and copies of structs written that way; `default`,
   `??=` and `o?.Total == null` on `long`, `decimal` and `Guid` properties; a `JsonElement` property; the text of a
-  `float` halfway between two; `null` strings' `ToString()`.
+  `float` halfway between two; `null` strings' `ToString()`; `order.Status is Status.Live`; C# 14's `element?.TextContent = text`;
+  a `long` or `decimal` property given what a call returns as an `int`.
 - **Changed: BAG034** isn't reported in libraries and test projects. Turning the records of data types off
   (`BlazorAutoGenRecordClientData`) now also skips their cost on each edit.
 - **Changed: a smaller `[ClientOnly]` script.** Casing takes the browser's mapping of each code point and carries only

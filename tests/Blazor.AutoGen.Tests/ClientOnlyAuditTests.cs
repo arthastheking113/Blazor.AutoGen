@@ -219,6 +219,132 @@ public sealed class ClientOnlyAuditTests
         SameAsDotnet(js, output, "W.Ops");
     }
 
+    // x is Color.Red and x is Max are constant patterns, though they're written like type tests.
+    [Fact]
+    public void Constants_after_is_are_patterns()
+    {
+        var (js, output) = Run("""
+            namespace K
+            {
+                public enum Co { Red, Green }
+                public class Od { public long? N { get; set; } public decimal? D { get; set; } public long L { get; set; } public int I { get; set; } = 4; public Co S { get; set; } = Co.Green; public Od? Next { get; set; } }
+                [ClientOnly]
+                public static partial class Ops
+                {
+                    private const int Max = 3; private const string Key = "k"; private const string? Nul = null; private const double Nan = double.NaN;
+                    private static int Id(int x) => x;
+                    private static double Db(double x) => x;
+                    private static string F(Co c, int i, string s, Co? n) =>
+                        $"{c is Co.Green}{i is Max}{s is Key}{n is Co.Red}{s is Nul}{Db(double.NaN) is Nan}{Db(3) is Max}{!(c is Co.Red)}{(Id(3) is Max ? 1 : 2)}";
+                    public static string Run()
+                    {
+                        Od o = new Od(), q = new Od();
+                        o.N ??= 5; o.D ??= o.I; q.D ??= default; q.N ??= Id(3); q.L = Id(4); q.L = (long)Id(4);
+                        return F(Co.Green, 3, "k", null) + F(Co.Red, 2, "j", Co.Red)
+                            + $"|{o.N == null}{o.D == null}{q.D == null}{q.N.HasValue}{new Od().N.HasValue}{o.S is Co.Green}{o.Next?.S is Co.Green}";
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "K.Ops");
+    }
+
+    // Properties that aren't public: the type's own code reads them, a derived type has another of the same name, the
+    // template-method pattern. In one project, and with the types compiled in another.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Properties_that_arent_public_work_as_in_dotnet(bool elsewhere)
+    {
+        const string types = """
+            namespace T
+            {
+                public abstract class A { public int Id { get; set; } = 1; protected abstract string Prefix { get; } public virtual string Label => Prefix + Id; }
+                public class B : A { protected override string Prefix => "q"; }
+                public class Priv { private int Seed { get; set; } = 7; private int Zero { get; set; } public int X { get; set; } = 1; public virtual int Vg => Seed + Zero + X; }
+                public class Prot { protected int Seed { get; set; } = 7; protected virtual string P { get; } = "p"; public virtual string S => P + Seed; }
+                public class Inner { internal virtual int Q => 3; internal int R { get; set; } = 4; public virtual int Sum => Q + R; }
+                public class Ba { private int V { get; set; } = 1; public int R { get; set; } public Ba() { R = V; } }
+                public class Gb<K> { private int V { get; set; } = 4; public int G { get; set; } public Gb() { G = V; } }
+                public sealed record Gs<K>(K A) { public K C { get; init; } = A; }
+                public struct Pair<K, L> { public K X { get; set; } public L Y { get; set; } }
+            }
+            """;
+        const string code = """
+            public class D : T.Ba { public int V { get; set; } = 9; }
+            public class Gd : T.Gb<int> { public int V { get; set; } = 9; }
+            public class Mine : T.Prot { public int Twice { get; set; } public Mine() { Twice = Seed * 2; } }
+            [ClientOnly] public static partial class Ui
+            {
+                public static string M()
+                {
+                    var p = new T.Pair<int, T.Pair<int, int>> { X = 1, Y = new T.Pair<int, int> { Y = 5 } };
+                    return $"{new T.B().Label}|{new T.Priv().Vg}|{new T.Prot().S}|{new T.Inner().Sum}|{new D().V}{new D().R}|{new Gd().V}{new Gd().G}|{new T.Gs<int>(5).C}|{p.Y.Y}|{new Mine().Twice}";
+                }
+                public static async Task<string> J() => $"{(await Http.GetJson<T.B>("e")).Label}|{(await Http.GetJson<T.Priv>("e")).Vg}|{(await Http.GetJson<T.Gs<int>>("a")).C}";
+            }
+            """;
+        var js = elsewhere ? Elsewhere(types, code) : Run(types + code).Engine;
+        js.Execute("responses.e = {}; responses.a = { a: 6 };");
+        Assert.Equal("q1|8|p7|7|91|94|5|5|14", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
+        Assert.Equal("q1|8|6", Call(js, "BlazorAutoGen['Ui'].J()").AsString());
+    }
+
+    // An internal property the code sees keeps what it's given and its initializer; JSON doesn't have it.
+    [Fact]
+    public void Internal_properties_are_kept_and_not_sent()
+    {
+        var (js, _) = Run("""
+            public class I1 { internal int X { get; set; } internal bool B { get; set; } = true; public int Y { get; set; } }
+            [ClientOnly] public static partial class Ui
+            {
+                public static async Task<string> M() { var a = new I1 { X = 5, Y = 2 }; await Http.PostJson("e", a); var b = await Http.GetJson<I1>("e"); return $"{a.X}{a.B}{b.X}{b.B}{b.Y}"; }
+            }
+            """);
+        js.Execute("responses.e = { x: 3, y: 4 };");
+        Assert.Equal("5True0True4", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
+        Assert.Equal("{\"y\":2}", js.Evaluate("requests[0].init.body").AsString());
+    }
+
+    // Another project's members that are in its JSON and not public don't show in its metadata: a build error, not lost.
+    [Theory]
+    [InlineData("[System.Text.Json.Serialization.JsonInclude] public int Z { get; private set; } = 5;")]
+    [InlineData("[System.Text.Json.Serialization.JsonInclude] internal int Z { get; set; }")]
+    [InlineData("[System.Text.Json.Serialization.JsonInclude] internal int Z;")]
+    public void Json_members_another_project_hides_fail_the_build(string member)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile("public class Q { " + member + " public int A { get; set; } }", ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+        using var image = new MemoryStream();
+        Assert.True(compiled.Emit(image).Success);
+        var app = Usings + "[ClientOnly] public static partial class Ui { public static async Task<int> M() => (await Http.GetJson<Q>(\"u\")).A; }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(app, ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032");
+    }
+
+    // What overflowed the compiler's stack in projects with data types, [ClientOnly] or not: a virtual getter that makes
+    // an object with the same getter, types that make each other in theirs, and a very long expression.
+    [Theory]
+    [InlineData("public record Money(int A) { public virtual Money Neg => new Money(-A); }")]
+    [InlineData("public class S { public virtual S? Flip => null; } public class L : S { public override S Flip => new R(); } public class R : S { public override S Flip => new L(); }")]
+    [InlineData("public class N { public int X { get; set; } public virtual Func<N> Copy => () => new N { X = X }; }")]
+    [InlineData("LONG")]
+    public void Data_types_never_overflow_the_compiler(string types)
+    {
+        if (types == "LONG") types = "public class T { static string F() => \"\"; public string S { get; set; } = \"a\"" + string.Concat(Enumerable.Repeat(" + F() + \"b\"", 1500)) + "; }";
+        IReadOnlyList<Diagnostic>? found = null;
+        var recorded = false;
+        var thread = new Thread(() =>
+        {
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(types, ProjectKind.PlainClient), out var output, out var diagnostics);
+            found = diagnostics.ToList();
+            recorded = output.SyntaxTrees.Any(t => t.FilePath.EndsWith("ClientDefaults.g.cs"));
+        }, 1024 * 1024); // the size of a compiler's worker thread
+        thread.Start();
+        thread.Join();
+        Assert.Empty(found!);
+        Assert.True(recorded);
+    }
+
     // The records are written in every project with data types: in any C# version, and only when they're turned on.
     [Fact]
     public void Records_compile_in_an_old_csharp_project()

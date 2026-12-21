@@ -210,7 +210,9 @@ namespace Blazor.AutoGen.Generator
                 var json = ctor.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConstructorAttribute");
                 // Public ones, protected ones (a derived type calls them, an abstract base's included), and a
                 // [JsonConstructor] of any access.
-                var visible = ctor.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal;
+                // (And internal ones, where the assembly shows them to others.)
+                var visible = ctor.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal
+                              || ctor.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedAndInternal && ShowsInternals(ctor.ContainingAssembly);
                 if (!visible && !json) return none;
                 if (JsTranslator.RecordedConstructorScript(ctor, model.Compilation, ct, always: !visible) is not { } body) return none;
                 var type = JsTranslator.MetadataName(ctor.ContainingType);
@@ -220,8 +222,27 @@ namespace Blazor.AutoGen.Generator
                 var parameters = ctor.Parameters.Select(x => x.Name + "\u0002" + (x.HasExplicitDefaultValue ? JsTranslator.RecordedArgument(x, model.Compilation, ct) : ""));
                 return new[] { made, new ClientDefaultModel(type, JsTranslator.JsonConstructorKey, string.Join("\u0001", new[] { key }.Concat(parameters))) };
             }
+            // A member that isn't public and is in the type's JSON ([JsonInclude], [JsonExtensionData]).
+            if (syntax is MemberDeclarationSyntax { AttributeLists.Count: > 0 } member)
+                foreach (var symbol in member is FieldDeclarationSyntax fields ? fields.Declaration.Variables.Select(v => model.GetDeclaredSymbol(v, ct)) : new[] { model.GetDeclaredSymbol(member, ct) })
+                    if (symbol is { IsStatic: false } && symbol.DeclaredAccessibility != Accessibility.Public && IsRecordedType(symbol.ContainingType)
+                        && symbol.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() is "System.Text.Json.Serialization.JsonIncludeAttribute" or "System.Text.Json.Serialization.JsonExtensionDataAttribute"))
+                        return new[] { new ClientDefaultModel(JsTranslator.MetadataName(symbol.ContainingType), JsTranslator.HiddenJsonKey, $"!'{symbol.ContainingType.Name}.{symbol.Name}' isn't public and is in its JSON, which the browser's JSON doesn't do") };
             if (syntax is not PropertyDeclarationSyntax property || model.GetDeclaredSymbol(property, ct) is not IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } p
-                || p.DeclaredAccessibility != Accessibility.Public || !IsRecordedType(p.ContainingType)) return none;
+                || !IsRecordedType(p.ContainingType)) return none;
+            if (p.DeclaredAccessibility == Accessibility.Public) return ReadProperty(p, model, ct);
+            // Not public: its value comes with the constructor, the one the compiler writes included. What a derived type in
+            // another project sees of it is recorded as a public one's is.
+            if (!JsTranslator.Hidden(p) || !JsTranslator.IsRecordedData(p.ContainingType)) return none;
+            var seen = p.DeclaredAccessibility == Accessibility.Private ? none : ReadProperty(p, model, ct);
+            return p.ContainingType.TypeKind == TypeKind.Class && p.ContainingType.InstanceConstructors.FirstOrDefault(c => c.IsImplicitlyDeclared && c.Parameters.Length == 0) is { } implicitOne
+                   && JsTranslator.RecordedConstructorScript(implicitOne, model.Compilation, ct, at: property) is { } initial
+                ? seen.Append(new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.ConstructorKey(implicitOne), initial)).ToArray()
+                : seen;
+        }
+
+        private static ClientDefaultModel[] ReadProperty(IPropertySymbol p, SemanticModel model, CancellationToken ct)
+        {
             // A settable property whose accessors run code: other projects can't keep what it does ("set:Name").
             if (JsTranslator.HasAccessorCode(p, ct))
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.SetterKey(p), "!its accessors run code") };
@@ -231,7 +252,7 @@ namespace Blazor.AutoGen.Generator
             // A virtual computed property: its getter, which an object of the type made in another project carries.
             if (JsTranslator.IsRecordedData(p.ContainingType) && JsTranslator.RecordedGetterScript(p, model.Compilation, ct) is { } getter)
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.GetterKey(p), getter) };
-            return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), p.Name, script) } : none;
+            return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), p.Name, script) } : Array.Empty<ClientDefaultModel>();
         }
 
         // A data type other assemblies can read as JSON: a public one, or an internal one of an assembly that shows its own
@@ -242,12 +263,14 @@ namespace Blazor.AutoGen.Generator
         // By assembly symbol, which lives as long as its compilation: asked for every property of a type.
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, System.Collections.Concurrent.ConcurrentDictionary<ISymbol, bool>> RecordedTypes = new();
 
+        private static bool ShowsInternals(IAssemblySymbol assembly) => assembly.GetAttributes().Any(a =>
+            a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InternalsVisibleToAttribute");
+
         private static bool ReadIsRecordedType(INamedTypeSymbol type)
         {
             for (var t = type; t is not null; t = t.ContainingType)
                 if (t.DeclaredAccessibility != Accessibility.Public
-                    && !(t.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal && type.ContainingAssembly.GetAttributes().Any(a =>
-                        a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InternalsVisibleToAttribute"))) return false; // (a generic one by its open name: Page`1)
+                    && !(t.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal && ShowsInternals(type.ContainingAssembly))) return false; // (a generic one by its open name: Page`1)
             if (type.IsStatic || type.TypeKind is not (TypeKind.Class or TypeKind.Struct) || JsTranslator.IsClientOnly(type) || JsTranslator.IsBrowserType(type))
                 return false;
             // Data derives from object or from the app's own types: not a component, a controller, an exception, a DbContext.

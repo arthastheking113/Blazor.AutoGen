@@ -61,7 +61,9 @@ namespace Blazor.AutoGen.Generator
         {
             var t = new JsTranslator(compilation, ct) { _class = type };
             var body = new StringBuilder();
-            foreach (var m in methods) t.Method(m, body);
+            foreach (var m in methods)
+                try { t.Method(m, body); }
+                catch (InsufficientExecutionStackException) { t.Error(m.DeclaringSyntaxReferences[0].GetSyntax(ct), TooDeep); }
             // When its methods call each other, $C names the class's object, in a block of its own.
             var calls = t._callsOwn;
             var sb = new StringBuilder(calls ? "{\nconst $C = " : "");
@@ -69,6 +71,10 @@ namespace Blazor.AutoGen.Generator
             if (calls) sb.Append("}\n");
             return (sb.ToString(), t._diagnostics);
         }
+
+        // Code nested deeper than the stack holds ("a" + b + "c" + ... a thousand times) isn't translated: a stack overflow
+        // would end the compiler. Expr and Statement check, and the entry points catch what they throw.
+        private const string TooDeep = "it's nested too deeply to translate; split it";
 
         public static string ScriptName(INamedTypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "");
 
@@ -137,6 +143,7 @@ namespace Blazor.AutoGen.Generator
 
         private void Statement(StatementSyntax s, Writer w)
         {
+            System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
             _ct.ThrowIfCancellationRequested();
             switch (s)
             {
@@ -429,6 +436,7 @@ namespace Blazor.AutoGen.Generator
 
         private string Expr(ExpressionSyntax e, bool statement = false)
         {
+            System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack(); // (see TooDeep)
             var info = _model.GetTypeInfo(e, _ct);
             // object[] o = strings (or an IList<object>, ICollection<object> of them): .NET checks each write's type
             // (ArrayTypeMismatchException), a JavaScript array doesn't. Passed to the browser (a JsObject call's params
@@ -536,9 +544,9 @@ namespace Blazor.AutoGen.Generator
         {
             _ct.ThrowIfCancellationRequested();
             // order.Id = 5; for a data type's long, date... (see UnusedValue), as a statement: nothing uses the assignment's value.
-            if (statement && e is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } kept
+            if (statement && e is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression or (int)SyntaxKind.CoalesceAssignmentExpression } kept
                 && _model.GetSymbolInfo(kept.Left, _ct).Symbol is IPropertySymbol { IsStatic: false } own && IsDto(own.ContainingType) && UnusedValue(own.Type, kept.Right) is { } unused)
-                return Target(kept.Left) + " = " + unused;
+                return Target(kept.Left) + " " + kept.OperatorToken.Text + " " + unused;
             var info = _model.GetTypeInfo(e, _ct);
             if (info.Type is { } type && e is not LambdaExpressionSyntax && !_nullTested.Contains(e)) CheckType(type, e, null);
 
@@ -674,7 +682,7 @@ namespace Blazor.AutoGen.Generator
         // A copy of a data object, null as it is: its properties, and copies of the structs among them.
         private string Copy(ITypeSymbol type, string code)
         {
-            var nested = Underlying(type) is INamedTypeSymbol t ? Properties(t).Where(p => IsData(p) && IsStructDto(p.Type)).ToList() : new List<IPropertySymbol>();
+            var nested = Underlying(type) is INamedTypeSymbol t ? Members(t).Where(p => IsData(p) && IsStructDto(p.Type)).ToList() : new List<IPropertySymbol>();
             if (nested.Count == 0) return "$copy(" + code + ")";
             static string Read(string key) => key.StartsWith("\"", StringComparison.Ordinal) ? "$s[" + key + "]" : "$s." + key;
             return "(($s) => $s == null ? $s : { ...$s, " + string.Join(", ", nested.Select(p => PropertyKey(p) + ": " + Copy(p.Type, Read(PropertyKey(p))))) + " })(" + code + ")";
@@ -1178,8 +1186,11 @@ namespace Blazor.AutoGen.Generator
         // What System.Text.Json does with a type that the browser's reading and writing don't: polymorphism, custom
         // converters, number handling, unmapped members, populating, [JsonInclude] of a non-public accessor, extension
         // data, enum member names; and a JSON name that is a number, which a JavaScript object puts first. Null when none.
-        private static string? JsonUnsupported(INamedTypeSymbol type)
+        private string? JsonUnsupported(INamedTypeSymbol type)
         {
+            // What its project recorded: another project doesn't see its members that aren't public.
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                if (RecordedScript(t, HiddenJsonKey) is { } unseen) return unseen.Substring(1);
             static string Short(AttributeData a) => "[" + a.AttributeClass!.Name.Replace("Attribute", "") + "]";
             // (A converter on an enum too, the string enum ones included: the browser reads and writes an enum as its number.)
             static AttributeData? Unsupported(ISymbol s) => s.GetAttributes().FirstOrDefault(a =>
@@ -1220,7 +1231,8 @@ namespace Blazor.AutoGen.Generator
                         && !p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() is "System.Text.Json.Serialization.JsonIncludeAttribute" or "System.Text.Json.Serialization.JsonExtensionDataAttribute")) continue;
                     if (Unsupported(p) is { } onProperty) return $"'{t.Name}.{p.Name}' has {Short(onProperty)}, which the browser's JSON doesn't do";
                     if (p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIncludeAttribute")
-                        && (p.DeclaredAccessibility != Accessibility.Public || p.GetMethod is { DeclaredAccessibility: not Accessibility.Public } || p.SetMethod is { DeclaredAccessibility: not Accessibility.Public }))
+                        && (p.SetMethod is null && p.DeclaringSyntaxReferences.Length == 0 // (compiled, a private setter doesn't show)
+                            || p.DeclaredAccessibility != Accessibility.Public || p.GetMethod is { DeclaredAccessibility: not Accessibility.Public } || p.SetMethod is { DeclaredAccessibility: not Accessibility.Public }))
                         return $"'{t.Name}.{p.Name}' has [JsonInclude] on a non-public accessor, which the browser's JSON doesn't do";
                     if ((EnumIssue(p.Type) ?? EnumIssue(ElementType(p.Type)) ?? EnumIssue(ElementType(ElementType(p.Type)))) is { } issue) return $"'{t.Name}.{p.Name}': {issue}, which the browser's JSON doesn't do";
                     if (Regex.IsMatch(JsonName(p), "^(0|[1-9][0-9]{0,9})$") && ulong.Parse(JsonName(p), CultureInfo.InvariantCulture) < 4294967295)
@@ -1229,6 +1241,9 @@ namespace Blazor.AutoGen.Generator
             }
             return null;
         }
+
+        /// <summary>For its assembly to record ("json"): a member that isn't public and is in the type's JSON.</summary>
+        internal const string HiddenJsonKey = "json";
 
         // An enum type JSON carries otherwise than as its number (a [JsonConverter] on it, the string enum ones too).
         private static string? JsonEnum(ITypeSymbol? t) =>
@@ -1536,10 +1551,13 @@ namespace Blazor.AutoGen.Generator
             var receiver = Wrap(Expr(ca.Expression));
             var (savedBinding, savedType, savedGuard) = (_binding, _bindingType, _guard);
             // A receiver read twice must be a name; another is held by a parameter, named so it can be told apart.
-            var simple = IsSimple(receiver) && !ComputedRead(ca.Expression);
+            // (a?.X += v reads and writes it: a name of its own lets every read of it be told apart.)
+            var assigns = ca.WhenNotNull is AssignmentExpressionSyntax && !HasAwait(ca.WhenNotNull);
+            var simple = IsSimple(receiver) && !ComputedRead(ca.Expression) && !assigns;
             // It ends in 𝑥 (U+1D465, a letter, so a valid name): replacing $c3𝑥 leaves $c30𝑥 alone, and no string literal holds
             // it, since Str writes every surrogate as \uXXXX.
-            var name = simple ? receiver : "$c" + _temp++ + "\U0001D465";
+            // (An assignment's is a plain name, $a3_, which can be read twice.)
+            var name = simple ? receiver : assigns ? "$a" + _temp++ + "_" : "$c" + _temp++ + "\U0001D465";
             _binding = name;
             _bindingType = _model.GetTypeInfo(ca.Expression, _ct).Type;
             _guard = false;
@@ -1561,6 +1579,7 @@ namespace Blazor.AutoGen.Generator
             }
             if (result.StartsWith(name + "?.", StringComparison.Ordinal))
                 result = name + result.Substring(name.Length + (result.Length > name.Length + 2 && result[name.Length + 2] is '[' or '(' ? 2 : 1));
+            if (!simple) result = result.Replace(name + "?.[", name + "[").Replace(name + "?.(", name + "(").Replace(name + "?.", name + ".");
             if (simple) return "(" + receiver + " == null ? null : " + result + ")";
             if (ca.WhenNotNull.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
                 return Error(ca, "assign it to a local first: this ?. awaits, and its receiver is read twice");
@@ -1574,6 +1593,12 @@ namespace Blazor.AutoGen.Generator
                 return _model.GetTypeInfo(b.Right, _ct).Type is { } asType && _model.ClassifyConversion(b.Left, asType).IsImplicit
                     ? Expr(b.Left)
                     : Error(b, "'as' to a derived type is a type test, which isn't supported: JavaScript values don't carry .NET types");
+            // x is Color.Red, x is Max: written as a type test, it's a constant pattern.
+            if (kind == SyntaxKind.IsExpression && _model.GetOperation(b, _ct) is IIsPatternOperation { Pattern: IConstantPatternOperation } matched && _model.GetConstantValue(b.Right, _ct) is { HasValue: true, Value: var tested })
+                return Untyped(matched.Value.Type) ? Error(b, UntypedReason)
+                    : tested is null ? Wrap(NullTested(b.Left)) + " == null"
+                    : IsNaN(b.Right) ? "Number.isNaN(" + Expr(b.Left) + ")"
+                    : Wrap(Expr(b.Left)) + " === " + Wrap(Expr(b.Right));
             if (kind == SyntaxKind.IsExpression) return Error(b, "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types");
             // x == null is a null test whatever == the type defines.
             var nullTest = kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && (IsNullLiteral(b.Left) || IsNullLiteral(b.Right));
@@ -1860,6 +1885,8 @@ namespace Blazor.AutoGen.Generator
             MemberAccessExpressionSyntax ma => Member(ma, ma.Expression, write: true),
             ElementAccessExpressionSyntax ea => ElementAccess(ea, write: true),
             ParenthesizedExpressionSyntax p => Target(p.Expression),
+            MemberBindingExpressionSyntax mb => Member(mb, null, write: true), // a?.X = v
+            ElementBindingExpressionSyntax => Error(left, "an element can't be assigned through ?.; test the list for null first"),
             _ => Error(left, "this can't be assigned to"),
         };
 
@@ -2251,7 +2278,7 @@ namespace Blazor.AutoGen.Generator
                 var sets = new List<string>();
                 foreach (var x in oc.Initializer.Expressions)
                     if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression)
-                        && Properties(type).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
+                        && Members(type).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
                         sets.Add(PropertyKey(prop) + ": " + DataValue(prop.Type, a.Right));
                     else Error(x, "only 'Property = value' is supported in an object initializer");
                 return "Object.assign(" + made + ", { " + string.Join(", ", sets) + " })";
@@ -2388,7 +2415,7 @@ namespace Blazor.AutoGen.Generator
         {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             var evaluated = new List<(string Name, string Code)>(); // the values given, in the order C# evaluates them
-            var properties = Properties(type).Where(IsData).ToList();
+            var properties = Members(type).Where(IsData).ToList();
             // A struct made without a constructor of its own (new Point(), default) is zeros: its initializers run only in
             // the constructors it declares.
             var zeros = type.IsValueType && (ctor is null || ctor.IsImplicitlyDeclared);
@@ -2503,7 +2530,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (!_models.TryGetValue(node.SyntaxTree, out var model)) _models[node.SyntaxTree] = model = _compilation.GetSemanticModel(node.SyntaxTree);
             return node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-                .Any(id => model.GetSymbolInfo(id, _ct).Symbol is IParameterSymbol p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, ctor));
+                .Any(id => model.GetSymbolInfo(id, _ct).Symbol is IParameterSymbol p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol.OriginalDefinition, ctor.OriginalDefinition));
         }
 
         // A record's property its primary constructor's parameter declares (record R(int X): X), or null.
@@ -2516,7 +2543,7 @@ namespace Blazor.AutoGen.Generator
 
         // A data object with every property its type's default (a struct's: zeros), for a constructor to fill in.
         private string Zeros(INamedTypeSymbol type, SyntaxNode? node) =>
-            "{ " + string.Join(", ", Properties(type).Where(IsData).Select(p => PropertyKey(p) + ": " + Default(p.Type, node))) + " }";
+            "{ " + string.Join(", ", Members(type).Where(IsData).Select(p => PropertyKey(p) + ": " + Default(p.Type, node))) + " }";
 
         // new T(args) for a constructor that runs code (see Plain): a function that starts from zeros, runs the
         // constructors in .NET's order (initializers, the base constructor, the body; or the one ': this(...)' calls) on
@@ -2525,11 +2552,15 @@ namespace Blazor.AutoGen.Generator
         {
             if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return Zeros(type, node);
             if (Plain(type, ctor)) return ObjectLiteral(type, ctor, args.ToList(), null, node);
+            // (Written out where they're made: types that each make two of the next would double at every level.)
+            if (++_constructed > 500) return Error(node, $"making '{type.ToDisplayString()}' runs more than 500 constructors");
             var w = new Writer(1);
             if (!DefineGetters(type, w, node) || !Constructor(type, ctor, w, node)) return "undefined";
             return "((" + string.Join(", ", ctor.Parameters.Select(p => Name(p.Name))) + ") => {\n  const $this = " + Zeros(type, node) + ";\n" + w + "  return $this;\n})("
                    + string.Join(", ", args) + ")";
         }
+
+        private int _constructed;
 
         // One constructor's statements, on $this, its parameters in scope: false when it can't be translated (reported).
         private bool Constructor(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node)
@@ -2601,6 +2632,16 @@ namespace Blazor.AutoGen.Generator
             }
             else
             {
+                // Recorded for other projects, which don't see its private and internal properties: their defaults, and
+                // its internal virtual getters (unless a derived type's constructor, which runs first, defined them).
+                if (_recording)
+                    foreach (var p in type.GetMembers().OfType<IPropertySymbol>().Where(p => Hidden(p) && p.GetMethod is not null && p.DeclaredAccessibility is not (Accessibility.Protected or Accessibility.ProtectedOrInternal)))
+                        if (!type.IsValueType && Getter(p))
+                        {
+                            if (GetterFunction(p, node) is not { } get) return false;
+                            w.Line("if (!(" + Str(ObjectName(p)) + " in $this)) " + DefineGetter(p, get));
+                        }
+                        else if (IsData(p) && !p.IsOverride && !p.IsAbstract) w.Line(Self(p) + " ??= " + Default(p.Type, null) + ";");
                 // Its own initializers, in declaration order (a record's positional properties are its parameters).
                 if (syntax is TypeDeclarationSyntax && type.IsRecord)
                     foreach (var p in ctor.Parameters)
@@ -2610,7 +2651,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     // An auto-property a derived type overrides keeps its value in the derived type's own field: this
                     // initializer sets a field nobody reads. (Recorded for other projects: their derived types say.)
-                    if (OverriddenBelow(p) || HiddenBelow(p)) continue;
+                    if (OverriddenBelow(p)) continue;
                     string? value = null;
                     if (Initializer(p) is { } init)
                     {
@@ -2708,25 +2749,6 @@ namespace Blazor.AutoGen.Generator
         // computes it, where JSON and an object made here keep a plain value.
         internal static string ComputedKey(IPropertySymbol p) => "code:" + p.Name;
 
-        private bool UsedInItsType(IPropertySymbol p) =>
-            p.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).Any(type =>
-            {
-                if (!_models.TryGetValue(type.SyntaxTree, out var model)) _models[type.SyntaxTree] = model = _compilation.GetSemanticModel(type.SyntaxTree);
-                return type.DescendantNodes().OfType<IdentifierNameSyntax>().Where(id => id.Identifier.ValueText == p.Name)
-                    .Any(id => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id, _ct).Symbol, p));
-            });
-
-        // A base's private property a property of the object being made (_concrete) has the name of: its initializer
-        // would set that one's JavaScript property (its own code doesn't read it, see Layout).
-        private bool HiddenBelow(IPropertySymbol p)
-        {
-            if (p.DeclaredAccessibility != Accessibility.Private) return false;
-            var owner = p.ContainingType.OriginalDefinition;
-            for (var t = _concrete; t is not null && !SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, owner); t = t.BaseType)
-                if (t.GetMembers(p.Name).OfType<IPropertySymbol>().Any(x => !x.IsStatic)) return true;
-            return false;
-        }
-
         // A property .NET reads through a virtual call: abstract, virtual or an override.
         private static bool Dispatched(IPropertySymbol p) => !p.IsStatic && (p.IsVirtual || p.IsOverride || p.IsAbstract);
 
@@ -2751,7 +2773,7 @@ namespace Blazor.AutoGen.Generator
         internal static bool HasAccessorCode(IPropertySymbol p, CancellationToken ct) =>
             p.SetMethod is not null && RunsCode(p, ct);
 
-        private List<IPropertySymbol> Getters(INamedTypeSymbol type) => type.IsValueType ? new List<IPropertySymbol>() : Properties(type).Where(Getter).ToList();
+        private List<IPropertySymbol> Getters(INamedTypeSymbol type) => type.IsValueType ? new List<IPropertySymbol>() : Members(type).Where(Getter).ToList();
 
         // Object.defineProperty($this, ...) for each getter of the object's type (Getters): false when one can't be
         // translated (reported).
@@ -2761,10 +2783,13 @@ namespace Blazor.AutoGen.Generator
             {
                 if (GetterFunction(p, node) is not { } get) return false;
                 // A set (an inherited auto setter, a constructor's initializer, JSON) changes nothing a read sees.
-                w.Line("Object.defineProperty($this, " + Str(JsonName(p)) + ", { get: " + get + ", set: () => {}, enumerable: true, configurable: true });");
+                w.Line(DefineGetter(p, get));
             }
             return true;
         }
+
+        private static string DefineGetter(IPropertySymbol p, string get) =>
+            "Object.defineProperty($this, " + Str(ObjectName(p)) + ", { get: " + get + ", set: () => {}, enumerable: true, configurable: true });";
 
         // A getter as a JavaScript function of $this, which is in scope: () => value.
         private string? GetterFunction(IPropertySymbol p, SyntaxNode node)
@@ -2776,6 +2801,20 @@ namespace Blazor.AutoGen.Generator
                 Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' is computed by code that can't be translated: {script.Substring(1)}");
                 return null;
             }
+            // Money.Negated => new Money(-V): the object it makes has the getter too, which makes one...
+            if (!_getting.Add(p.OriginalDefinition))
+            {
+                Error(node, $"'{p.ContainingType.Name}.{p.Name}' is virtual and makes an object that has it too, endlessly; make it a method, or not virtual");
+                return null;
+            }
+            try { return SourceGetter(p, node); }
+            finally { _getting.Remove(p.OriginalDefinition); }
+        }
+
+        private readonly HashSet<ISymbol> _getting = new(SymbolEqualityComparer.Default);
+
+        private string? SourceGetter(IPropertySymbol p, SyntaxNode node)
+        {
             // (a partial property's code is in its implementing part)
             var declaration = Declarations(p, _ct).OrderBy(d => HasBody(d) ? 0 : 1).FirstOrDefault();
             var get = declaration?.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
@@ -2824,7 +2863,9 @@ namespace Blazor.AutoGen.Generator
             if (p.IsStatic || !(p.IsVirtual || p.IsOverride) || p.IsAbstract || t.IsAuto(p)) return null;
             var node = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).First();
             t.Use(node.SyntaxTree);
-            var get = t.GetterFunction(p, node);
+            string? get;
+            try { get = t.GetterFunction(p, node); }
+            catch (InsufficientExecutionStackException) { return "!" + TooDeep; }
             if (get is null || t._diagnostics.Count > 0)
                 return "!" + (t._diagnostics.FirstOrDefault()?.Arguments.LastOrDefault() ?? "it can't be translated");
             return JsMinifier.Minify("($this) => (" + get + ")()");
@@ -2864,9 +2905,7 @@ namespace Blazor.AutoGen.Generator
                     }
                     for (var b = t.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
                         if (b.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => !x.IsStatic) is { } hidden
-                            // A base's private property is another of its own, unless its code reads or sets it: then the
-                            // two would share one JavaScript property.
-                            && (hidden.DeclaredAccessibility != Accessibility.Private || UsedInItsType(hidden)))
+                            && !Hidden(p) && !Hidden(hidden)) // (a private one has a name of its own, see ObjectName)
                             return $"'{t.Name}.{p.Name}' hides '{hidden.ContainingType.Name}.{p.Name}' ('new'): .NET keeps two values, and a JavaScript object has one property of a name";
                 }
             // A property is the JavaScript property of its JSON name: two of one name ('URL' and 'Url', or a
@@ -2874,9 +2913,7 @@ namespace Blazor.AutoGen.Generator
             // (Names are compared ignoring case: .NET's web JSON and the browser's reading match them so.)
             var names = new Dictionary<string, IPropertySymbol>(StringComparer.OrdinalIgnoreCase);
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
-                // (A private property its type's code doesn't use isn't one, as for 'new' above.)
-                foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer && !p.IsOverride && p.Name != "EqualityContract"
-                             && (p.DeclaredAccessibility != Accessibility.Private || UsedInItsType(p))))
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer && !p.IsOverride && p.DeclaredAccessibility == Accessibility.Public))
                 {
                     var name = JsonName(p);
                     if (name == "__proto__")
@@ -2942,12 +2979,12 @@ namespace Blazor.AutoGen.Generator
                 return Error(we, $"'with' on '{baseType.Name}', which a type deriving from it computes a property of by a virtual getter, isn't supported: the copy would hold the getter's value; make the object with 'new'");
             // The structs it holds are copied too, as .NET copies their fields.
             var source = Expr(we.Expression);
-            if (Underlying(type) is INamedTypeSymbol copied && Properties(copied).Any(p => IsData(p) && IsStructDto(p.Type))) source = Copy(copied, source);
+            if (Underlying(type) is INamedTypeSymbol copied && Members(copied).Any(p => IsData(p) && IsStructDto(p.Type))) source = Copy(copied, source);
             var parts = new List<string> { "..." + Wrap(source) };
             foreach (var x in we.Initializer.Expressions)
             {
                 if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && type is INamedTypeSymbol t
-                    && Properties(t).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
+                    && Members(t).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
                     parts.Add(PropertyKey(prop) + ": " + DataValue(prop.Type, a.Right));
                 else Error(x, "only 'Property = value' is supported in 'with'");
             }
@@ -3328,14 +3365,15 @@ namespace Blazor.AutoGen.Generator
         // computes it (Money.Negated). One compiled in a package shows only the property.
         private static bool InsideItself(IPropertySymbol p)
         {
-            if (!p.ContainingType.IsValueType || p.IsStatic || Underlying(p.Type) is not INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } first) return false;
+            if (!p.ContainingType.IsValueType || p.IsStatic || p.OriginalDefinition.Type is ITypeParameterSymbol || Underlying(p.Type) is not INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } first) return false;
             var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             var pending = new Stack<INamedTypeSymbol>();
             pending.Push(first);
             while (pending.Count > 0)
             {
-                var t = pending.Pop().OriginalDefinition;
-                if (SymbolEqualityComparer.Default.Equals(t, p.ContainingType.OriginalDefinition)) return true;
+                // (Pair<int, Pair<int, int>> holds another type. One that never ends, S<S<S<...>>>, can't be held.)
+                var t = pending.Pop();
+                if (SymbolEqualityComparer.Default.Equals(t, p.ContainingType) || seen.Count > 100) return true;
                 if (!seen.Add(t) || IsFramework(t.ContainingNamespace?.ToDisplayString())) continue;
                 foreach (var inner in t.GetMembers().OfType<IPropertySymbol>())
                     if (!inner.IsStatic && Underlying(inner.Type) is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } s) pending.Push(s);
@@ -3399,16 +3437,42 @@ namespace Blazor.AutoGen.Generator
             return found;
         }
 
+        // Its other properties too: the type's own code, and code that can see an internal one, reads and sets them. JSON
+        // doesn't, and each has a name of its own on the object (ObjectName): a base's private V isn't a derived type's V.
+        // (Those of a type compiled elsewhere that aren't in its metadata are set by its recorded constructor.)
+        private static IEnumerable<IPropertySymbol> Members(INamedTypeSymbol type)
+        {
+            var found = Properties(type).ToList();
+            var at = new Dictionary<string, int>();
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                foreach (var p in t.GetMembers().OfType<IPropertySymbol>())
+                    if (Hidden(p) && p.GetMethod is not null && !at.ContainsKey(ObjectName(p))) // the most derived override first
+                    {
+                        at[ObjectName(p)] = found.Count;
+                        found.Add(p);
+                    }
+            return found;
+        }
+
+        internal static bool Hidden(IPropertySymbol p) =>
+            !p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility != Accessibility.Public && p.Name != "EqualityContract" && p.ExplicitInterfaceImplementations.Length == 0;
+
+        // A property's name on the JavaScript object: in JSON's words, or for one JSON doesn't have, $Type_Name (of the type
+        // that first declares it).
+        private static string ObjectName(IPropertySymbol p)
+        {
+            if (!Hidden(p)) return JsonName(p);
+            var first = p;
+            while (first.OverriddenProperty is { } overridden) first = overridden;
+            return "$" + Regex.Replace(first.ContainingType.MetadataName, @"[^A-Za-z0-9]", "_") + "_" + p.Name;
+        }
+
         // A property's name in JSON: its [JsonPropertyName], or its name in camelCase.
         private static string JsonName(IPropertySymbol p) =>
             p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute")
                 ?.ConstructorArguments.FirstOrDefault().Value as string ?? Camel(p.Name);
 
-        private static string PropertyKey(IPropertySymbol p)
-        {
-            var named = p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute");
-            return Key(named?.ConstructorArguments.FirstOrDefault().Value as string ?? Camel(p.Name));
-        }
+        private static string PropertyKey(IPropertySymbol p) => Key(ObjectName(p));
 
         private static string Key(string name) => Regex.IsMatch(name, "^[A-Za-z_$][A-Za-z0-9_$]*$") ? name : Str(name);
 
@@ -3485,7 +3549,8 @@ namespace Blazor.AutoGen.Generator
             while (value is ParenthesizedExpressionSyntax || value is CastExpressionSyntax cast && IsWide(t) && t.SpecialType != SpecialType.System_UInt64
                    && SymbolEqualityComparer.Default.Equals(Underlying(_model.GetTypeInfo(cast, _ct).Type), t))
                 value = value is CastExpressionSyntax wide ? wide.Expression : ((ParenthesizedExpressionSyntax)value).Expression;
-            if (known && value.IsKind(SyntaxKind.DefaultLiteralExpression)) return Default(property, null);
+            // (Of its own type: for x ??= default, a decimal? x's is 0, not null.)
+            if (known && value.IsKind(SyntaxKind.DefaultLiteralExpression)) return Default(_model.GetTypeInfo(value, _ct).ConvertedType ?? property, null);
             if (known && value is DefaultExpressionSyntax) return Default(_model.GetTypeInfo(value, _ct).Type, null);
             if ((IsWide(t) || TextDefault(t) is not null) && value is IdentifierNameSyntax && _model.GetSymbolInfo(value, _ct).Symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } } given
                 && (SymbolEqualityComparer.Default.Equals(Underlying(given.Type), t) || IsWide(t) && (IsWide(Underlying(given.Type)) || IntRange(given.Type) is not null)))
@@ -3494,9 +3559,9 @@ namespace Blazor.AutoGen.Generator
             {
                 if (IsNullLiteral(value)) return "null";
                 if (_model.GetConstantValue(value, _ct) is { HasValue: true, Value: { } constant }) return WideNumber(constant);
-                if (MayRunCode(value) || _model.GetTypeInfo(value, _ct).Type is not { } from) return null;
-                if (WideProperty(value) is { } copied) return copied;
-                return IsChar(from) || IntRange(from) is not null && Underlying(from)!.TypeKind != TypeKind.Enum ? Value(value) : null;
+                if (_model.GetTypeInfo(value, _ct).Type is not { } from) return null;
+                if (IsChar(from) || IntRange(from) is not null && Underlying(from)!.TypeKind != TypeKind.Enum) return Value(value);
+                return MayRunCode(value) ? null : WideProperty(value);
             }
             if (IsDictionary(t) && IsFramework(t.ContainingNamespace?.ToDisplayString()))
                 return value is CollectionExpressionSyntax { Elements.Count: 0 }
@@ -3594,7 +3659,8 @@ namespace Blazor.AutoGen.Generator
             var value = init.Value;
             while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } bang) value = bang.Operand;
             if (value is DefaultExpressionSyntax || value.IsKind(SyntaxKind.DefaultLiteralExpression)) return null;
-            return t.Quietly(() => t.UnusedValue(p.Type, value) ?? t.Expr(init.Value)) is { } code ? JsMinifier.Minify(code) : UntranslatedInitializer;
+            try { return t.Quietly(() => t.UnusedValue(p.Type, value) ?? t.Expr(init.Value)) is { } code ? JsMinifier.Minify(code) : UntranslatedInitializer; }
+            catch (InsufficientExecutionStackException) { return UntranslatedInitializer; }
         }
 
         internal const string UntranslatedInitializer = "!its initializer can't run in the browser";
@@ -3605,23 +3671,30 @@ namespace Blazor.AutoGen.Generator
         /// translated; null when it only gives the properties their initial values, which the initializers record.
         /// </summary>
         /// <param name="always">Even when it only does that: a constructor other projects can't see.</param>
-        public static string? RecordedConstructorScript(IMethodSymbol ctor, Compilation compilation, CancellationToken ct, bool always = false)
+        /// <param name="at">Where to report, for a constructor the compiler writes.</param>
+        public static string? RecordedConstructorScript(IMethodSymbol ctor, Compilation compilation, CancellationToken ct, bool always = false, SyntaxNode? at = null)
         {
             var t = new JsTranslator(compilation, ct) { _recording = true };
             var type = ctor.ContainingType;
-            var node = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).FirstOrDefault();
+            var node = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).FirstOrDefault() ?? at;
+            always |= HasHidden(type);
             // (A record struct's primary constructor even when plain: compiled, it doesn't show it's a record, whose
             // parameters are its properties.)
             if (node is null || !always && t.Plain(type, ctor) && !(type.IsRecord && type.IsValueType && node is TypeDeclarationSyntax)) return null;
             t.Use(node.SyntaxTree);
             var w = new Writer(1);
-            var ok = t.Constructor(type, ctor, w, node);
+            bool ok;
+            try { ok = t.Constructor(type, ctor, w, node); }
+            catch (InsufficientExecutionStackException) { return "!" + TooDeep; }
             if (!ok || t._diagnostics.Count > 0)
                 return "!" + (t._diagnostics.FirstOrDefault()?.Arguments.LastOrDefault() ?? "it can't be translated");
             // $skip: the properties the object being made overrides (see Skips).
             var parameters = new[] { "$this", "$skip" }.Concat(ctor.Parameters.Select(p => Name(p.Name)));
             return JsMinifier.Minify("(" + string.Join(", ", parameters) + ") => {\n" + w + "}");
         }
+
+        // Properties other projects don't see: its constructors, even plain ones, are recorded for what they give them.
+        internal static bool HasHidden(INamedTypeSymbol type) => type.GetMembers().OfType<IPropertySymbol>().Any(p => Hidden(p) && p.GetMethod is not null);
 
         /// <summary>An optional parameter's default, as JavaScript, for its assembly to record.</summary>
         public static string RecordedArgument(IParameterSymbol p, Compilation compilation, CancellationToken ct) =>

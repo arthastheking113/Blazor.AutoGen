@@ -291,7 +291,9 @@ namespace Blazor.AutoGen.Generator
                     static (node, _) => node is PropertyDeclarationSyntax { Parent: TypeDeclarationSyntax } p
                         ? p.Initializer is not null || p.ExpressionBody is not null || p.Modifiers.Any(m => m.Text is "virtual" or "override")
                           || p.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true
-                        : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null },
+                          || !p.Modifiers.Any(m => m.Text == "public") && !p.Modifiers.Any(m => m.Text == "static")
+                        : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null }
+                          || node is FieldDeclarationSyntax { Parent: TypeDeclarationSyntax, AttributeLists.Count: > 0 },
                     static (ctx, _) => (Path: ctx.Node.SyntaxTree.FilePath, ctx.Node.Span))
                 .Collect();
             // <BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData> turns the records off.
