@@ -232,7 +232,7 @@ namespace Blazor.AutoGen.Browser
         /// <summary>The element the event happened on.</summary>
         public Element Target => throw Browser.Only();
 
-        /// <summary>The element whose handler is running.</summary>
+        /// <summary>The element whose handler is running. Read it before the first <c>await</c>: the browser clears it when the handler returns.</summary>
         public Element CurrentTarget => throw Browser.Only();
 
         /// <summary>Whether Ctrl was down.</summary>

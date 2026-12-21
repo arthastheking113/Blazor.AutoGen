@@ -1921,6 +1921,8 @@ namespace Blazor.AutoGen.Generator
         private string Assignment(AssignmentExpressionSyntax a)
         {
             if (a.Left is TupleExpressionSyntax || a.Left is DeclarationExpressionSyntax) return Error(a, "deconstruction isn't supported");
+            // e => _ = Refresh(): the value is evaluated and nothing kept (as a statement, see Translate).
+            if (a.IsKind(SyntaxKind.SimpleAssignmentExpression) && _model.GetOperation(a.Left, _ct) is IDiscardOperation) return Wrap(Value(a.Right));
             if (_model.GetSymbolInfo(a.Left, _ct).Symbol is IEventSymbol) return Error(a, "events aren't supported; use Element.AddEventListener");
             if (UserOperator(a, _model.GetSymbolInfo(a, _ct).Symbol) is { } refused) return refused;
             if (a.Kind() is SyntaxKind.AddAssignmentExpression or SyntaxKind.SubtractAssignmentExpression && IsDelegateCombination(a.Left))

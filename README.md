@@ -1476,7 +1476,7 @@ methods (also across classes), constants and enums. It behaves as .NET 10 does, 
 would differ the generated code does what .NET does:
 
 * **Numbers.** Integers and enums wrap as in unchecked C# (by their own size), division truncates,
-  `/` or `%` by zero throws; casts from `double` saturate to `int` (`(int)1e10` is `int.MaxValue`,
+  `/` or `%` by zero throws; casts from `double` saturate to `int` (a `double` of 1e10 cast to `int` is `int.MaxValue`,
   NaN is 0) and wrap below it, as .NET 10 does; `float` math rounds to single precision; a null
   `int?` makes arithmetic null and comparisons false; a `char` used as a number is its code
   (`c - '0'`, `counts[c]`, `(char)(c + 1)`).
@@ -1632,7 +1632,8 @@ options, `Math.Log(x)` with one argument. Among those that don't work yet: `List
 
 **Event listeners.** `element.AddEventListener("keydown", Ui.OnKey)` adds one from code, and `RemoveEventListener` with the same
 method name removes it, from any method. A lambda can be removed through the variable that holds it
-(`Action<Event> h = e => ...;`), in the method that made it.
+(`Action<Event> h = e => ...;`), in the method that made it. The browser calls listeners and timer callbacks itself, so an
+error in one goes to the console, not to `BlazorAutoGen.onError`: give them their own `try`/`catch`.
 
 **Prices and other `decimal`s.** The methods can hold and pass on a DTO's `decimal` or `long`, not calculate with it, compare
 or show it. Give the DTO a `double`, or the text to show, for what the browser works with.
@@ -1697,7 +1698,7 @@ A `Js` helper takes strings, chars, bools, numbers, enums and arrays of them, wr
 JavaScript literals (escaped, culture-independent). A public method with another parameter type
 gets no helper (BAG033) but other client-only methods can still call it.
 
-**How it works.** Nothing you write runs as .NET; the generator turns it into JavaScript at build
+**How it works.** Nothing a click runs is .NET; the generator turns it into JavaScript at build
 time, in four steps:
 
 ```

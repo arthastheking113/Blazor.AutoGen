@@ -710,6 +710,8 @@ public sealed class ClientOnlyAuditTests
                 public static void OnKey(Event e) => Console.WriteLine("key");
                 public static void Add(Element el) => el.AddEventListener("keydown", OnKey);
                 public static void Remove(Element el) => el.RemoveEventListener("keydown", Ui.OnKey);
+                private static async Task<int> Refresh() { await Task.Delay(1); Console.WriteLine("refreshed"); return 1; }
+                public static void Later(Element el) { el.AddEventListener("x", e => _ = Refresh()); Window.SetTimeout(() => _ = Refresh(), 5); }
                 public static void Once(Element el)
                 {
                     Action<Event> h = e => Console.WriteLine("lambda");
@@ -732,6 +734,8 @@ public sealed class ClientOnlyAuditTests
             U.Add(el); U.Add(el); el.fire(); U.Remove(el); el.fire(); U.Once(el); el.fire();
             """);
         Assert.Equal("key|lambda|local", js.Evaluate("logged.join('|')").AsString());
+        Call(js, "(BlazorAutoGen['Ui'].Later(el), el.fire(), el.on.length = 0, new Promise(r => setTimeout(() => setTimeout(r, 0), 0)))");
+        Assert.Equal("key|lambda|local|refreshed|refreshed", js.Evaluate("logged.join('|')").AsString());
         Assert.Equal(0, js.Evaluate("el.on.length").AsNumber());
     }
 
