@@ -194,16 +194,35 @@ namespace Blazor.AutoGen.Generator
         /// when the type isn't one other assemblies can read as JSON, the initializer can't be translated, or the
         /// constructor only gives the properties their initial values.
         /// </summary>
-        public static ClientDefaultModel[] ReadDefault(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
+        public static IEnumerable<ClientDefaultModel> ReadDefault(SyntaxNode syntax, SemanticModel model, CancellationToken ct) =>
+            model.Compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null ? Array.Empty<ClientDefaultModel>()
+                : ReadValues(syntax, model, ct).Concat(ReadHiddenJson(syntax, model, ct));
+
+        // A member in the type's JSON that other projects don't see whole: [JsonInclude] or [JsonExtensionData] on one that
+        // isn't public, or on a public property whose setter isn't.
+        private static IEnumerable<ClientDefaultModel> ReadHiddenJson(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
+        {
+            if (syntax is not (PropertyDeclarationSyntax or FieldDeclarationSyntax) || syntax is not MemberDeclarationSyntax { AttributeLists.Count: > 0 } member) yield break;
+            foreach (var symbol in member is FieldDeclarationSyntax fields ? fields.Declaration.Variables.Select(v => model.GetDeclaredSymbol(v, ct)) : new[] { model.GetDeclaredSymbol(member, ct) })
+                if (symbol is { IsStatic: false } && IsRecordedType(symbol.ContainingType)
+                    && (symbol.DeclaredAccessibility != Accessibility.Public || symbol is IPropertySymbol { SetMethod: { DeclaredAccessibility: not Accessibility.Public } } or IPropertySymbol { GetMethod: { DeclaredAccessibility: not Accessibility.Public } })
+                    && symbol.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() is "System.Text.Json.Serialization.JsonIncludeAttribute" or "System.Text.Json.Serialization.JsonExtensionDataAttribute"))
+                    yield return new ClientDefaultModel(JsTranslator.MetadataName(symbol.ContainingType), JsTranslator.HiddenJsonKey, $"!'{symbol.ContainingType.Name}.{symbol.Name}' isn't public, or its setter isn't, and is in its JSON, which the browser's JSON doesn't do");
+        }
+
+        private static ClientDefaultModel[] ReadValues(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
         {
             var none = Array.Empty<ClientDefaultModel>();
-            if (model.Compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return none;
             // A constructor that runs code (see JsTranslator.Plain): its body, as a function, or why it can't be one.
             if (syntax is ConstructorDeclarationSyntax or TypeDeclarationSyntax)
             {
                 var ctor = syntax is TypeDeclarationSyntax td
                     ? (model.GetDeclaredSymbol(td, ct) as INamedTypeSymbol)?.InstanceConstructors.FirstOrDefault(c => c.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct) == td))
                     : model.GetDeclaredSymbol(syntax, ct) as IMethodSymbol;
+                // The constructor the compiler writes for class Circle : Shape, where Shape's own isn't one other projects see.
+                if (ctor is null && syntax is TypeDeclarationSyntax { ParameterList: null, BaseList: not null } && model.GetDeclaredSymbol(syntax, ct) is INamedTypeSymbol { TypeKind: TypeKind.Class } derived
+                    && IsRecordedType(derived) && JsTranslator.IsRecordedData(derived) && JsTranslator.HasUnseenBase(derived))
+                    return ReadImplicit(derived, syntax, model, ct);
                 if (ctor is null || ctor.IsStatic || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsRecordedData(ctor.ContainingType)) return none;
                 // A non-public one only when System.Text.Json reads the type with it ([JsonConstructor]): other projects
                 // can't see it in metadata, so its parameters are recorded too (".json").
@@ -222,12 +241,6 @@ namespace Blazor.AutoGen.Generator
                 var parameters = ctor.Parameters.Select(x => x.Name + "\u0002" + (x.HasExplicitDefaultValue ? JsTranslator.RecordedArgument(x, model.Compilation, ct) : ""));
                 return new[] { made, new ClientDefaultModel(type, JsTranslator.JsonConstructorKey, string.Join("\u0001", new[] { key }.Concat(parameters))) };
             }
-            // A member that isn't public and is in the type's JSON ([JsonInclude], [JsonExtensionData]).
-            if (syntax is MemberDeclarationSyntax { AttributeLists.Count: > 0 } member)
-                foreach (var symbol in member is FieldDeclarationSyntax fields ? fields.Declaration.Variables.Select(v => model.GetDeclaredSymbol(v, ct)) : new[] { model.GetDeclaredSymbol(member, ct) })
-                    if (symbol is { IsStatic: false } && symbol.DeclaredAccessibility != Accessibility.Public && IsRecordedType(symbol.ContainingType)
-                        && symbol.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() is "System.Text.Json.Serialization.JsonIncludeAttribute" or "System.Text.Json.Serialization.JsonExtensionDataAttribute"))
-                        return new[] { new ClientDefaultModel(JsTranslator.MetadataName(symbol.ContainingType), JsTranslator.HiddenJsonKey, $"!'{symbol.ContainingType.Name}.{symbol.Name}' isn't public and is in its JSON, which the browser's JSON doesn't do") };
             if (syntax is not PropertyDeclarationSyntax property || model.GetDeclaredSymbol(property, ct) is not IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } p
                 || !IsRecordedType(p.ContainingType)) return none;
             if (p.DeclaredAccessibility == Accessibility.Public) return ReadProperty(p, model, ct);
@@ -235,11 +248,15 @@ namespace Blazor.AutoGen.Generator
             // another project sees of it is recorded as a public one's is.
             if (!JsTranslator.Hidden(p) || !JsTranslator.IsRecordedData(p.ContainingType)) return none;
             var seen = p.DeclaredAccessibility == Accessibility.Private ? none : ReadProperty(p, model, ct);
-            return p.ContainingType.TypeKind == TypeKind.Class && p.ContainingType.InstanceConstructors.FirstOrDefault(c => c.IsImplicitlyDeclared && c.Parameters.Length == 0) is { } implicitOne
-                   && JsTranslator.RecordedConstructorScript(implicitOne, model.Compilation, ct, at: property) is { } initial
-                ? seen.Append(new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.ConstructorKey(implicitOne), initial)).ToArray()
-                : seen;
+            // (Once, from the type's first such property.)
+            return p.ContainingType.TypeKind == TypeKind.Class && SymbolEqualityComparer.Default.Equals(p, p.ContainingType.GetMembers().OfType<IPropertySymbol>().First(x => JsTranslator.Hidden(x) && x.GetMethod is not null))
+                ? seen.Concat(ReadImplicit(p.ContainingType, property, model, ct)).ToArray() : seen;
         }
+
+        private static ClientDefaultModel[] ReadImplicit(INamedTypeSymbol type, SyntaxNode at, SemanticModel model, CancellationToken ct) =>
+            type.InstanceConstructors.FirstOrDefault(c => c.IsImplicitlyDeclared && c.Parameters.Length == 0) is { } implicitOne
+            && JsTranslator.RecordedConstructorScript(implicitOne, model.Compilation, ct, at: at) is { } initial
+                ? new[] { new ClientDefaultModel(JsTranslator.MetadataName(type), JsTranslator.ConstructorKey(implicitOne), initial) } : Array.Empty<ClientDefaultModel>();
 
         private static ClientDefaultModel[] ReadProperty(IPropertySymbol p, SemanticModel model, CancellationToken ct)
         {

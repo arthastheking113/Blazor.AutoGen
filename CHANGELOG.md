@@ -12,7 +12,8 @@ All notable changes to this project are documented here. The format follows
   long expression in an initializer: `[ClientOnly]` code that needs such a type is now a build error, other code builds.
 - **Fixed: data types' properties that aren't public** in `[ClientOnly]` methods: a `protected` or `internal` virtual one read
   as nothing, a `private` or `internal` one lost its initializer, and a base's shared its value with a derived type's of the
-  same name. `[JsonInclude]` with a private setter on another project's type is the build error it is on the project's own.
+  same name. A base constructor that sets a get-only property a derived type overrides, or that is `private protected`,
+  does what it does in .NET, and an object made inside another project's type has its own values. `[JsonInclude]` with a private setter on another project's type is the build error it is on the project's own.
 - **Fixed: libraries on C# 7.3 build again.** The recorded initializers' file had `#nullable enable`.
 - **Fixed: `Http.PostJson(url, item!)` and `(item)`** sent the object as it was, `[JsonIgnore]`d properties included.
   `double.Parse(s!, CultureInfo.InvariantCulture)` threw, and named arguments with `!` escaped the order check.

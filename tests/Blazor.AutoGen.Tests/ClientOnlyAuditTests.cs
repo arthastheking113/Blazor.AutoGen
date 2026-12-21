@@ -291,6 +291,72 @@ public sealed class ClientOnlyAuditTests
         Assert.Equal("q1|8|6", Call(js, "BlazorAutoGen['Ui'].J()").AsString());
     }
 
+    // Found by comparing random data types, in one project and compiled in another: objects made inside a recorded one, a
+    // base constructor that sets a get-only property an override has its own value of, a base constructor other projects
+    // don't see, two types of one name in a chain, ++ on a virtual property by its bare name, an explicit interface
+    // property with code, a private property whose initializer can't be translated and nobody here reads.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Random_data_types_agree_with_dotnet(bool elsewhere)
+    {
+        const string types = """
+            namespace A1 { public class Entity { private string Tag { get; set; } = "base"; public virtual string BaseTag => Tag; } }
+            namespace B1 { public class Entity : A1.Entity { private string Tag { get; set; } = "derived"; public virtual string OwnTag => Tag; } }
+            namespace T
+            {
+                public class Node { public virtual string W { get; set; } = "w"; public int Id { get; set; } public Node() { Id = 1; } }
+                public class Folder : Node { public override string W { get; set; } = "folder"; public Node Root { get; set; } = new Node(); }
+                public class Tree { public virtual Node Root => new Node { Id = 3 }; }
+                public class Nk { public virtual string Kind { get; } public Nk() { Kind = "node"; } }
+                public class Fk : Nk { public override string Kind { get; } = "folder"; }
+                public abstract class Shape { public string Kind { get; set; } = "none"; private protected Shape() { Kind = "shape"; } }
+                public class Circle : Shape { public double R { get; set; } }
+                public class Doc { [System.Text.Json.Serialization.JsonInclude] internal string Kind { get; set; } = "ab"; public virtual string Label => Kind + "!"; }
+                public class Vx { public virtual int Extra { get; set; } public int Q { get; set; } private int Z { get; set; } = 3; public Vx() { Extra++; Extra += 2; Z += 4; Q = Z++; Q += Z; } }
+                public interface INamed { string Name { get; set; } }
+                public class Ex : INamed { public string Title { get; set; } = "t"; string INamed.Name { get => Title; set => Title = value; } }
+                public class Lz { public int A { get; set; } = 2; private Lazy<string> L { get; set; } = new(() => "x"); }
+                public class Bse { public int Id { get; set; } }
+                public class Dr : Bse { internal bool Dirty { get; set; } }
+            }
+            """;
+        const string code = """
+            public class Ak : T.Nk { public override string Kind { get; } = "app"; }
+            public class Ac : T.Circle { public int V { get; set; } = 6; }
+            [ClientOnly] public static partial class Ui
+            {
+                public static string M()
+                {
+                    var f = new T.Folder(); var e = new B1.Entity(); var v = new T.Vx();
+                    return $"{f.W}{f.Root.W}{f.Root.Id}{new T.Tree().Root.W}{new T.Tree().Root.Id}|{new T.Fk().Kind}|{new T.Nk().Kind}|{new Ak().Kind}|{new T.Circle().Kind}|{new Ac().Kind}|"
+                        + $"{e.BaseTag},{e.OwnTag}|{new T.Doc().Label}|{v.Extra},{v.Q}|{new T.Ex().Title}|{new T.Lz().A}";
+                }
+                public static async Task<string> J()
+                {
+                    await Http.PostJson("e", new T.Bse { Id = 3 });
+                    return $"{(await Http.GetJson<T.Fk>("e")).Kind}|{(await Http.GetJson<T.Circle>("e")).Kind}|{(await Http.GetJson<Ak>("e")).Kind}|{(await Http.GetJson<T.Folder>("e")).Root.W}|{(await Http.GetJson<T.Lz>("e")).A}";
+                }
+                // What a library sees of an object: not its private properties.
+                public static string Text() => JsObject.Global("JSON").Call<string>("stringify", new B1.Entity());
+            }
+            """;
+        var js = elsewhere ? Elsewhere(types, code) : Run(types + code).Engine;
+        js.Execute("responses.e = {};");
+        Assert.Equal("folderw1w3|folder|node|app|shape|shape|base,derived|ab!|3,15|t|2", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
+        Assert.Equal("folder|shape|app|w|2", Call(js, "BlazorAutoGen['Ui'].J()").AsString());
+        Assert.Equal("{\"baseTag\":\"base\",\"ownTag\":\"derived\"}", Call(js, "BlazorAutoGen['Ui'].Text()").AsString());
+    }
+
+    // The limit on constructors run is for one object, not for the class.
+    [Fact]
+    public void Many_objects_in_one_class_are_fine()
+    {
+        var makes = string.Concat(Enumerable.Repeat("n += new N().Id; ", 600));
+        var (js, _) = Run("public class N { public int Id { get; set; } public N() { Id = 1; } } [ClientOnly] public static partial class Ui { public static int M() { var n = 0; " + makes + "return n; } }");
+        Assert.Equal(600, Call(js, "BlazorAutoGen['Ui'].M()").AsNumber());
+    }
+
     // An internal property the code sees keeps what it's given and its initializer; JSON doesn't have it.
     [Fact]
     public void Internal_properties_are_kept_and_not_sent()
