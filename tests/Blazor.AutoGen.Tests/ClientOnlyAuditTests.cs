@@ -386,6 +386,63 @@ public sealed class ClientOnlyAuditTests
         SameAsDotnet(js, output, "F.Ops");
     }
 
+    // Italian and Spanish write 1234,5 and 1.234.567,5: the separator shows only in a longer number.
+    [Fact]
+    public void Numbers_parse_in_languages_that_dont_group_four_digits()
+    {
+        var (js, _) = Run("[ClientOnly] public static partial class Ui { public static string P(string s) { try { return double.Parse(s).ToString(System.Globalization.CultureInfo.InvariantCulture); } catch (Exception e) { return \"bad\"; } } }");
+        js.Execute("""
+            globalThis.sep = '.';
+            globalThis.Intl = { NumberFormat: function () { return {
+                formatToParts: x => [{ type: 'minusSign', value: '-' }, { type: 'integer', value: '1' }, ...(Math.abs(x) >= 10000 ? [{ type: 'group', value: sep }, { type: 'integer', value: '234' }] : []),
+                                     { type: 'decimal', value: ',' }, { type: 'fraction', value: '5' }],
+                format: x => Number.isNaN(x) ? 'NaN' : x === Infinity ? '∞' : String(x) }; } };
+            """);
+        Assert.Equal("1234.56|1500|bad", js.Evaluate("['1.234,56', '1.500', '1,5,5'].map(BlazorAutoGen['Ui'].P).join('|')").AsString());
+    }
+
+    // .NET takes a typed space for a no-break group separator among the digits, not after the sign.
+    [Fact]
+    public void A_space_after_the_sign_isnt_a_group_separator()
+    {
+        var (js, _) = Run("[ClientOnly] public static partial class Ui { public static string P(string s) { try { return double.Parse(s).ToString(System.Globalization.CultureInfo.InvariantCulture); } catch (Exception e) { return \"bad\"; } } }");
+        js.Execute("""
+            globalThis.Intl = { NumberFormat: function () { return {
+                formatToParts: x => [{ type: 'integer', value: '1' }, { type: 'group', value: '\u202f' }, { type: 'decimal', value: ',' }],
+                format: x => Number.isNaN(x) ? 'NaN' : x === Infinity ? '∞' : String(x) }; } };
+            """);
+        Assert.Equal("bad|bad|1234.5|-1234", js.Evaluate("['- 1', '+ 5', '1 234,5', '-1 234'].map(BlazorAutoGen['Ui'].P).join('|')").AsString());
+    }
+
+    // An onError that is async and fails: its error and the method's are both logged, and no promise is left rejected.
+    [Fact]
+    public void An_async_onError_that_fails_is_reported()
+    {
+        var (js, _) = Run("[ClientOnly] public static partial class Ui { public static void Bad() => throw new Exception(\"first\"); }");
+        js.Execute("BlazorAutoGen.onError = async () => { throw new Error('second'); }; BlazorAutoGen.$run('Ui', 'Bad');");
+        Assert.Equal("Error: second|[ClientOnly] Ui.Bad failed: Error: first", js.Evaluate("logged.join('|')").AsString());
+        js.Execute("logged.length = 0; BlazorAutoGen.onError = async () => { }; BlazorAutoGen.$run('Ui', 'Bad');");
+        Assert.Equal(0, js.Evaluate("logged.length").AsNumber());
+    }
+
+    // An app's own template that writes a placeholder twice runs what it stands for once.
+    [Fact]
+    public void A_placeholder_written_twice_is_evaluated_once()
+    {
+        var (js, _) = Run("""
+            [BrowserType] public class Sz { [JsTemplate("{this}.w * {this}.h")] public int Area() => 0; [JsTemplate("({this}.w + {this}.h)")] public int Half => 0; }
+            public static class My { [JsTemplate("({0} + '|' + {0} + {1})")] public static string Twice(string s, int n) => ""; }
+            [ClientOnly] public static partial class Ui
+            {
+                private static string Nx(List<string> l) { l.Add("n"); return "n" + l.Count; }
+                private static Sz G(List<string> l) { l.Add("g"); return JsObject.Global("size").As<Sz>(); }
+                public static string M() { var l = new List<string>(); Sz? none = null; return My.Twice(Nx(l), 4) + G(l).Area() + G(l).Half + l.Count + (none?.Area() == null); }
+            }
+            """);
+        js.Execute("globalThis.size = { w: 2, h: 3 };");
+        Assert.Equal("n1|n14653True", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
+    }
+
     // The records are written in every project with data types: in any C# version, and only when they're turned on.
     [Fact]
     public void Records_compile_in_an_old_csharp_project()

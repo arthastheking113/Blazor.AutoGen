@@ -732,7 +732,8 @@ namespace Blazor.AutoGen.Generator
                 return name + " runs on the server: from the browser, call its endpoint with Http.GetJson<T>(url) or Http.PostJson(url, body)";
             if (IsAppCode(m.ContainingType))
                 return name + " is .NET code, which isn't in the browser: mark its class [ClientOnly] to translate it too, or reach the server through Http";
-            return name + " has no JavaScript equivalent";
+            return name + (Builtins.Keys.Any(k => k.StartsWith(TypeKey(m.ContainingType.OriginalDefinition) + "." + m.Name + "(", StringComparison.Ordinal))
+                ? " has no JavaScript equivalent with these parameters (another form of it does)" : " has no JavaScript equivalent");
         }
 
         private static bool HasRemote(ISymbol s) => s.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "Blazor.AutoGen.RemoteAttribute");
@@ -807,7 +808,7 @@ namespace Blazor.AutoGen.Generator
                 case IPropertySymbol p:
                 {
                     var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiverCode ?? (receiver is null ? _self : Wrap(p.Name == "HasValue" && IsNullable(p.ContainingType) ? NullTested(receiver) : Expr(receiver)));
-                    if (PropertyTemplate(p, write) is { } template) return Substitute(template, self, new List<string>(), node);
+                    if (PropertyTemplate(p, write) is { } template) return write ? Substitute(template, self, new List<string>(), node) : CallTemplate(template, self, new List<string>(), node);
                     if (p.IsStatic && IsClientOnly(p.ContainingType)) return Error(node, $"'{p.ContainingType.Name}.{p.Name}': a [ClientOnly] class keeps no state");
                     if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
                     if (self is null) return Error(node, $"'{p.Name}' has no receiver");
@@ -3125,11 +3126,16 @@ namespace Blazor.AutoGen.Generator
         // or literals, nothing runs between.)
         private string CallTemplate(string template, string? self, List<string> args, SyntaxNode node)
         {
-            if (self is null || self.Length > 0 && self[0] == Binding || !template.Contains("{this}") || args.All(a => IsSimple(a) || IsLiteralCode(a)))
-                return Substitute(template, self, args, node);
+            bool Plain(string code) => IsSimple(code) || IsLiteralCode(code);
+            // An app's own template may write a placeholder twice, "{0} + {0}": what it stands for still runs once.
+            var twice = !template.Contains("await ") && Placeholder.Matches(template).Cast<Match>().GroupBy(m => m.Groups[1].Value).Any(g => g.Count() > 1
+                && (g.Key == "this" ? self is not null && !Plain(self) : int.TryParse(g.Key, out var i) && i < args.Count && !Plain(args[i])));
+            var bound = self is { Length: > 0 } && self[0] == Binding;
+            if (!twice && (self is null || bound || !template.Contains("{this}") || args.All(Plain))) return Substitute(template, self, args, node);
             var names = args.Select((_, i) => "$a" + i).ToList();
-            var body = Substitute(template, "$t", names, node);
-            return "(($t" + string.Concat(names.Select(n => ", " + n)) + ") => " + body + ")(" + self + string.Concat(args.Select(a => ", " + a)) + ")";
+            var holds = self is not null && !bound;
+            var body = Substitute(template, holds ? "$t" : self, names, node);
+            return "((" + string.Join(", ", (holds ? new[] { "$t" } : Array.Empty<string>()).Concat(names)) + ") => " + body + ")(" + string.Join(", ", (holds ? new[] { self! } : Array.Empty<string>()).Concat(args)) + ")";
         }
 
         private string Substitute(string template, string? self, List<string> args, SyntaxNode node)

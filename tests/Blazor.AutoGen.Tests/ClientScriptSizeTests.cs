@@ -120,8 +120,8 @@ public sealed class ClientScriptSizeTests
 
     [Theory]
     [InlineData("toggle", 800, 450)]
-    [InlineData("sample", 4_700, 2_000)] // with the check that Http.GetJson<int> reads an int as .NET does
-    [InlineData("everything", 27_900, 8_400)] // with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
+    [InlineData("sample", 4_750, 2_000)] // with the check that Http.GetJson<int> reads an int as .NET does
+    [InlineData("everything", 28_000, 8_400)] // with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
     public void The_script_carries_only_the_helpers_its_methods_use(string app, int plainBudget, int brotliBudget)
     {
         var script = app switch

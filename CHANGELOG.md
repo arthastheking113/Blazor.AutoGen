@@ -25,6 +25,9 @@ All notable changes to this project are documented here. The format follows
   `float` halfway between two; `null` strings' `ToString()`; `order.Status is Status.Live`; C# 14's `element?.TextContent = text`;
   a `long` or `decimal` property given what a call returns as an `int`; `with` on a null record throws; a record argument
   whose property the initializer sets again still runs; a null `char?` cast to `byte?` or `short?` stays null.
+- **Fixed: `double.Parse` in Italian, Spanish, Polish and Portuguese browsers** read no group separators (`"1.234,56"`), and
+  took a space after the sign in French ones. An `async` `BlazorAutoGen.onError` that fails is logged with the error it
+  was given, and an app's `[JsTemplate]` that writes a placeholder twice evaluates it once.
 - **Changed: BAG034** isn't reported in libraries and test projects. Turning the records of data types off
   (`BlazorAutoGenRecordClientData`) now also skips their cost on each edit.
 - **Changed: a smaller `[ClientOnly]` script.** Casing takes the browser's mapping of each code point and carries only

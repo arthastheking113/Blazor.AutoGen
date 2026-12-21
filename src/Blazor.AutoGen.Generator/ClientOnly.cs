@@ -378,8 +378,9 @@ namespace Blazor.AutoGen.Generator
         private const string EntryRuntime =
             "const $report = (e, c, m) => {\n" +
             "  const h = $B.onError;\n" +
-            "  if (typeof h === \"function\") { try { h(e, c + \".\" + m); return; } catch (x) { console.error(x); } }\n" +
-            "  console.error(\"[ClientOnly] \" + c + \".\" + m + \" failed:\", e);\n" +
+            "  const log = x => { if (x) console.error(x); console.error(\"[ClientOnly] \" + c + \".\" + m + \" failed:\", e); };\n" +
+            "  if (typeof h !== \"function\") return log();\n" +
+            "  try { h(e, c + \".\" + m)?.then?.(undefined, log); } catch (x) { log(x); }\n" +
             "};\n" +
             "$B.$run = (c, m, ...a) => {\n" +
             "  const f = $B[c]?.[m];\n" +
@@ -644,7 +645,7 @@ namespace Blazor.AutoGen.Generator
             const $culture = inv => inv ? $invariant : $current ??= (() => {
               try {
                 const f = new Intl.NumberFormat(), c = { ...$invariant };
-                for (const p of f.formatToParts(-1234.5)) {
+                for (const p of f.formatToParts(-1234567.5)) { // (Italian and Spanish don't group four digits)
                   if (p.type === "decimal") c.d = p.value;
                   else if (p.type === "group") c.g = p.value === "\u202f" ? "\u00a0" : p.value; // as .NET has it (French)
                 }
@@ -708,13 +709,15 @@ namespace Blazor.AutoGen.Generator
               if (head.replace(/^[+-]/, "").startsWith(c.g)) throw $bad(s); // a group separator comes after a digit
               if (c.d !== "." && c.g !== "." && t.includes(".")) throw $bad(s); // "1.5" isn't a number in French
               let i = head.split(c.g).join("");
+              if (/^[+-] /.test(i)) throw $bad(s);
               if (c.g === "\u00a0" || c.g === "\u202f") i = i.replace(/ /g, ""); // .NET takes a typed space for either no-break space
               const n = i + (k >= 0 ? "." + t.slice(k + c.d.length) : e >= 0 ? t.slice(e) : "");
               if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(n)) return Number(n);
               if (/\0$/.test(s)) throw $bad(s); // NULs only after digits
               const u = t.replace(/^[+-]/, "").toLowerCase();
               // Only the culture's own symbols: "Infinity" invariantly, "\u221e" in most languages.
-              if (u === c.inf.toLowerCase() && (t[0] !== "-" || s.replace($ws, "").startsWith(c.m))) return t[0] === "-" ? -Infinity : Infinity;
+              if (t[0] === "-" && !s.replace($ws, "").startsWith(c.m)) throw $bad(s);
+              if (u === c.inf.toLowerCase()) return t[0] === "-" ? -Infinity : Infinity;
               if (u === c.nan.toLowerCase()) return NaN;
               throw $bad(s);
             };

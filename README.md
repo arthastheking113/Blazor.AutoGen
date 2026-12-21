@@ -1603,7 +1603,8 @@ Of .NET's own members, these work:
   `Floor`, `Ceiling`, `Truncate`, `Sqrt`, `Cbrt`, `Pow`, `Exp`, the logarithms and the trigonometric ones.
 * **Tasks:** `Task.Delay`, `WhenAll`, `FromResult`, `CompletedTask`, `ConfigureAwait`.
 
-Among those that don't yet: `Math.Round`, `List.Remove`, `Sort` and `Find`, `int.TryParse` (no `out`), `char.IsDigit`, `s[1..]`,
+In these forms: `Trim()` without characters, `IndexOf` and `LastIndexOf` without a start, `Split` with one separator and no
+options, `Math.Log(x)` with one argument. Among those that don't work yet: `Math.Round`, `List.Remove`, `Sort` and `Find`, `int.TryParse` (no `out`), `char.IsDigit`, `s[1..]`,
 `is { } x` and `Uri.EscapeDataString` (for a URL, `JsObject.Global("globalThis").Call<string>("encodeURIComponent", text)`). Your own browser APIs can be added with `[BrowserType]` and
 `[JsTemplate("...")]`, the way the types above are written.
 
@@ -1724,7 +1725,7 @@ what the methods it calls throw, as in .NET. If the script tag is missing, a cli
 add instead of throwing `BlazorAutoGen is not defined`; if the loaded script doesn't have the
 method (an old cached copy), `$run` says so.
 
-**Size.** The served script is one minified line: whitespace and comments go (inside a template literal's
+**Size.** The served script is minified: whitespace and comments go (inside a template literal's
 `${...}` too), a number loses parentheses it doesn't need, strings, templates' text and regular expressions stay as
 they are. A class's methods call each other through a short name (`$C`); other names aren't shortened, since Brotli
 takes care of repetition (shortening the helpers' names saves 2.5% after Brotli).
@@ -1875,8 +1876,7 @@ severity settings both work.
   sent as one JSON array).
 * Class-first authoring (`[Remote]` on a class instead of an interface) isn't supported.
 * `[ClientOnly]` methods run as JavaScript, so only the subset of C# listed under
-  [Client-only methods](#client-only-methods-clientonly-opt-in) is allowed, numbers are doubles
-  (integer overflow and division by zero behave as in JavaScript), and they can't be called from
+  [Client-only methods](#client-only-methods-clientonly-opt-in) is allowed, and they can't be called from
   .NET code through `IJSRuntime` yet. A standalone WebAssembly app or a Blazor Hybrid app has no
   server to serve their script.
 * A remote interface or method can't be generic itself (BAG005, BAG002): an endpoint has one
