@@ -23,7 +23,8 @@ All notable changes to this project are documented here. The format follows
   threw in the browser. `sbyte` and `short` `/= -1` wrap, numbers have the signs and separators of Hebrew, Arabic, Persian
   and French as .NET has them, a `Js` helper keeps `params`, and the script loads in Safari before 16.4 when it sends text as JSON.
   `[new() { ... }]` builds with the .NET 8 SDK too, a null text or list throws before its arguments are checked, and
-  `[.. l, F(), .. l]` copies `l` after `F` has run.
+  `[.. l, F(), .. l]` copies `l` after `F` has run where .NET does. `q.X = F()` writes to the struct `q` holds once `F` has
+  run, and a missing required property's message lists the names in .NET's order.
 
 - **Added: `[ClientOnly]` methods, C# that runs in the browser as JavaScript** (opt-in). Mark a
   `static partial class` with `[ClientOnly]` and the generator translates its methods (a checked

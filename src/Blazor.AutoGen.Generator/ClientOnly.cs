@@ -411,6 +411,8 @@ namespace Blazor.AutoGen.Generator
             // A data type's = Guid.NewGuid() and = DateTime.UtcNow. (crypto.randomUUID needs HTTPS, getRandomValues doesn't.)
             "const $newGuid = () => \"10000000-1000-4000-8000-100000000000\".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));\n" +
             "const $now = () => new Date().toISOString();\n" +
+            // The element of an array, read when called: a[i].X = F() writes what a[i] is once F has run.
+            "const $slot = (a, i) => { $range(i, a.length); return () => a[i]; };\n" +
             "const $newList = a => { if (!($ver in a)) a[$ver] = 0; return a; };\n" +
             // JSON read: the value once shape has made it what System.Text.Json makes (see JsTranslator.JsonShape).
             "const $json = (p, shape) => p.then(v => shape(v, \"$\"));\n" +
@@ -423,7 +425,7 @@ namespace Blazor.AutoGen.Generator
             "const $jvInt = (v, k, type, path, min = -2147483648, max = 2147483647) => {\n" +
             "  if (v == null) return v;\n" +
             "  if (typeof v === \"string\" && k !== \"e\") { if (!(k === \"u\" ? /^\\d+$/ : /^[+-]?\\d+$/).test(v)) throw $jsonNull(type, path); v = Number(v); }\n" +
-            "  if (typeof v !== \"number\" || !Number.isInteger(v) || v < min || v > max || k === \"u\" && Object.is(v, -0)) throw $jsonNull(type, path);\n" +
+            "  if (typeof v !== \"number\" || !Number.isInteger(v) || v < min || v > max || !min && Object.is(v, -0)) throw $jsonNull(type, path);\n" +
             "  return v + 0;\n" +
             "};\n" +
             "const $jvReal = (v, k, type, path) => {\n" +

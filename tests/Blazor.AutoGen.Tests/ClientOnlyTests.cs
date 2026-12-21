@@ -1148,6 +1148,63 @@ public sealed class ClientOnlyTests
         Assert.StartsWith("3,1,4,12345,608,915,2,104104104,104", SameAsDotnet(js, output, "W.Ops"));
     }
 
+    // Spreads copied late (short, counted) or one after the other, with .NET's message for a null one; and a struct's
+    // property set to a value that replaces the struct meanwhile: written to the new one.
+    [Fact]
+    public void Spreads_in_order_and_structs_replaced_meanwhile_are_dotnets()
+    {
+        if (Environment.Version.Major < 10) return;
+        var (js, output) = Run("""
+            namespace Z
+            {
+                public struct P { public int X { get; set; } public int Y { get; set; } public string? S { get; set; } public double D { get; set; } public int? N { get; set; } }
+                [ClientOnly]
+                public static partial class Ops
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return e.Message; } }
+                    private static int Add(List<int> l) { l.Add(2); return 9; }
+                    private static string J(IEnumerable<int> l) => string.Join(",", l);
+                    private static string T(P p) => p.X + "," + p.Y + "," + p.S + "," + p.D + "," + p.N;
+                    private static int Rep(P[] a, int i) { a[i] = new P { X = 9, Y = 9, S = "r", D = 9 }; return 1; }
+                    public static string Nulls()
+                    {
+                        var r = new List<string>(); List<int> l = [1]; IEnumerable<int> e = l;
+                        List<int>? nl = null; IEnumerable<int>? ne = null; int[]? na = null; string? ns = null;
+                        r.Add(M(() => { List<int> x = [.. ne!, 0]; return J(x); }));
+                        r.Add(M(() => { List<int> x = [0, 0, 0, .. nl!]; return J(x); }));
+                        r.Add(M(() => { int[] x = [.. l, .. na!]; return J(x); }));
+                        r.Add(M(() => { int[] x = [.. e, .. na!]; return J(x); }));
+                        r.Add(M(() => { char[] x = ['a', 'b', 'c', .. ns!]; return "" + x.Length; }));
+                        r.Add(M(() => { double[] x = [0, 0, 0, .. na!]; return "" + x.Length; }));
+                        return string.Join("|", r);
+                    }
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        List<int> l = [1]; List<int> a1 = [.. l, Add(l), .. l]; r.Add(J(a1));
+                        l = [1]; List<int> a2 = [0, .. l, Add(l), .. l]; r.Add(J(a2));
+                        l = [1]; List<int> a3 = [Add(l), .. l, Add(l), .. l]; r.Add(J(a3));
+                        l = [1]; IEnumerable<int> e = l; List<int> a4 = [.. e, Add(l), .. e]; r.Add(J(a4));
+                        l = [1]; int[] a5 = [.. l, Add(l), .. e, .. l]; r.Add(J(a5));
+                        var q = new P { X = 2, Y = 3, S = "a", D = 1.5 };
+                        int F() { q = new P { X = 9, Y = 9, S = "z", D = 9 }; return 1; }
+                        q.X = F(); r.Add(T(q)); q.X = 2; q.X += F(); r.Add(T(q)); q.D *= F() + 1; r.Add(T(q)); q.S += F(); r.Add(T(q)); q.N = F(); r.Add(T(q)); q.N = 5; q.N -= F(); r.Add(T(q));
+                        q.Y = (q = new P { X = 5, Y = 50 }).X; r.Add(T(q));
+                        var a = new P[2]; a[0].X = Rep(a, 0); r.Add(T(a[0])); a[0].X = 3; a[0].X += Rep(a, 0); r.Add(T(a[0])); a[1].S += Rep(a, 1); r.Add(T(a[1]));
+                        var i = 0; a[i++].Y += Rep(a, 0) + i; r.Add(i + ":" + T(a[0]));
+                        r.Add(M(() => { a[5].X = Rep(a, 1); return "none"; }));
+                        var other = new P { X = int.Parse("4") }; other.Y = int.Parse("6"); other.Y += int.Parse("1"); r.Add(T(other));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        // (As the .NET 10 SDK compiles them: Roslyn 4.8, which this test's .NET side has, throws otherwise for some.)
+        const string collection = "Value cannot be null. (Parameter 'collection')", reference = "Object reference not set to an instance of an object.";
+        Assert.Equal(string.Join("|", collection, collection, reference, collection, collection, reference), Call(js, "BlazorAutoGen['Z.Ops'].Nulls()").AsString());
+        Assert.StartsWith("1,2,9,1,2\n0,1,9,1,2\n9,1,2,9,1,2,2\n1,9,1,2\n", SameAsDotnet(js, output, "Z.Ops"));
+    }
+
     [Fact]
     public void A_js_helper_takes_params()
     {
@@ -1234,6 +1291,8 @@ public sealed class ClientOnlyTests
     [InlineData("_ = Http.GetJson<Ty>(\"u\"); return 0;", "can't be read")]
     [InlineData("_ = Http.GetJson<Wn>(\"u\"); return 0;", "never null")]
     [InlineData("_ = Http.GetJson<Rq>(\"u\"); return 0;", "is required and")]
+    [InlineData("_ = Http.GetJson<Rr>(\"u\"); return 0;", "is required and")]
+    [InlineData("_ = Http.GetJson<Rs>(\"u\"); return 0;", "is required and")]
     [InlineData("var d = new Da(); return d.L.IndexOf(d.L[0]);", "found by value")]
     [InlineData("var t = Out(); return 0;", "a task of a task")]
     public void What_would_differ_silently_fails_the_build(string body, string reason)
@@ -1250,6 +1309,8 @@ public sealed class ClientOnlyTests
             public class Ty { public Type? A { get; set; } }
             public class Wn { [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int X { get; set; } }
             public class Rq { [JsonIgnore] public required string A { get; set; } }
+            public class Rr { [JsonIgnore(Condition = (JsonIgnoreCondition)5)] public required int A { get; set; } }
+            public class Rs { [JsonIgnore, JsonRequired] public int A { get; set; } }
             public class Da { public List<DateTime> L { get; set; } = new(); }
             [ClientOnly] public static partial class Ui
             {
@@ -1275,6 +1336,10 @@ public sealed class ClientOnlyTests
             public class Sr { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public Sr() { A = 3; } public required int A { get; set; } }
             public class Sq { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public Sq() { A = 3; } [JsonRequired] public required int A { get; set; } }
             [JsonConverter(typeof(JsonStringEnumConverter))] public enum Se { A }
+            public class Ba { public required int A { get; set; } [JsonPropertyOrder(3)] public required int B { get; set; } }
+            public class De : Ba { public required int C { get; set; } [JsonPropertyOrder(-1)] public required int D { get; set; } }
+            public enum By : byte { X } public enum In { X } public enum Us : uint { X }
+            public class Eb { public By E { get; set; } public In I { get; set; } public Us U { get; set; } }
             public class Skipped { public int A { get; set; } [JsonIgnore] public Se S { get; set; } [JsonIgnore] public byte[]? B { get; set; } [JsonIgnore] public DateTime At { get; set; } internal Se I { get; set; } }
         }
         """;
@@ -1290,10 +1355,12 @@ public sealed class ClientOnlyTests
     [InlineData("P", false, "{\"a\":1}", "{\"a\":1,\"at\":\"2024-01-02\",\"big\":3}", "{\"id\":\"x\"}")]
     [InlineData("Sr", true, "{}", "{\"a\":5}")]
     [InlineData("Sq", true, "{}", "{\"a\":5}")]
+    [InlineData("De", false, "{}", "{\"a\":1}", "{\"d\":1,\"c\":2}", "{\"a\":1,\"b\":1,\"c\":1,\"d\":1}")]
+    [InlineData("Eb", true, "{\"e\":0,\"i\":-0,\"u\":3}", "{\"e\":-0}", "{\"u\":-0}", "{\"e\":256}", "{\"i\":-1}")]
     [InlineData("Skipped", true, "{\"a\":1,\"s\":\"zz\",\"b\":5,\"at\":5,\"i\":7}")]
     public void Json_of_types_the_methods_dont_use_is_system_text_jsons(string type, bool sends, params string[] texts)
     {
-        if (type == "Sq" && Environment.Version.Major < 10) return; // .NET 10's wording of a missing required property
+        if (type is "Sq" or "De" && Environment.Version.Major < 10) return; // .NET 10's wording of a missing required property
         var (js, output) = Run(JsonTypes + $$"""
 
             [ClientOnly]

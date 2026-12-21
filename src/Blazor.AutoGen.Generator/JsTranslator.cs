@@ -949,7 +949,8 @@ namespace Blazor.AutoGen.Generator
                 var args = signature.Select((parameter, i) =>
                     bound[i] is { } p ? "(" + Str(JsonName(p)) + " in $j ? $j[" + Str(JsonName(p)) + "] : " + parameter.Fallback + ")" : parameter.Fallback).ToList();
                 var made = make(args);
-                var required = properties.Where(p => p.IsRequired && !setsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute")).ToList();
+                var required = properties.Where(p => p.IsRequired && !setsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute"))
+                    .OrderBy(JsonOrder).ThenBy(p => { var depth = 0; for (var t = dto; t is not null && !SymbolEqualityComparer.Default.Equals(t, p.ContainingType); t = t.BaseType) depth++; return depth; }).ToList(); // in the order .NET writes them
                 var fold = properties.All(p => JsonName(p).All(c => c < 128)) ? "$fa" : "$ci";
                 return "$obj(" + fold + ", [" + string.Join(", ", entries) + "], ($j) => " + (made.StartsWith("{", StringComparison.Ordinal) ? "(" + made + ")" : made)
                        + (required.Count == 0 ? "" : ", " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(JsonName(p)))) + "]") + ")";
@@ -1048,6 +1049,10 @@ namespace Blazor.AutoGen.Generator
             return null;
         }
 
+        private static int JsonOrder(IPropertySymbol p) =>
+            p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyOrderAttribute")
+                ?.ConstructorArguments.FirstOrDefault().Value is int order ? order : 0;
+
         // A property's [JsonIgnore] Condition: 1 Always, 2 WhenWritingDefault, 3 WhenWritingNull, 4 WhenWriting, 5 WhenReading;
         // 0 none (or Never).
         private static int IgnoreCondition(IPropertySymbol p) =>
@@ -1114,9 +1119,7 @@ namespace Blazor.AutoGen.Generator
                         }
                         var write = Write(p.Type);
                         var skip = condition == 3 ? "1" : condition == 2 ? "($x) => " + IsDefault(p.Type, "$x") : null;
-                        var order = p.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyOrderAttribute")
-                            ?.ConstructorArguments.FirstOrDefault().Value is int o ? o : 0;
-                        entries.Add((order, "[" + Str(JsonName(p)) + (write is null && skip is null ? "" : ", " + (write ?? "0")) + (skip is null ? "" : ", " + skip) + "]"));
+                        entries.Add((JsonOrder(p), "[" + Str(JsonName(p)) + (write is null && skip is null ? "" : ", " + (write ?? "0")) + (skip is null ? "" : ", " + skip) + "]"));
                     }
                 // Stable: the same order keeps the type's own properties first.
                 definitions.Add("const " + fn + " = ($x) => $out($x, [" + string.Join(", ", entries.Select((e, i) => (e, i)).OrderBy(x => x.e.Order).ThenBy(x => x.i).Select(x => x.e.Code)) + "]);");
@@ -1186,8 +1189,8 @@ namespace Blazor.AutoGen.Generator
                     // System.Text.Json refuses these at once, whatever the JSON.
                     if (IgnoreCondition(p) == 3 && p.Type.IsValueType && !IsNullable(p.Type))
                         return $"'{t.Name}.{p.Name}' has [JsonIgnore(Condition = WhenWritingNull)] and is never null, which .NET's JSON refuses";
-                    if (IgnoreCondition(p) == 1 && p.IsRequired
-                        && !type.InstanceConstructors.Any(c => c.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute")))
+                    if (IgnoreCondition(p) is 1 or 5 && (p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute") || p.IsRequired
+                        && !type.InstanceConstructors.Any(c => c.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute"))))
                         return $"'{t.Name}.{p.Name}' is required and [JsonIgnore]d, which .NET's JSON refuses";
                     // Not in the JSON: ignored, or not public.
                     if (IgnoreCondition(p) == 1 || p.DeclaredAccessibility != Accessibility.Public
@@ -1727,8 +1730,9 @@ namespace Blazor.AutoGen.Generator
                 return Error(a, "&= |= ^= on bools give numbers in JavaScript; write x = x && y");
             if (a.Kind() is not (SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression) && IsChar(leftType))
                 return Error(a, "compound assignment on a char isn't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
+            if (UnwrapParens(a.Left) is MemberAccessExpressionSyntax member && StructMayBeReplaced(member.Expression, a.Right)) return ReplacedStruct(a, member, leftType);
             // (An array's element too, where the value runs code: .NET checks the index, and the array, after the value.)
-        // A list's element is written through $ref, whose setter checks the index and moves the version (which a foreach
+            // A list's element is written through $ref, whose setter checks the index and moves the version (which a foreach
             // checks) when it writes: for l[i] ??= v, which changes the list only when it writes, and where the value runs
             // code that may shrink the list (l[1] = Shrink(l) throws in .NET, which checks the index when it sets).
             // (A compound assignment whose value awaits keeps the plain write: its held target can't wait.)
@@ -1756,6 +1760,43 @@ namespace Blazor.AutoGen.Generator
                 return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = " + Arithmetic(binary, leftType, r, value))
                        ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
             return target + " " + a.OperatorToken.Text + " " + value;
+        }
+
+        // q.X = F(), where q is a struct that F may replace: .NET writes X in what q holds once F has run, and JavaScript in
+        // the object q was. True for an array's element and a call, and for a local the value sets, or that is set and used
+        // in a lambda or local function while the value calls or awaits something.
+        private bool StructMayBeReplaced(ExpressionSyntax receiver, ExpressionSyntax value)
+        {
+            receiver = UnwrapParens(receiver);
+            if (!MayRunCode(value) || !IsStructDto(_model.GetTypeInfo(receiver, _ct).Type)) return false;
+            if (receiver is ElementAccessExpressionSyntax) return true;
+            if (_model.GetSymbolInfo(receiver, _ct).Symbol is not { } variable || variable is not (ILocalSymbol or IParameterSymbol)) return false;
+            bool Is(SyntaxNode n) => n is IdentifierNameSyntax id && id.Identifier.ValueText == variable.Name && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(id, _ct).Symbol, variable);
+            bool Sets(SyntaxNode n) => n.DescendantNodesAndSelf().OfType<AssignmentExpressionSyntax>().Any(x => Is(UnwrapParens(x.Left)));
+            if (Sets(value)) return true;
+            var method = receiver.Ancestors().FirstOrDefault(n => n is MemberDeclarationSyntax);
+            return method is not null && Sets(method) && method.DescendantNodes()
+                .Any(n => n is LambdaExpressionSyntax or AnonymousMethodExpressionSyntax or LocalFunctionStatementSyntax && n.DescendantNodes().Any(Is));
+        }
+
+        private string ReplacedStruct(AssignmentExpressionSyntax a, MemberAccessExpressionSyntax member, ITypeSymbol? leftType)
+        {
+            var simple = a.IsKind(SyntaxKind.SimpleAssignmentExpression);
+            if (a.IsKind(SyntaxKind.CoalesceAssignmentExpression) || !simple && a.Right.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
+                return Error(a.Right, "assign it to a local first: the value may replace the struct it's written to");
+            var slot = UnwrapParens(member.Expression) is ElementAccessExpressionSyntax { ArgumentList.Arguments: { Count: 1 } index } element
+                ? "$slot(" + Expr(element.Expression) + ", " + Expr(index[0].Expression) + ")" : "() => " + Expr(member.Expression);
+            var write = Member(member, member.Expression, write: true, receiverCode: "$e()");
+            if (simple) return "(($e, $x) => " + write + " = $x)(" + slot + ", " + Value(a.Right) + ")";
+            string value, result;
+            if (a.IsKind(SyntaxKind.AddAssignmentExpression) && IsString(leftType)) (value, result) = (Text(a.Right), "($o ?? \"\") + $x");
+            else
+            {
+                value = Value(a.Right);
+                result = Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType))
+                    ? Arithmetic(binary, leftType, "$o", "$x") : "$o " + a.OperatorToken.Text.TrimEnd('=') + " $x";
+            }
+            return "(($e) => (($o, $x) => " + write + " = " + result + ")(" + Member(member, member.Expression, write: false, receiverCode: "$e()") + ", " + value + "))(" + slot + ")";
         }
 
         // A value that may run the app's code (a call, a constructor, an assignment, ++ or --), which may change a list.
@@ -2868,19 +2909,28 @@ namespace Blazor.AutoGen.Generator
                 return Error(ce, "collection expressions work for arrays and lists only");
             // Each item converted to the element type, as C# converts it (a char to its code, an int to a float).
             var element = ElementType(target);
+            // When its spreads all have a count and the last is among its first three elements, C# evaluates everything up to
+            // that one, then copies: [.. l, F(), .. l] has what F added to l twice. So when code runs between two spreads, they
+            // are a function's arguments, which copies them. Else C# adds one after the other, with List.AddRange.
+            var elements = ce.Elements.ToList();
+            var (first, last) = (elements.FindIndex(x => x is SpreadElementSyntax), elements.FindLastIndex(x => x is SpreadElementSyntax));
+            var counted = last < 3 && !elements.OfType<SpreadElementSyntax>().Any(x =>
+                _model.GetTypeInfo(x.Expression, _ct).Type?.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
             string Item(ExpressionSyntax e) => Converted(Value(e), _model.GetTypeInfo(e, _ct).ConvertedType, element); // (as Expr left it)
+            string? NullParameter(SpreadElementSyntax se)
+            {
+                var type = _model.GetTypeInfo(se.Expression, _ct).Type;
+                if (ce.Elements.Count == 1) return LoneSpreadNull(type, target);
+                return !counted && SameItems(type, target) ? "collection" : null;
+            }
             string Element(CollectionElementSyntax x) => x switch
             {
                 ExpressionElementSyntax ee => Item(ee.Expression),
-                SpreadElementSyntax se => "..." + Spread(se, Expr(se.Expression), element, ce.Elements.Count == 1 ? LoneSpreadNull(_model.GetTypeInfo(se.Expression, _ct).Type, target) : null),
+                SpreadElementSyntax se => "..." + Spread(se, Expr(se.Expression), element, NullParameter(se)),
                 _ => Error(x, "unsupported element"),
             };
-            // C# evaluates everything up to the last spread, then copies the spreads: [.. l, F(), .. l] has what F added to
-            // l twice. So when code runs between two spreads, they are a function's arguments, which copies them.
-            var elements = ce.Elements.ToList();
-            var (first, last) = (elements.FindIndex(x => x is SpreadElementSyntax), elements.FindLastIndex(x => x is SpreadElementSyntax));
             string array;
-            if (first < last && elements.Skip(first + 1).Take(last - first).Any(x => MayRunCode(x is SpreadElementSyntax s ? s.Expression : ((ExpressionElementSyntax)x).Expression)))
+            if (counted && first < last && elements.Skip(first + 1).Take(last - first).Any(x => MayRunCode(x is SpreadElementSyntax s ? s.Expression : ((ExpressionElementSyntax)x).Expression)))
             {
                 var held = elements.Take(last + 1).ToList();
                 array = "[...((" + string.Join(", ", held.Select((_, i) => "$i" + i)) + ") => ["
@@ -2895,6 +2945,9 @@ namespace Blazor.AutoGen.Generator
                 ? "$newList(" + array + ")" : array;
         }
 
+        private static bool SameItems(ITypeSymbol? source, ITypeSymbol? target) =>
+            (source?.SpecialType == SpecialType.System_String ? "char" : ElementType(source)?.ToDisplayString()) is { } item && item == ElementType(target)?.ToDisplayString();
+
         // The parameter the ArgumentNullException of a collection expression that is one spread of null names, as C#
         // lowers it (Enumerable.ToArray/ToList(source), new List<T>(collection)); null where it throws
         // NullReferenceException (a List<T>'s own ToArray, a copy that reads Count).
@@ -2902,8 +2955,7 @@ namespace Blazor.AutoGen.Generator
         {
             static string? Definition(ITypeSymbol? t) => t is INamedTypeSymbol n ? n.OriginalDefinition.ToDisplayString() : null;
             // (Items converted to another element type go through another lowering, which reads the source: NRE.)
-            var sourceElement = source?.SpecialType == SpecialType.System_String ? "char" : ElementType(source)?.ToDisplayString();
-            if (sourceElement is null || sourceElement != ElementType(target)?.ToDisplayString()) return null;
+            if (!SameItems(source, target)) return null;
             var to = target is IArrayTypeSymbol ? "array" : Definition(target);
             var from = Definition(source);
             if (from == "System.Collections.Generic.List<T>") return to == from ? "source" : null;
