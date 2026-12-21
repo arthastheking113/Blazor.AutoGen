@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The format follows
   are `byte[]`, sets, stacks, enums over `long` and overrides under another JSON name. `JsonIgnoreCondition.WhenWriting`
   and `WhenReading`, `[SetsRequiredMembers]` and `IEnumerable<T>` read as System.Text.Json reads them. The usual
   initializers of such properties (`new()`, `0m`, `Guid.NewGuid()`, `DateTime.UtcNow`...) and `long` or `decimal`
-  constructor parameters with a default are translated.
+  constructor parameters with a default are translated, as is a DTO's constructor that sets them from its parameters.
 - **Fixed: `[ClientOnly]` exceptions, `??` and element writes.** An exception's actual value is written by its type (an
   enum's name, a float's digits), an app's exception classes evaluate each argument once and may have a primary
   constructor, `char? ?? int` is a number, and `a[i] = v` checks the index after `v`, which may throw first.

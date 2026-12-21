@@ -151,6 +151,11 @@ namespace Blazor.AutoGen.Generator
                     if (d.UsingKeyword != default || d.AwaitKeyword != default) { Error(d, "'using' needs IDisposable, which JavaScript doesn't have"); break; }
                     if (Declaration(d.Declaration, d.IsConst ? "const" : "let") is { Length: > 0 } declared) w.Line(declared + ";");
                     break;
+                // Id = id; in a data type's constructor, for a long, a date... (see UnusedValue).
+                case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } kept }
+                    when _self == "$this" && _model.GetSymbolInfo(kept.Left, _ct).Symbol is IPropertySymbol { IsStatic: false } own && UnusedValue(own.Type, kept.Right) is { } unused:
+                    w.Line(Target(kept.Left) + " = " + unused + ";");
+                    break;
                 case ExpressionStatementSyntax e:
                 {
                     // _ = value; evaluates the value and keeps nothing.
@@ -1432,7 +1437,8 @@ namespace Blazor.AutoGen.Generator
                 {
                     var syntax = (a.Syntax as ArgumentSyntax)?.Expression ?? a.Syntax as ExpressionSyntax;
                     if (a.Syntax is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } refArg) Error(refArg, "ref and out arguments don't exist in JavaScript");
-                    var value = syntax is null ? Error(a.Syntax, "unsupported argument") : Value(syntax);
+                    var value = syntax is null ? Error(a.Syntax, "unsupported argument")
+                        : p.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.Constructor } made && IsDto(made.ContainingType) ? DataValue(p.Type, syntax) : Value(syntax);
                     // JavaScript gives a parameter its default for undefined too (a ?. that stopped, a missing JSON
                     // property), where C# passes null.
                     if (p.HasExplicitDefaultValue && syntax is not null && MayBeNull(syntax)) value = "(" + Wrap(value) + " ?? null)";
@@ -2189,7 +2195,7 @@ namespace Blazor.AutoGen.Generator
                 foreach (var x in oc.Initializer.Expressions)
                     if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression)
                         && Properties(type).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
-                        sets.Add(PropertyKey(prop) + ": " + Value(a.Right));
+                        sets.Add(PropertyKey(prop) + ": " + DataValue(prop.Type, a.Right));
                     else Error(x, "only 'Property = value' is supported in an object initializer");
                 return "Object.assign(" + made + ", { " + string.Join(", ", sets) + " })";
             }
@@ -2345,7 +2351,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression))
                     {
-                        values[name.Identifier.ValueText] = Value(a.Right);
+                        values[name.Identifier.ValueText] = properties.FirstOrDefault(x => x.Name == name.Identifier.ValueText) is { } given ? DataValue(given.Type, a.Right) : Value(a.Right);
                         evaluated.Add((name.Identifier.ValueText, values[name.Identifier.ValueText]));
                     }
                     else Error(x, "only 'Property = value' is supported in an object initializer");
@@ -2885,7 +2891,7 @@ namespace Blazor.AutoGen.Generator
             {
                 if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && type is INamedTypeSymbol t
                     && Properties(t).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
-                    parts.Add(PropertyKey(prop) + ": " + Value(a.Right));
+                    parts.Add(PropertyKey(prop) + ": " + DataValue(prop.Type, a.Right));
                 else Error(x, "only 'Property = value' is supported in 'with'");
             }
             return "{ " + string.Join(", ", parts) + " }";
@@ -3357,11 +3363,19 @@ namespace Blazor.AutoGen.Generator
             return UnusedValue(p.Type, value) ?? Value(init.Value);
         }
 
+        // A value given to a data type's property or constructor.
+        private string DataValue(ITypeSymbol type, ExpressionSyntax value) => UnusedValue(type, value) ?? Value(value);
+
         // The usual initial values of properties the methods can't use but JSON reads (see Kind): a long or decimal
-        // constant, Guid.Empty and Guid.NewGuid(), a date's MinValue and now, an empty dictionary. Null for others.
+        // constant, Guid.Empty and Guid.NewGuid(), a date's MinValue and now, an empty dictionary, and in the type's
+        // constructor its parameter as it is. Null for others.
         private string? UnusedValue(ITypeSymbol property, ExpressionSyntax value)
         {
             var t = Underlying(property)!;
+            while (value is ParenthesizedExpressionSyntax inner) value = inner.Expression;
+            if ((IsWide(t) || TextDefault(t) is not null) && value is IdentifierNameSyntax && _model.GetSymbolInfo(value, _ct).Symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } } given
+                && (SymbolEqualityComparer.Default.Equals(Underlying(given.Type), t) || IsWide(t) && (IsWide(Underlying(given.Type)) || IntRange(given.Type) is not null)))
+                return Name(given.Name);
             if (IsWide(t)) return _model.GetConstantValue(value, _ct) is { HasValue: true } constant ? WideNumber(constant.Value) : null;
             if (IsDictionary(t) && IsFramework(t.ContainingNamespace?.ToDisplayString()))
                 return value is CollectionExpressionSyntax { Elements.Count: 0 }

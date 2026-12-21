@@ -1252,6 +1252,8 @@ public sealed class ClientOnlyTests
                     var made = new T.In { A = 4 };
                     await Http.PostJson("out", new T.New());
                     await Http.PostJson("out", new T.Rg());
+                    var given = new T.New { Id = Guid.NewGuid(), Other = Guid.Empty }; var wide = new T.Rl(1, 9, 1m); var more = new T.In { Big = 6, Min = DateTime.Now, Tags = new() };
+                    if (given == null || wide.N != 1 || more.Tags == null) return "wrong";
                     await Http.PostJson("out", await Http.GetJson<T.Rg>("a"));
                     var l = await Http.GetJson<T.Rl>("a");
                     return x.A + "," + (x.Tags != null) + "," + (x.Now != null) + "," + made.A + "," + (made.Tags == null) + "," + l.N;
@@ -1333,6 +1335,12 @@ public sealed class ClientOnlyTests
             public class X { public Dictionary<string, int>? D { get; set; } public IDictionary<string, int>? I { get; set; } public IReadOnlyDictionary<string, int>? R { get; set; } }
             public class E { public IEnumerable<string>? e { get; set; } }
             public record P(int A, DateTime At, Guid Id, long Big);
+            public class Lc { public long Id { get; } public string N { get; set; } public decimal? P { get; } public Lc(long id, string n, decimal? p) { this.Id = id; N = n; P = p; } }
+            public class Pc(long id, int n, ulong u) { public long Id { get; } = id; public ulong U { get; set; } = u; public int N { get; } = n + 1; }
+            public class Rb(long id) { public long Id { get; } = id; }
+            public class Rc(long id, int n) : Rb(id) { public int N { get; } = n; }
+            public class Dc { public decimal Pr { get; set; } public long W { get; set; } public DateTime At { get; set; } public Dictionary<string, int> D { get; set; } public Guid G { get; set; } public Dc() { Pr = 1; W = 5; At = DateTime.UtcNow; D = new(); G = Guid.Empty; } }
+            public class Gc { public Guid Id { get; } public int N { get; } public Gc(Guid id, int n) { Id = id; N = n; } }
             public class Sr { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public Sr() { A = 3; } public required int A { get; set; } }
             public class Sq { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public Sq() { A = 3; } [JsonRequired] public required int A { get; set; } }
             [JsonConverter(typeof(JsonStringEnumConverter))] public enum Se { A }
@@ -1355,6 +1363,11 @@ public sealed class ClientOnlyTests
     [InlineData("P", false, "{\"a\":1}", "{\"a\":1,\"at\":\"2024-01-02\",\"big\":3}", "{\"id\":\"x\"}")]
     [InlineData("Sr", true, "{}", "{\"a\":5}")]
     [InlineData("Sq", true, "{}", "{\"a\":5}")]
+    [InlineData("Lc", false, "{}", "{\"id\":5,\"n\":\"a\",\"p\":1.5}", "{\"id\":\"x\"}", "{\"p\":null,\"n\":null}")]
+    [InlineData("Pc", false, "{\"id\":5,\"n\":2,\"u\":7}", "{\"u\":-1}")]
+    [InlineData("Rc", false, "{\"id\":5,\"n\":2}", "{\"id\":1.5}")]
+    [InlineData("Dc", false, "{}", "{\"pr\":2}", "{\"d\":[]}")]
+    [InlineData("Gc", true, "{}", "{\"id\":\"ABCDEF00-0000-0000-0000-00000000000A\",\"n\":2}", "{\"id\":5}")]
     [InlineData("De", false, "{}", "{\"a\":1}", "{\"d\":1,\"c\":2}", "{\"a\":1,\"b\":1,\"c\":1,\"d\":1}")]
     [InlineData("Eb", true, "{\"e\":0,\"i\":-0,\"u\":3}", "{\"e\":-0}", "{\"u\":-0}", "{\"e\":256}", "{\"i\":-1}")]
     [InlineData("Skipped", true, "{\"a\":1,\"s\":\"zz\",\"b\":5,\"at\":5,\"i\":7}")]

@@ -1506,7 +1506,7 @@ would differ the generated code does what .NET does:
   * A DTO may have properties the methods can't use: `long`, `ulong`, `decimal`, `Guid`, `Uri`, dates and
     times, dictionaries. They are read, a value of the wrong kind throws, and a missing one gets .NET's default
     or its initializer: a constant, `Guid.Empty`, `Guid.NewGuid()`, `DateTime.MinValue`, `DateTime.UtcNow` or `Now`,
-    `TimeSpan.Zero`, `new()` and an empty dictionary are known.
+    `TimeSpan.Zero`, `new()` and an empty dictionary are known, in a constructor and in `new Order { Id = Guid.NewGuid() }` too.
 
   What `Http.PostJson` sends is what System.Text.Json writes:
   * Properties come in its order: the type's own first, then its base's, then by
