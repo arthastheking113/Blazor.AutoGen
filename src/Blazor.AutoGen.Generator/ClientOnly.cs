@@ -536,6 +536,57 @@ namespace Blazor.AutoGen.Generator
             "const $f32 = x => { if ($fin(x) == null) return x; const a = $short(Math.abs(Math.fround(x))); return x < 0 ? -a : a; };\n" +
             "const $jsonNull = (type, path) => new Error(\"The JSON value could not be converted to \" + type + \". Path: \" + path + \".\");\n" +
             "const $required = (seen, type, keys) => { const missing = keys.filter(k => !seen.has(k)); if (missing.length) throw new Error(\"JSON deserialization for type '\" + type + \"' was missing required properties including: \" + missing.map(k => \"'\" + k + \"'\").join(\", \") + \".\"); };\n" +
+            "const $remove = (l, x) => { const i = $indexOf(l, x); if (i >= 0) $bump(l).splice(i, 1); return i >= 0; };\n" +
+            // CompareTo of numbers and bools, and Sort()'s order: null first, then NaN.
+            "const $compare = (a, b) => a == null || b == null ? (b == null) - (a == null) : a < b ? -1 : a > b ? 1 : a === b ? 0 : (b !== b) - (a !== a);\n" +
+            // string.CompareOrdinal, and string.Compare ignoring case (ci): the first difference, or of the lengths.
+            "const $ordinal = (a, b, ci) => {\n" +
+            "  if (a == null || b == null) return (b == null) - (a == null);\n" +
+            "  if (ci) { a = $ci(a); b = $ci(b); }\n" +
+            // (.NET compares the first two chars with the \0 after a shorter text's end: "a" and "ab" differ by -98, "ab" and "abc" by -1.)
+            "  else for (let i = 0; i < 2; i++) if (a[i] !== b[i]) return (a.charCodeAt(i) || 0) - (b.charCodeAt(i) || 0);\n" +
+            "  for (let i = 0; i < a.length && i < b.length; i++) if (a[i] !== b[i]) return a.charCodeAt(i) - b.charCodeAt(i);\n" +
+            "  return a.length - b.length;\n" +
+            "};\n" +
+            // List.Sort, step by step as .NET's: it isn't stable, and items that compare equal must end up in the same order.
+            // (ArraySortHelper<T>: insertion sort up to 16, else quicksort by a median of three, else heapsort.)
+            "const $sort = (l, compare, type) => {\n" +
+            "  const wrong = () => new Error(\"Unable to sort because the IComparer.Compare() method returns inconsistent results. Either a value does not compare equal to itself, or one value repeatedly compared to another value yields different results. IComparer: 'System.Comparison`1[\" + type + \"]'.\");\n" +
+            "  const c = (a, b) => { try { return compare(a, b); } catch (e) { throw new Error(\"Failed to compare two elements in the array.\"); } };\n" +
+            "  const swap = (i, j) => { const t = l[i]; l[i] = l[j]; l[j] = t; }, order = (i, j) => { if (c(l[i], l[j]) > 0) swap(i, j); };\n" +
+            "  const heap = (o, n) => {\n" +
+            "    const down = (i, n) => {\n" +
+            "      const d = l[o + i - 1];\n" +
+            "      while (i <= n >> 1) { let k = 2 * i; if (k < n && c(l[o + k - 1], l[o + k]) < 0) k++; if (!(c(d, l[o + k - 1]) < 0)) break; l[o + i - 1] = l[o + k - 1]; i = k; }\n" +
+            "      l[o + i - 1] = d;\n" +
+            "    };\n" +
+            "    for (let i = n >> 1; i >= 1; i--) down(i, n);\n" +
+            "    for (let i = n; i > 1; i--) { swap(o, o + i - 1); down(1, i - 1); }\n" +
+            "  };\n" +
+            "  const intro = (o, n, depth) => {\n" +
+            "    while (n > 1) {\n" +
+            "      if (n === 2) { order(o, o + 1); return; }\n" +
+            "      if (n === 3) { order(o, o + 1); order(o, o + 2); order(o + 1, o + 2); return; }\n" +
+            "      if (n <= 16) { for (let i = o; i < o + n - 1; i++) { const t = l[i + 1]; let j = i; while (j >= o && c(t, l[j]) < 0) { l[j + 1] = l[j]; j--; } l[j + 1] = t; } return; }\n" +
+            "      if (depth-- === 0) { heap(o, n); return; }\n" +
+            "      const hi = o + n - 1, m = o + (n - 1 >> 1);\n" +
+            "      order(o, m); order(o, hi); order(m, hi);\n" +
+            "      const p = l[m]; swap(m, hi - 1);\n" +
+            "      let a = o, b = hi - 1;\n" +
+            "      while (a < b) {\n" +
+            "        do { if (++a > hi) throw wrong(); } while (c(l[a], p) < 0);\n" +
+            "        do { if (--b < o) throw wrong(); } while (c(p, l[b]) < 0);\n" +
+            "        if (a >= b) break;\n" +
+            "        swap(a, b);\n" +
+            "      }\n" +
+            "      if (a !== hi - 1) swap(a, hi - 1);\n" +
+            "      intro(a + 1, o + n - a - 1, depth);\n" +
+            "      n = a - o;\n" +
+            "    }\n" +
+            "  };\n" +
+            "  intro(0, l.length, 2 * (32 - Math.clz32(l.length)));\n" +
+            "  $bump(l);\n" +
+            "};\n" +
             "const $insert = (l, i, x) => { if (!(i <= l.length && i >= 0)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +
@@ -551,6 +602,14 @@ namespace Blazor.AutoGen.Generator
             "const $abs = (x, min) => { if (x === min) throw new Error(\"Negating the minimum value of a twos complement number is invalid.\"); return Math.abs(x); };\n" +
             "const $mathSign = x => { if (Number.isNaN(x)) throw new Error(\"Function does not accept floating point Not-a-Number values.\"); return Math.sign(x) + 0; };\n" +
             "const $clamp = (x, min, max, f = $num) => { if (min > max) throw new Error(\"'\" + f(min) + \"' cannot be greater than \" + f(max) + \".\"); return x < min ? min : x > max ? max : x; };\n" +
+            // Math.Round: mode 0 to even, 1 away from zero, 2 toward zero, 3 down, 4 up (MidpointRounding's numbers).
+            "const $round = (x, mode = 0, digits) => {\n" +
+            "  if (digits < 0 || digits > 15) throw new Error(\"Rounding digits must be between 0 and 15, inclusive. (Parameter 'digits')\");\n" +
+            "  if (!Number.isFinite(x) || digits !== undefined && Math.abs(x) >= 1e16) return x;\n" +
+            "  const p = 10 ** (digits ?? 0), v = x * p, a = Math.abs(v), f = Math.floor(a), d = a - f;\n" +
+            "  const r = mode === 1 ? Math.floor(a + 0.49999999999999994) : mode === 2 ? f : mode === 3 || mode === 4 ? Math.abs(mode === 3 ? Math.floor(v) : Math.ceil(v)) : d > 0.5 || d === 0.5 && f % 2 ? f + 1 : f;\n" +
+            "  return (v < 0 || Object.is(v, -0) ? -r : r) / p;\n" +
+            "};\n" +
             "const $pow = (x, y) => x === 1 || x === -1 && (y === Infinity || y === -Infinity) ? 1 : Math.pow(x, y);\n" +
             // IndexOf finds as Equals does: NaN finds NaN.
             "const $indexOf = (a, x) => a.findIndex(v => v === x || v !== v && x !== x);\n" +
@@ -718,6 +777,8 @@ namespace Blazor.AutoGen.Generator
               if (n < -2147483648 || n > 2147483647) throw new Error("Value was either too large or too small for an Int32.");
               return n;
             };
+            // TryParse: set gives the variable the value, or 0 when the text isn't one.
+            const $tryParse = (parse, s, inv, set) => { let v = 0, ok = true; try { v = parse(s, inv); } catch (e) { ok = false; } if (set) set(v); return ok; };
             const $parseDouble = (s, inv) => {
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
               const c = $culture(inv), t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), c).replace(/^([^e]*e)(.+)/i, (_, a, b) => a + $sign(b, c)), k = t.indexOf(c.d);

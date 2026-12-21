@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **Added to `[ClientOnly]` methods:** `Math.Round`, `List.Remove`, `List.Sort` (ties end up in .NET's order), `int.TryParse` and
+  `double.TryParse` with an `out` variable, `CompareTo` on numbers, chars and bools, `string.CompareOrdinal` and `string.Compare`
+  with an ordinal `StringComparison`.
 - **Fixed: a compiler crash with structs from packages.** A data type holding a package's struct that has a property of
   its own type (`Money.Negated`) overflowed the compiler's stack, in projects without any `[ClientOnly]` class too.
   So did a virtual property that makes an object of its own family (`virtual Money Negated => new Money(-V)`) and a very

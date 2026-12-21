@@ -134,6 +134,7 @@ namespace Blazor.AutoGen.Generator
                 return;
             }
             if (expression is null) return;
+            if (DeclareOuts(Outs(expression)) is { Length: > 0 } outs) w.Line(outs);
             var returns = !m.ReturnsVoid && !(m.IsAsync && IsTask(m.ReturnType) && m.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 });
             w.Line((returns ? "return " + Value(expression) : StatementOf(Expr(expression, statement: true))) + ";");
         }
@@ -141,10 +142,66 @@ namespace Blazor.AutoGen.Generator
         // An expression as a statement: one that starts with { would be read as a block.
         private static string StatementOf(string code) => code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code;
 
+        // The variables int.TryParse(s, out var n) declares in this code (not in its lambdas, nor its inner statements).
+        private List<ILocalSymbol> Outs(SyntaxNode? code) =>
+            code is null ? new List<ILocalSymbol>()
+                : code.DescendantNodesAndSelf(n => n is not (AnonymousFunctionExpressionSyntax or StatementSyntax)).OfType<SingleVariableDesignationSyntax>()
+                    .Where(d => d.Parent is DeclarationExpressionSyntax).Select(d => _model.GetDeclaredSymbol(d, _ct)).OfType<ILocalSymbol>().ToList();
+
+        private readonly HashSet<ILocalSymbol> _outs = new(SymbolEqualityComparer.Default); // those declared in the JavaScript
+
+        // let n; before the code that sets it.
+        private string DeclareOuts(IEnumerable<ILocalSymbol> outs)
+        {
+            var names = outs.Where(o => _outs.Add(o)).Select(o => Name(o.Name)).ToList();
+            return names.Count == 0 ? "" : "let " + string.Join(", ", names) + ";";
+        }
+
         private void Statement(StatementSyntax s, Writer w)
         {
             System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
             _ct.ThrowIfCancellationRequested();
+            // An out variable of these lives on in the block after the statement.
+            var after = Outs(s switch
+            {
+                ExpressionStatementSyntax x => x.Expression,
+                LocalDeclarationStatementSyntax x => x.Declaration,
+                IfStatementSyntax x => x.Condition,
+                ReturnStatementSyntax x => x.Expression,
+                ThrowStatementSyntax x => x.Expression,
+                _ => null,
+            });
+            if (DeclareOuts(after) is { Length: > 0 } declaresAfter) w.Line(declaresAfter);
+            // One of these ends with it: declared in a block of its own.
+            var within = new List<ILocalSymbol>();
+            for (var next = (s as IfStatementSyntax)?.Else?.Statement as IfStatementSyntax; next is not null; next = next.Else?.Statement as IfStatementSyntax) within.AddRange(Outs(next.Condition));
+            var looped = s switch
+            {
+                WhileStatementSyntax x => Outs(x.Condition),
+                DoStatementSyntax x => Outs(x.Condition),
+                ForStatementSyntax x => Outs(x.Condition).Concat(x.Incrementors.SelectMany(Outs)).Concat(x.Initializers.SelectMany(Outs)).Concat(Outs(x.Declaration)).ToList(),
+                _ => new List<ILocalSymbol>(),
+            };
+            // (C# makes a loop's anew each time round, which only a lambda that keeps it can tell.)
+            if (looped.Count > 0 && _model.AnalyzeDataFlow(s) is { Succeeded: true } flowed && looped.Any(o => flowed.Captured.Contains(o, SymbolEqualityComparer.Default)))
+                Error(s, "a lambda keeps an out variable of the loop's condition; declare it in the loop's body");
+            within.AddRange(looped);
+            within.AddRange(Outs((s as ForEachStatementSyntax)?.Expression));
+            within.AddRange(Outs((s as SwitchStatementSyntax)?.Expression));
+            if (DeclareOuts(within) is { Length: > 0 } declaresWithin)
+            {
+                w.Line("{");
+                w.Indent++;
+                w.Line(declaresWithin);
+                Translate(s, w);
+                w.Indent--;
+                w.Line("}");
+            }
+            else Translate(s, w);
+        }
+
+        private void Translate(StatementSyntax s, Writer w)
+        {
             switch (s)
             {
                 case BlockSyntax b:
@@ -384,7 +441,13 @@ namespace Blazor.AutoGen.Generator
             // A local declared in one section can be assigned and read in another in C#; a JavaScript let there would be
             // in its dead zone. So the switch's locals are declared before it, in a block of their own.
             var locals = sw.Sections.SelectMany(x => x.Statements).OfType<LocalDeclarationStatementSyntax>().Where(d => !d.IsConst)
-                .SelectMany(d => d.Declaration.Variables).Select(v => _model.GetDeclaredSymbol(v, _ct)).OfType<ILocalSymbol>().ToList();
+                .SelectMany(d => d.Declaration.Variables).Select(v => _model.GetDeclaredSymbol(v, _ct)).OfType<ILocalSymbol>()
+                // (Out variables of the sections' statements too.)
+                .Concat(sw.Sections.SelectMany(x => x.Statements).SelectMany(x => Outs(x switch
+                {
+                    ExpressionStatementSyntax y => y.Expression, LocalDeclarationStatementSyntax y => y.Declaration, IfStatementSyntax y => y.Condition,
+                    ReturnStatementSyntax y => y.Expression, ThrowStatementSyntax y => y.Expression, _ => null,
+                })).Where(o => _outs.Add(o))).ToList();
             if (locals.Count > 0)
             {
                 w.Line("{");
@@ -645,7 +708,7 @@ namespace Blazor.AutoGen.Generator
                 case TypeOfExpressionSyntax:
                     return Error(e, "'typeof' needs .NET types, which don't exist in JavaScript");
                 case DeclarationExpressionSyntax:
-                    return Error(e, "out variables aren't supported");
+                    return Error(e, "out variables are supported in int.TryParse and double.TryParse only");
                 case RangeExpressionSyntax:
                     return Error(e, "ranges aren't supported");
                 default:
@@ -761,6 +824,7 @@ namespace Blazor.AutoGen.Generator
 
         private string MethodGroup(IMethodSymbol method, SyntaxNode node) =>
             method.MethodKind == MethodKind.LocalFunction ? Name(method.Name)
+            : Key(method.OriginalDefinition) == "string.CompareOrdinal(string, string)" ? "$ordinal" // names.Sort(string.CompareOrdinal)
             : IsClientOnly(method.ContainingType) && method.IsStatic
                 ? NoScript(method, node) ?? Ref(method)
                 : Error(node, $"'{method.Name}' can only be called, not passed around: only [ClientOnly] methods can be");
@@ -1303,6 +1367,8 @@ namespace Blazor.AutoGen.Generator
             var key = Key((symbol.ReducedFrom ?? symbol).OriginalDefinition);
             if (CultureSearch.Contains(key))
                 return Error(inv, $"'{symbol.Name}(string)' compares by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase");
+            if (key is "string.CompareTo(string)" or "string.Compare(string, string)" or "string.Compare(string, string, bool)")
+                return Error(inv, "it orders text by the current culture's rules (ICU's), which JavaScript doesn't have; use string.CompareOrdinal(a, b), or string.Compare(a, b, StringComparison.OrdinalIgnoreCase)");
             // The StringComparison overloads: Ordinal and OrdinalIgnoreCase, which JavaScript can do exactly.
             if (Comparisons.TryGetValue(key, out var forms))
             {
@@ -1363,6 +1429,17 @@ namespace Blazor.AutoGen.Generator
                         template = "$join({0}, {1}, " + Str(symbol.Parameters[1].Name) + ", " + (IsFloat(joined) ? "$numF" : "$text") + ")";
                         break;
                     // .NET finds structs and records by value; JavaScript's includes and indexOf, by reference.
+                    case "System.Collections.Generic.List<T>.Sort()":
+                        var sorted = symbol.ContainingType.TypeArguments[0];
+                        if (IsString(sorted)) return Error(inv, "Sort() orders text by the current culture's rules (ICU's), which JavaScript doesn't have; pass string.CompareOrdinal, or (a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase)");
+                        if (!IsNumeric(sorted) && !IsBool(sorted) && !IsChar(sorted) && Underlying(sorted)?.TypeKind != TypeKind.Enum)
+                            return Error(inv, $"Sort() orders '{sorted.ToDisplayString()}' by its own .NET code; pass a comparison: (a, b) => a.X.CompareTo(b.X)");
+                        break;
+                    case "System.Collections.Generic.List<T>.Sort(System.Comparison<T>)":
+                        // (The message for a comparison that contradicts itself names its type.)
+                        template = template.Substring(0, template.Length - 1) + ", " + Str(ClrTypeName(symbol.ContainingType.TypeArguments[0])) + ")";
+                        break;
+                    case "System.Collections.Generic.List<T>.Remove(T)":
                     case "System.Collections.Generic.List<T>.Contains(T)":
                     case "System.Collections.Generic.List<T>.IndexOf(T)":
                     case "System.Array.IndexOf(T[], T)":
@@ -1419,6 +1496,15 @@ namespace Blazor.AutoGen.Generator
                 case "double.Parse(string, System.IFormatProvider)":
                     return (d.ContainingType.SpecialType == SpecialType.System_Int32 ? "$parseInt(" : "$parseDouble(")
                            + (Argument(0) is { } value ? Expr(value) : Error(inv, "unsupported argument")) + ", " + Invariant(1) + ")";
+                case "int.TryParse(string, int)":
+                case "double.TryParse(string, double)":
+                case "int.TryParse(string, System.IFormatProvider, int)":
+                case "double.TryParse(string, System.IFormatProvider, double)":
+                {
+                    var last = d.Parameters.Length - 1;
+                    var parse = d.ContainingType.SpecialType == SpecialType.System_Int32 ? "$parseInt" : "$parseDouble";
+                    return "$tryParse(" + parse + ", " + (Argument(0) is { } input ? Expr(input) : Error(inv, "unsupported argument")) + ", " + (last == 2 ? Invariant(1) : "false") + OutTarget(Argument(last), inv) + ")";
+                }
                 case "System.FormattableString.Invariant(System.FormattableString)":
                     if (Argument(0) is not InterpolatedStringExpressionSyntax text) return Error(inv, "give it an interpolated string, $\"...\"");
                     _invariantNext = true;
@@ -1437,6 +1523,21 @@ namespace Blazor.AutoGen.Generator
                 return Substitute(NumberText(symbol.ReceiverType) + "({this}, " + Invariant(0) + ")", self, new List<string>(), inv);
             }
             return null;
+        }
+
+        // What sets an out argument's variable, ", $v => n = $v"; nothing for a discard.
+        private string OutTarget(ExpressionSyntax? target, SyntaxNode node)
+        {
+            if (target is DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax } || target is not null && _model.GetSymbolInfo(target, _ct).Symbol is IDiscardSymbol) return "";
+            ISymbol? variable = target switch
+            {
+                DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax declared } => _model.GetDeclaredSymbol(declared, _ct),
+                IdentifierNameSyntax id => _model.GetSymbolInfo(id, _ct).Symbol,
+                _ => null,
+            };
+            if (variable is not (ILocalSymbol or IParameterSymbol)) return Error(target ?? node, "give the out argument a variable: out var n");
+            if (target is DeclarationExpressionSyntax && !_outs.Contains((ILocalSymbol)variable)) return Error(target, "an out variable can't be declared here; declare it in a statement");
+            return ", $v => " + Name(variable.Name) + " = $v";
         }
 
         // "true" for the invariant culture, "false" for the current one (the browser's language).
@@ -3127,7 +3228,10 @@ namespace Blazor.AutoGen.Generator
             var head = (fn.IsAsync ? "async " : "") + "(" + parameters + ") => ";
             if (lambda.ExpressionBody is { } body)
             {
-                var code = fn.ReturnsVoid || fn.IsAsync && fn.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 } ? Expr(body, statement: true) : Value(body);
+                var outs = DeclareOuts(Outs(body));
+                var keeps = fn.ReturnsVoid || fn.IsAsync && fn.ReturnType is INamedTypeSymbol { TypeArguments.Length: 0 };
+                var code = keeps ? Expr(body, statement: true) : Value(body);
+                if (outs.Length > 0) return head + "{ " + outs + " " + (keeps ? StatementOf(code) : "return " + code) + "; }";
                 return head + (code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code);
             }
             var w = new Writer(0);
@@ -3218,6 +3322,10 @@ namespace Blazor.AutoGen.Generator
                     return "$abs({0}, " + abs.Min.ToString(CultureInfo.InvariantCulture) + ")";
                 if (d.Name == "Sign" && d.Parameters.Length == 1 && first?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
                     return "$mathSign({0})";
+                // To even by default; (x, digits), (x, mode), (x, digits, mode).
+                if (d.Name == "Round" && first?.SpecialType == SpecialType.System_Double)
+                    return d.Parameters.Length == 1 ? "$round({0})" : d.Parameters.Length == 3 ? "$round({0}, {2}, {1})"
+                        : d.Parameters[1].Type.TypeKind == TypeKind.Enum ? "$round({0}, {1})" : "$round({0}, 0, {1})";
                 if (d.Name == "Clamp" && d.Parameters.Length == 3 && IsNumeric(first))
                     return IsFloat(first) ? "$clamp({0}, {1}, {2}, $numF)" : "$clamp({0}, {1}, {2})";
                 if (MathNames.TryGetValue(d.Name, out var js) && !d.Parameters.Any(p => p.Type.SpecialType is SpecialType.System_Decimal or SpecialType.System_Int64 or SpecialType.System_UInt64))
@@ -3226,6 +3334,17 @@ namespace Blazor.AutoGen.Generator
             }
             if (containing.ToDisplayString() == "System.Console" && d.Name == "WriteLine" && d.Parameters.Length <= 1)
                 return d.Parameters.Length == 0 ? "console.log(\"\")" : "console.log({0})";
+            // a.CompareTo(b): the small integers and char give their difference, as .NET's do.
+            if (d.Name == "CompareTo" && d.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(d.Parameters[0].Type, containing))
+                switch (containing.SpecialType)
+                {
+                    case SpecialType.System_Int32: case SpecialType.System_UInt32: case SpecialType.System_Double: case SpecialType.System_Single: case SpecialType.System_Boolean:
+                        return "$compare({this}, {0})";
+                    case SpecialType.System_Byte: case SpecialType.System_SByte: case SpecialType.System_Int16: case SpecialType.System_UInt16:
+                        return "({this} - {0})";
+                    case SpecialType.System_Char:
+                        return "({this}.charCodeAt(0) - {0}.charCodeAt(0))";
+                }
             if (d.Name == "ToString" && d.Parameters.Length == 0)
             {
                 var receiver = m.ReceiverType;
@@ -3313,6 +3432,10 @@ namespace Blazor.AutoGen.Generator
             ["System.Collections.Generic.List<T>.Contains(T)"] = "{this}.includes({0})",
             ["System.Collections.Generic.List<T>.IndexOf(T)"] = "$indexOf({this}, {0})", // finds NaN, as Equals does
             ["System.Collections.Generic.List<T>.Insert(int, T)"] = "$insert({this}, {0}, {1})",
+            ["System.Collections.Generic.List<T>.Remove(T)"] = "$remove({this}, {0})",
+            ["System.Collections.Generic.List<T>.Sort()"] = "$sort({this}, $compare)",
+            ["System.Collections.Generic.List<T>.Sort(System.Comparison<T>)"] = "$sort({this}, $notNull({0}, \"comparison\"))",
+            ["string.CompareOrdinal(string, string)"] = "$ordinal({0}, {1})",
             ["System.Collections.Generic.List<T>.RemoveAt(int)"] = "$removeAt({this}, {0})",
             ["System.Collections.Generic.List<T>.ToArray()"] = "[...{this}]",
             ["System.Collections.Generic.List<T>.Reverse()"] = "$bump({this}).reverse()",
@@ -3340,6 +3463,7 @@ namespace Blazor.AutoGen.Generator
             ["string.Contains(string, System.StringComparison)"] = ("{this}.includes($notNull({0}, \"value\"))", "$ci({this}).includes($ci($notNull({0}, \"value\")))"),
             ["string.Contains(char, System.StringComparison)"] = ("{this}.includes({0})", "$ci({this}).includes($ci({0}))"),
             ["string.Equals(string, System.StringComparison)"] = ("$eq($self({this}), {0})", "$eq($self({this}), {0}, true)"),
+            ["string.Compare(string, string, System.StringComparison)"] = ("$ordinal({0}, {1})", "$ordinal({0}, {1}, true)"),
             ["string.Equals(string, string, System.StringComparison)"] = ("$eq({0}, {1})", "$eq({0}, {1}, true)"),
         };
 

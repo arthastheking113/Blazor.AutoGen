@@ -1597,15 +1597,18 @@ Of .NET's own members, these work:
 
 * **`string`:** `Length`, `[i]`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `Substring`, `Replace`,
   `Split`, `Trim`, `TrimStart`, `TrimEnd`, `PadLeft`, `PadRight`, `ToUpper`, `ToLower` (and `Invariant`), `Equals`,
-  `ToString`, `string.Join`, `IsNullOrEmpty`, `IsNullOrWhiteSpace`, `Empty`.
-* **Lists and arrays:** `Count`, `Length`, `[i]`, `foreach`, `Add`, `AddRange`, `Insert`, `RemoveAt`, `Clear`, `Contains`,
-  `IndexOf`, `Reverse`, `ToArray`, `Array.IndexOf`, `Array.Empty`, collection expressions and spreads.
-* **Numbers:** `int.Parse`, `double.Parse`, `double.IsNaN`, `ToString`, and `Math`'s `Abs`, `Min`, `Max`, `Clamp`, `Sign`,
+  `ToString`, `string.Join`, `IsNullOrEmpty`, `IsNullOrWhiteSpace`, `Empty`, `string.CompareOrdinal`, and `string.Compare` with
+  `StringComparison.Ordinal` or `OrdinalIgnoreCase`.
+* **Lists and arrays:** `Count`, `Length`, `[i]`, `foreach`, `Add`, `AddRange`, `Insert`, `Remove`, `RemoveAt`, `Clear`,
+  `Contains`, `IndexOf`, `Reverse`, `Sort` (of numbers, chars, bools and enums, or with a comparison:
+  `items.Sort((a, b) => a.Price.CompareTo(b.Price))`, `names.Sort(string.CompareOrdinal)`), `ToArray`, `Array.IndexOf`, `Array.Empty`, collection expressions and spreads.
+* **Numbers:** `int.Parse`, `double.Parse`, `int.TryParse(s, out var n)`, `double.TryParse`, `double.IsNaN`, `CompareTo`,
+  `ToString`, and `Math`'s `Abs`, `Min`, `Max`, `Clamp`, `Sign`, `Round` (to even or by `MidpointRounding`, with digits or not),
   `Floor`, `Ceiling`, `Truncate`, `Sqrt`, `Cbrt`, `Pow`, `Exp`, the logarithms and the trigonometric ones.
 * **Tasks:** `Task.Delay`, `WhenAll`, `FromResult`, `CompletedTask`, `ConfigureAwait`.
 
 In these forms: `Trim()` without characters, `IndexOf` and `LastIndexOf` without a start, `Split` with one separator and no
-options, `Math.Log(x)` with one argument. Among those that don't work yet: `Math.Round`, `List.Remove`, `Sort` and `Find`, `int.TryParse` (no `out`), `char.IsDigit`, `s[1..]`,
+options, `Math.Log(x)` with one argument. Among those that don't work yet: `List.Find` and `RemoveAll`, `Array.Sort`, `char.IsDigit`, `s[1..]`, ordering text by the culture (`a.CompareTo(b)`),
 `is { } x` and `Uri.EscapeDataString` (for a URL, `JsObject.Global("globalThis").Call<string>("encodeURIComponent", text)`). Your own browser APIs can be added with `[BrowserType]` and
 `[JsTemplate("...")]`, the way the types above are written.
 

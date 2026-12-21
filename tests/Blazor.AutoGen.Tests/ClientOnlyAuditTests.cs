@@ -38,6 +38,11 @@ public sealed class ClientOnlyAuditTests
     [InlineData("its branches have none in common", "public class A1 { public int X { get; set; } } public class B1 { public int Y { get; set; } } public static Task M(bool b) => Http.PostJson(\"u\", b ? new A1() : new B1());")]
     [InlineData("can't be sent", "public class A1 { public decimal X { get; set; } } public static Task M(A1? a) => Http.PostJson(\"u\", a!);")]
     [InlineData("an arm awaits", "private static async Task<int> F() { await Task.Delay(1); return 1; } public static async Task<int> M(int n) => (n % 2) switch { 0 => await F(), _ => 2 };")]
+    [InlineData("current culture's rules", "public static void M(List<string> l) => l.Sort();")]
+    [InlineData("current culture's rules", "public static int M(string a, string b) => a.CompareTo(b);")]
+    [InlineData("pass a comparison", "public class K { } public static void M(List<K> l) => l.Sort();")]
+    [InlineData("a lambda keeps an out variable", "public static void M(string s, List<Func<int>> l) { while (int.TryParse(s, out var n)) l.Add(() => n); }")]
+    [InlineData("give the out argument a variable", "public static void M(string s, int[] a) => int.TryParse(s, out a[0]);")]
     [InlineData("add a '_ =>' arm", "public class K { } public static string M(K? k) => k switch { null => \"n\" };")]
     [InlineData("holds more than", "public class Rc<T> { public T? V { get; set; } public Rc<Rc<T>>? X { get; set; } } public static async Task M() { await Http.GetJson<Rc<int>>(\"u\"); }")]
     [InlineData("[JsonRequired] and no setter", "public class Rq { [JsonConstructor] public Rq(string a) { A = a; } [JsonRequired] public string A { get; } } public static async Task M() { await Http.GetJson<Rq>(\"u\"); }")]
@@ -535,6 +540,73 @@ public sealed class ClientOnlyAuditTests
             """);
         js.Execute("globalThis.size = { w: 2, h: 3 };");
         Assert.Equal("n1|n14653True", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
+    }
+
+    // Math.Round, List.Remove and Sort (.NET's own steps: it isn't stable, and ties end up in its order), CompareTo and
+    // ordinal comparisons, against .NET.
+    [Fact]
+    public void Rounding_sorting_and_comparing_are_dotnets()
+    {
+        var (js, output) = Run("""
+            namespace N1 {
+            public class It { public int K { get; set; } public int Id { get; set; } public string? N { get; set; } public double D { get; set; } }
+            public enum Co { A = 3, B = 1 }
+            [ClientOnly] public static partial class Ops {
+             static List<It> Make(int n, int keys, uint seed) { var l = new List<It>(); var x = seed; for (var i = 0; i < n; i++) { x = x * 1664525u + 1013904223u; l.Add(new It { K = (int)(x >> 8) % keys, Id = i, N = "n" + (int)(x >> 10) % 7 }); } return l; }
+             static string Ids(List<It> l) { var s = ""; foreach (var i in l) s += i.Id + ","; return s; }
+             static string M(Func<string> f) { try { return f(); } catch (Exception e) { return e.Message; } }
+             public static string SortTies() { var r = ""; foreach (var n in new[] { 0, 1, 2, 3, 4, 15, 16, 17, 18, 33, 64, 100, 257, 1000 }) foreach (var k in new[] { 1, 2, 5, 50 }) { var l = Make(n, k, (uint)(n * 31 + k)); l.Sort((a, b) => a.K.CompareTo(b.K)); r += Ids(l) + ";"; l.Sort((a, b) => b.K - a.K); r += Ids(l) + ";"; } return r; }
+             public static string SortHeap() { var l = new List<It>(); for (var i = 0; i < 600; i++) l.Add(new It { K = i % 2 == 0 ? i : 600 - i, Id = i }); l.Sort((a, b) => a.K.CompareTo(b.K)); var r = Ids(l); l.Sort((a, b) => 0); r += Ids(l); return r; }
+             public static string SortBad() { var r = ""; for (var n = 2; n < 60; n += 3) { var l = Make(n, 9, 5); var m = n; r += M(() => { l.Sort((a, b) => m % 2 == 0 ? 1 : -1); return Ids(l); }) + "|"; } return r; }
+             public static string SortThrow() { var l = Make(5, 3, 1); var r = M(() => { l.Sort((a, b) => throw new Exception("x")); return ""; }); r += M(() => { l.Sort((Comparison<It>)null!); return ""; }); var one = new List<It> { new It() }; one.Sort((a, b) => throw new Exception("y")); return r + one.Count; }
+             public static string SortPlain() { var a = new List<double> { 3, double.NaN, -1, 1e9, double.NegativeInfinity, 0.5, double.NaN }; a.Sort(); var b = new List<int?> { 3, null, -1, null, 7 }; b.Sort(); var c = new List<char> { 'b', 'A', 'z', 'é' }; c.Sort(); var d = new List<bool> { true, false, true }; d.Sort(); var e = new List<Co> { Co.A, Co.B }; e.Sort(); var f = new List<float> { 2.5f, 0.1f }; f.Sort(); var g = new List<byte> { 9, 1 }; g.Sort(); return string.Join(",", a) + string.Join(",", b) + string.Join(",", c) + string.Join(",", d) + (int)e[0] + string.Join(",", f) + string.Join(",", g); }
+             public static string SortText() { var l = new List<string?> { "b", "a", null, "B", "ab", "", "é", "Z", "10", "9" }; l.Sort(string.CompareOrdinal); var r = string.Join(",", l); l.Sort((x, y) => string.Compare(x, y, StringComparison.OrdinalIgnoreCase)); return r + "|" + string.Join(",", l); }
+             public static string SortForeach() { var l = new List<int> { 3, 1 }; return M(() => { foreach (var x in l) l.Sort(); return "no"; }); }
+             public static string Cmp() { var r = ""; string?[] s = { null, "", "a", "b", "ab", "A", "abc", "é", "aB" }; foreach (var a in s) foreach (var b in s) r += string.CompareOrdinal(a, b) + "/" + string.Compare(a, b, StringComparison.Ordinal) + "/" + string.Compare(a, b, StringComparison.OrdinalIgnoreCase) + ","; double[] d = { double.NaN, 0, -0.0, 1, double.PositiveInfinity }; foreach (var a in d) foreach (var b in d) r += a.CompareTo(b); byte p = 200, q = 3; sbyte t = -5; short u = -300; ushort v = 65000; r += p.CompareTo(q) + "," + t.CompareTo((sbyte)100) + "," + u.CompareTo((short)5) + "," + v.CompareTo((ushort)1) + "," + 'c'.CompareTo('a') + true.CompareTo(false) + false.CompareTo(false) + 5u.CompareTo(4000000000u) + 1.5f.CompareTo(0.1f) + int.MinValue.CompareTo(5); return r; }
+             public static string Rem() { var l = new List<string?> { "a", "b", null, "a" }; var r = $"{l.Remove("a")}{l.Remove("x")}{l.Remove(null)}{l.Count}{string.Join(",", l)}"; var d = new List<double> { 1, double.NaN }; r += d.Remove(double.NaN) + "" + d.Count; var o = new It(); var li = new List<It> { new It(), o }; r += li.Remove(o) + "" + li.Remove(o); List<int>? none = null; r += none?.Remove(1); var z = new List<int> { 1, 2 }; r += M(() => { foreach (var x in z) z.Remove(9); return "ok"; }) + M(() => { foreach (var x in z) z.Remove(1); return "ok"; }); return r; }
+             static double F(double x) => x;
+             public static string Rnd() { var r = ""; double[] v = { 0, -0.0, 0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.49999999999999994, -0.49999999999999994, 2.675, 1.005, 1.115, 123456.785, 1e15 + 0.5, 4503599627370497.5, 9007199254740993.0, 1e16, 1e300, double.NaN, double.PositiveInfinity, double.NegativeInfinity, 0.1, 0.05, 0.15, 0.25, 0.35, -7.45, 1e-20, -1e-20 }; foreach (var x in v) { r += Math.Round(x) + " "; for (var d = 0; d <= 15; d += 1) r += Math.Round(x, d) + " " + Math.Round(x, d, MidpointRounding.AwayFromZero) + " "; r += Math.Round(x, MidpointRounding.AwayFromZero) + " " + Math.Round(x, MidpointRounding.ToZero) + " " + Math.Round(x, MidpointRounding.ToNegativeInfinity) + " " + Math.Round(x, 1, MidpointRounding.ToPositiveInfinity) + " " + Math.Round(x, MidpointRounding.ToPositiveInfinity) + ";"; } return r; }
+             public static string Rnd2() { var r = ""; var x = 77u; for (var i = 0; i < 3000; i++) { x = x * 1664525u + 1013904223u; var v = (x / 1000.0 - 1e6) / F(i % 5 + 1); r += Math.Round(v, i % 6) + " " + Math.Round(v, i % 4, MidpointRounding.AwayFromZero) + " " + Math.Round((int)(x % 1000) / 8.0, 2) + " "; } return r; }
+             public static string RndErr() => M(() => Math.Round(F(1.5), 16) + "") + M(() => Math.Round(F(1.5), -1) + "") + Math.Round(F(2.5f)) + Math.Round(1.25, mode: MidpointRounding.AwayFromZero, digits: 1);
+             public static string Run() => SortTies() + "\n" + SortHeap() + "\n" + SortBad() + "\n" + SortThrow() + "\n" + SortPlain() + "\n" + SortText() + "\n" + SortForeach() + "\n" + Cmp() + "\n" + Rem() + "\n" + Rnd() + "\n" + Rnd2() + "\n" + RndErr();
+            }
+            }
+            """);
+        SameInvariantly(js, output, "N1.Ops");
+    }
+
+    // (Jint has no Intl, so its numbers are the invariant culture's.)
+    private static void SameInvariantly(Engine js, Compilation output, string type)
+    {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+        try { SameAsDotnet(js, output, type); }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+    }
+
+    // int.TryParse and double.TryParse, whose out variable lives where C#'s does.
+    [Fact]
+    public void TryParse_sets_its_variable_where_csharp_declares_it()
+    {
+        var (js, output) = Run("""
+            namespace N2 {
+            [ClientOnly] public static partial class Ops {
+             static string S(string? s) { if (int.TryParse(s, out var n)) return "i" + n; if (double.TryParse(s, System.Globalization.NumberFormatInfo.InvariantInfo, out var d)) return "d" + d + n; return "no" + n + d; }
+             static int Bl(string s) => int.TryParse(s, out var n) ? n : -1;
+             public static string A() { var r = ""; foreach (var s in new[] { "5", " -7 ", "1.5", "x", "", null, "99999999999", "+3", "1,000", "1e3", "NaN", "2147483647", "-2147483648", "2147483648", "1e999" }) r += S(s) + "|"; return r + Bl("4") + Bl("q"); }
+             public static string B() { int k = 7; var ok = int.TryParse("bad", out k); var r = $"{ok}{k}"; if (!int.TryParse("12", out int m)) return "f"; r += m; r += int.TryParse("3", out _); r += int.TryParse("z", out var _); return r; }
+             public static string C() { var r = ""; for (var i = 0; i < 2; i++) { if (i == 5) r += "x"; else if (int.TryParse("4" + i, out var q)) r += q; if (i == 6) r += "y"; else if (int.TryParse("5" + i, out var q)) r += q; } var t = new List<string> { "1", "2", "a", "3" }; var j = 0; while (int.TryParse(t[j], out var w)) { r += w; j++; } while (j < 1 && int.TryParse(t[j], out var w)) j++; do j--; while (j > 0 && int.TryParse(t[j], out var w)); for (var z = 0; int.TryParse(t[z], out var y); z++) r += y; return r + j; }
+             public static string D() { Func<string, int> f = s => int.TryParse(s, out var n) ? n : -2; Func<string, string> g = s => { return int.TryParse(s, out var n) ? "n" + n : "none"; }; int Lf(string s) => int.TryParse(s, out var v) ? v * 2 : 0; var fs = new List<Func<int>>(); foreach (var s in new[] { "1", "2" }) { if (int.TryParse(s, out var c)) fs.Add(() => c); } var r = ""; foreach (var h in fs) r += h(); return $"{f("5")}{f("q")}{g("8")}{g("q")}{Lf("21")}" + r; }
+             public static string E() { var r = ""; for (var i = 0; i < 3; i++) switch (i) { case 0: if (int.TryParse("9", out var a)) r += a; break; case 1: int.TryParse("8", out a); r += a; break; default: switch (int.TryParse("6", out var b) ? b : 0) { case 6: r += "six" + b; break; } break; } return r; }
+             static int Par(string s, int d) { int.TryParse(s, out d); return d; }
+             public static string F() { var x = Par("5", 1) + "" + Par("e", 1); string? text = "31"; var total = 0; var add = int.TryParse(text, out var v) && v > 30; if (add) total += v; int.TryParse(total + "1", out total); return x + add + total + (int.TryParse("7", out var u) && int.TryParse(u + "7", out var u2) ? u2 : 0); }
+             public static async Task<string> G() { async Task<string> T(string s) { await Task.Delay(1); return s; } if (int.TryParse(await T("44"), out var n)) return "a" + n; return "b"; }
+             public static string Run() => A() + "\n" + B() + "\n" + C() + "\n" + D() + "\n" + E() + "\n" + F();
+            }
+            }
+            """);
+        SameInvariantly(js, output, "N2.Ops");
+        Assert.Equal("a44", Call(js, "BlazorAutoGen['N2.Ops'].G()").AsString());
     }
 
     // The records are written in every project with data types: in any C# version, and only when they're turned on.
