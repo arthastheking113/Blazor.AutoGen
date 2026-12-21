@@ -151,6 +151,14 @@ public sealed class ClientScriptSizeTests
     [InlineData("`a  b ${ f( x ,  1 ) } c`", "`a  b ${f(x,1)} c`")]
     [InlineData("`${ `in ${ a + b }` }`", "`${`in ${a+b}`}`")]
     [InlineData("s = \"(5)\" + `(5)`", "s=\"(5)\"+`(5)`")]
+    [InlineData("((-1.5)?.toFixed(2) ?? null)", "((-1.5)?.toFixed(2)??null)")]
+    [InlineData("(-1.5) ?? 2", "(-1.5)??2")]
+    [InlineData("f((-1.5) ?? 2)", "f(-1.5??2)")]
+    [InlineData("`${ x /* } */ }  end`", "`${x}  end`")]
+    [InlineData("`[${ x /* the text's */ }]` + `a   b`", "`[${x}]`+`a   b`")]
+    [InlineData("`[${ x // } it's\n }]` + `a   b`", "`[${x}]`+`a   b`")]
+    [InlineData("`${ a / b }  ${ /[}`/*]/.test( s ) }`", "`${a/b}  ${/[}`/*]/.test(s)}`")]
+    [InlineData("`${ x  +  y", "`${ x  +  y")]
     public void The_minifier_keeps_what_the_code_does(string js, string minified)
     {
         var minifier = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.JsMinifier", throwOnError: true)!;

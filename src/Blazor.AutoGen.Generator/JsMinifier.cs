@@ -101,6 +101,8 @@ namespace Blazor.AutoGen.Generator
             if (k >= js.Length || js[k] != ')') return null;
             var next = k + 1;
             while (next < js.Length && js[next] == ' ') next++;
+            // (-1.5)?.toFixed(2) keeps them: -1.5?.toFixed(2) is -(1.5?.toFixed(2)).
+            if (next + 1 < js.Length && js[next] == '?' && js[next + 1] == '.') return null;
             return next >= js.Length || "),];:?}".IndexOf(js[next]) >= 0 ? k : null;
         }
 
@@ -114,7 +116,8 @@ namespace Blazor.AutoGen.Generator
                 if (js[i] == '\\') { sb.Append(js, i, System.Math.Min(2, js.Length - i)); i += 2; }
                 else if (js[i] == '$' && i + 1 < js.Length && js[i + 1] == '{')
                 {
-                    var end = SkipExpression(js, i + 2); // after its }
+                    var end = SkipExpression(js, i + 2, out var closed); // after its }
+                    if (!closed) { sb.Append(js, i, js.Length - i); return js.Length; } // not a template this reads: as it is
                     sb.Append("${").Append(Minify(js.Substring(i + 2, end - 1 - (i + 2)))).Append('}');
                     i = end;
                 }
@@ -149,15 +152,15 @@ namespace Blazor.AutoGen.Generator
             while (i < js.Length && js[i] != '`')
             {
                 if (js[i] == '\\') i += 2;
-                else if (js[i] == '$' && i + 1 < js.Length && js[i + 1] == '{') i = SkipExpression(js, i + 2);
+                else if (js[i] == '$' && i + 1 < js.Length && js[i + 1] == '{') i = SkipExpression(js, i + 2, out _);
                 else i++;
             }
             return System.Math.Min(i + 1, js.Length);
         }
 
-        // From after "${" to after its "}", over nested braces, strings, templates and regular expressions (whose
-        // quotes and braces, /"/ or /\{/, aren't the expression's).
-        private static int SkipExpression(string js, int i)
+        // From after "${" to after its "}", over nested braces, strings, templates, comments and regular expressions
+        // (whose quotes and braces, /"/ or /\{/, aren't the expression's). closed: whether the "}" was found.
+        private static int SkipExpression(string js, int i, out bool closed)
         {
             var depth = 1;
             char last = '{';
@@ -166,6 +169,12 @@ namespace Blazor.AutoGen.Generator
             {
                 var c = js[i];
                 if (char.IsWhiteSpace(c)) { i++; continue; }
+                if (c == '/' && i + 1 < js.Length && js[i + 1] is '/' or '*')
+                {
+                    var end = js[i + 1] == '/' ? js.IndexOf('\n', i) : js.IndexOf("*/", i + 2, System.StringComparison.Ordinal);
+                    i = end < 0 ? js.Length : js[i + 1] == '/' ? end : end + 2;
+                    continue;
+                }
                 var start = i;
                 if (c == '"' || c == '\'') i = SkipString(js, i);
                 else if (c == '`') i = SkipTemplate(js, i);
@@ -186,6 +195,7 @@ namespace Blazor.AutoGen.Generator
                 last = js[i - 1];
                 word = "";
             }
+            closed = depth == 0;
             return System.Math.Min(i, js.Length);
         }
 
