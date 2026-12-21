@@ -151,6 +151,12 @@ namespace Blazor.AutoGen.Browser
 
         /// <summary>Runs <paramref name="handler"/> on each event of this type (<c>"click"</c>, <c>"input"</c>...).</summary>
         public void AddEventListener(string type, Action<Event> handler) => throw Browser.Only();
+
+        /// <summary>
+        /// Stops a handler <see cref="AddEventListener"/> added. Give it the same handler: a method's name
+        /// (<c>Ui.OnKey</c>), or the variable that holds the lambda. A lambda written again is another handler.
+        /// </summary>
+        public void RemoveEventListener(string type, Action<Event> handler) => throw Browser.Only();
     }
 
     /// <summary>An element's classes.</summary>

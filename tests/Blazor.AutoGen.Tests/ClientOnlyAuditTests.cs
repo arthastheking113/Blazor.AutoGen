@@ -700,6 +700,41 @@ public sealed class ClientOnlyAuditTests
         Assert.Contains(output.GetTypeByMetadataName("Blazor.AutoGen.Generated.ClientScripts")!.GetAttributes(), a => a.AttributeClass?.Name == "ClientScriptAttribute"); // still translated
     }
 
+    // A listener is removed by the handler it was added with: a method's name from any method, a lambda through its variable.
+    [Fact]
+    public void Event_listeners_are_removed_by_the_same_handler()
+    {
+        var (js, _) = Run("""
+            [ClientOnly] public static partial class Ui
+            {
+                public static void OnKey(Event e) => Console.WriteLine("key");
+                public static void Add(Element el) => el.AddEventListener("keydown", OnKey);
+                public static void Remove(Element el) => el.RemoveEventListener("keydown", Ui.OnKey);
+                public static void Once(Element el)
+                {
+                    Action<Event> h = e => Console.WriteLine("lambda");
+                    void Local(Event e) => Console.WriteLine("local");
+                    el.AddEventListener("click", h);
+                    el.AddEventListener("click", Local);
+                    el.Fire();
+                    el.RemoveEventListener("click", h);
+                    el.RemoveEventListener("click", Local);
+                    el.RemoveEventListener("click", e => Console.WriteLine("lambda")); // another handler: removes nothing
+                    Dom.GetById("none")?.RemoveEventListener("click", h);
+                }
+            }
+            public static class Fake { [JsTemplate("{this}.fire()")] public static void Fire(this Element el) { } }
+            """);
+        js.Execute("""
+            globalThis.el = { on: [], addEventListener(t, f) { if (!this.on.some(x => x[0] === t && x[1] === f)) this.on.push([t, f]); },
+                removeEventListener(t, f) { this.on = this.on.filter(x => !(x[0] === t && x[1] === f)); }, fire() { for (const x of [...this.on]) x[1]({}); } };
+            const U = BlazorAutoGen['Ui'];
+            U.Add(el); U.Add(el); el.fire(); U.Remove(el); el.fire(); U.Once(el); el.fire();
+            """);
+        Assert.Equal("key|lambda|local", js.Evaluate("logged.join('|')").AsString());
+        Assert.Equal(0, js.Evaluate("el.on.length").AsNumber());
+    }
+
     // A server app's data types are used from their source: no records, nor their cost on each edit. A server library's are.
     [Theory]
     [InlineData("Exe", false)]

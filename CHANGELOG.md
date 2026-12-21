@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows
   `static partial class` with `[ClientOnly]` and the generator translates its methods to JavaScript and adds a
   `Js` class whose methods write the `onclick="..."` call. The click runs in the browser alone: no SignalR
   message, no circuit, no WebAssembly, static pages included. The new `Blazor.AutoGen.Browser` types (`Dom`,
-  `Element`, `Window`, `Clipboard`, `LocalStorage`, `Http`, `JsObject`...) reach the browser.
+  `Element`, `Window`, `Clipboard`, `LocalStorage`, `Http`, `JsObject`...) reach the browser, event listeners
+  added and removed from code included.
   - **Setup.** `MapRemoteServices()` serves the script of every `[ClientOnly]` class the server can see at
     `_blazor-autogen/client.js`; add `<script src="@BlazorAutoGenScripts.Src"></script>` to `App.razor`.
   - **It does what .NET 10 does** where JavaScript would differ: integer and `float` arithmetic, casts, rounding,
