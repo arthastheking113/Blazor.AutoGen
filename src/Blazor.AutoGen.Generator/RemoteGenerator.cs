@@ -308,11 +308,16 @@ namespace Blazor.AutoGen.Generator
                   && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
             // The translation, with the semantic model, runs here and not in the step above, which can't see the switches:
             // turned off, a project pays nothing for it on each edit.
-            var clientDefaults = clientDefaultNodes.Combine(enabled.Combine(recordClientData)).Combine(context.CompilationProvider)
+            // A server app's data types are used in the app itself, from their source: no project references it (but for its
+            // tests), so it writes none, and doesn't pay for its entities on each edit.
+            var isExecutable = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                o.GlobalOptions.TryGetValue("build_property.OutputType", out var v) && string.Equals(v.Trim(), "Exe", System.StringComparison.OrdinalIgnoreCase));
+            var isServerApp = capabilities.Select(static (c, _) => c.IsServer).Combine(isExecutable).Select(static (x, _) => x.Left && x.Right);
+            var clientDefaults = clientDefaultNodes.Combine(enabled.Combine(recordClientData)).Combine(isServerApp).Combine(context.CompilationProvider)
                 .Select(static (x, ct) =>
                 {
-                    var ((nodes, (enabledHere, record)), compilation) = x;
-                    if (nodes.IsEmpty || compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return (Write: false, Records: default(EquatableArray<ClientDefaultModel>));
+                    var (((nodes, (enabledHere, record)), serverApp), compilation) = x;
+                    if (serverApp || nodes.IsEmpty || compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return (Write: false, Records: default(EquatableArray<ClientDefaultModel>));
                     // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
                     // that makes, reads or sends these types then fails the build instead of missing what they do.
                     if (!enabledHere || !record) return (Write: true, Records: new EquatableArray<ClientDefaultModel>(new[] { ClientOnly.NotRecorded }));

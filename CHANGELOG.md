@@ -30,7 +30,8 @@ All notable changes to this project are documented here. The format follows
 - **For apps that don't use `[ClientOnly]`:** a project that references the package gets one more generated type,
   `Blazor.AutoGen.Generated.ClientDefaults`, with an attribute per initializer or constructor of its public data types,
   so `[ClientOnly]` code in other projects makes them as .NET does. It works with every C# version and with Hot Reload,
-  and adds a fraction of a second to each generator run in a project with thousands of initialized properties.
+  and adds to each generator run in projects other than the server app: about 40 ms with 100 plain DTOs, 0.3 s with 1,000,
+  more for classes with constructors.
   `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` turns it off: `[ClientOnly]` code in another
   project that uses those types is then a build error.
 

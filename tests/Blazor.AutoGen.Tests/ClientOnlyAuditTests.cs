@@ -700,6 +700,22 @@ public sealed class ClientOnlyAuditTests
         Assert.Contains(output.GetTypeByMetadataName("Blazor.AutoGen.Generated.ClientScripts")!.GetAttributes(), a => a.AttributeClass?.Name == "ClientScriptAttribute"); // still translated
     }
 
+    // A server app's data types are used from their source: no records, nor their cost on each edit. A server library's are.
+    [Theory]
+    [InlineData("Exe", false)]
+    [InlineData("Library", true)]
+    public void A_server_app_doesnt_record_its_data_types(string outputType, bool records)
+    {
+        var driver = CSharpGeneratorDriver.Create([new Generator.RemoteGenerator().AsSourceGenerator()], parseOptions: GeneratorTests.ParseOptions, optionsProvider: new BuildProperties(new() { ["build_property.OutputType"] = outputType }));
+        driver.RunGeneratorsAndUpdateCompilation(Compile(Usings + "public class D { public int N { get; set; } = 5; } [ClientOnly] public static partial class Ui { public static int M() => new D().N; }", ProjectKind.Server), out var output, out var diagnostics);
+        Assert.Equal(records, output.SyntaxTrees.Any(t => t.FilePath.EndsWith("ClientDefaults.g.cs")));
+        Assert.DoesNotContain(diagnostics, d => d.Id == "BAG035" || d.Severity == DiagnosticSeverity.Error);
+        var js = new Engine();
+        js.Execute(FakeBrowser);
+        js.Execute(Bundle(output));
+        Assert.Equal(5, Call(js, "BlazorAutoGen['Ui'].M()").AsNumber());
+    }
+
     // A script served by another project can't be hot reloaded: a constant that changes with it makes the app restart.
     [Theory]
     [InlineData(ProjectKind.BlazorWasm, true)]

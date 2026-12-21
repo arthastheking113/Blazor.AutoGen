@@ -84,7 +84,7 @@ namespace Blazor.AutoGen.Generator
             for (var t = type; t is not null && IsDto(t); t = t.BaseType)
                 if (t.ContainingAssembly is { } assembly && !t.IsAnonymousType && !SymbolEqualityComparer.Default.Equals(assembly, _compilation.Assembly)
                     && !ClientOnly.Records(assembly) && _unknown.Add(assembly))
-                    _warnings.Add(new DiagnosticInfo(Diagnostics.UnknownInitializers.Id, At(node), new EquatableArray<string>(new[] { t.ToDisplayString(), assembly.Name })));
+                    _warnings.Add(new DiagnosticInfo(Diagnostics.UnknownInitializers.Id, At(node), new EquatableArray<string>(new[] { t.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(), assembly.Name })));
         }
 
         private readonly HashSet<IAssemblySymbol> _unknown = new(SymbolEqualityComparer.Default);

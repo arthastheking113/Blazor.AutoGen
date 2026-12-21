@@ -315,6 +315,9 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   apply, and the endpoint then serves the new script.) The script of a class in another project is in the server's
   generated code, which Hot Reload doesn't send for an edit elsewhere: `ClientScripts` has a constant there that
   changes with the script, so that such an edit restarts the app instead of leaving it on the old script.
+- **What the records cost.** The step that writes them reads every data type again on each edit: about 40 ms for 100 plain
+  DTOs, 0.3 s for 1,000, and up to four times that for classes with constructors and bases. A server app skips it (nothing
+  references its types), and `BlazorAutoGenRecordClientData` turns it off elsewhere.
 - **Other projects are compiled code, whatever form they come in.** A build passes the generator their DLLs, an IDE
   and `dotnet watch` the projects with their source. The translator uses their metadata and records in both cases
   (`Source`), never the source, which belongs to another compilation. The tests run every two-project case both ways.
@@ -662,7 +665,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 1,233 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 1,235 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.
