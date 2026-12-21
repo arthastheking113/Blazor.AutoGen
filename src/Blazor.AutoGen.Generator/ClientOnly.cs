@@ -385,20 +385,23 @@ namespace Blazor.AutoGen.Generator
             "const $versioned = (a, k) => k === 1 || k === 2 && $ver in a;\n" +
             "const $at = (a, i, k) => a[$range(i, a.length, k)];\n" +
             "const $ref = (a, i, k) => ({ get v() { $range(i, a.length, k); return a[i]; }, set v(x) { $range(i, a.length, k); if ($versioned(a, k)) $bump(a); a[i] = x; } });\n" +
+            // (A null text or list throws first, whatever the arguments: its length is read before they are checked.)
             "const $sub = (s, i, n) => {\n" +
+            "  const l = s.length;\n" +
             // A number in a message is in the current culture, as .NET writes it ('−1' in Swedish).
             "  if (i < 0) throw new Error(\"startIndex ('\" + $numI(i) + \"') must be a non-negative value. (Parameter 'startIndex')\\nActual value was \" + $numI(i) + \".\");\n" +
-            "  if (i > s.length) throw new Error(\"startIndex cannot be larger than length of string. (Parameter 'startIndex')\");\n" +
+            "  if (i > l) throw new Error(\"startIndex cannot be larger than length of string. (Parameter 'startIndex')\");\n" +
             "  if (n === undefined) return s.substring(i);\n" +
             "  if (n < 0) throw new Error(\"length ('\" + $numI(n) + \"') must be a non-negative value. (Parameter 'length')\\nActual value was \" + $numI(n) + \".\");\n" +
-            "  if (i + n > s.length) throw new Error(\"Index and length must refer to a location within the string. (Parameter 'length')\");\n" +
+            "  if (i + n > l) throw new Error(\"Index and length must refer to a location within the string. (Parameter 'length')\");\n" +
             "  return s.substr(i, n);\n" +
             "};\n" +
             // A list's version, which every change to it moves, as .NET's List<T> keeps one (a symbol: JSON and spreads
             // leave it out).
             "const $ver = Symbol(\"version\");\n" +
             "const $bump = l => { l[$ver] = (l[$ver] | 0) + 1; return l; };\n" +
-            "const $addRange = (l, v) => { const a = [...$chars($notNull(v, \"collection\"))]; if (a.length) { $bump(l); for (const x of a) l.push(x); } };\n" +
+            // copy: of a struct item.
+            "const $addRange = (l, v, copy) => { let a = [...$chars(l.length >= 0 && $notNull(v, \"collection\"))]; if (copy) a = a.map(copy); if (a.length) { $bump(l); for (const x of a) l.push(x); } };\n" +
             "const $chars = v => typeof v === \"string\" ? v.split(\"\") : v;\n" +
             // The index is checked first: a call that throws hasn't changed the list.
             "const $removeAt = (l, i) => { $range(i, l.length, 1); $bump(l).splice(i, 1); };\n" +
@@ -480,7 +483,7 @@ namespace Blazor.AutoGen.Generator
             "const $f32 = x => { if ($fin(x) == null) return x; const a = Math.fround(x); for (let n = 1; n <= 9; n++) { const t = Number(a.toPrecision(n)); if (Math.fround(t) === a) return t; } return a; };\n" +
             "const $jsonNull = (type, path) => new Error(\"The JSON value could not be converted to \" + type + \". Path: \" + path + \".\");\n" +
             "const $required = (seen, type, keys) => { const missing = keys.filter(k => !seen.has(k)); if (missing.length) throw new Error(\"JSON deserialization for type '\" + type + \"' was missing required properties including: \" + missing.map(k => \"'\" + k + \"'\").join(\", \") + \".\"); };\n" +
-            "const $insert = (l, i, x) => { if (!(i >= 0 && i <= l.length)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
+            "const $insert = (l, i, x) => { if (!(i <= l.length && i >= 0)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +
             // A list's items, throwing as .NET's enumerator does when the list is changed meanwhile (its version or length).
@@ -506,7 +509,7 @@ namespace Blazor.AutoGen.Generator
             "const $wsStart = new RegExp(\"^\" + $wsClass + \"+\"), $wsEnd = new RegExp($wsClass + \"+$\"), $wsAll = new RegExp(\"^\" + $wsClass + \"*$\");\n" +
             "const $trim = (s, how) => { if (how & 1) s = s.replace($wsStart, \"\"); if (how & 2) s = s.replace($wsEnd, \"\"); return s; };\n" +
             "const $blank = s => s == null || $wsAll.test(s);\n" +
-            "const $pad = (s, n, c, left) => { if (n < 0) throw new Error(\"totalWidth ('\" + $numI(n) + \"') must be a non-negative value. (Parameter 'totalWidth')\\nActual value was \" + $numI(n) + \".\"); return left ? s.padStart(n, c) : s.padEnd(n, c); };\n" +
+            "const $pad = (s, n, c, left) => { if (s.length >= 0 && n < 0) throw new Error(\"totalWidth ('\" + $numI(n) + \"') must be a non-negative value. (Parameter 'totalWidth')\\nActual value was \" + $numI(n) + \".\"); return left ? s.padStart(n, c) : s.padEnd(n, c); };\n" +
             "const $eq = (a, b, ci) => (a ?? null) === (b ?? null) || !!ci && a != null && b != null && $ci(a) === $ci(b);\n" +
             // Case: .NET's own simple mappings, one code point for one (UpperRuns, LowerRuns): the browser's one-for-one
             // mapping of a code point, corrected where .NET's differs (UpperDiff, LowerDiff: a full mapping such as ß to SS,

@@ -1103,6 +1103,51 @@ public sealed class ClientOnlyTests
         }
     }
 
+    // new() as a collection expression's item (which Roslyn 4.8 gives no type), a null receiver before a bad argument,
+    // and spreads copied once everything up to the last one is evaluated.
+    [Fact]
+    public void Items_made_with_new_null_receivers_and_later_spreads_are_dotnets()
+    {
+        if (Environment.Version.Major < 10) return;
+        var (js, output) = Run("""
+            namespace W
+            {
+                public class Line { public int Q { get; set; } = 1; public string N { get; set; } = "n"; public List<Line> Sub { get; set; } = []; }
+                public record Pt(int X, int Y = 2);
+                public struct Sp { public int A { get; set; } public Sp(int a) { A = a; } }
+                public class Leaf { public int Q { get; set; } = 1; }
+                public class Order { public List<Leaf> Items { get; set; } = [new() { Q = 9 }, new()]; }
+                [ClientOnly]
+                public static partial class Ops
+                {
+                    private static string M(Action f) { try { f(); return "none"; } catch (Exception e) { return e.Message.Replace("\r\n", "\n"); } }
+                    private static int Add(List<int> l, int v) { l.Add(v); return 7; }
+                    private static List<int> More(List<int> l) { l.Add(5); return l; }
+                    private static int Cnt(Leaf[] a) => a.Length + a[0].Q;
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        List<Leaf> l = [new() { Q = 3 }, new(), (new() { Q = 4 })];
+                        Pt[] p = [new(1), new(2, 3), new(Y: 5, X: 4)];
+                        Sp[] s = [new(6), new(), new() { A = 8 }];
+                        var o = new Order(); var o2 = new Order { Items = [new() { Q = 5 }] };
+                        char h = 'h'; Sp[] ch = [new(h), new((h)), new() { A = h }]; List<Line> deep = [new() { Sub = [new() { Q = h, Sub = [] }] }];
+                        r.Add(l[0].Q + "," + l[1].Q + "," + l[2].Q + "," + p[0].X + p[0].Y + p[1].Y + p[2].X + p[2].Y + "," + s[0].A + s[1].A + s[2].A + "," + o.Items[0].Q + o.Items[1].Q + o2.Items[0].Q + "," + Cnt([new()]) + "," + ch[0].A + ch[1].A + ch[2].A + "," + deep[0].Sub[0].Q);
+                        string? n = null; List<int>? nl = null; List<Sp>? ns = null;
+                        r.Add(M(() => n!.Substring(-1)) + M(() => n!.Substring(-1, 2)) + M(() => n!.PadLeft(-1)) + M(() => n!.PadRight(-1, 'x')) + M(() => nl!.Insert(-1, 1)) + M(() => nl!.AddRange((int[])null!)) + M(() => ns!.AddRange((Sp[])null!)));
+                        r.Add(M(() => "ab".Substring(-1)) + M(() => "ab".Substring(3)) + M(() => "ab".Substring(1, 5)) + M(() => new List<int>().Insert(-1, 1)) + M(() => new List<int>().Insert(1, 1)) + M(() => new List<Sp>().AddRange((Sp[])null!)));
+                        var a = new List<int> { 1 }; List<int> b = [.. a, Add(a, 2), .. a, Add(a, 3)];
+                        int[] c = [9, 8]; IReadOnlyList<int> d = [.. c, (c[0] += 5), .. c, c[1] = 1]; int[] e = [.. a, .. More(a)]; double[] f = [.. c, Add(a, 4), .. "a"];
+                        var sl = new List<Sp> { new(1) }; Sp[] g = [.. sl, new(2), .. sl]; g[0].A = 50; sl.AddRange(g); g[1].A = 60;
+                        r.Add(string.Join(",", b) + "|" + string.Join(",", d) + "|" + string.Join(",", e) + "|" + string.Join(",", f) + "|" + sl[0].A + "," + sl[1].A + "," + sl[2].A + "," + g[2].A);
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        Assert.StartsWith("3,1,4,12345,608,915,2,104104104,104", SameAsDotnet(js, output, "W.Ops"));
+    }
+
     [Fact]
     public void A_js_helper_takes_params()
     {

@@ -1280,7 +1280,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     // Structs are copied into and out of a list, as .NET does.
                     case "System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)" when args.Count == 1:
-                        args[0] = Items(symbol.ContainingType, "$notNull(" + args[0] + ", \"collection\")");
+                        if (IsStructDto(symbol.ContainingType.TypeArguments[0])) template = "$addRange({this}, {0}, $v => " + Copy(symbol.ContainingType.TypeArguments[0], "$v") + ")";
                         break;
                     case "System.Collections.Generic.List<T>.ToArray()":
                         if (IsStructDto(symbol.ContainingType.TypeArguments[0]))
@@ -2098,6 +2098,12 @@ namespace Blazor.AutoGen.Generator
             var type = _model.GetTypeInfo(oc, _ct).Type as INamedTypeSymbol;
             var ctor = _model.GetSymbolInfo(oc, _ct).Symbol as IMethodSymbol;
             var operation = _model.GetOperation(oc, _ct) as IObjectCreationOperation;
+            // [new() { ... }]: Roslyn before the .NET 9 SDK's knows such an item only inside the collection's operation.
+            if (type is null && operation is null)
+                operation = oc.Ancestors().OfType<CollectionExpressionSyntax>().Select(c => _model.GetOperation(c, _ct))
+                    .SelectMany(c => c?.Descendants() ?? Enumerable.Empty<IOperation>()).OfType<IObjectCreationOperation>().FirstOrDefault(o => o.Syntax == oc);
+            type ??= operation?.Type as INamedTypeSymbol;
+            ctor ??= operation?.Constructor;
             var args = operation is null ? new List<string>() : Arguments(operation.Arguments, oc.ArgumentList);
             if (type is null) return Error(oc, "the type can't be resolved");
             if (ctor is not null && Attribute(ctor, TemplateAttributeName) is { } template) return Substitute(template, null, args, oc);
@@ -2862,12 +2868,27 @@ namespace Blazor.AutoGen.Generator
                 return Error(ce, "collection expressions work for arrays and lists only");
             // Each item converted to the element type, as C# converts it (a char to its code, an int to a float).
             var element = ElementType(target);
-            var array = "[" + string.Join(", ", ce.Elements.Select(x => x switch
+            string Item(ExpressionSyntax e) => Converted(Value(e), _model.GetTypeInfo(e, _ct).ConvertedType, element); // (as Expr left it)
+            string Element(CollectionElementSyntax x) => x switch
             {
-                ExpressionElementSyntax ee => Converted(Value(ee.Expression), _model.GetTypeInfo(ee.Expression, _ct).ConvertedType, element), // (as Expr left it)
-                SpreadElementSyntax se => "..." + Spread(se, element, ce.Elements.Count == 1 ? LoneSpreadNull(_model.GetTypeInfo(se.Expression, _ct).Type, target) : null),
+                ExpressionElementSyntax ee => Item(ee.Expression),
+                SpreadElementSyntax se => "..." + Spread(se, Expr(se.Expression), element, ce.Elements.Count == 1 ? LoneSpreadNull(_model.GetTypeInfo(se.Expression, _ct).Type, target) : null),
                 _ => Error(x, "unsupported element"),
-            })) + "]";
+            };
+            // C# evaluates everything up to the last spread, then copies the spreads: [.. l, F(), .. l] has what F added to
+            // l twice. So when code runs between two spreads, they are a function's arguments, which copies them.
+            var elements = ce.Elements.ToList();
+            var (first, last) = (elements.FindIndex(x => x is SpreadElementSyntax), elements.FindLastIndex(x => x is SpreadElementSyntax));
+            string array;
+            if (first < last && elements.Skip(first + 1).Take(last - first).Any(x => MayRunCode(x is SpreadElementSyntax s ? s.Expression : ((ExpressionElementSyntax)x).Expression)))
+            {
+                var held = elements.Take(last + 1).ToList();
+                array = "[...((" + string.Join(", ", held.Select((_, i) => "$i" + i)) + ") => ["
+                        + string.Join(", ", held.Select((x, i) => x is SpreadElementSyntax s ? "..." + Spread(s, "$i" + i, element, null) : "$i" + i)) + "])("
+                        + string.Join(", ", held.Select(x => x is SpreadElementSyntax s ? Expr(s.Expression) : Item(((ExpressionElementSyntax)x).Expression))) + ")"
+                        + string.Concat(elements.Skip(last + 1).Select(x => ", " + Element(x))) + "]";
+            }
+            else array = "[" + string.Join(", ", elements.Select(Element)) + "]";
             // For List<T>, IList<T> and ICollection<T> C# makes a List<T>, which has a version (see $versioned).
             return target is INamedTypeSymbol t && t.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>"
                        or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>"
@@ -2891,10 +2912,9 @@ namespace Blazor.AutoGen.Generator
             return to is "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>" ? null : "source";
         }
 
-        private string Spread(SpreadElementSyntax se, ITypeSymbol? element, string? nullParameter)
+        private string Spread(SpreadElementSyntax se, string operand, ITypeSymbol? element, string? nullParameter)
         {
             var type = _model.GetTypeInfo(se.Expression, _ct).Type;
-            var operand = Expr(se.Expression);
             var items = Wrap(Items(type, nullParameter is null ? operand : "$notNull(" + operand + ", " + Str(nullParameter) + ")"));
             var from = IsString(type) ? _model.Compilation.GetSpecialType(SpecialType.System_Char) : ElementType(type);
             var each = Converted("$v", from, element);
