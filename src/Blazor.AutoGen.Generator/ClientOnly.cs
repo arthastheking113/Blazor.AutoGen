@@ -24,6 +24,17 @@ namespace Blazor.AutoGen.Generator
 
         public static ClientOnlyModel Read(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
         {
+            // A failure here is this class's: thrown, it would take the project's [Remote] code with it.
+            try { return ReadClass(type, compilation, ct); }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                return new ClientOnlyModel("", type.Name, JsTranslator.ScriptName(type), null, false, default, new EquatableArray<DiagnosticInfo>(new[] { new DiagnosticInfo(Diagnostics.InvalidClientOnly.Id,
+                    LocationInfo.From(type), new EquatableArray<string>(new[] { $"[ClientOnly] class '{type.ToDisplayString()}' couldn't be translated, a bug in Blazor.AutoGen: {e.GetType().Name}: {e.Message} Please report it at https://github.com/arthastheking113/Blazor.AutoGen/issues" })) }));
+            }
+        }
+
+        private static ClientOnlyModel ReadClass(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
+        {
             var diagnostics = new List<DiagnosticInfo>();
             var name = type.ToDisplayString();
             void Problem(ISymbol at, string message) =>
@@ -104,7 +115,7 @@ namespace Blazor.AutoGen.Generator
                 helpers.Add(new HelperModel(m.Name, new EquatableArray<HelperParameter>(parameters), m.DeclaredAccessibility == Accessibility.Internal));
             }
 
-            var hasErrors = diagnostics.Any(d => d.Id != Diagnostics.NoClientOnlyHelper.Id);
+            var hasErrors = diagnostics.Any(d => d.Id != Diagnostics.NoClientOnlyHelper.Id && d.Id != Diagnostics.UnknownInitializers.Id);
             return new ClientOnlyModel(
                 type.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() : "",
                 type.Name, JsTranslator.ScriptName(type), hasErrors ? null : JsMinifier.Minify(script), canEmit,
@@ -156,12 +167,16 @@ namespace Blazor.AutoGen.Generator
         private static string Identifier(string name) => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
 
         /// <summary>The C# for this project's [ClientOnly] classes: their Js helpers, and their scripts as attributes of a generated type.</summary>
-        public static string Emit(IReadOnlyList<ClientOnlyModel> models)
+        /// <param name="served">Whether this project serves its own script. Another's script is in the server's code, which
+        /// Hot Reload doesn't update for an edit here: a constant that changes with the script makes it restart the app.</param>
+        public static string Emit(IReadOnlyList<ClientOnlyModel> models, bool served)
         {
             var sb = new StringBuilder(Shared.Header);
             if (models.Any(m => m.Script is not null))
                 Carrier(sb, ScriptsType, "the scripts of this project's [ClientOnly] classes", models.Where(m => m.Script is not null).Select(m =>
-                    "global::Blazor.AutoGen.ClientScriptAttribute(" + SymbolDisplay.FormatLiteral(m.ScriptName, quote: true) + ", " + SymbolDisplay.FormatLiteral(m.Script!, quote: true) + ")"));
+                    "global::Blazor.AutoGen.ClientScriptAttribute(" + SymbolDisplay.FormatLiteral(m.ScriptName, quote: true) + ", " + SymbolDisplay.FormatLiteral(m.Script!, quote: true) + ")"),
+                    served ? "" : "        /// <summary>Changes with the scripts, so that Hot Reload restarts the app that serves them.</summary>\n        public const string Version = \""
+                                  + Version(string.Concat(models.Select(m => m.Script))) + "\";\n");
             foreach (var m in models.Where(m => m.CanEmit))
             {
                 var indent = m.Namespace.Length == 0 ? "" : "    ";
@@ -194,9 +209,15 @@ namespace Blazor.AutoGen.Generator
         /// when the type isn't one other assemblies can read as JSON, the initializer can't be translated, or the
         /// constructor only gives the properties their initial values.
         /// </summary>
-        public static IEnumerable<ClientDefaultModel> ReadDefault(SyntaxNode syntax, SemanticModel model, CancellationToken ct) =>
-            model.Compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null ? Array.Empty<ClientDefaultModel>()
-                : ReadValues(syntax, model, ct).Concat(ReadHiddenJson(syntax, model, ct));
+        public static IEnumerable<ClientDefaultModel> ReadDefault(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
+        {
+            if (syntax is TypeDeclarationSyntax { ParameterList: null, BaseList: null }) return Array.Empty<ClientDefaultModel>(); // (only shows that the project has data types)
+            try { return ReadValues(syntax, model, ct).Concat(ReadHiddenJson(syntax, model, ct)).ToList(); }
+            catch (Exception e) when (e is not OperationCanceledException) { return new[] { NotRecorded }; } // (see Read)
+        }
+
+        /// <summary>The record that says a project's data types aren't recorded.</summary>
+        internal static readonly ClientDefaultModel NotRecorded = new("", "", "!not recorded");
 
         // A member in the type's JSON that other projects don't see whole: [JsonInclude] or [JsonExtensionData] on one that
         // isn't public, or on a public property whose setter isn't.
@@ -303,13 +324,16 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         internal const string ScriptsType = "ClientScripts", DefaultsType = "ClientDefaults", CarrierNamespace = "Blazor.AutoGen.Generated";
 
-        private static void Carrier(StringBuilder sb, string type, string holds, IEnumerable<string> attributes)
+        private static void Carrier(StringBuilder sb, string type, string holds, IEnumerable<string> attributes, string body = "")
         {
             sb.Append("namespace ").Append(CarrierNamespace).Append("\n{\n    /// <summary>Generated: ").Append(holds).Append(", for the projects that reference it. Not for your code.</summary>\n");
             foreach (var a in attributes) sb.Append("    [").Append(a).Append("]\n");
             sb.Append("    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]\n    [global::System.CodeDom.Compiler.GeneratedCode(\"Blazor.AutoGen\", null)]\n")
-                .Append("    public static class ").Append(type).Append("\n    {\n    }\n}\n");
+                .Append("    public static class ").Append(type).Append("\n    {\n").Append(body).Append("    }\n}\n");
         }
+
+        /// <summary>Whether an assembly was compiled with a Blazor.AutoGen that records its data types (or says it doesn't).</summary>
+        internal static bool Records(IAssemblySymbol assembly) => assembly.GetTypeByMetadataName(CarrierNamespace + "." + DefaultsType) is not null;
 
         /// <summary>The attributes a referenced assembly carries (see Carrier); none when it has no such type.</summary>
         internal static IEnumerable<AttributeData> Carried(IAssemblySymbol assembly, string type) =>

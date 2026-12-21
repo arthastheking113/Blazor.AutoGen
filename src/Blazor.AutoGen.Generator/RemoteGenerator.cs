@@ -297,6 +297,8 @@ namespace Blazor.AutoGen.Generator
                           || !p.Modifiers.Any(m => m.Text == "public") && !p.Modifiers.Any(m => m.Text == "static")
                         : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null }
                                  or ClassDeclarationSyntax { BaseList: not null } or RecordDeclarationSyntax { BaseList: not null }
+                          // (Data types with nothing to record: the file then says they were looked at.)
+                          || node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax && ((TypeDeclarationSyntax)node).Members.Any(m => m is PropertyDeclarationSyntax)
                           || node is FieldDeclarationSyntax { Parent: TypeDeclarationSyntax } f && HasJsonAttribute(f.AttributeLists),
                     static (ctx, _) => (Path: ctx.Node.SyntaxTree.FilePath, ctx.Node.Span))
                 .Collect();
@@ -310,10 +312,10 @@ namespace Blazor.AutoGen.Generator
                 .Select(static (x, ct) =>
                 {
                     var ((nodes, (enabledHere, record)), compilation) = x;
-                    if (nodes.IsEmpty || compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return default;
+                    if (nodes.IsEmpty || compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return (Write: false, Records: default(EquatableArray<ClientDefaultModel>));
                     // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
                     // that makes, reads or sends these types then fails the build instead of missing what they do.
-                    if (!enabledHere || !record) return new EquatableArray<ClientDefaultModel>(new[] { new ClientDefaultModel("", "", "!not recorded") });
+                    if (!enabledHere || !record) return (Write: true, Records: new EquatableArray<ClientDefaultModel>(new[] { ClientOnly.NotRecorded }));
                     var found = new List<ClientDefaultModel>();
                     var spans = nodes.ToLookup(n => n.Path, n => n.Span);
                     foreach (var tree in compilation.SyntaxTrees)
@@ -324,19 +326,21 @@ namespace Blazor.AutoGen.Generator
                         foreach (var span in spans[tree.FilePath])
                             if (root.FullSpan.Contains(span)) found.AddRange(ClientOnly.ReadDefault(root.FindNode(span, getInnermostNodeForTie: true), model, ct));
                     }
-                    return new EquatableArray<ClientDefaultModel>(found.Distinct() // (a partial property's two parts record the same)
-                        .OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal));
+                    return (Write: true, Records: new EquatableArray<ClientDefaultModel>(found.Distinct() // (a partial property's two parts record the same)
+                        .OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)));
                 })
                 .WithTrackingName("ClientDefaults");
             context.RegisterSourceOutput(clientDefaults, static (spc, defaults) =>
             {
-                if (defaults.Count > 0) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.ToList()));
+                if (defaults.Write) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.Records.ToList()));
             });
 
-            context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default }))),
-                static (spc, models) =>
+            context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default })))
+                    .Combine(capabilities.Select(static (c, _) => c.IsServer)).Combine(servesNoPages),
+                static (spc, x) =>
                 {
-                    if (models.Count > 0) spc.AddSource("Blazor.AutoGen.ClientOnly.g.cs", ClientOnly.Emit(models.ToList()));
+                    var ((models, server), noPages) = x;
+                    if (models.Count > 0) spc.AddSource("Blazor.AutoGen.ClientOnly.g.cs", ClientOnly.Emit(models.ToList(), served: server && !noPages));
                 });
 
             context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary).Combine(exceptions).Combine(scripts), static (spc, input) =>

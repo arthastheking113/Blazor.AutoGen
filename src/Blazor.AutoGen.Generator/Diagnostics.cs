@@ -143,8 +143,13 @@ namespace Blazor.AutoGen.Generator
             "[ClientOnly] script isn't served",
             "This app has [ClientOnly] methods ({0}) but never calls MapRemoteServices(), which serves their script; call app.MapRemoteServices() and add <script src=\"@BlazorAutoGenScripts.Src\"></script> to App.razor");
 
+        public static readonly DiagnosticDescriptor UnknownInitializers = Warning("BAG035",
+            "[ClientOnly] code uses a data type whose initializers aren't known",
+            "'{0}' is compiled in '{1}', which doesn't use Blazor.AutoGen (or uses an older version), so what its data types do when they are made isn't known: in the browser, their initializers, parameterless constructors and computed properties give 0, false or null. Add the Blazor.AutoGen package to '{1}', or suppress this warning if its types have none of those.");
+
         public static readonly Dictionary<string, DiagnosticDescriptor> ById = new()
         {
+            [UnknownInitializers.Id] = UnknownInitializers,
             [InvalidClientOnly.Id] = InvalidClientOnly,
             [NotTranslatable.Id] = NotTranslatable,
             [NoClientOnlyHelper.Id] = NoClientOnlyHelper,

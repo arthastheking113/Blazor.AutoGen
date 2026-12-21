@@ -10,3 +10,4 @@ BAG031 | Blazor.AutoGen | Error | Diagnostics
 BAG032 | Blazor.AutoGen | Error | Diagnostics
 BAG033 | Blazor.AutoGen | Warning | Diagnostics
 BAG034 | Blazor.AutoGen | Warning | Diagnostics
+BAG035 | Blazor.AutoGen | Warning | Diagnostics

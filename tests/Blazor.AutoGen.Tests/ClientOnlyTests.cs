@@ -3041,14 +3041,17 @@ public sealed class ClientOnlyTests
 
     // The types compiled in a project of their own, with Blazor.AutoGen (which records what the reader can't see in
     // metadata), and the [ClientOnly] code in another that references it.
-    internal static Engine Elsewhere(string types, string code)
+    // live: the other project as an IDE and dotnet watch pass it, a compilation with its source, not a DLL. Every use
+    // runs that way too, at least up to a script that loads.
+    internal static Engine Elsewhere(string types, string code, bool live = false)
     {
+        if (!live) Elsewhere(types, code, live: true);
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
         using var image = new MemoryStream();
         var emitted = compiled.Emit(image);
         Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
-        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + code, ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out var output, out var diagnostics);
-        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + code, ProjectKind.Server, extra: [live ? compiled.ToMetadataReference() : MetadataReference.CreateFromImage(image.ToArray())]), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error || d.Id == "CS8785"); // CS8785: the generator threw
         Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
         var js = new Engine();
         js.Execute(FakeBrowser);

@@ -843,8 +843,11 @@ public class GeneratorTests
         var output = RunClean(Compile(Sample, kind));
         var generated = output.SyntaxTrees.Where(t => t.FilePath.EndsWith(".g.cs")).Select(t => Path.GetFileName(t.FilePath)).ToList();
 
-        if (expected is null) Assert.Empty(generated);
-        else Assert.Equal([$"Blazor.AutoGen.{expected}"], generated);
+        // ClientDefaults: the sample has a data type. It says the project's data types were looked at, though nothing in
+        // them needs recording (BAG035 is for the projects without it).
+        string[] files = expected is null ? ["Blazor.AutoGen.ClientDefaults.g.cs"] : ["Blazor.AutoGen.ClientDefaults.g.cs", $"Blazor.AutoGen.{expected}"];
+        Assert.Equal(files, generated);
+        Assert.DoesNotContain("ClientDefaultAttribute(", Generated(output, "ClientDefaults.g.cs"));
 
         const string navigation = "global::Microsoft.AspNetCore.Components.NavigationManager";
         if (kind == ProjectKind.BlazorWasm) Assert.Contains(navigation, Generated(output, "Client.g.cs"));

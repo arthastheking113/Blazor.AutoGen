@@ -258,9 +258,10 @@ public sealed class ClientOnlyAuditTests
     // Properties that aren't public: the type's own code reads them, a derived type has another of the same name, the
     // template-method pattern. In one project, and with the types compiled in another.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Properties_that_arent_public_work_as_in_dotnet(bool elsewhere)
+    [InlineData("one project")]
+    [InlineData("two projects")]
+    [InlineData("two projects, live")]
+    public void Properties_that_arent_public_work_as_in_dotnet(string layout)
     {
         const string types = """
             namespace T
@@ -290,7 +291,7 @@ public sealed class ClientOnlyAuditTests
                 public static async Task<string> J() => $"{(await Http.GetJson<T.B>("e")).Label}|{(await Http.GetJson<T.Priv>("e")).Vg}|{(await Http.GetJson<T.Gs<int>>("a")).C}";
             }
             """;
-        var js = elsewhere ? Elsewhere(types, code) : Run(types + code).Engine;
+        var js = layout == "one project" ? Run(types + code).Engine : Elsewhere(types, code, live: layout.EndsWith("live"));
         js.Execute("responses.e = {}; responses.a = { a: 6 };");
         Assert.Equal("q1|8|p7|7|91|94|5|5|14", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
         Assert.Equal("q1|8|6", Call(js, "BlazorAutoGen['Ui'].J()").AsString());
@@ -301,9 +302,10 @@ public sealed class ClientOnlyAuditTests
     // don't see, two types of one name in a chain, ++ on a virtual property by its bare name, an explicit interface
     // property with code, a private property whose initializer can't be translated and nobody here reads.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Random_data_types_agree_with_dotnet(bool elsewhere)
+    [InlineData("one project")]
+    [InlineData("two projects")]
+    [InlineData("two projects, live")]
+    public void Random_data_types_agree_with_dotnet(string layout)
     {
         const string types = """
             namespace A1 { public class Entity { private string Tag { get; set; } = "base"; public virtual string BaseTag => Tag; } }
@@ -346,7 +348,7 @@ public sealed class ClientOnlyAuditTests
                 public static string Text() => JsObject.Global("JSON").Call<string>("stringify", new B1.Entity());
             }
             """;
-        var js = elsewhere ? Elsewhere(types, code) : Run(types + code).Engine;
+        var js = layout == "one project" ? Run(types + code).Engine : Elsewhere(types, code, live: layout.EndsWith("live"));
         js.Execute("responses.e = {};");
         Assert.Equal("folderw1w3|folder|node|app|shape|shape|base,derived|ab!|3,15|t|2", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
         Assert.Equal("folder|shape|app|w|2", Call(js, "BlazorAutoGen['Ui'].J()").AsString());
@@ -356,9 +358,10 @@ public sealed class ClientOnlyAuditTests
     // A data type whose initializer makes one that has methods: the object is only data. An initializer that can't be
     // translated says why, in another project too.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void An_initializer_can_make_a_type_with_methods(bool elsewhere)
+    [InlineData("one project")]
+    [InlineData("two projects")]
+    [InlineData("two projects, live")]
+    public void An_initializer_can_make_a_type_with_methods(string layout)
     {
         const string types = """
             namespace T
@@ -369,7 +372,7 @@ public sealed class ClientOnlyAuditTests
             }
             """;
         const string code = "[ClientOnly] public static partial class Ui { public static async Task<string> M() { var c = await Http.GetJson<T.Cust>(\"c\"); return c.Name + c.Contact.Email; } }";
-        var js = elsewhere ? Elsewhere(types, code) : Run(types + code).Engine;
+        var js = layout == "one project" ? Run(types + code).Engine : Elsewhere(types, code, live: layout.EndsWith("live"));
         js.Execute("responses.c = { name: 'x' };");
         Assert.Equal("xnone", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
 
@@ -676,6 +679,40 @@ public sealed class ClientOnlyAuditTests
         Assert.Empty(scripts.GetMembers().OfType<IFieldSymbol>());
         Assert.Single(output.Assembly.GetTypeByMetadataName("Blazor.AutoGen.Generated.ClientScripts")!.GetAttributes(), a => a.AttributeClass?.Name == "ClientScriptAttribute");
         Assert.Contains(output.Assembly.GetTypeByMetadataName("Blazor.AutoGen.Generated.ClientDefaults")!.GetAttributes(), a => a.AttributeClass?.Name == "ClientDefaultAttribute");
+    }
+
+    // A data type of a project that doesn't use the package, or uses an older one: what making it does isn't known, which is
+    // said. One that uses it says so even when it has nothing to record.
+    [Theory]
+    [InlineData(false, "public class D { public int N { get; set; } = 5; }", 1)]
+    [InlineData(true, "public class D { public int N { get; set; } = 5; }", 0)]
+    [InlineData(true, "public class D { public int N { get; set; } }", 0)]
+    public void Types_of_a_project_without_the_package_are_a_warning(bool usesPackage, string types, int warnings)
+    {
+        Compilation library = Compile(types, ProjectKind.PlainClient, name: "Shared");
+        if (usesPackage) Driver().RunGeneratorsAndUpdateCompilation(library, out library, out _);
+        using var image = new MemoryStream();
+        Assert.True(library.Emit(image).Success);
+        var app = Usings + "[ClientOnly] public static partial class Ui { public static int M() => new D().N + new D().N; public static async Task<int> R() => (await Http.GetJson<D>(\"u\")).N; }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(app, ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out var output, out var diagnostics);
+        Assert.Equal(warnings, diagnostics.Count(d => d.Id == "BAG035" && d.GetMessage().Contains("'Shared'")));
+        Assert.Equal(warnings, diagnostics.Length);
+        Assert.Contains(output.GetTypeByMetadataName("Blazor.AutoGen.Generated.ClientScripts")!.GetAttributes(), a => a.AttributeClass?.Name == "ClientScriptAttribute"); // still translated
+    }
+
+    // A script served by another project can't be hot reloaded: a constant that changes with it makes the app restart.
+    [Theory]
+    [InlineData(ProjectKind.BlazorWasm, true)]
+    [InlineData(ProjectKind.Server, false)]
+    public void An_edit_to_another_projects_script_restarts_the_app(ProjectKind kind, bool restarts)
+    {
+        string? Version(int n)
+        {
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "[ClientOnly] public static partial class Ui { public static int M() => " + n + "; }", kind), out var output, out _);
+            return output.GetTypeByMetadataName("Blazor.AutoGen.Generated.ClientScripts")!.GetMembers("Version").OfType<IFieldSymbol>().SingleOrDefault()?.ConstantValue as string;
+        }
+        Assert.Equal(restarts, Version(1) is not null);
+        if (restarts) Assert.NotEqual(Version(1), Version(2));
     }
 
     // The records are written in every project with data types: in any C# version, and only when they're turned on.

@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,225 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,233 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -128,7 +128,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Browser-only code**
 
-* **Client-only methods** (opt-in). Mark a static class `[ClientOnly]` and its C# methods are
+* **Client-only methods** (opt-in, new after 1.1.0). Mark a static class `[ClientOnly]` and its C# methods are
   translated to JavaScript at build time. `onclick="@(Ui.Js.ToggleMenu("menu"))"` then runs in the
   browser: no SignalR message, no circuit, no WebAssembly, on static pages too. Menus, copy
   buttons, printing, `localStorage` and `fetch` stop costing the server anything.
@@ -142,7 +142,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Safety and speed**
 
-* **Mistakes fail the build.** 31 diagnostics point at the exact line: duplicate routes,
+* **Mistakes fail the build.** 32 diagnostics point at the exact line: duplicate routes,
   clashes with controller actions, types that won't survive JSON, GET parameters that can't go in
   a query string, and more. [Rules the generator checks](#rules-the-generator-checks)
 * **Per-project switch.** `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` keeps a project to
@@ -1398,6 +1398,8 @@ turning the check off takes `AddRemoteServices(o => o.RefuseCrossSiteRequests = 
 
 ## Client-only methods (`[ClientOnly]`, opt-in)
 
+*New after version 1.1.0: in the next release of the package.*
+
 Plenty of UI work never needs the server: opening a menu, expanding a panel, copying text,
 printing, remembering a setting in `localStorage`, calling an API with the browser's own `fetch`.
 In Blazor that usually means a `.js` file, a `<script>` tag and `IJSRuntime`, and in Interactive
@@ -1455,6 +1457,10 @@ user (`MapRemoteServices().RequireAuthorization()`), since public pages need it 
 So the script is public: keep secrets out of what it's made from. That's the `[ClientOnly]` methods, and, for each data
 type they make or read, its constructors and its properties' initial values, `[JsonIgnore]`d and `internal` ones too (a
 constant for a `private` property is left out when only the type's own methods could read it).
+
+**Hot Reload.** An edit to a `[ClientOnly]` method applies while the app runs when the class is in the server project. In
+another project, such as `.Client`, it restarts the app (`dotnet watch` does it by itself), since the script is in the
+server's code. A changed initial value of another project's data type reaches the script at the next restart.
 
 Under a prefix, `app.MapGroup("/api").MapRemoteServices()`, the script is there too: write
 `<script src="@("api/" + BlazorAutoGenScripts.Src)"></script>`.
@@ -1542,11 +1548,11 @@ would differ the generated code does what .NET does:
   is a build error. So is a project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`.
 
 Where that can't reach:
-* **Packages without Blazor.AutoGen.** A data type from a package that doesn't use it gives a
-  missing property its type's default (`0`, `null`), not its initializer, its parameterless
-  constructor's body doesn't run, and a property computed by code reads as a
-  stored value: nothing recorded them. (A constructor with parameters from such a package is a build
-  error.)
+* **Projects and packages without Blazor.AutoGen.** Reference the package in every project that holds data types these
+  methods use, a shared class library too. A type compiled without it gives a missing property its type's default (`0`,
+  `null`), not its initializer, its parameterless constructor's body doesn't run, and a property computed by code reads
+  as a stored value: nothing recorded them. The build warns (BAG035). (A constructor with parameters from there is a
+  build error.)
 * **The JSON text itself.** `JSON.parse` keeps one value for a name written twice: the last, but in
   the first one's place. So the first isn't checked, and `{"A":1,"a":2,"A":3}` reads 2 where .NET
   reads 3. A `-0` double or float is sent as `0`.
@@ -1766,7 +1772,7 @@ itself is a normal same-origin file.
 
 The generator runs in both projects and decides what to emit from what the project references:
 
-| Project references | Generated (all `internal`) |
+| Project references | Generated (`internal`, but for the last rows' `Js` helpers and records, which other projects read) |
 | --- | --- |
 | ASP.NET Core (Blazor Web App server, Web API) | `MapRemoteServices()`, `AddRemoteServices()`, one handler per remote method at `/_remote/{Namespace.IInterface}/{Method}`, with the HTTP method its name or `[Remote]` gives |
 | Blazor WebAssembly / `.Client` project | a proxy class per interface and `AddRemoteClients()`, defaulting to the app's base address |
@@ -1775,7 +1781,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | A library project (`OutputType` `Library`, such as a Razor class library) that references DI but never calls `AddRemoteClients()` | nothing; the apps that reference it generate their own proxies |
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run; a `[ClientOnly]` class keeps its `Js` helpers and script (your markup calls them); with public data types that need records (below), one `[ClientDefault]` record saying they aren't recorded |
 | Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[ClientScript]` attributes of a type it adds; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
-| Any project with public data types | their property initializers and the constructors that run code, translated, as `[ClientDefault]` attributes of a type it adds, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: then one record saying so, and `[ClientOnly]` code elsewhere that uses the types is BAG032) |
+| Any project with data types | `Blazor.AutoGen.Generated.ClientDefaults`, a type that says so, with their property initializers and the constructors that run code, translated, as `[ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: then one record saying so, and `[ClientOnly]` code elsewhere that uses the types is BAG032) |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 
@@ -1861,6 +1867,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG032 | Error | Code in a `[ClientOnly]` method has a JavaScript translation: the message names the expression and why it can't run in the browser |
 | BAG033 | Warning | A public `[ClientOnly]` method whose parameters can't all be written in an HTML attribute gets no `Js` helper |
 | BAG034 | Warning | A server project that has `[ClientOnly]` scripts calls `MapRemoteServices()`, which serves them (a library or a test project doesn't have to) |
+| BAG035 | Warning | A data type `[ClientOnly]` code makes, reads or sends comes from a project or package that uses Blazor.AutoGen, so its initializers are known |
 
 BAG003 ("no overloads") was retired: overloads now get their own routes. BAG007 ("no inherited
 interfaces") was retired in 1.0.0-rc.2: inherited methods are remote too (see

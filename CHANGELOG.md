@@ -18,8 +18,8 @@ All notable changes to this project are documented here. The format follows
     exceptions and their messages. JSON is read and sent as System.Text.Json does it, for types compiled in
     other projects too.
   - **What it can't do faithfully is a build error** with the reason (BAG031 and BAG032), calls to `[Remote]`
-    methods and other server code included. BAG033 and BAG034 warn about a method without a helper and a
-    script nobody serves. The README lists what works and the few differences that remain.
+    methods and other server code included. BAG033, BAG034 and BAG035 warn about a method without a helper, a
+    script nobody serves, and data types of a project that doesn't use the package. The README lists what works and the few differences that remain.
   - **Of .NET's members:** the common ones of `string`, `List<T>`, arrays, `Math`, `Task` and the numbers, such as
     `Math.Round`, `List.Sort`, `int.TryParse(s, out var n)` and `string.Join`. Not LINQ, dates or dictionaries.
   - **A small script.** Minified, compressed, cached by its hash, and with only the runtime helpers your methods
