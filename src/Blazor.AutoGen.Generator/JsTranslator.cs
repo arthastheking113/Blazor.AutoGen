@@ -2287,7 +2287,11 @@ namespace Blazor.AutoGen.Generator
                 var list = "$newList([" + string.Join(", ", items) + "])"; // a List<T> has a version from the start (see $versioned)
                 return capacity ? "($cap(" + args[0] + "), " + list + ")" : list; // a negative capacity throws
             }
-            if (IsDto(type) && Behaviour(type) is { } behaviour)
+            // (In a data type's own initializer or constructor, = new Contact(), the object is only data, which JSON fills in:
+            // its methods can't be called here either way.)
+            if (IsDto(type) && Behaviour(type) is { } behaviour
+                && (type.AllInterfaces.Any(IsRemoteInterface) || oc.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault() is not { } within
+                    || _model.GetDeclaredSymbol(within, _ct) is not INamedTypeSymbol around || !IsDto(around)))
                 return Error(oc, $"'{type.Name}' isn't plain data: {behaviour}, which can't run in the browser; create a class or record with only properties");
             if (IsDto(type) && Layout(type) is { } layout) return Error(oc, $"'{type.Name}' can't be made in the browser: {layout}");
             if (IsDto(type) && Plain(type, ctor)) return ObjectLiteral(type, ctor, args, oc.Initializer, oc);
@@ -3512,7 +3516,7 @@ namespace Blazor.AutoGen.Generator
             var saved = _model;
             Use(init.SyntaxTree);
             var failed = false;
-            Quietly(() => InitialValue(p, init) ?? "", () => failed = true);
+            Quietly(() => InitialValue(p, init) ?? "", _ => failed = true);
             _model = saved;
             return failed;
         }
@@ -3679,15 +3683,16 @@ namespace Blazor.AutoGen.Generator
 
         // Translates without reporting: null when the code can't be translated (its problems are then nobody's: a value
         // only filled in when JSON lacks it).
-        private string? Quietly(Func<string> translate, Action? failed = null)
+        private string? Quietly(Func<string> translate, Action<string?>? failed = null)
         {
             var (count, reported) = (_diagnostics.Count, new HashSet<(string, Microsoft.CodeAnalysis.Text.TextSpan, string)>(_reported));
             var code = translate();
             if (_diagnostics.Count == count) return code;
+            var reason = _diagnostics[count].Arguments.LastOrDefault();
             _diagnostics.RemoveRange(count, _diagnostics.Count - count);
             _reported.Clear();
             _reported.UnionWith(reported);
-            failed?.Invoke();
+            failed?.Invoke(reason);
             return null;
         }
 
@@ -3711,7 +3716,8 @@ namespace Blazor.AutoGen.Generator
             var value = init.Value;
             while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } bang) value = bang.Operand;
             if (value is DefaultExpressionSyntax || value.IsKind(SyntaxKind.DefaultLiteralExpression)) return null;
-            try { return t.Quietly(() => t.UnusedValue(p.Type, value) ?? t.Expr(init.Value)) is { } code ? JsMinifier.Minify(code) : UntranslatedInitializer; }
+            var why = "";
+            try { return t.Quietly(() => t.UnusedValue(p.Type, value) ?? t.Expr(init.Value), reason => why = ": " + reason) is { } code ? JsMinifier.Minify(code) : UntranslatedInitializer + why; }
             catch (InsufficientExecutionStackException) { return UntranslatedInitializer; }
         }
 

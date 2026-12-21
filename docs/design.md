@@ -649,7 +649,12 @@ What changed for 0.1.0-preview.4:
     sample's seven methods): 3,706 bytes with Brotli, 4,189 with gzip.
   - With only the helpers used: 3,452 bytes, 1,433 with Brotli, 1,677 with gzip; the page's
     buttons (panel, counter, theme, copy, fetch) work with no errors.
-- **Tests:** 903 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+  - Four audit rounds of the whole feature: random programs, random data types with random JSON, and hand-written ones,
+    each run in .NET and in Node and compared (over 100,000 method runs; the last ones without a difference), nine
+    cultures, and projects that don't use the feature.
+  - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
+    copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
+- **Tests:** 1,209 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

@@ -348,6 +348,34 @@ public sealed class ClientOnlyAuditTests
         Assert.Equal("{\"baseTag\":\"base\",\"ownTag\":\"derived\"}", Call(js, "BlazorAutoGen['Ui'].Text()").AsString());
     }
 
+    // A data type whose initializer makes one that has methods: the object is only data. An initializer that can't be
+    // translated says why, in another project too.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_initializer_can_make_a_type_with_methods(bool elsewhere)
+    {
+        const string types = """
+            namespace T
+            {
+                public class Contact { public string Email { get; set; } = "none"; public bool IsValid() => Email.Length > 4; }
+                public class Cust { public string Name { get; set; } = ""; public Contact Contact { get; set; } = new(); }
+                public class Odd { public int A { get; set; } = System.Environment.TickCount; }
+            }
+            """;
+        const string code = "[ClientOnly] public static partial class Ui { public static async Task<string> M() { var c = await Http.GetJson<T.Cust>(\"c\"); return c.Name + c.Contact.Email; } }";
+        var js = elsewhere ? Elsewhere(types, code) : Run(types + code).Engine;
+        js.Execute("responses.c = { name: 'x' };");
+        Assert.Equal("xnone", Call(js, "BlazorAutoGen['Ui'].M()").AsString());
+
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+        using var image = new MemoryStream();
+        Assert.True(compiled.Emit(image).Success);
+        var odd = Usings + "[ClientOnly] public static partial class Ui { public static async Task<int> M() => (await Http.GetJson<T.Odd>(\"c\")).A; }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(odd, ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("TickCount"));
+    }
+
     // The limit on constructors run is for one object, not for the class.
     [Fact]
     public void Many_objects_in_one_class_are_fine()

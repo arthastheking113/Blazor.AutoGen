@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 903 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,209 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1491,7 +1491,8 @@ would differ the generated code does what .NET does:
     of the properties of the same names, or their defaults, and whose body runs. Then the JSON
     sets the properties with a public setter. Others (get-only, private setters,
     `[JsonIgnore]`) keep what the constructor made. A type with methods beside its data is read the same way,
-    though a method can't `new` it or call them.
+    and another data type's initializer can make it (`Contact Contact { get; set; } = new();`), though a `[ClientOnly]`
+    method can't `new` it or call its methods.
   * Names match ignoring case. When a name appears twice, the last one wins, and both are
     checked. A property may be named like a JavaScript built-in (`Constructor`, `ValueOf`).
   * A number may come as a string (`"5"`), but not with a sign for an unsigned type, and not
@@ -1735,9 +1736,9 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
-| One method that toggles a class | 682 bytes | 421 | 351 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,687 bytes | 2,228 | 1,954 |
-| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,643 bytes | 9,128 | 8,282 |
+| One method that toggles a class | 739 bytes | 455 | 387 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,750 bytes | 2,269 | 1,994 |
+| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,957 bytes | 9,253 | 8,377 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli); before casing used the browser's mapping and the class's short name, the "nearly every helper"

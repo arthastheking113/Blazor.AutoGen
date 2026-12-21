@@ -29,12 +29,14 @@ All notable changes to this project are documented here. The format follows
 - **Fixed: `double.Parse` in Italian, Spanish, Polish and Portuguese browsers** read no group separators (`"1.234,56"`), and
   took a space after the sign in French ones. An `async` `BlazorAutoGen.onError` that fails is logged with the error it
   was given, and an app's `[JsTemplate]` that writes a placeholder twice evaluates it once.
+- **Changed: a DTO whose initializer makes a type with methods** (`Contact Contact { get; set; } = new();`) can be read, and
+  an initializer that can't be translated says why in another project too.
 - **Changed: BAG034** isn't reported in libraries and test projects. Turning the records of data types off
   (`BlazorAutoGenRecordClientData`) now also skips their cost on each edit.
 - **Changed: a smaller `[ClientOnly]` script.** Casing takes the browser's mapping of each code point and carries only
   where .NET's differs (0.3 KB instead of 3.5 KB of tables), a class's methods call each other through `$C`, and the
   minifier drops a number's needless parentheses and minifies template literals' expressions: the script of methods
-  using nearly every helper went from 32,400 bytes (9,484 with Brotli) to 27,425 (8,164).
+  using nearly every helper went from 32,400 bytes (9,484 with Brotli) to 27,957 (8,377).
 - **Changed: JSON of properties `[ClientOnly]` methods can't use.** `long`, `decimal`, `Guid`, `Uri`, date and dictionary
   properties are checked when read and get .NET's defaults; sending them is a build error, but for `Guid` and `Uri`, as
   are `byte[]`, sets, stacks, enums over `long` and overrides under another JSON name. `JsonIgnoreCondition.WhenWriting`
