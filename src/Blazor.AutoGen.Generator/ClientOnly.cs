@@ -643,12 +643,16 @@ namespace Blazor.AutoGen.Generator
             // LINQ (System.Linq.Enumerable), as .NET runs it: the operators that return a sequence are lazy, and run their source again each time they are enumerated (a list changed meanwhile is read as it is then, and one changed while it's enumerated throws: $each); the others run at once. Null arguments throw as .NET's do, eagerly, named as .NET names them. A string's items are its UTF-16 chars.
             "const $qEnd = { value: undefined, done: true };\n" +
             "const $qSrc = (s, p) => $chars($notNull(s, p ?? \"source\"));\n" +
-            "const $qLazy = f => ({ [Symbol.iterator]: f });\n" +
+            // ($qIs marks a query: given to a browser API, $qJs makes it an array.)
+            "const $qIs = Symbol(\"query\");\n" +
+            "const $qLazy = f => ({ [Symbol.iterator]: f, [$qIs]: 1 });\n" +
             // An operator over one source: f is given the source's iterator, once per enumeration, and returns next().
             "const $qPipe = (s, f) => $qLazy(() => ({ next: f($each(s)[Symbol.iterator]()) }));\n" +
             "const $qIter = s => $each(s)[Symbol.iterator]();\n" +
             "const $qWhere = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0; return () => { for (let r; !(r = it.next()).done;) if (f(r.value, i++)) return r; return $qEnd; }; }); };\n" +
-            "const $qSelect = (s, f) => { s = $qSrc(s); $notNull(f, \"selector\"); return $qPipe(s, it => { let i = 0; return () => { const r = it.next(); return r.done ? $qEnd : { value: f(r.value, i++), done: false }; }; }); };\n" +
+            // (Select of a list, or of a part of one, keeps a part: Skip and Take of it read the list by index, as .NET's do; not
+            // Select with an index, which .NET reads as a sequence.)
+            "const $qSelect = (s, f, indexed) => { const p = !indexed && ($qView($notNull(s, \"source\")) ?? s.$qPart); s = $chars(s); $notNull(f, \"selector\"); const o = $qPipe(s, it => { let i = 0; return () => { const r = it.next(); return r.done ? $qEnd : { value: f(r.value, i++), done: false }; }; }); if (p) o.$qPart = { n: p.n, at: i => f(p.at(i), i) }; return o; };\n" +
             // g: SelectMany's resultSelector, when given.
             "const $qSelectMany = (s, f, g) => {\n" +
             "  s = $qSrc(s); $notNull(f, g === undefined ? \"selector\" : \"collectionSelector\"); if (g !== undefined) $notNull(g, \"resultSelector\");\n" +
@@ -661,9 +665,9 @@ namespace Blazor.AutoGen.Generator
             // read when asked: Skip and Take of one read it by index, as it is then, without the version check (.NET's ListPartition),
             // and Last looks for its last match from its end. (Not a string: .NET reads one as a sequence.)
             "const $qView = s => Array.isArray(s) ? { n: () => s.length, at: i => s[i] } : s.$qView;\n" +
-            "const $qViewed = v => { const o = $qLazy(() => { let i = 0; return { next: () => i < v.n() ? { value: v.at(i++), done: false } : $qEnd }; }); o.$qView = v; return o; };\n" +
-            "const $qTake = (s, n) => { const v = $qView($notNull(s, \"source\")); if (v) return $qViewed({ n: () => Math.max(0, Math.min(v.n(), n)), at: v.at }); s = $chars(s); return $qPipe(s, it => { let k = n; return () => k-- > 0 ? it.next() : $qEnd; }); };\n" +
-            "const $qSkip = (s, n) => { const v = $qView($notNull(s, \"source\")); if (v) { const k = Math.max(n, 0); return $qViewed({ n: () => Math.max(0, v.n() - k), at: i => v.at(i + k) }); } s = $chars(s); return $qPipe(s, it => { let k = n; return () => { for (; k > 0; k--) if (it.next().done) { k = 0; return $qEnd; } return it.next(); }; }); };\n" +
+            "const $qViewed = (v, part) => { const o = $qLazy(() => { let i = 0; return { next: () => i < v.n() ? { value: v.at(i++), done: false } : $qEnd }; }); if (part) o.$qPart = v; else o.$qView = v; return o; };\n" +
+            "const $qTake = (s, n) => { const l = $qView($notNull(s, \"source\")), v = l ?? s.$qPart; if (v) return $qViewed({ n: () => Math.max(0, Math.min(v.n(), n)), at: v.at }, !l); s = $chars(s); return $qPipe(s, it => { let k = n; return () => k-- > 0 ? it.next() : $qEnd; }); };\n" +
+            "const $qSkip = (s, n) => { const l = $qView($notNull(s, \"source\")), v = l ?? s.$qPart; if (v) { const k = Math.max(n, 0); return $qViewed({ n: () => Math.max(0, v.n() - k), at: i => v.at(i + k) }, !l); } s = $chars(s); return $qPipe(s, it => { let k = n; return () => { for (; k > 0; k--) if (it.next().done) { k = 0; return $qEnd; } return it.next(); }; }); };\n" +
             "const $qTakeWhile = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0, on = true; return () => { if (!on) return $qEnd; const r = it.next(); if (r.done || !f(r.value, i++)) { on = false; return $qEnd; } return r; }; }); };\n" +
             "const $qSkipWhile = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0, on = true; return () => { for (let r; !(r = it.next()).done;) { if (on && f(r.value, i++)) continue; on = false; return r; } return $qEnd; }; }); };\n" +
             "const $qConcat = (s, t) => {\n" +
@@ -763,8 +767,17 @@ namespace Blazor.AutoGen.Generator
             "const $qRepeat = (x, n) => { if (n < 0) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'count')\"); return $qViewed({ n: () => n, at: () => x }); };\n" +
             // Structs: a sequence's items copied as they're read, and a delegate given copies (cs: each parameter's copy, or null).
             "const $qCopies = (s, c) => { if (s == null) return s; const o = $qPipe($chars(s), it => () => { const r = it.next(); return r.done ? $qEnd : { value: c(r.value), done: false }; }); const v = $qView(s); if (v) o.$qView = { n: v.n, at: i => c(v.at(i)) }; return o; };\n" +
-            // A query given to a browser API: its items, as an array.
-            "const $qArray = s => s == null ? s : [...$chars(s)];\n" +
+            // A value given to a browser API (JsObject.Call, Set...): its queries, wherever they are in it (an argument, an array,
+            // an object's property), as arrays, which a library expects. An array or a plain object is copied only if it holds one.
+            "const $qJs = (v, seen = new Set()) => {\n" +
+            "  if (v == null || typeof v !== \"object\" || seen.has(v)) return v;\n" +
+            "  if (v[$qIs]) return [...v].map(x => $qJs(x, seen));\n" +
+            "  const list = Array.isArray(v), proto = Object.getPrototypeOf(v);\n" +
+            "  if (!list && proto !== Object.prototype && proto !== null) return v;\n" +
+            "  seen.add(v); let copy = null;\n" +
+            "  for (const k of list ? v.keys() : Object.keys(v)) { const x = v[k], y = $qJs(x, seen); if (y !== x) (copy ??= list ? [...v] : { ...v })[k] = y; }\n" +
+            "  return copy ?? v;\n" +
+            "};\n" +
             "const $qCopying = (f, cs) => f == null ? f : (...a) => f(...a.map((x, i) => cs[i] ? cs[i](x) : x));\n" +
             // Math where .NET throws, or gives another value.
             "const $abs = (x, min) => { if (x === min) throw new Error(\"Negating the minimum value of a twos complement number is invalid.\"); return Math.abs(x); };\n" +

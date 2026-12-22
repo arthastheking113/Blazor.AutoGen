@@ -54,6 +54,7 @@ public sealed class ClientOnlyLinqTests
                         r.Add(new[] { 0.1f, 0.2f }.Sum() + "," + new[] { 0.1f, 0.2f }.Average() + "," + new[] { 0.1, 0.2 }.Sum() + "," + new[] { 1.5, double.NaN }.Max() + "," + new[] { 1.5, double.NaN }.Min());
                         r.Add(new int?[] { 1, null, 3 }.Sum() + "," + new int?[] { 1, null, 3 }.Average() + "," + (new int?[0].Average() is null) + "," + (new int?[] { null }.Min() is null) + "," + new int?[] { 2, null, 1 }.Max());
                         r.Add(a.Aggregate((x, y) => x * 10 + y) + "," + a.Aggregate(100, (x, y) => x - y) + "," + a.Aggregate(0, (x, y) => x + y, x => x * 2));
+                        r.Add(string.Join('-', a.Where(x => x > 4)) + "|" + string.Join(';', "ab".Select(c => c)));
                         r.Add(string.Join("", "hello".Where(c => c != 'l')) + "," + "hello".Count() + "," + "hello".Max() + "," + "hello".First() + "," + "abc".Reverse().First());
                         r.Add(string.Join(",", new[] { "b", "C", "a", "B" }.OrderBy(x => x, StringComparer.Ordinal)) + "|" + string.Join(",", new[] { "b", "C", "a", "B" }.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
                         r.Add(string.Join(",", new[] { "b", "B", "a" }.Distinct(StringComparer.OrdinalIgnoreCase)) + "|" + new[] { "Ab" }.Contains("aB", StringComparer.OrdinalIgnoreCase) + "|" + new[] { "Ab" }.Contains("aB") + "|" + new[] { "b", "a" }.Max(StringComparer.Ordinal));
@@ -140,6 +141,9 @@ public sealed class ClientOnlyLinqTests
                         r.Add(M(() => { var sl = new List<int> { 1, 2, 3 }; foreach (var x in sl.Skip(1)) if (sl.Count < 6) sl.Add(x * 10); return string.Join(",", sl); }));
                         r.Add(M(() => { var tl = new List<int> { 1, 2, 3 }; foreach (var x in tl.Take(10)) if (tl.Count < 6) tl.Add(x * 10); return string.Join(",", tl); }));
                         r.Add(M(() => { var rl = new List<int> { 1, 2, 3, 4, 5 }; var sum = 0; foreach (var x in rl.Skip(1).Select(x => x * 2)) { sum += x; rl.Remove(x); } return sum + "|" + string.Join(",", rl); }));
+                        r.Add(M(() => { var pl = new List<int> { 1, 2, 3 }; foreach (var x in pl.Select(v => v * 10).Take(5)) if (pl.Count < 5) pl.Add(x); return string.Join(",", pl); }));
+                        r.Add(M(() => { var pl = new List<int> { 1, 2, 3 }; foreach (var x in pl.Select(v => v * 10).Select(v => v + 1).Skip(1)) if (pl.Count < 5) pl.Add(x); return string.Join(",", pl); }));
+                        r.Add(M(() => { var pl = new List<int> { 1, 2, 3 }; foreach (var x in pl.Select((v, i) => v + i).Take(5)) if (pl.Count < 5) pl.Add(x); return string.Join(",", pl); }));
                         r.Add(M(() => Enumerable.Range(0, 3).Last(x => 10 / x > 1).ToString()));
                         r.Add(M(() => new List<string?> { null, "a", "bbb" }.Take(10).Last(s => s!.Length > 2) ?? ""));
                         var seen = new List<int>();
@@ -204,6 +208,11 @@ public sealed class ClientOnlyLinqTests
             public static partial class Send
             {
                 public static void Lib(List<int> ids) { JsObject.Global("lib").Call("f", ids.Where(x => x > 1)); JsObject.Global("lib").Set("v", ids.Select(x => x * 2)); }
+                public static void Nested(List<int> ids)
+                {
+                    var lib = JsObject.Global("lib");
+                    lib.Call("g", ids.OrderByDescending(x => x), (object)ids.Select(x => -x), new { items = ids.Where(x => x > 1), name = "n" }, new Order { Ids = ids.Skip(1) }, new object[] { ids.Take(1) });
+                }
                 public static async Task Go(List<int> ids)
                 {
                     await Http.PostJson("a", ids.Where(x => x > 1));
@@ -218,6 +227,10 @@ public sealed class ClientOnlyLinqTests
         js.Execute("globalThis.lib = { f(a) { this.got = Array.isArray(a) + JSON.stringify(a); } };");
         Call(js, "BlazorAutoGen['Send'].Lib([1, 2, 3])");
         Assert.Equal("true[2,3]|true[2,4,6]", js.Evaluate("lib.got + '|' + Array.isArray(lib.v) + JSON.stringify(lib.v)").AsString());
+        // Sorted, held as object, in an object's property or an array's item: arrays too.
+        js.Execute("lib.g = (...a) => { lib.all = JSON.stringify(a); };");
+        Call(js, "BlazorAutoGen['Send'].Nested([1, 2, 3])");
+        Assert.Equal("""[[3,2,1],[-1,-2,-3],{"items":[2,3],"name":"n"},{"ids":[2,3],"code":[]},[[1]]]""", js.Evaluate("lib.all").AsString());
     }
 
     // What JavaScript can't do as .NET does is a build error at the call.
@@ -233,6 +246,7 @@ public sealed class ClientOnlyLinqTests
     [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.GroupBy(x => x).Count();")]
     [InlineData("long or decimal", "public static long M(long[] a) => a.Sum();")]
     [InlineData("dictionaries aren't supported", "public static int M(Dictionary<string, int> d) => d.Count();")]
+    [InlineData("order by a number the server sends", "public class Ev { public DateTime When { get; set; } } private static IEnumerable<Ev> M(List<Ev> es) => es.OrderBy(e => e.When);")]
     [InlineData("select it, then pass StringComparer.Ordinal", "public class It { public string Name { get; set; } = \"\"; } private static string? M(List<It> i) => i.Max(x => x.Name);")]
     [InlineData("query syntax isn't supported", "public static int M(int[] a) => (from x in a where x > 1 select x).Count();")]
     public void Refused(string reason, string members)
@@ -251,5 +265,15 @@ public sealed class ClientOnlyLinqTests
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out _, out var diagnostics);
         Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("can't hold exactly"));
         Assert.DoesNotContain(diagnostics, d => d.GetMessage().Contains("its own .NET code"));
+    }
+
+    // A list of pairs is a list: its own errors (p.Value), not one about dictionaries.
+    [Fact]
+    public void A_list_of_pairs_isnt_called_a_dictionary()
+    {
+        var source = Usings + "public class Ps { public List<KeyValuePair<string, int>> Pairs { get; set; } = []; } [ClientOnly] public static partial class Ui { private static int M(Ps d) => d.Pairs.Count(p => p.Value > 0); }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032");
+        Assert.DoesNotContain(diagnostics, d => d.GetMessage().Contains("dictionaries"));
     }
 }

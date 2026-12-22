@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,320 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,323 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1626,7 +1626,7 @@ Of .NET's own members, these work:
   their `OrDefault`, `ElementAt`, `Sum`, `Average`, `Min`, `Max`, `Aggregate`, `Enumerable.Range`, `Repeat` and `Empty`. As in
   .NET, a query is lazy: it runs when it's enumerated, again each time, on the list as it is then, and a list changed while
   a query reads it throws (`Skip` and `Take` of a list read it as it is, as .NET's do). A query given to `JsObject` is an
-  array. Ordering text, and `Min` or `Max` of text, need `StringComparer.Ordinal` or `OrdinalIgnoreCase`
+  array, wherever it is in the value (an argument, an object's property, an array's item). Ordering text, and `Min` or `Max` of text, need `StringComparer.Ordinal` or `OrdinalIgnoreCase`
   (.NET's default order is the culture's); `Distinct` and `Contains` take those too (`Contains` and `SequenceEqual` on an array also in C# 14, which calls
   `MemoryExtensions`' span overloads). Not `GroupBy`, `Join`, `ToDictionary`,
   `Cast`, `OfType`, the `By` operators (`DistinctBy`, `MinBy`...) or query syntax (`from x in ...`).

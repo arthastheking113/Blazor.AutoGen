@@ -760,9 +760,23 @@ namespace Blazor.AutoGen.Generator
             var code = Expr(e);
             var info = _model.GetTypeInfo(e, _ct);
             var type = info.Type ?? info.ConvertedType; // (c ? point : null, given to a Point?, has no type of its own)
-            // A query given to a browser API (JsObject.Call, Set...) is its items, an array, as a library expects one.
-            if (type?.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T && ToBrowser(e)) return "$qArray(" + code + ")";
+            // A value given to a browser API (JsObject.Call, Set...) that may hold a query, there or in its properties or items,
+            // gets them as arrays, as a library expects ($qJs).
+            if (type is not null && ToBrowser(e) && MayHoldQuery(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default))) return "$qJs(" + code + ")";
             return IsStructDto(type) && !Fresh(e) ? Copy(type!, code) : code;
+        }
+
+        // Whether a value of this type may be or hold a LINQ query: a sequence that isn't a list or an array, something held
+        // as object or an interface, or a data type, array or list with one of those inside.
+        private bool MayHoldQuery(ITypeSymbol type, HashSet<ITypeSymbol> seen)
+        {
+            var t = Underlying(type);
+            if (t is null || t.SpecialType == SpecialType.System_String || IsBrowserType(t) || IsDelegate(t) || !seen.Add(t)) return false;
+            if (Untyped(t)) return true;
+            if (t is IArrayTypeSymbol || IsListLike(t)) return ElementType(t) is { } item && MayHoldQuery(item, seen);
+            if (t.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T
+                || t.AllInterfaces.Any(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T) && !IsDictionary(t)) return true;
+            return t is INamedTypeSymbol n && (n.IsAnonymousType || IsDto(n)) && Members(n).Any(p => MayHoldQuery(p.Type, seen));
         }
 
         // A value nothing else holds yet: made here, or returned by a call (which copies what it returns). Not an await: a
@@ -1588,8 +1602,8 @@ namespace Blazor.AutoGen.Generator
 
             var source = ps.Length > 0 ? ItemType(ps[0].Type) : null;
             // A dictionary is a JSON object here, not a sequence of pairs (as foreach over one is refused).
-            if (source?.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>")
-                return Error(inv, "dictionaries aren't supported; use a list or an array");
+            var given = bound ? _bindingType : operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0) is { } first && Written(first) is { } e0 ? _model.GetTypeInfo(e0, _ct).Type : null;
+            if (given is not null && IsDictionary(given)) return Error(inv, "dictionaries aren't supported; use a list or an array");
             string Arg(int i) => i < code.Length && code[i] is { } c ? c : "undefined";
             string Call(string helper, params string[] a)
             {
@@ -1616,7 +1630,10 @@ namespace Blazor.AutoGen.Generator
             {
                 switch (name)
                 {
-                    case "Where": case "Select": case "TakeWhile": case "SkipWhile": case "All":
+                    case "Select":
+                        // (Select with an index: .NET reads its source as a sequence, see $qSelect.)
+                        return Call("$qSelect", Arg(0), Arg(1), Invoke(ps[1].Type)?.Parameters.Length == 2 ? "1" : "undefined");
+                    case "Where": case "TakeWhile": case "SkipWhile": case "All":
                         return Call("$q" + name, Arg(0), Arg(1));
                     case "SelectMany":
                         return Call("$qSelectMany", Arg(0), Arg(1), Arg(2));
@@ -1691,6 +1708,8 @@ namespace Blazor.AutoGen.Generator
             if (IsString(t)) return comparer ? null : "text is ordered by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase";
             if (IsNumeric(t) || IsBool(t) || IsChar(t) || Underlying(t)?.TypeKind == TypeKind.Enum) return null;
             if (IsWide(Underlying(t))) return null; // (long and decimal: reported as values JavaScript can't hold)
+            if (Underlying(t)?.ToDisplayString() is "System.DateTime" or "System.DateTimeOffset" or "System.DateOnly" or "System.TimeOnly" or "System.TimeSpan")
+                return $"'{Underlying(t)!.Name}' values are JSON text in the browser, which doesn't order as .NET orders them; order by a number the server sends with it (such as Unix milliseconds)";
             return $"'{t.ToDisplayString()}' is ordered by its own .NET code (IComparable), which isn't in the browser; order by one of its properties";
         }
 
@@ -3655,6 +3674,7 @@ namespace Blazor.AutoGen.Generator
             ["string.Join(string, System.ReadOnlySpan<object>)"] = "{1}.join({0})",
             ["string.Join(string, System.Collections.Generic.IEnumerable<string>)"] = "[...{1}].join({0})",
             ["string.Join(string, System.Collections.Generic.IEnumerable<T>)"] = "[...{1}].join({0})",
+            ["string.Join(char, System.Collections.Generic.IEnumerable<T>)"] = "[...{1}].join({0})",
             // In the current culture (the browser's language), throwing where .NET does; see ClientOnly.Numbers.
             ["int.Parse(string)"] = "$parseInt({0})",
             ["double.Parse(string)"] = "$parseDouble({0})",
