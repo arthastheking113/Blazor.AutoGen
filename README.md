@@ -128,7 +128,7 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 
 **Browser-only code**
 
-* **Client-only methods** (opt-in, new after 1.1.0). Mark a static class `[ClientOnly]` and its C# methods are
+* **Client-only methods** (opt-in, since 1.2.0). Mark a static class `[ClientOnly]` and its C# methods are
   translated to JavaScript at build time. `onclick="@(Ui.Js.ToggleMenu("menu"))"` then runs in the
   browser: no SignalR message, no circuit, no WebAssembly, on static pages too. Menus, copy
   buttons, printing, `localStorage` and `fetch` stop costing the server anything.
@@ -183,7 +183,7 @@ dotnet add package Blazor.AutoGen
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="1.1.0" />
+<PackageReference Include="Blazor.AutoGen" Version="1.2.0" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -1398,7 +1398,7 @@ turning the check off takes `AddRemoteServices(o => o.RefuseCrossSiteRequests = 
 
 ## Client-only methods (`[ClientOnly]`, opt-in)
 
-*New after version 1.1.0: in the next release of the package.*
+*Since version 1.2.0.*
 
 Plenty of UI work never needs the server: opening a menu, expanding a panel, copying text,
 printing, remembering a setting in `localStorage`, calling an API with the browser's own `fetch`.
