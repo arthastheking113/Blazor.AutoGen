@@ -643,7 +643,7 @@ What changed for 0.1.0-preview.4:
   section 7) and checked again in the sample: POST to a GET endpoint, GET to a POST endpoint and
   DELETE to the PATCH route all answer 405 with the right `Allow` header and no body.
 
-- **`[ClientOnly]` end to end in the sample (unreleased),** in the built-in browser pane, with an
+- **`[ClientOnly]` end to end in the sample (before 1.2.0),** in the built-in browser pane, with an
   error collector on `error`, `unhandledrejection` and `console.error`:
   - The static Client-only page, reached by enhanced navigation: the panel (with `aria-expanded`),
     the click counter, the theme in `localStorage` and back, print, copy ("Copied!", then "Copy")
@@ -668,7 +668,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 1,236 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 1,254 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.
