@@ -1566,11 +1566,14 @@ namespace Blazor.AutoGen.Generator
                 code[0] = _binding;
                 _guard = true; // used as a value: ConditionalAccess tests it for null first
             }
-            // Struct items are copies, as .NET's are: a sequence's as they're read, and a delegate's arguments.
+            // Struct items are copies, as .NET's are: a sequence's as they're read, and a delegate's arguments. An operator
+            // that returns one item copies that instead, and reads its source as it is (a list stays a list: ElementAt's
+            // message, Last's order).
+            var returnsItem = !m.ReturnsVoid && IsStructDto(m.ReturnType) && !IsSequence(m.ReturnType);
             for (var i = 0; i < ps.Length; i++)
             {
                 if (code[i] is null) continue;
-                if (IsSequence(ps[i].Type) && ItemType(ps[i].Type) is { } item && IsStructDto(item))
+                if (IsSequence(ps[i].Type) && ItemType(ps[i].Type) is { } item && IsStructDto(item) && !(returnsItem && i == 0))
                     code[i] = "$qCopies(" + code[i] + ", $v => " + Copy(item, "$v") + ")";
                 else if (Invoke(ps[i].Type) is { } invoke && invoke.Parameters.Any(x => IsStructDto(x.Type)))
                     code[i] = "$qCopying(" + code[i] + ", [" + string.Join(", ", invoke.Parameters.Select(x => IsStructDto(x.Type) ? "$v => " + Copy(x.Type, "$v") : "null")) + "])";
@@ -1585,8 +1588,10 @@ namespace Blazor.AutoGen.Generator
                 return helper + "(" + string.Join(", ", list) + ")";
             }
             // The predicate or selector (the parameter that is a delegate), and an OrDefault's default value.
-            var fn = Enumerable.Range(1, Math.Max(ps.Length - 1, 0)).Where(i => Invoke(ps[i].Type) is not null).Select(i => (int?)i).FirstOrDefault();
-            var value = Enumerable.Range(1, Math.Max(ps.Length - 1, 0)).Where(i => Invoke(ps[i].Type) is null && !IsComparer(ps[i].Type)).Select(i => (int?)i).FirstOrDefault();
+            // (By the method's definition: in funcs.FirstOrDefault(f), f is a TSource, the default, though it's a delegate.)
+            var dps = d.Parameters;
+            var fn = Enumerable.Range(1, Math.Max(ps.Length - 1, 0)).Where(i => Invoke(dps[i].Type) is not null).Select(i => (int?)i).FirstOrDefault();
+            var value = Enumerable.Range(1, Math.Max(ps.Length - 1, 0)).Where(i => Invoke(dps[i].Type) is null && !IsComparer(ps[i].Type)).Select(i => (int?)i).FirstOrDefault();
             ITypeSymbol? Returned(int? i) => i is { } at ? Invoke(ps[at].Type)?.ReturnType : null;
             string OrDefault() => name.EndsWith("OrDefault", StringComparison.Ordinal) ? "[" + (value is { } v ? Arg(v) : Default(source, inv)) + "]" : "undefined";
             string Flag(bool b) => b ? "true" : "false";
@@ -1594,69 +1599,75 @@ namespace Blazor.AutoGen.Generator
             string? Equality() => source is null ? null : ByValue(source);
             string Key() => comparer == "ci" ? "$ci" : "undefined";
 
-            switch (name)
+            var result = Op();
+            return returnsItem ? Copy(m.ReturnType, result) : result;
+
+            string Op()
             {
-                case "Where": case "Select": case "TakeWhile": case "SkipWhile": case "All":
-                    return Call("$q" + name, Arg(0), Arg(1));
-                case "SelectMany":
-                    return Call("$qSelectMany", Arg(0), Arg(1), Arg(2));
-                case "Take": case "Skip":
-                    if (ps[1].Type.SpecialType != SpecialType.System_Int32) return Error(inv, $"{name}(Range) isn't supported; use {name}(count)");
-                    return Call("$q" + name, Arg(0), Arg(1));
-                case "Concat": case "Zip" when ps.Length == 3:
-                    return Call("$q" + name, Arg(0), Arg(1), Arg(2));
-                case "Zip":
-                    return Error(inv, "Zip without a result selector makes tuples, which aren't supported; pass one: a.Zip(b, (x, y) => ...)");
-                case "Append": case "Prepend":
-                    return Call("$qAppend", Arg(0), Arg(1), Flag(name == "Prepend"));
-                case "Reverse":
-                    return Call("$qReverse", Arg(0));
-                case "DefaultIfEmpty":
-                    return Call("$qDefaultIfEmpty", Arg(0), "[" + (ps.Length > 1 ? Arg(1) : Default(source, inv)) + "]");
-                case "Distinct": case "Contains": case "SequenceEqual":
-                    if (Equality() is { } byValue) return Error(inv, byValue);
-                    return name == "Distinct" ? Call("$qDistinct", Arg(0), Key()) : Call("$q" + name, Arg(0), Arg(1), Key());
-                case "OrderBy": case "OrderByDescending": case "ThenBy": case "ThenByDescending": case "Order": case "OrderDescending":
+                switch (name)
                 {
-                    var key = name.StartsWith("Order", StringComparison.Ordinal) && !name.StartsWith("OrderBy", StringComparison.Ordinal) ? source : Returned(fn);
-                    if (key is not null && Ordered(key, comparer is not null) is { } why) return Error(inv, why);
-                    var selector = fn is null ? "$v => $v" : Arg(fn.Value);
-                    return Call(name.StartsWith("Then", StringComparison.Ordinal) ? "$qThenBy" : "$qOrderBy", Arg(0), selector, Flag(name.EndsWith("Descending", StringComparison.Ordinal)), Order());
+                    case "Where": case "Select": case "TakeWhile": case "SkipWhile": case "All":
+                        return Call("$q" + name, Arg(0), Arg(1));
+                    case "SelectMany":
+                        return Call("$qSelectMany", Arg(0), Arg(1), Arg(2));
+                    case "Take": case "Skip":
+                        if (ps[1].Type.SpecialType != SpecialType.System_Int32) return Error(inv, $"{name}(Range) isn't supported; use {name}(count)");
+                        return Call("$q" + name, Arg(0), Arg(1));
+                    case "Concat": case "Zip" when ps.Length == 3:
+                        return Call("$q" + name, Arg(0), Arg(1), Arg(2));
+                    case "Zip":
+                        return Error(inv, "Zip without a result selector makes tuples, which aren't supported; pass one: a.Zip(b, (x, y) => ...)");
+                    case "Append": case "Prepend":
+                        return Call("$qAppend", Arg(0), Arg(1), Flag(name == "Prepend"));
+                    case "Reverse":
+                        return Call("$qReverse", Arg(0));
+                    case "DefaultIfEmpty":
+                        return Call("$qDefaultIfEmpty", Arg(0), "[" + (ps.Length > 1 ? Arg(1) : Default(source, inv)) + "]");
+                    case "Distinct": case "Contains": case "SequenceEqual":
+                        if (Equality() is { } byValue) return Error(inv, byValue);
+                        return name == "Distinct" ? Call("$qDistinct", Arg(0), Key()) : Call("$q" + name, Arg(0), Arg(1), Key());
+                    case "OrderBy": case "OrderByDescending": case "ThenBy": case "ThenByDescending": case "Order": case "OrderDescending":
+                    {
+                        var key = name.StartsWith("Order", StringComparison.Ordinal) && !name.StartsWith("OrderBy", StringComparison.Ordinal) ? source : Returned(fn);
+                        if (key is not null && Ordered(key, comparer is not null) is { } why) return Error(inv, why);
+                        var selector = fn is null ? "$v => $v" : Arg(fn.Value);
+                        return Call(name.StartsWith("Then", StringComparison.Ordinal) ? "$qThenBy" : "$qOrderBy", Arg(0), selector, Flag(name.EndsWith("Descending", StringComparison.Ordinal)), Order());
+                    }
+                    case "ToList": case "ToArray":
+                        return Call("$q" + name, Arg(0));
+                    case "Count": case "Any":
+                        return Call("$q" + name, Arg(0), fn is { } f ? Arg(f) : "undefined");
+                    case "First": case "FirstOrDefault": case "Last": case "LastOrDefault": case "Single": case "SingleOrDefault":
+                        return Call("$q" + name.Replace("OrDefault", ""), Arg(0), fn is { } p ? Arg(p) : "undefined", OrDefault());
+                    case "ElementAt": case "ElementAtOrDefault":
+                        if (ps[1].Type.SpecialType != SpecialType.System_Int32) return Error(inv, $"{name}(Index) isn't supported; use {name}(int)");
+                        return Call("$qElementAt", Arg(0), Arg(1), name == "ElementAt" ? "undefined" : "[" + Default(source, inv) + "]");
+                    case "Sum": case "Average":
+                    {
+                        var of = fn is null ? source : Returned(fn);
+                        var kind = Underlying(of)?.SpecialType switch { SpecialType.System_Int32 => "1", SpecialType.System_Single => "2", SpecialType.System_Double => "0", _ => null };
+                        if (kind is null) return Error(inv, $"{name} of '{of?.ToDisplayString()}' isn't supported: JavaScript numbers can't hold long or decimal exactly; use int or double");
+                        return name == "Sum" ? Call("$qSum", Arg(0), fn is { } s ? Arg(s) : "undefined", kind)
+                            : Call("$qAverage", Arg(0), fn is { } a ? Arg(a) : "undefined", kind, Flag(IsNullable(of)));
+                    }
+                    case "Min": case "Max":
+                    {
+                        var of = fn is null ? source : Returned(fn);
+                        if (of is null) return Error(inv, "the items' type can't be resolved");
+                        if (Ordered(of, comparer is not null) is { } why) return Error(inv, why);
+                        return Call("$qMinMax", Arg(0), fn is { } s ? Arg(s) : "undefined", Flag(name == "Max"), Flag(IsNullable(of) || of.IsReferenceType), Order());
+                    }
+                    case "Aggregate":
+                        return ps.Length == 2 ? Call("$qAggregate", Arg(0), Arg(1)) : Call("$qFold", Arg(0), Arg(1), Arg(2), Arg(3));
+                    case "Range": case "Repeat":
+                        return Call("$q" + name, Arg(0), Arg(1));
+                    case "Empty":
+                        return "[]";
+                    case "Cast": case "OfType":
+                        return Error(inv, $"{name}<T>() tests each item's .NET type, which JavaScript values don't carry; select or filter by a property");
+                    default:
+                        return Error(inv, $"'Enumerable.{name}' isn't supported. The LINQ methods translated are Where, Select, SelectMany, Take, Skip, TakeWhile, SkipWhile, Concat, Append, Prepend, Distinct, Reverse, DefaultIfEmpty, OrderBy, OrderByDescending, ThenBy, ThenByDescending, Order, OrderDescending, Zip, ToList, ToArray, Count, Any, All, Contains, SequenceEqual, First, Last, Single (and their OrDefault), ElementAt, ElementAtOrDefault, Sum, Average, Min, Max, Aggregate, Range, Repeat and Empty");
                 }
-                case "ToList": case "ToArray":
-                    return Call("$q" + name, Arg(0));
-                case "Count": case "Any":
-                    return Call("$q" + name, Arg(0), fn is { } f ? Arg(f) : "undefined");
-                case "First": case "FirstOrDefault": case "Last": case "LastOrDefault": case "Single": case "SingleOrDefault":
-                    return Call("$q" + name.Replace("OrDefault", ""), Arg(0), fn is { } p ? Arg(p) : "undefined", OrDefault());
-                case "ElementAt": case "ElementAtOrDefault":
-                    if (ps[1].Type.SpecialType != SpecialType.System_Int32) return Error(inv, $"{name}(Index) isn't supported; use {name}(int)");
-                    return Call("$qElementAt", Arg(0), Arg(1), name == "ElementAt" ? "undefined" : "[" + Default(source, inv) + "]");
-                case "Sum": case "Average":
-                {
-                    var of = fn is null ? source : Returned(fn);
-                    var kind = Underlying(of)?.SpecialType switch { SpecialType.System_Int32 => "1", SpecialType.System_Single => "2", SpecialType.System_Double => "0", _ => null };
-                    if (kind is null) return Error(inv, $"{name} of '{of?.ToDisplayString()}' isn't supported: JavaScript numbers can't hold long or decimal exactly; use int or double");
-                    return name == "Sum" ? Call("$qSum", Arg(0), fn is { } s ? Arg(s) : "undefined", kind)
-                        : Call("$qAverage", Arg(0), fn is { } a ? Arg(a) : "undefined", kind, Flag(IsNullable(of)));
-                }
-                case "Min": case "Max":
-                {
-                    var of = fn is null ? source : Returned(fn);
-                    if (of is null) return Error(inv, "the items' type can't be resolved");
-                    if (Ordered(of, comparer is not null) is { } why) return Error(inv, why);
-                    return Call("$qMinMax", Arg(0), fn is { } s ? Arg(s) : "undefined", Flag(name == "Max"), Flag(IsNullable(of) || of.IsReferenceType), Order());
-                }
-                case "Aggregate":
-                    return ps.Length == 2 ? Call("$qAggregate", Arg(0), Arg(1)) : Call("$qFold", Arg(0), Arg(1), Arg(2), Arg(3));
-                case "Range": case "Repeat":
-                    return Call("$q" + name, Arg(0), Arg(1));
-                case "Empty":
-                    return "[]";
-                case "Cast": case "OfType":
-                    return Error(inv, $"{name}<T>() tests each item's .NET type, which JavaScript values don't carry; select or filter by a property");
-                default:
-                    return Error(inv, $"'Enumerable.{name}' isn't supported. The LINQ methods translated are Where, Select, SelectMany, Take, Skip, TakeWhile, SkipWhile, Concat, Append, Prepend, Distinct, Reverse, DefaultIfEmpty, OrderBy, OrderByDescending, ThenBy, ThenByDescending, Order, OrderDescending, Zip, ToList, ToArray, Count, Any, All, Contains, SequenceEqual, First, Last, Single (and their OrDefault), ElementAt, ElementAtOrDefault, Sum, Average, Min, Max, Aggregate, Range, Repeat and Empty");
             }
         }
 

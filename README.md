@@ -1628,6 +1628,9 @@ Of .NET's own members, these work:
   a query reads it throws. Ordering text, and `Min` or `Max` of text, need `StringComparer.Ordinal` or `OrdinalIgnoreCase`
   (.NET's default order is the culture's); `Distinct` and `Contains` take those too. Not `GroupBy`, `Join`, `ToDictionary`,
   `Cast`, `OfType`, the `By` operators (`DistinctBy`, `MinBy`...) or query syntax (`from x in ...`).
+  Two of .NET's internal shortcuts, which change between its versions, aren't copied: a selector with side effects can run
+  for items .NET skips (`list.Select(f).Skip(3)` calls `f` for the three skipped), and `ElementAt` out of range on some
+  queries over an array or a list throws `ArgumentOutOfRangeException` with Enumerable's message where .NET uses the list's.
 * **Numbers:** `int.Parse`, `double.Parse`, `int.TryParse(s, out var n)`, `double.TryParse`, `double.IsNaN`, `CompareTo`,
   `ToString`, and `Math`'s `Abs`, `Min`, `Max`, `Clamp`, `Sign`, `Round` (to even or by `MidpointRounding`, with digits or not),
   `Floor`, `Ceiling`, `Truncate`, `Sqrt`, `Cbrt`, `Pow`, `Exp`, the logarithms and the trigonometric ones.

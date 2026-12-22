@@ -699,10 +699,10 @@ namespace Blazor.AutoGen.Generator
             // First, Last, Single and their OrDefault: f the predicate (undefined: none), d [the default] (undefined: throw).
             "const $qNone = (f, d) => { if (d) return d[0]; throw new Error(f === undefined ? \"Sequence contains no elements\" : \"Sequence contains no matching element\"); };\n" +
             "const $qFirst = (s, f, d) => { s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\"); for (const x of $each(s)) if (f === undefined || f(x)) return x; return $qNone(f, d); };\n" +
-            // (A list's last match is looked for from its end, as .NET does.)
+            // (A list's last match is looked for from its end, as .NET does; a string's from its start.)
             "const $qLast = (s, f, d) => {\n" +
-            "  s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\");\n" +
-            "  if (Array.isArray(s)) { for (let i = s.length - 1; i >= 0; i--) if (f === undefined || f(s[i])) return s[i]; return $qNone(f, d); }\n" +
+            "  const listed = Array.isArray($notNull(s, \"source\")); s = $chars(s); if (f !== undefined) $notNull(f, \"predicate\");\n" +
+            "  if (listed) { for (let i = s.length - 1; i >= 0; i--) if (f === undefined || f(s[i])) return s[i]; return $qNone(f, d); }\n" +
             "  let found = false, v; for (const x of $each(s)) if (f === undefined || f(x)) { found = true; v = x; } return found ? v : $qNone(f, d);\n" +
             "};\n" +
             "const $qSingle = (s, f, d) => {\n" +

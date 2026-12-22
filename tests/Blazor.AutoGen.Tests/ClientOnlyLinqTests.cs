@@ -126,6 +126,18 @@ public sealed class ClientOnlyLinqTests
                         var copies = new List<P>(ps.Where(p => p.X > 1));
                         copies[0] = new P { X = 7 };
                         r.Add(ps[1].X + "," + copies[0].X + "," + ps.OrderByDescending(p => p.X).First().X);
+                        // A list of structs is still a list: ElementAt's message, Last's order; a string is read from its start.
+                        var order = new List<string>();
+                        r.Add(M(() => ps.ElementAt(5).X.ToString()) + "|" + ps.Last(p => { order.Add(p.X.ToString()); return true; }).X + "|" + string.Join(",", order));
+                        order.Clear();
+                        r.Add("abc".Last(c => { order.Add(c.ToString()); return c < 'c'; }) + "|" + string.Join(",", order));
+                        var last = ps.Last();
+                        last.X = 42;
+                        r.Add(ps[1].X + "," + ps.Single(p => p.X == 1).X + "," + ps.ElementAt(0).X);
+                        // A delegate item's default is the default, not a predicate.
+                        var funcs = new List<Func<int>>();
+                        Func<int> fallback = () => 3;
+                        r.Add(funcs.FirstOrDefault(fallback)() + "," + funcs.Append(() => 4).LastOrDefault(fallback)());
                         return string.Join("\n", r);
                     }
                 }
