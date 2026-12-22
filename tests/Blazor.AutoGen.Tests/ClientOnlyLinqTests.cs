@@ -154,7 +154,7 @@ public sealed class ClientOnlyLinqTests
                         // Contains and SequenceEqual on arrays: C# 14 calls MemoryExtensions' span overloads.
                         int[] arr = [3, 1, 2];
                         string[] names = ["x", "Y"];
-                        r.Add(MemoryExtensions.Contains<int>(arr, 1) + "," + MemoryExtensions.Contains<string>(names, "y") + "," + MemoryExtensions.SequenceEqual<int>(arr, new[] { 3, 1, 2 }) + "," + MemoryExtensions.SequenceEqual<int>(arr, new[] { 3, 1 }));
+                        r.Add(MemoryExtensions.Contains<int>(arr, 1) + "," + MemoryExtensions.Contains<string>(names, "y") + "," + MemoryExtensions.SequenceEqual<int>(arr, new[] { 3, 1, 2 }) + "," + MemoryExtensions.SequenceEqual<int>(arr, new[] { 3, 1 }) + "," + MemoryExtensions.SequenceEqual<int>(arr, [3, 1, 2]));
                         // A delegate item's default is the default, not a predicate.
                         var funcs = new List<Func<int>>();
                         Func<int> fallback = () => 3;
@@ -165,6 +165,33 @@ public sealed class ClientOnlyLinqTests
             }
             """);
         SameAsDotnet(js, output, "L.Lazy");
+    }
+
+    // .NET 10's span Contains for items that aren't IEquatable<T> (classes) takes an optional comparer, which C# 14 calls
+    // for array.Contains(x): left out, it's the default equality, not a comparer passed.
+    [Fact]
+    public void Span_contains_without_a_comparer_is_the_default_equality()
+    {
+        if (Environment.Version.Major < 10) return; // (the overload is .NET 10's)
+        var (js, output) = Run("""
+            namespace L
+            {
+                public class Item { public string Name { get; set; } = ""; }
+                [ClientOnly]
+                public static partial class Span
+                {
+                    public static string Run()
+                    {
+                        var it = new Item { Name = "p" };
+                        Item[] items = [it, new Item()];
+                        string[] names = ["x", "Y"];
+                        return MemoryExtensions.Contains<Item>(items, it) + "," + MemoryExtensions.Contains<Item>(items, new Item())
+                            + "," + MemoryExtensions.Contains<string>(names, "y", StringComparer.OrdinalIgnoreCase);
+                    }
+                }
+            }
+            """);
+        Assert.Equal("True,False,True", SameAsDotnet(js, output, "L.Span"));
     }
 
     // A query sent as JSON is sent as its items, an array, as .NET writes it.

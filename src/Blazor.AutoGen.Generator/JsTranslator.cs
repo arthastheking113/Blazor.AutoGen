@@ -1552,7 +1552,8 @@ namespace Blazor.AutoGen.Generator
 
             // A comparer: StringComparer.Ordinal ("", a string's own order and equality) or OrdinalIgnoreCase ("ci"); null, the default.
             string? comparer = null;
-            foreach (var a in operation.Arguments.Where(a => a.Parameter is not null && IsComparer(a.Parameter.Type)))
+            // (Only one passed: C# 14's span Contains has an optional comparer, null when left out.)
+            foreach (var a in operation.Arguments.Where(a => a.Parameter is not null && IsComparer(a.Parameter.Type) && a.ArgumentKind == ArgumentKind.Explicit))
             {
                 if (Written(a) is not { } e || IsNullLiteral(e)) continue;
                 var property = _model.GetSymbolInfo(e, _ct).Symbol is IPropertySymbol p ? p.ContainingType.ToDisplayString() + "." + p.Name : null;
@@ -3379,7 +3380,8 @@ namespace Blazor.AutoGen.Generator
 
         private string Collection(CollectionExpressionSyntax ce, ITypeSymbol? target)
         {
-            if (target is not null && !IsListLike(target) && !(target is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>"))
+            // (A span is an array here: [1, 2] given to a span parameter, as C# 14 does for a.SequenceEqual([1, 2]).)
+            if (target is not null && !IsListLike(target) && !(target is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>" or "System.ReadOnlySpan<T>" or "System.Span<T>"))
                 return Error(ce, "collection expressions work for arrays and lists only");
             // Each item converted to the element type, as C# converts it (a char to its code, an int to a float).
             var element = ElementType(target);
