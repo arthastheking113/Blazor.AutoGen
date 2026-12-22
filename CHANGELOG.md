@@ -6,6 +6,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **Added: `[ClientOnly]` methods, C# that runs in the browser as JavaScript** (opt-in). Mark a
+  `static partial class` with `[ClientOnly]` and the generator translates its methods to JavaScript and adds a
+  `Js` class whose methods write the `onclick="..."` call. The click runs in the browser alone: no SignalR
+  message, no circuit, no WebAssembly, static pages included. The new `Blazor.AutoGen.Browser` types (`Dom`,
+  `Element`, `Window`, `Clipboard`, `LocalStorage`, `Http`, `JsObject`...) reach the browser, event listeners
+  added and removed from code included.
+  - **Setup.** `MapRemoteServices()` serves the script of every `[ClientOnly]` class the server can see at
+    `_blazor-autogen/client.js`; add `<script src="@BlazorAutoGenScripts.Src"></script>` to `App.razor`.
+  - **It does what .NET 10 does** where JavaScript would differ: integer and `float` arithmetic, casts, rounding,
+    sorting, text and numbers in the browser's language, nulls, struct copies, constructors, evaluation order,
+    exceptions and their messages. JSON is read and sent as System.Text.Json does it, for types compiled in
+    other projects too.
+  - **What it can't do faithfully is a build error** with the reason (BAG031 and BAG032), calls to `[Remote]`
+    methods and other server code included. BAG033, BAG034 and BAG035 warn about a method without a helper, a
+    script nobody serves, and data types of a project that doesn't use the package. The README lists what works and the few differences that remain.
+  - **Of .NET's members:** the common ones of `string`, `List<T>`, arrays, `Math`, `Task` and the numbers, such as
+    `Math.Round`, `List.Sort`, `int.TryParse(s, out var n)` and `string.Join`. Not LINQ, dates or dictionaries.
+  - **A small script.** Minified, compressed, cached by its hash, and with only the runtime helpers your methods
+    use: 739 bytes for a class that toggles a menu.
+  - **Errors** in a method an attribute runs go to `BlazorAutoGen.onError`, or the console. A missing script tag
+    says what to add.
+  - **The script is public.** Constants and initial values of the data types these methods use can be in it.
+- **For apps that don't use `[ClientOnly]`:** a project that references the package gets one more generated type,
+  `Blazor.AutoGen.Generated.ClientDefaults`, with an attribute per initializer or constructor of its public data types,
+  so `[ClientOnly]` code in other projects makes them as .NET does. It works with every C# version and with Hot Reload,
+  and in projects other than the server app it adds to a build, and to an edit outside a method's body, about 40 ms
+  with 100 plain DTOs, 0.3 s with 1,000, more for classes with constructors. Typing in a method costs a few ms.
+  `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` turns it off: `[ClientOnly]` code in another
+  project that uses those types is then a build error.
+
 ## [1.1.0] - 2026-12-17
 
 - **Added: `[RemoteException]`, the same exception in every render mode** (opt-in). Mark an

@@ -1,0 +1,30 @@
+@page "/client-only"
+
+<PageTitle>Client-only</PageTitle>
+
+<h1>Client-only methods</h1>
+
+<p>
+    Rendered by <strong>@RendererInfo.Name</strong>, with no render mode: this page is static, and has no circuit and no
+    WebAssembly. Every button still works, because it runs a <code>[ClientOnly]</code> method of
+    <code>BrowserUi</code>, which the generator translated to JavaScript. Nothing goes to the server, except the one
+    button that fetches.
+</p>
+
+<div class="d-flex flex-wrap gap-2 mb-3">
+    <button class="btn btn-primary" aria-expanded="false" onclick="@(BrowserUi.Js.TogglePanel("details"))">Show details</button>
+    <button class="btn btn-outline-primary" onclick="@(BrowserUi.Js.Tally())">Count clicks</button>
+    <button class="btn btn-outline-primary" onclick="@(BrowserUi.Js.ToggleTheme("status"))">Toggle theme</button>
+    <button class="btn btn-outline-primary" onclick="@(BrowserUi.Js.Print())">Print</button>
+    <button class="btn btn-outline-primary" onclick="@(BrowserUi.Js.CountProducts("status"))">Count products (fetch)</button>
+</div>
+
+<div id="details" class="card card-body mb-3" hidden>
+    <p class="mb-2">Install the package:</p>
+    <div class="d-flex gap-2 align-items-center">
+        <code id="install">dotnet add package Blazor.AutoGen</code>
+        <button class="btn btn-sm btn-outline-secondary" onclick="@(BrowserUi.Js.Copy("install"))">Copy</button>
+    </div>
+</div>
+
+<p role="status" id="status" class="text-body-secondary"></p>

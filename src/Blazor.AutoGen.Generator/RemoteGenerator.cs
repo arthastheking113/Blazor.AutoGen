@@ -167,17 +167,68 @@ namespace Blazor.AutoGen.Generator
                     .OrderByDescending(e => e.Depth).ThenBy(e => e.Fqn, System.StringComparer.Ordinal)))
                 .WithTrackingName("Exceptions");
 
+            // [ClientOnly] classes: translated to JavaScript in the project that declares them. Their helpers are emitted
+            // there, whatever kind of project it is; the server serves every script it can see (its own and referenced ones).
+            var clientOnly = context.SyntaxProvider
+                .ForAttributeWithMetadataName(JsTranslator.ClientOnlyAttributeName,
+                    static (node, _) => node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax,
+                    static (ctx, ct) => ClientOnly.Read((INamedTypeSymbol)ctx.TargetSymbol, ctx.SemanticModel.Compilation, ct))
+                .Collect()
+                .Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.GroupBy(m => m.ScriptName).Select(g => g.First())
+                    .OrderBy(m => m.ScriptName, System.StringComparer.Ordinal)))
+                .WithTrackingName("ClientOnlyClasses");
+            var scriptSources = clientOnly.Combine(context.CompilationProvider.Select(static (c, ct) => ScriptsFromReferences(c, ct)));
+            var scripts = scriptSources
+                .Select(static (x, _) => new EquatableArray<ClientScriptModel>(x.Left.Where(m => m.Script is not null)
+                    .Select(m => new ClientScriptModel(m.ScriptName, m.Script!)).Concat(x.Right)
+                    .GroupBy(s => s.Name).Select(g => g.First()).OrderBy(s => s.Name, System.StringComparer.Ordinal)))
+                .WithTrackingName("ClientScripts");
+            // Two [ClientOnly] classes of one name (this project's and a reference's, or two references'): the browser
+            // keeps one script under that name, so the other's methods would be missing.
+            var scriptClashes = scriptSources
+                .Select(static (x, _) => new EquatableArray<string>(x.Left.Select(m => new ClientScriptModel(m.ScriptName, m.Script ?? "")).Concat(x.Right)
+                    .Distinct().GroupBy(s => s.Name).Where(g => g.Count() > 1).Select(g => g.Key).OrderBy(n => n, System.StringComparer.Ordinal)));
+            var callsMapRemoteServices = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => node is InvocationExpressionSyntax
+                    {
+                        Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "MapRemoteServices" }
+                                    or MemberBindingExpressionSyntax { Name.Identifier.ValueText: "MapRemoteServices" }
+                                    or IdentifierNameSyntax { Identifier.ValueText: "MapRemoteServices" }
+                    },
+                    static (_, _) => true)
+                .Collect()
+                .Select(static (calls, _) => calls.Length > 0);
+            // A library or a test project serves no pages: the app that references it maps the script.
+            var servesNoPages = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                o.GlobalOptions.TryGetValue("build_property.OutputType", out var type) && string.Equals(type.Trim(), "Library", System.StringComparison.OrdinalIgnoreCase)
+                || o.GlobalOptions.TryGetValue("build_property.IsTestProject", out var test) && string.Equals(test.Trim(), "true", System.StringComparison.OrdinalIgnoreCase));
+            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled).Combine(scriptClashes).Combine(servesNoPages)
+                .Select(static (x, _) =>
+                {
+                    var ((((((models, served), caps), maps), on), clashes), noPages) = x;
+                    var found = models.SelectMany(m => m.Diagnostics).ToList();
+                    if (on && caps.IsServer && caps.Supported && !caps.FromReference && served.Count > 0 && !maps && !noPages)
+                        found.Add(Diag(Diagnostics.ClientScriptNotServed, null, string.Join(", ", served.Select(s => s.Name))));
+                    if (on && caps.IsServer && caps.Supported && !caps.FromReference)
+                        foreach (var name in clashes)
+                            found.Add(Diag(Diagnostics.InvalidClientOnly, null,
+                                $"Two [ClientOnly] classes are named '{name}' (in this project and the projects it references): the browser loads one script under that name, so the other's methods would be missing; rename one of them"));
+                    return new EquatableArray<DiagnosticInfo>(found);
+                });
+
             // Diagnostics: their own output, joined with the compilation so they get real source locations
             // (squiggles, #pragma suppression). Re-runs on every edit but only reports; emitting code stays cached.
             var diagnostics = interfaces.Combine(classes).Combine(capabilities).Combine(enabled).Combine(callsAddRemoteServices)
-                .Combine(clientClasses).Combine(unusedLibrary).Combine(misplaced).Combine(exceptionDiagnostics)
+                .Combine(clientClasses).Combine(unusedLibrary).Combine(misplaced).Combine(exceptionDiagnostics).Combine(clientOnlyDiagnostics)
                 .Select(static (x, _) =>
                 {
-                    var ((((((((models, classInfos), caps), on), calls), clients), unused), wrongPlace), badExceptions) = x;
+                    var (((((((((models, classInfos), caps), on), calls), clients), unused), wrongPlace), badExceptions), clientOnlyFound) = x;
                     var found = ProjectDiagnostics(models.ToList(), classInfos.Select(c => c!).ToList(), caps, on, calls, unused);
                     found.AddRange(ClientDiagnostics(models, clients, generatesClient: on && caps.Supported && !caps.FromReference && caps.IsClient && !caps.IsServer && !unused));
                     found.AddRange(wrongPlace);
                     found.AddRange(badExceptions);
+                    found.AddRange(clientOnlyFound);
                     return new EquatableArray<DiagnosticInfo>(found);
                 })
                 .Combine(context.CompilationProvider);
@@ -193,6 +244,8 @@ namespace Blazor.AutoGen.Generator
                         continue;
                     }
                     var tree = d.Location is null ? null : x.Right.SyntaxTrees.FirstOrDefault(t => t.FilePath == d.Location.Path);
+                    // (Two files of one path: the span may be the other's.)
+                    if (tree is not null && d.Location!.Span.End > tree.Length) tree = null;
                     var location = tree is not null ? Location.Create(tree, d.Location!.Span) : d.Location?.ToLocation();
                     spc.ReportDiagnostic(Diagnostic.Create(Diagnostics.ById[d.Id], location, d.Arguments.Cast<object>().ToArray()));
                 }
@@ -232,14 +285,81 @@ namespace Blazor.AutoGen.Generator
                 })
                 .WithTrackingName("EmitInput");
 
-            context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary).Combine(exceptions), static (spc, input) =>
+            // Property initializers and constructors (those that run code) of this project's data types, as JavaScript:
+            // compiled code doesn't keep them, so a project that references this one reads them here to make the types,
+            // and read them from JSON, as .NET does.
+            var clientDefaultNodes = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => node is PropertyDeclarationSyntax { Parent: TypeDeclarationSyntax } p
+                        ? p.Initializer is not null || p.ExpressionBody is not null || p.Modifiers.Any(m => m.Text is "virtual" or "override")
+                          || p.AccessorList?.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null) == true
+                          || HasJsonAttribute(p.AttributeLists)
+                          || !p.Modifiers.Any(m => m.Text == "public") && !p.Modifiers.Any(m => m.Text == "static")
+                        : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null }
+                                 or ClassDeclarationSyntax { BaseList: not null } or RecordDeclarationSyntax { BaseList: not null }
+                          // (Data types with nothing to record: the file then says they were looked at.)
+                          || node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax && ((TypeDeclarationSyntax)node).Members.Any(m => m is PropertyDeclarationSyntax)
+                          || node is FieldDeclarationSyntax { Parent: TypeDeclarationSyntax } f && HasJsonAttribute(f.AttributeLists),
+                    static (ctx, _) => (Path: ctx.Node.SyntaxTree.FilePath, ctx.Node.Span))
+                .Collect();
+            // <BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData> turns the records off.
+            var recordClientData = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                !(o.GlobalOptions.TryGetValue("build_property.BlazorAutoGenRecordClientData", out var v)
+                  && string.Equals(v.Trim(), "false", System.StringComparison.OrdinalIgnoreCase)));
+            // The translation, with the semantic model, runs here and not in the step above, which can't see the switches:
+            // turned off, a project pays nothing for it on each edit.
+            // A server app's data types are used in the app itself, from their source: no project references it (but for its
+            // tests), so it writes none, and doesn't pay for its entities on each edit.
+            var isExecutable = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
+                o.GlobalOptions.TryGetValue("build_property.OutputType", out var v) && string.Equals(v.Trim(), "Exe", System.StringComparison.OrdinalIgnoreCase));
+            var isServerApp = capabilities.Select(static (c, _) => c.IsServer).Combine(isExecutable).Select(static (x, _) => x.Left && x.Right);
+            // Nor for an edit in a method's body, which none of it depends on: most edits, and with hundreds of data types
+            // translating them all again takes longer than everything else here (see DeclarationsComparer).
+            var clientDefaults = clientDefaultNodes.Combine(enabled.Combine(recordClientData)).Combine(isServerApp).Combine(context.CompilationProvider)
+                .Select(static (x, _) => new ClientDefaultsInput(x.Left.Left.Left, x.Left.Left.Right.Left, x.Left.Left.Right.Right, x.Left.Right, x.Right))
+                .WithComparer(DeclarationsComparer.Instance)
+                .Select(static (x, ct) =>
+                {
+                    var (nodes, enabledHere, record, serverApp, compilation) = x;
+                    if (serverApp || nodes.IsEmpty || compilation.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is null) return (Write: false, Records: default(EquatableArray<ClientDefaultModel>));
+                    // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
+                    // that makes, reads or sends these types then fails the build instead of missing what they do.
+                    if (!enabledHere || !record) return (Write: true, Records: new EquatableArray<ClientDefaultModel>(new[] { ClientOnly.NotRecorded }));
+                    var found = new List<ClientDefaultModel>();
+                    var spans = nodes.ToLookup(n => n.Path, n => n.Span);
+                    foreach (var tree in compilation.SyntaxTrees)
+                    {
+                        if (!spans.Contains(tree.FilePath)) continue;
+                        var root = tree.GetRoot(ct);
+                        var model = compilation.GetSemanticModel(tree);
+                        foreach (var span in spans[tree.FilePath])
+                            if (root.FullSpan.Contains(span)) found.AddRange(ClientOnly.ReadDefault(root.FindNode(span, getInnermostNodeForTie: true), model, ct));
+                    }
+                    return (Write: true, Records: new EquatableArray<ClientDefaultModel>(found.Distinct() // (a partial property's two parts record the same)
+                        .OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)));
+                })
+                .WithTrackingName("ClientDefaults");
+            context.RegisterSourceOutput(clientDefaults, static (spc, defaults) =>
             {
-                var (((x, on), unused), marked) = input;
+                if (defaults.Write) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.Records.ToList()));
+            });
+
+            context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default })))
+                    .Combine(capabilities.Select(static (c, _) => c.IsServer)).Combine(servesNoPages),
+                static (spc, x) =>
+                {
+                    var ((models, server), noPages) = x;
+                    if (models.Count > 0) spc.AddSource("Blazor.AutoGen.ClientOnly.g.cs", ClientOnly.Emit(models.ToList(), served: server && !noPages));
+                });
+
+            context.RegisterSourceOutput(emitInput.Combine(enabled).Combine(unusedLibrary).Combine(exceptions).Combine(scripts).Combine(clientOnly.Select(static (x, _) => x.Any(m => m.Script is null))), static (spc, input) =>
+            {
+                var (((((x, on), unused), marked), served), scriptErrors) = input;
                 // A referenced assembly's generated code is visible here (InternalsVisibleTo, as test projects often get):
                 // a second copy would make every AddRemoteServices()/MapRemoteServices()/AddRemoteClients() call ambiguous.
                 var generates = on && x.Caps.Supported && !x.Caps.FromReference;
                 if (generates && x.Caps.IsServer)
-                    spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps, marked.ToList()));
+                    spc.AddSource("Blazor.AutoGen.Server.g.cs", ServerEmitter.Emit(x.Interfaces.ToList(), x.Registrations.ToList(), x.Caps, marked.ToList(), served.ToList(), scriptErrors));
                 if (generates && x.Caps.IsClient && !x.Caps.IsServer && !unused)
                     spc.AddSource("Blazor.AutoGen.Client.g.cs", ClientEmitter.Emit(x.Interfaces.ToList(), x.Caps, x.Clients.ToList(), x.Stubs.ToList(), marked.ToList()));
                 // No client here (a server project, a library that never calls AddRemoteClients(), generation off, or a
@@ -523,6 +643,7 @@ namespace Blazor.AutoGen.Generator
         {
             public readonly List<(INamedTypeSymbol Type, InterfaceModel Model)> Interfaces = new();
             public readonly List<(INamedTypeSymbol Type, ExceptionModel Model)> Exceptions = new();
+            public readonly List<ClientScriptModel> Scripts = new();
         }
 
         private static IEnumerable<ReferenceScan> Scans(Compilation compilation, CancellationToken ct) =>
@@ -538,10 +659,14 @@ namespace Blazor.AutoGen.Generator
             new(Scans(compilation, ct).SelectMany(s => s.Exceptions)
                 .Where(x => x.Model.Problem is null && compilation.IsSymbolAccessibleWithin(x.Type, compilation.Assembly)).Select(x => x.Model));
 
+        private static EquatableArray<ClientScriptModel> ScriptsFromReferences(Compilation compilation, CancellationToken ct) =>
+            new(Scans(compilation, ct).SelectMany(s => s.Scripts));
+
         // A cancelled walk throws out of the cache's factory, so nothing partial is stored.
         private static ReferenceScan Remote(IAssemblySymbol assembly, CancellationToken ct)
         {
             var found = new ReferenceScan();
+            found.Scripts.AddRange(ClientOnly.FromAssembly(assembly));
             Walk(assembly.GlobalNamespace);
             return found;
 
@@ -675,6 +800,60 @@ namespace Blazor.AutoGen.Generator
                 if (c.GetTypeByMetadataName(name) is null) return name;
             return null;
         }
+
+        /// <summary>What the records of a project's data types are made from. (Kept while only method bodies change, with the
+        /// compilation it came with: the spans are of that one's trees.)</summary>
+        private sealed record ClientDefaultsInput(System.Collections.Immutable.ImmutableArray<(string Path, Microsoft.CodeAnalysis.Text.TextSpan Span)> Nodes, bool Enabled, bool Record, bool ServerApp, Compilation Compilation);
+
+        /// <summary>
+        /// Two inputs give the same records when their code differs only inside methods: initializers, constructors and
+        /// getters can call a method, but what they mean doesn't depend on its body.
+        /// </summary>
+        private sealed class DeclarationsComparer : IEqualityComparer<ClientDefaultsInput>
+        {
+            public static readonly DeclarationsComparer Instance = new();
+
+            public bool Equals(ClientDefaultsInput? x, ClientDefaultsInput? y)
+            {
+                if (ReferenceEquals(x, y)) return true;
+                if (x is null || y is null || (x.Enabled, x.Record, x.ServerApp) != (y.Enabled, y.Record, y.ServerApp) || x.Nodes.Length != y.Nodes.Length) return false;
+                var (a, b) = (x.Compilation, y.Compilation);
+                return ReferenceEquals(a, b)
+                       || a.AssemblyName == b.AssemblyName && a.Options.Equals(b.Options) && a.References.SequenceEqual(b.References, ReferenceEqualityComparer)
+                       && a.SyntaxTrees.Count() == b.SyntaxTrees.Count() && a.SyntaxTrees.Zip(b.SyntaxTrees, SameTree).All(same => same);
+            }
+
+            // (The same reference objects: another project's edit gives a new one.)
+            private static readonly IEqualityComparer<MetadataReference> ReferenceEqualityComparer = new SameObject();
+
+            private sealed class SameObject : IEqualityComparer<MetadataReference>
+            {
+                public bool Equals(MetadataReference? x, MetadataReference? y) => ReferenceEquals(x, y);
+                public int GetHashCode(MetadataReference obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+            }
+
+            public int GetHashCode(ClientDefaultsInput obj) => obj.Nodes.Length;
+
+            private static bool SameTree(SyntaxTree a, SyntaxTree b) =>
+                ReferenceEquals(a, b) || a.FilePath == b.FilePath && a.Options.Equals(b.Options) && Same(a.GetRoot(), b.GetRoot());
+
+            private static bool Same(SyntaxNode a, SyntaxNode b)
+            {
+                if (a.IsEquivalentTo(b)) return true;
+                if (a.RawKind != b.RawKind || a is not (CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax or MethodDeclarationSyntax)) return false;
+                var (left, right) = (Parts(a), Parts(b));
+                return left.Count == right.Count && left.Zip(right, static (l, r) =>
+                    l.AsNode() is { } m && r.AsNode() is { } n ? Same(m, n) : l.IsToken && r.IsToken && l.AsToken().IsEquivalentTo(r.AsToken())).All(same => same);
+            }
+
+            // A method's all but its body. (With a directive in it, #nullable or #if, the body reaches the code after it.)
+            private static List<SyntaxNodeOrToken> Parts(SyntaxNode node) =>
+                node.ChildNodesAndTokens().Where(c => node is not MethodDeclarationSyntax { ContainsDirectives: false } method || c.AsNode() is not { } part || part != method.Body && part != method.ExpressionBody).ToList();
+        }
+
+        // [JsonInclude] or [JsonExtensionData], by name.
+        private static bool HasJsonAttribute(SyntaxList<AttributeListSyntax> lists) =>
+            lists.Any(l => l.Attributes.Any(a => a.Name.ToString() is var name && (name.Contains("JsonInclude") || name.Contains("JsonExtensionData"))));
 
         /// <summary>
         /// The name of a referenced assembly whose generated extension class for this kind of project (server or client)

@@ -104,6 +104,24 @@ namespace Blazor.AutoGen.Generator
     /// <param name="Problem">Why it can't be used (BAG030), or null.</param>
     internal sealed record ExceptionModel(string Fqn, string Id, int Status, int Depth, string? Problem, LocationInfo? Location);
 
+    /// <summary>A [ClientOnly] class: its translated script (null while it has errors) and the Js helpers of its methods.</summary>
+    /// <param name="CanEmit">A static partial, non-nested, non-generic class: it can take the generated part with the helpers.</param>
+    internal sealed record ClientOnlyModel(string Namespace, string Name, string ScriptName, string? Script, bool CanEmit,
+        EquatableArray<HelperModel> Helpers, EquatableArray<DiagnosticInfo> Diagnostics);
+
+    /// <summary>A [ClientOnly] method's Js helper: a C# method returning the JavaScript that calls it.</summary>
+    internal sealed record HelperModel(string Name, EquatableArray<HelperParameter> Parameters, bool Internal = false);
+
+    /// <param name="Encoder">C# that writes the value as JavaScript, with {v} for the parameter; null for Element and Event.</param>
+    /// <param name="Special">"this" or "event": the parameter isn't on the helper, the attribute passes it.</param>
+    internal sealed record HelperParameter(string Name, string Type, string? Encoder, string? Special, string? Default);
+
+    /// <summary>A [ClientOnly] class's script, by the class's full name.</summary>
+    internal sealed record ClientScriptModel(string Name, string Script);
+
+    /// <summary>A data type's property initializer, as JavaScript, for its assembly to record (ClientDefaultAttribute).</summary>
+    internal sealed record ClientDefaultModel(string Type, string Property, string Script);
+
     internal sealed record DiagnosticInfo(string Id, LocationInfo? Location, EquatableArray<string> Arguments);
 
     internal sealed record LocationInfo(string Path, TextSpan Span, LinePositionSpan LineSpan)

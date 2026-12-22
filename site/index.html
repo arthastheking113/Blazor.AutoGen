@@ -213,6 +213,7 @@
   .err { color: var(--red); } .warn { color: var(--amber); } .info { color: var(--blue); }
   .check { list-style: none; padding: 0; margin: 20px 0 24px; display: grid; gap: 10px; }
   .check li { display: flex; gap: 10px; color: var(--fg-muted); font-size: 15px; }
+  .soon { font: 500 11px/1 var(--mono); color: var(--amber); background: rgba(251, 191, 36, .1); padding: 4px 8px; border-radius: 5px; }
   .check svg { width: 18px; height: 18px; color: var(--accent); flex: none; margin-top: 3px; }
 
   /* platforms */
@@ -260,6 +261,7 @@
       <a href="#problem">Why</a>
       <a href="#flow">How it works</a>
       <a href="#start">Quick start</a>
+      <a href="#client-only">Browser-only</a>
       <a href="#features">Features</a>
       <a href="#performance">Performance</a>
       <a class="keep btn" href="https://github.com/arthastheking113/Blazor.AutoGen"><svg class="i"><use href="#i-github"/></svg>GitHub</a>
@@ -291,7 +293,7 @@
       <div class="meta">
         <span><svg class="i"><use href="#i-check"/></svg>MIT licensed</span>
         <span><svg class="i"><use href="#i-check"/></svg>.NET 8, 9 and 10</span>
-        <span><svg class="i"><use href="#i-check"/></svg>652 tests</span>
+        <span><svg class="i"><use href="#i-check"/></svg>1,236 tests</span>
         <span><svg class="i"><use href="#i-check"/></svg>MAUI Hybrid</span>
       </div>
     </div>
@@ -462,6 +464,74 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
   </div>
 </section>
 
+<section id="client-only">
+  <div class="wrap diag">
+    <div class="reveal">
+      <div class="eyebrow">browser-only <span class="soon">in the next release</span></div>
+      <h2>Some clicks never need the server.</h2>
+      <p class="lead">Opening a menu, copying text, a running total, a <code>fetch</code>. Write them in C#, mark the class <code>[ClientOnly]</code>, and the generator translates them to JavaScript when you build. No <code>.js</code> file, no <code>IJSRuntime</code>.</p>
+      <ul class="check">
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>No SignalR message, no circuit and no WebAssembly for these clicks, in every render mode and on static pages</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>Does what .NET does: integer overflow, rounding, sorting, number formats by language, JSON as System.Text.Json reads it</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>What can't run in a browser, such as a call to a server method, is a build error with the reason</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>One cached script that carries only what your methods use: under 1 KB for a menu toggle</li>
+      </ul>
+      <a class="btn" href="https://github.com/arthastheking113/Blazor.AutoGen#client-only-methods-clientonly-opt-in">How to use it <svg class="i"><use href="#i-arrow"/></svg></a>
+    </div>
+    <div class="editor reveal" data-tabs>
+      <div class="top" role="tablist" aria-label="A browser-only class, its use and the generated script">
+        <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+        <button class="ftab" role="tab" aria-selected="true" aria-controls="co1">Ui.cs</button>
+        <button class="ftab" role="tab" aria-selected="false" aria-controls="co2">Page.razor</button>
+        <button class="ftab" role="tab" aria-selected="false" aria-controls="co3">client.js <span class="gen">generated</span></button>
+      </div>
+<pre class="pane" id="co1" role="tabpanel"><span class="a">[ClientOnly]</span>
+<span class="k">public static partial class</span> <span class="t">Ui</span>
+{
+    <span class="k">public static void</span> <span class="m">ToggleMenu</span>(<span class="k">string</span> id) =&gt;
+        <span class="t">Dom</span>.<span class="m">GetById</span>(id)?.ClassList.<span class="m">Toggle</span>(<span class="s">"open"</span>);
+
+    <span class="k">public static async</span> <span class="t">Task</span> <span class="m">Copy</span>(<span class="t">Element</span> self, <span class="k">string</span> id)
+    {
+        <span class="k">await</span> <span class="t">Clipboard</span>.<span class="m">WriteText</span>(<span class="t">Dom</span>.<span class="m">GetById</span>(id)?.TextContent ?? <span class="s">""</span>);
+        self.TextContent = <span class="s">"Copied!"</span>;
+    }
+
+    <span class="k">public static void</span> <span class="m">Total</span>(<span class="t">Element</span> self, <span class="k">double</span> price, <span class="k">string</span> id)
+    {
+        <span class="k">if</span> (!<span class="k">int</span>.<span class="m">TryParse</span>(self.Value, <span class="k">out var</span> quantity)) <span class="k">return</span>;
+        <span class="t">Dom</span>.<span class="m">GetById</span>(id)!.TextContent = <span class="s">$"</span>{<span class="t">Math</span>.<span class="m">Round</span>(price * quantity, 2)}<span class="s">"</span>;
+    }
+}</pre>
+<pre class="pane" id="co2" role="tabpanel" hidden><span class="c">@* onclick, not @onclick: the browser runs it by itself *@</span>
+&lt;<span class="t">button</span> <span class="a">onclick</span>=<span class="s">"@(</span><span class="t">Ui</span>.Js.<span class="m">ToggleMenu</span>(<span class="s">"menu"</span>)<span class="s">)"</span>&gt;Menu&lt;/<span class="t">button</span>&gt;
+
+&lt;<span class="t">code</span> <span class="a">id</span>=<span class="s">"install"</span>&gt;dotnet add package Blazor.AutoGen&lt;/<span class="t">code</span>&gt;
+&lt;<span class="t">button</span> <span class="a">onclick</span>=<span class="s">"@(</span><span class="t">Ui</span>.Js.<span class="m">Copy</span>(<span class="s">"install"</span>)<span class="s">)"</span>&gt;Copy&lt;/<span class="t">button</span>&gt;
+
+&lt;<span class="t">input</span> <span class="a">oninput</span>=<span class="s">"@(</span><span class="t">Ui</span>.Js.<span class="m">Total</span>(product.Price, <span class="s">"total"</span>)<span class="s">)"</span> /&gt;
+&lt;<span class="t">output</span> <span class="a">id</span>=<span class="s">"total"</span>&gt;&lt;/<span class="t">output</span>&gt;
+
+<span class="c">@* once, in App.razor, after blazor.web.js *@</span>
+&lt;<span class="t">script</span> <span class="a">src</span>=<span class="s">"@</span><span class="t">BlazorAutoGenScripts</span>.Src<span class="s">"</span>&gt;&lt;/<span class="t">script</span>&gt;</pre>
+<pre class="pane" id="co3" role="tabpanel" hidden><span class="c">// Served minified and cached; formatted here, and without Total
+// and the few helpers it uses.</span>
+$B[<span class="s">"Ui"</span>] = {
+  <span class="m">ToggleMenu</span>(id) {
+    (document.<span class="m">getElementById</span>(id)?.classList.<span class="m">toggle</span>(<span class="s">"open"</span>) ?? <span class="k">null</span>);
+  },
+  <span class="k">async</span> <span class="m">Copy</span>(self, id) {
+    <span class="k">await</span> navigator.clipboard.<span class="m">writeText</span>(
+      ((document.<span class="m">getElementById</span>(id)?.textContent ?? <span class="k">null</span>) ?? <span class="s">""</span>));
+    self.textContent = <span class="s">"Copied!"</span>;
+  },
+  <span class="c">// ...</span>
+};</pre>
+      <div class="status"><span class="ok">0 messages to the server</span><span>one script for the whole app</span></div>
+    </div>
+  </div>
+</section>
+
 <section id="features" class="alt">
   <div class="wrap">
     <div class="center reveal">
@@ -556,9 +626,14 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
         <p>The generated code carries its own JSON metadata, so clients run with reflection off. Add a source-generated context for your DTOs and publish trimmed or NativeAOT.</p>
       </div>
       <div class="feat">
+        <div class="ico"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14l2 2 4-4"/></svg></div>
+        <h3>Browser-only methods</h3>
+        <p><a href="#client-only"><code>[ClientOnly]</code></a> turns a static C# class into JavaScript at build time, for menus, copy buttons, printing, <code>localStorage</code> and <code>fetch</code>. In the next release.</p>
+      </div>
+      <div class="feat">
         <div class="ico"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-9 4 18 3-9h4"/></svg></div>
         <h3>Built fresh, never committed</h3>
-        <p>The compiler generates the code on every build and caches it between edits, so your IDE stays fast even with 100 remote interfaces. Nothing generated goes into git.</p>
+        <p>The compiler generates the code on every build and caches it between edits, so your IDE stays fast even with 100 remote interfaces, and Hot Reload keeps working. Nothing generated goes into git.</p>
       </div>
     </div>
   </div>
@@ -575,7 +650,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
       <div class="stat"><div class="v"><em>1–3</em>%</div><div class="l">time overhead vs. a hand-written HttpClient call and endpoint</div></div>
       <div class="stat"><div class="v"><em>+0.31</em>%</div><div class="l">WebAssembly download (Brotli) vs. the leanest hand-written clients; smaller than typical ones past ~105 methods</div></div>
       <div class="stat"><div class="v"><em>0.2</em> ms</div><div class="l">per IDE keystroke with 10 remote interfaces</div></div>
-      <div class="stat"><div class="v"><em>652</em></div><div class="l">tests across auth, JSON, HTTP methods, streaming, concurrency and routing, on .NET 8, 9 and 10</div></div>
+      <div class="stat"><div class="v"><em>1,236</em></div><div class="l">tests across auth, JSON, HTTP methods, streaming, concurrency and routing, on .NET 8, 9 and 10</div></div>
     </div>
     <div class="card bench reveal" id="bench">
       <h3>Mean time per call (µs), lower is better</h3>
@@ -610,6 +685,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>GET and DELETE parameters that can't travel in a query string</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>Route <code>{parameters}</code> that don't match a parameter of the method</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>An excluded method with no hand-written client, with the signature to add</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg><code>[ClientOnly]</code> code that can't run in the browser, with the reason</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg><code>#pragma</code> and <code>.editorconfig</code> severities work as usual</li>
       </ul>
       <a class="btn" href="https://github.com/arthastheking113/Blazor.AutoGen#rules-the-generator-checks">See all rules <svg class="i"><use href="#i-arrow"/></svg></a>

@@ -9,8 +9,9 @@ namespace Blazor.AutoGen.Generator
         private const string Nl = "\n";
 
         public static string Emit(IReadOnlyList<InterfaceModel> interfaces, IReadOnlyList<ImplementationModel> registrations, Capabilities caps,
-            IReadOnlyList<ExceptionModel> exceptions)
+            IReadOnlyList<ExceptionModel> exceptions, IReadOnlyList<ClientScriptModel>? scripts = null, bool scriptErrors = false)
         {
+            scripts ??= new List<ClientScriptModel>();
             var sb = new StringBuilder();
             sb.AppendLine(Shared.Header);
             sb.AppendLine("""
@@ -127,6 +128,10 @@ namespace Blazor.AutoGen.Generator
                     """);
             }
 
+            // The [ClientOnly] script, on the app's endpoints rather than the group: conventions added to the group
+            // (RequireAuthorization, say) must not keep it from pages that anyone can open.
+            if (scripts.Count > 0)
+                sb.AppendLine("            MapClientScript(endpoints);");
             sb.AppendLine("""
                             return group;
                         }
@@ -1201,8 +1206,89 @@ namespace Blazor.AutoGen.Generator
                 foreach (var i in interfaces) EmitGuard(sb, i);
             }
 
+            if (scripts.Count > 0)
+                sb.AppendLine($$"""
+                            private static void MapClientScript(global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints)
+                            {
+                                // The script is minified by the generator, and compressed here once, as small as Brotli and gzip make it
+                                // (and again when Hot Reload changes it).
+                                static global::System.Tuple<string, byte[], byte[], byte[]> Compress(string script)
+                                {
+                                    var plain = global::System.Text.Encoding.UTF8.GetBytes(script);
+                                    return global::System.Tuple.Create(script, plain,
+                                        Compressed(plain, static s => new global::System.IO.Compression.BrotliStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true)),
+                                        Compressed(plain, static s => new global::System.IO.Compression.GZipStream(s, global::System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true)));
+                                }
+                                var served = Compress(global::BlazorAutoGenScripts.Script);
+                                var endpoint = global::Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.MapMethods(endpoints, "{{ClientOnly.Route}}", new[] { "GET", "HEAD" }, (global::Microsoft.AspNetCore.Http.RequestDelegate)(context =>
+                                {
+                                    var response = context.Response;
+                                    var encoding = ChooseEncoding(context.Request.Headers.AcceptEncoding);
+                                    var now = served;
+                                    if (!ReferenceEquals(now.Item1, global::BlazorAutoGenScripts.Script)) served = now = Compress(global::BlazorAutoGenScripts.Script);
+                                    // A strong ETag per representation: the Brotli, gzip and plain bytes differ.
+                                    var etag = encoding == "br" ? "\"" + global::BlazorAutoGenScripts.Version + "-br\""
+                                        : encoding == "gzip" ? "\"" + global::BlazorAutoGenScripts.Version + "-gzip\""
+                                        : "\"" + global::BlazorAutoGenScripts.Version + "\"";
+                                    response.Headers.ETag = etag;
+                                    // The versioned URL (BlazorAutoGenScripts.Src) never changes content: browsers keep it. Any other is revalidated.
+                                    response.Headers.CacheControl = context.Request.Query["v"] == global::BlazorAutoGenScripts.Version ? "public, max-age=31536000, immutable" : "no-cache";
+                                    response.Headers["X-Content-Type-Options"] = "nosniff";
+                                    global::Microsoft.AspNetCore.Http.HeaderDictionaryExtensions.Append(response.Headers, "Vary", "Accept-Encoding");
+                                    // One or a list of ETags, weak ones (W/"...", after a compressing proxy) included, or *.
+                                    var ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
+                                    if (ifNoneMatch.Contains(etag, global::System.StringComparison.Ordinal) || ifNoneMatch.Trim() == "*")
+                                    {
+                                        response.StatusCode = 304;
+                                        return global::System.Threading.Tasks.Task.CompletedTask;
+                                    }
+                                    response.ContentType = "text/javascript; charset=utf-8";
+                                    var bytes = encoding == "br" ? now.Item3 : encoding == "gzip" ? now.Item4 : now.Item2;
+                                    if (encoding is not null) response.Headers.ContentEncoding = encoding;
+                                    response.ContentLength = bytes.Length;
+                                    return global::Microsoft.AspNetCore.Http.HttpMethods.IsHead(context.Request.Method)
+                                        ? global::System.Threading.Tasks.Task.CompletedTask
+                                        : response.Body.WriteAsync(bytes, 0, bytes.Length, context.RequestAborted);
+                                }));
+                                global::Microsoft.AspNetCore.Builder.AuthorizationEndpointConventionBuilderExtensions.AllowAnonymous(endpoint);
+                                global::Microsoft.AspNetCore.Http.OpenApiRouteHandlerBuilderExtensions.ExcludeFromDescription(endpoint);
+                            }
+
+                            private static byte[] Compressed(byte[] data, global::System.Func<global::System.IO.Stream, global::System.IO.Stream> compressor)
+                            {
+                                using var buffer = new global::System.IO.MemoryStream();
+                                using (var stream = compressor(buffer)) stream.Write(data, 0, data.Length);
+                                return buffer.ToArray();
+                            }
+                    """);
+
             sb.AppendLine("    }");
             sb.AppendLine("}");
+            // (Every [ClientOnly] class has errors: the script tag in App.razor still compiles, so they are the only ones shown.)
+            if (scripts.Count > 0 || scriptErrors)
+            {
+                var bundle = scripts.Count > 0 ? ClientOnly.Bundle(scripts) : "";
+                var version = ClientOnly.Version(bundle);
+                sb.AppendLine($$"""
+
+                    /// <summary>The script with this app's [ClientOnly] methods, translated to JavaScript, which MapRemoteServices() serves.</summary>
+                    [global::System.CodeDom.Compiler.GeneratedCode("Blazor.AutoGen", null)]
+                    internal static class BlazorAutoGenScripts
+                    {
+                        /// <summary>
+                        /// The script's address, for App.razor: <c>&lt;script src="@BlazorAutoGenScripts.Src"&gt;&lt;/script&gt;</c>,
+                        /// after blazor.web.js. It changes whenever the script does, so browsers can keep each version.
+                        /// </summary>
+                        public static string Src => "{{ClientOnly.Route}}?v={{version}}";
+
+                        /// <summary>The script's version: a hash of its content.</summary>
+                        public static string Version => "{{version}}";
+
+                        /// <summary>The script.</summary>
+                        public static string Script => {{Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(bundle, quote: true)}};
+                    }
+                    """);
+            }
             return sb.ToString();
         }
 

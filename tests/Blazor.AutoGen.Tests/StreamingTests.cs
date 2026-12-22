@@ -343,8 +343,9 @@ public sealed class StreamingTests : IAsyncLifetime
     {
         StreamingService.LateStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/stream/LateStartAsync") { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
-        // The producer hasn't yielded anything, yet the 200 and its headers arrive.
-        using var response = await _app.GetTestClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead).WaitAsync(TimeSpan.FromSeconds(10));
+        // The producer hasn't yielded anything, yet the 200 and its headers arrive. (The wait only ends a hang: a busy CI
+        // runner once took more than 10 seconds to run the endpoint's one-second timer.)
+        using var response = await _app.GetTestClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead).WaitAsync(TimeSpan.FromSeconds(60));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         StreamingService.LateStart.SetResult();
         Assert.Equal("[1]", (await response.Content.ReadAsStringAsync()).Replace(" ", ""));

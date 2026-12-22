@@ -43,15 +43,19 @@ opt-in, per interface or per method, and takes minutes in an existing app.
 
 ```
 src/Blazor.AutoGen/              runtime library (net8.0, netstandard2.0): [Remote], [RemoteConvention],
-                                         IRemoteCallFilter, RemoteCallContext. This project is the NuGet
+                                         IRemoteCallFilter, RemoteCallContext, [ClientOnly]. This project is the NuGet
                                          package and packs the generator into analyzers/dotnet/cs.
+  Browser/                               the browser API [ClientOnly] methods use (Dom, Element, Http...):
+                                         members annotated with [JsTemplate], bodies that throw
 src/Blazor.AutoGen.Generator/    incremental source generator (netstandard2.0, Roslyn 4.8.0)
   RemoteGenerator.cs                     pipeline, model building, project-wide diagnostics
   Routes.cs                              route naming, conventions, validation, suggestions
   Controllers.cs                         reads MVC controller attribute routes
   ClientEmitter.cs / ServerEmitter.cs    generated code
+  JsTranslator.cs                        [ClientOnly] method bodies (a C# subset) to JavaScript
+  ClientOnly.cs                          [ClientOnly] class checks, Js helpers, the served bundle
   Model.cs                               equatable pipeline model
-  Diagnostics.cs                         BAG001-BAG030
+  Diagnostics.cs                         BAG001-BAG035
 samples/SampleApp, SampleApp.Client      stock Interactive Auto + Individual auth template using the generator
 tests/TestContracts                      plain contracts library (must generate nothing; has a RemoteConvention)
 tests/TestClient                         plays the .Client project: interfaces + generated proxies
@@ -85,6 +89,10 @@ everything else is generated code. Inside the repo, projects reference the gener
 
 The component code is identical on both paths; only DI differs.
 
+A `[ClientOnly]` method never takes either path: its `onclick="..."` attribute is plain HTML, so the
+browser runs the translated JavaScript itself, served once by `MapRemoteServices()`
+(see [Client-only](#client-only-blazorautogenclientonlygcs)).
+
 ## 4. The generator pipeline
 
 One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name:
@@ -100,11 +108,15 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `CallsAddRemoteServices` | `CreateSyntaxProvider` over invocations named `AddRemoteServices` | whether the project makes the call (BAG009 is reported only then) | per changed tree, equatable `bool` |
 | `UnusedLibrary` | `build_property.OutputType` (made visible by the package's props) + invocations named `AddRemoteClients` | `true` for a library project that never calls `AddRemoteClients()`: the client code isn't emitted there | per changed tree, equatable `bool` |
 | diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices` + `ClientClasses` + `UnusedLibrary`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022, BAG025 (only where the client is generated), BAG026; maps locations to real syntax trees | re-runs, but only reports |
+| `ClientOnlyClasses` | `ForAttributeWithMetadataName` on classes marked `[ClientOnly]` | `ClientOnlyModel`: the translated script (null while it has errors), the `Js` helpers' signatures, BAG031-BAG033. Translation runs here, with the semantic model, so the model holds only text | per attributed class |
+| `ClientScripts` | `ClientOnlyClasses` + `[ClientScript]` attributes (on `Blazor.AutoGen.Generated.ClientScripts`) of referenced assemblies (read in the same walk as `ReferencedInterfaces`) | the scripts the server serves, by class name | equatable; walks references once |
+| `ClientDefaults` | `CreateSyntaxProvider` over data types' members + the switches + `CompilationProvider`, compared by `DeclarationsComparer` | the `[ClientDefault]` records of the project's data types (none in a server app). Translating them needs the whole compilation, which every edit replaces, so the step compares the code instead: while it differs only in method bodies, which no record depends on, the last records (and the compilation they came from) are kept | compares the edited file; an edit outside a method body translates every data type again |
 | `EmitInput` → emit | interfaces + classes + capabilities + the usable `ClientClasses`, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
 | enabled | `AnalyzerConfigOptionsProvider`: `build_property.BlazorAutoGenEnabled`, made visible by the package's `Blazor.AutoGen.props` (in `build/` and `buildTransitive/`) | `false` turns the emit step off; diagnostics still run | tiny |
 
 The model holds only strings, value types and `EquatableArray<T>` (a hand-written wrapper with
-sequence equality), never symbols or syntax nodes, so Roslyn can cache every step. Tests assert
+sequence equality), never symbols or syntax nodes, so Roslyn can cache every step (but for
+`ClientDefaults`' input, see its row). Tests assert
 that `EmitInput` stays cached after an unrelated edit and after a method-body edit.
 
 ### Which code a project gets
@@ -114,8 +126,10 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | `IEndpointRouteBuilder` + `HttpRequestJsonExtensions` (ASP.NET Core) | `AddRemoteServices`, `MapRemoteServices`, one handler per remote method |
 | otherwise `IServiceCollection` + `ServiceCollectionDescriptorExtensions` + `HttpClientJsonExtensions` | proxies, `RemoteHttp`, `AddRemoteClients` |
 | neither | nothing |
+| a `[ClientOnly]` class, in any project | its `Js` helpers and a `[ClientScript]` attribute on a generated type holding its script (`ClientOnly.g.cs`); a server project also serves every script it sees |
+| a public data type with property initializers or constructors that run code, in any project | a `[ClientDefault("Ns.Type", "Property", "<JavaScript>")]` attribute per translatable initializer, and one per such constructor (`".ctor(System.Int32)"`, a function `($this, ...parameters)`, or `"!"` and why it can't be translated) (`ClientDefaults.g.cs`): compiled code doesn't keep them, so a `[ClientOnly]` method in another project makes the type, and reads it from JSON, as .NET does. `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` (or `BlazorAutoGenEnabled` false) leaves one `ClientDefault("", "", "!not recorded")` instead, and a `[ClientOnly]` method elsewhere that makes, reads or sends the types is BAG032 |
 | the client case, in a library project (`OutputType` `Library`) that never calls `AddRemoteClients()` | nothing: the proxies are internal, so only that call could use them; the apps that reference the library generate their own |
-| any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only) |
+| any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only), but a `[ClientOnly]` class's helpers and script, which the project's markup calls, and one `ClientDefault` record saying the data types aren't recorded |
 | any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121). Unless it declares `[Remote]` interfaces of its own: then it generates, so they get code, and reports BAG022 at each of them |
 
 The switch exists for a shared library that declares the interfaces but also references DI, such
@@ -271,6 +285,70 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   - the implementation class,
   - the implementation method, found through `GetInterfaceMap`.
 
+### Client-only (`Blazor.AutoGen.ClientOnly.g.cs`)
+
+- **The script.** Each `[ClientOnly]` class becomes `$B["Ns.Class"] = { Method(a, b) { ... }, ... };`.
+  The translator walks each method's syntax with the semantic model: constants become their value,
+  calls resolve by symbol to a `[JsTemplate]` (the browser types), a table of BCL members
+  (`string`, `List<T>`, `Math`, `Task`...), another `[ClientOnly]` method (`$B["Ns.Other"].M(...)`)
+  or a camelCase member of a `[BrowserType]`; DTOs become object literals with their JSON names.
+  Anything else is BAG032 at its node, and translation continues, so one build shows every problem.
+  Names the translator adds start with `$`, which C# identifiers can't; a local or parameter named
+  like a JavaScript keyword or a global the templates use (`document`, `fetch`) gets a `$` suffix.
+  Operands are parenthesized unless they are a name, a call, a member or a literal. Integer
+  arithmetic is cut to its type's size (`| 0`, `>>> 0`, `Math.imul`...), as unchecked C# does;
+  nullable operands are lifted through a small arrow function; and the bundle starts with a few
+  helpers the operators can't replace (`$div`, `$mod`: throw on zero; `$nonEmpty`), and the number
+  helpers `$num`, `$parseInt` and `$parseDouble`. These follow .NET's current culture, which in the
+  browser is its language: separators read once from `Intl.NumberFormat` (invariant without `Intl`),
+  text in .NET's shortest round-trip form (`1E+17`, `1E-05`, `-0`). `FormattableString.Invariant`,
+  `string.Create(CultureInfo.InvariantCulture, ...)` and the `IFormatProvider` overloads of `Parse`
+  and `ToString` select the invariant culture.
+- **Carrying it to the server.** A generator can only add C#, and the class usually lives in the
+  `.Client` project while the server serves the page. So the script travels as an attribute, `[ClientScript("Ns.Class", "...")]` on a generated public type, which the server project's generator
+  reads from its references (the walk that finds referenced `[Remote]` interfaces). The server
+  emits the bundle as a property of `BlazorAutoGenScripts`, with an FNV-1a hash as its
+  version, and `MapRemoteServices()` maps `GET _blazor-autogen/client.js` on the app's endpoints
+  (not the group, so `RequireAuthorization()` on the group doesn't hide it), with `AllowAnonymous`,
+  an ETag, and `immutable` caching for the versioned URL. Attributes of a type and properties, not of the
+  assembly and constants: Hot Reload applies changes to the first two and restarts the app for the others,
+  which would hit every edit of a data type's initializer, `[ClientOnly]` in use or not. (Checked with
+  `dotnet watch` in one project: an initializer, a constructor, a new property and a `[ClientOnly]` method all
+  apply, and the endpoint then serves the new script.) The script of a class in another project is in the server's
+  generated code, which Hot Reload doesn't send for an edit elsewhere: `ClientScripts` has a constant there that
+  changes with the script, so that such an edit restarts the app instead of leaving it on the old script.
+- **What the records cost.** The step that writes them reads every data type again on each edit outside a method's body (see
+  `DeclarationsComparer`; one inside costs a few ms, whatever their number): about 40 ms for 100 plain
+  DTOs, 0.3 s for 1,000, and up to four times that for classes with constructors and bases. A server app skips it (nothing
+  references its types), and `BlazorAutoGenRecordClientData` turns it off elsewhere.
+- **Other projects are compiled code, whatever form they come in.** A build passes the generator their DLLs, an IDE
+  and `dotnet watch` the projects with their source. The translator uses their metadata and records in both cases
+  (`Source`), never the source, which belongs to another compilation. The tests run every two-project case both ways.
+- **The helpers.** A nested `public static class Js` in the user's class returns, per public or
+  internal method, `(globalThis.BlazorAutoGen??{$run:...}).$run("Ns.Class","M",...)` with the arguments as JavaScript literals
+  (`JsLiteral` in the runtime library: escaped so the text is safe in an attribute or a script,
+  invariant culture), `this` for an `Element` parameter and `event` for an `Event` one.
+- **Errors.** Attributes enter through `$run`, never a method directly: it reports an error, or a
+  failed promise, to `BlazorAutoGen.onError` when the app sets one and to `console.error`
+  otherwise, so nothing is left uncaught. Calls between `[ClientOnly]` methods use `$B[...]`
+  directly, so `try`/`catch` across them behaves as in .NET. When the script isn't on the page, the
+  `??` guard in the attribute logs what to add.
+- **Size.** `JsMinifier` drops whitespace and comments as the script is generated (the attribute
+  carried by the `.Client` assembly is already small, which also matters since WebAssembly
+  downloads that assembly). It copies strings, template literals and regular expressions as they
+  are, keeps a space only between two words or `+ +`/`- -`, and keeps a line break only where one
+  could end a statement. Names aren't shortened: Brotli removes the repetition, and a JavaScript
+  parser to rename safely wasn't worth it. The endpoint compresses the script once at startup,
+  Brotli and gzip at their smallest size, and picks one by `Accept-Encoding`, with `Vary`.
+- **Only the helpers used.** `ClientOnly.Bundle` splits the runtime into its top-level statements
+  (each line that starts `const $` or `let $` begins one), notes the `$names` each declares and
+  names, and keeps those the classes' scripts and `$run` name, then the helpers those name, in the
+  runtime's order. It works on the scripts' text, so it covers classes from referenced assemblies
+  too. A `$name` in a string can only keep a helper nobody calls, never drop one that's needed;
+  `ClientScriptSizeTests` checks that every helper brings what it needs, and keeps the sizes under
+  budgets. Integers have their own text helper (`$numI`, the culture's minus sign only), so code
+  that shows an `int` doesn't bring `$num`'s NaN, infinity and `E+` forms.
+
 ## 6. Decisions and why
 
 1. **Interface-first authoring.** You chose this over a class-first design, where the generator
@@ -409,6 +487,16 @@ project. Two projects that both generate `AddRemoteClients` would then give call
     template doesn't) gets the automatic authorization middleware ahead of CORS, and every
     `[Authorize]` endpoint answers the preflight with 401. The README's CORS example calls
     `UseAuthentication()` and `UseAuthorization()` after `UseCors()` for that reason.
+
+19. **`[ClientOnly]` translates a C# subset instead of taking JavaScript in a string.** A raw
+    JavaScript string would have needed no translator, but nothing in it would be checked: a typo
+    shows up as a console error in production. The subset is small on purpose: what it can't
+    translate faithfully (LINQ's deferred execution, `long`, `decimal`, type tests, .NET exception
+    types) is a build error, not an approximation. The browser API is ordinary annotated C#
+    (`[JsTemplate]`), so it grows without touching the translator, and apps can add their own.
+    Calling is an HTML attribute (`onclick="..."`), not `IJSRuntime`, because the point is that the
+    click never reaches the circuit: an `@onclick` handler in Interactive Server is a SignalR
+    message whatever it then does.
 
 ## 7. Investigations and findings
 
@@ -555,7 +643,32 @@ What changed for 0.1.0-preview.4:
   section 7) and checked again in the sample: POST to a GET endpoint, GET to a POST endpoint and
   DELETE to the PATCH route all answer 405 with the right `Allow` header and no body.
 
-- **Tests:** 652 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **`[ClientOnly]` end to end in the sample (unreleased),** in the built-in browser pane, with an
+  error collector on `error`, `unhandledrejection` and `console.error`:
+  - The static Client-only page, reached by enhanced navigation: the panel (with `aria-expanded`),
+    the click counter, the theme in `localStorage` and back, print, copy ("Copied!", then "Copy")
+    and the `fetch` of `api/products/CountAsync`, the only request the buttons made. A failing
+    fetch showed "Failed: HTTP 500" and `finally` enabled the button again. Print and the clipboard
+    were stubbed for the check, since the pane allows neither.
+  - Counter in Interactive Server (forced by clearing `blazor-resource-hash`) and in WebAssembly:
+    three browser-only clicks sent no WebSocket message, against two for one `@onclick`, and the
+    circuit's re-renders left the browser's change in place.
+  - The endpoint: `immutable` for the versioned URL, `no-cache` otherwise, 304 for the ETag, HEAD
+    without a body, `nosniff`, and the served script parses. A POST gets the template's antiforgery
+    400, as other unmapped methods did before the 405 fallbacks (above).
+  - Products (compressed GET, POST with a DTO) and Weather still worked; no errors on any page or in
+    the server log, apart from the SDK's own `hot-reload-settings.json` 404.
+  - After the parity audits, again on the static page: the panel, counter, theme and `fetch` work
+    with no errors. The served script was 10,106 bytes (8,513 of runtime helpers, 1,593 for the
+    sample's seven methods): 3,706 bytes with Brotli, 4,189 with gzip.
+  - With only the helpers used: 3,452 bytes, 1,433 with Brotli, 1,677 with gzip; the page's
+    buttons (panel, counter, theme, copy, fetch) work with no errors.
+  - Four audit rounds of the whole feature: random programs, random data types with random JSON, and hand-written ones,
+    each run in .NET and in Node and compared (over 100,000 method runs; the last ones without a difference), nine
+    cultures, and projects that don't use the feature.
+  - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
+    copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
+- **Tests:** 1,236 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.
@@ -614,5 +727,9 @@ What changed for 0.1.0-preview.4:
   DI.
 - Controller conflicts aren't checked for conventionally routed controllers, minimal APIs you map
   yourself, or other assemblies.
+- `[ClientOnly]` methods can't be called from .NET through `IJSRuntime`, have no CSP-friendly
+  wiring (delegated `data-` attributes instead of inline handlers), and need a server to serve their
+  script: a standalone WebAssembly or Blazor Hybrid app would need it written as a static web asset
+  by MSBuild.
 - The diagnostics shipped in 1.0.0 are listed in `AnalyzerReleases.Shipped.md`; new or changed ones go in
   `AnalyzerReleases.Unshipped.md` until the release that ships them.
