@@ -1967,7 +1967,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static void M<T>() { } }")]
     [InlineData("BAG031", "public static class Outer { [ClientOnly] public static partial class Ui { public static void M() { } } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(long id) { } }")]
-    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.Count(a); }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.OfType<int>(a).Count(); }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M() => System.DateTime.Now.ToString(); }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(object o) { if (o is string s) { } } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static char M(char c) { c++; return c; } }")]

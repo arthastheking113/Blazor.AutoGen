@@ -640,6 +640,121 @@ namespace Blazor.AutoGen.Generator
             "    return i < n ? { value: l[i++], done: false } : { value: undefined, done: true };\n" +
             "  } };\n" +
             "} };\n" +
+            // LINQ (System.Linq.Enumerable), as .NET runs it: the operators that return a sequence are lazy, and run their source again each time they are enumerated (a list changed meanwhile is read as it is then, and one changed while it's enumerated throws: $each); the others run at once. Null arguments throw as .NET's do, eagerly, named as .NET names them. A string's items are its UTF-16 chars.
+            "const $qEnd = { value: undefined, done: true };\n" +
+            "const $qSrc = (s, p) => $chars($notNull(s, p ?? \"source\"));\n" +
+            "const $qLazy = f => ({ [Symbol.iterator]: f });\n" +
+            // An operator over one source: f is given the source's iterator, once per enumeration, and returns next().
+            "const $qPipe = (s, f) => $qLazy(() => ({ next: f($each(s)[Symbol.iterator]()) }));\n" +
+            "const $qIter = s => $each(s)[Symbol.iterator]();\n" +
+            "const $qWhere = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0; return () => { for (let r; !(r = it.next()).done;) if (f(r.value, i++)) return r; return $qEnd; }; }); };\n" +
+            "const $qSelect = (s, f) => { s = $qSrc(s); $notNull(f, \"selector\"); return $qPipe(s, it => { let i = 0; return () => { const r = it.next(); return r.done ? $qEnd : { value: f(r.value, i++), done: false }; }; }); };\n" +
+            // g: SelectMany's resultSelector, when given.
+            "const $qSelectMany = (s, f, g) => {\n" +
+            "  s = $qSrc(s); $notNull(f, g === undefined ? \"selector\" : \"collectionSelector\"); if (g !== undefined) $notNull(g, \"resultSelector\");\n" +
+            "  return $qPipe(s, it => { let i = 0, x, inner = null; return () => { for (;;) {\n" +
+            "    if (inner) { const r = inner.next(); if (!r.done) return g === undefined ? r : { value: g(x, r.value), done: false }; inner = null; }\n" +
+            "    const o = it.next(); if (o.done) return $qEnd; x = o.value; inner = $qIter($chars(f(x, i++)));\n" +
+            "  } }; });\n" +
+            "};\n" +
+            "const $qTake = (s, n) => { s = $qSrc(s); return $qPipe(s, it => { let k = n; return () => k-- > 0 ? it.next() : $qEnd; }); };\n" +
+            "const $qSkip = (s, n) => { s = $qSrc(s); return $qPipe(s, it => { let k = n; return () => { for (; k > 0; k--) if (it.next().done) { k = 0; return $qEnd; } return it.next(); }; }); };\n" +
+            "const $qTakeWhile = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0, on = true; return () => { if (!on) return $qEnd; const r = it.next(); if (r.done || !f(r.value, i++)) { on = false; return $qEnd; } return r; }; }); };\n" +
+            "const $qSkipWhile = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0, on = true; return () => { for (let r; !(r = it.next()).done;) { if (on && f(r.value, i++)) continue; on = false; return r; } return $qEnd; }; }); };\n" +
+            "const $qConcat = (s, t) => {\n" +
+            "  s = $qSrc(s, \"first\"); t = $qSrc(t, \"second\");\n" +
+            "  return $qLazy(() => { let it = $qIter(s), second = false; return { next() { for (;;) { const r = it.next(); if (!r.done || second) return r; second = true; it = $qIter(t); } } }; });\n" +
+            "};\n" +
+            "const $qAppend = (s, x, before) => { s = $qSrc(s); return before ? $qConcat([x], s) : $qConcat(s, [x]); };\n" +
+            // Equal as .NET's default equality has it for the items allowed here: NaN equals NaN, null equals a missing value. key: OrdinalIgnoreCase's.
+            "const $qSame = (a, b) => a === b || a !== a && b !== b || a == null && b == null;\n" +
+            "const $qKey = (x, key) => x == null ? null : key ? key(x) : x;\n" +
+            "const $qDistinct = (s, key) => { s = $qSrc(s); return $qPipe(s, it => { const seen = new Set(); return () => { for (let r; !(r = it.next()).done;) { const k = $qKey(r.value, key); if (!seen.has(k)) { seen.add(k); return r; } } return $qEnd; }; }); };\n" +
+            "const $qReverse = s => { s = $qSrc(s); return $qLazy(() => [...$each(s)].reverse()[Symbol.iterator]()); };\n" +
+            // d: [the default].
+            "const $qDefaultIfEmpty = (s, d) => { s = $qSrc(s); return $qLazy(() => { const it = $qIter(s); let first = true; return { next() { const r = it.next(); if (first) { first = false; if (r.done) return { value: d[0], done: false }; } return r; } }; }); };\n" +
+            // OrderBy and ThenBy: stable, each key computed once per item (the first key's for all items, then the next's), as .NET does. keys: [selector, descending, compare].
+            "const $qSorted = (s, keys) => {\n" +
+            "  const o = $qLazy(() => {\n" +
+            "    const a = [...$each(s)], ks = keys.map(k => a.map(x => k[0](x))), ix = a.map((_, i) => i);\n" +
+            "    ix.sort((x, y) => { for (let j = 0; j < keys.length; j++) { const c = keys[j][2](ks[j][x], ks[j][y]); if (c) return keys[j][1] ? -c : c; } return x - y; });\n" +
+            "    return ix.map(i => a[i])[Symbol.iterator]();\n" +
+            "  });\n" +
+            "  o.$qSource = s; o.$qKeys = keys; return o;\n" +
+            "};\n" +
+            "const $qOrderBy = (s, f, desc, c) => $qSorted($qSrc(s), [[$notNull(f, \"keySelector\"), desc, c ?? $compare]]);\n" +
+            "const $qThenBy = (o, f, desc, c) => $qSorted($notNull(o, \"source\").$qSource, [...o.$qKeys, [$notNull(f, \"keySelector\"), desc, c ?? $compare]]);\n" +
+            "const $qToArray = s => [...$each($qSrc(s))];\n" +
+            "const $qToList = s => $newList($qToArray(s));\n" +
+            "const $qCount = (s, f) => { s = $qSrc(s); if (f === undefined && Array.isArray(s)) return s.length; if (f !== undefined) $notNull(f, \"predicate\"); let n = 0; for (const x of $each(s)) if (f === undefined || f(x)) n++; return n; };\n" +
+            "const $qAny = (s, f) => { s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\"); for (const x of $each(s)) if (f === undefined || f(x)) return true; return false; };\n" +
+            "const $qAll = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); for (const x of $each(s)) if (!f(x)) return false; return true; };\n" +
+            "const $qContains = (s, v, key) => { s = $qSrc(s); v = $qKey(v, key); for (const x of $each(s)) if ($qSame($qKey(x, key), v)) return true; return false; };\n" +
+            "const $qSequenceEqual = (s, t, key) => {\n" +
+            "  s = $qSrc(s, \"first\"); t = $qSrc(t, \"second\");\n" +
+            "  if (Array.isArray(s) && Array.isArray(t) && s.length !== t.length) return false;\n" +
+            "  const a = $qIter(s), b = $qIter(t);\n" +
+            "  for (;;) { const x = a.next(), y = b.next(); if (x.done || y.done) return x.done && y.done; if (!$qSame($qKey(x.value, key), $qKey(y.value, key))) return false; }\n" +
+            "};\n" +
+            // First, Last, Single and their OrDefault: f the predicate (undefined: none), d [the default] (undefined: throw).
+            "const $qNone = (f, d) => { if (d) return d[0]; throw new Error(f === undefined ? \"Sequence contains no elements\" : \"Sequence contains no matching element\"); };\n" +
+            "const $qFirst = (s, f, d) => { s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\"); for (const x of $each(s)) if (f === undefined || f(x)) return x; return $qNone(f, d); };\n" +
+            // (A list's last match is looked for from its end, as .NET does.)
+            "const $qLast = (s, f, d) => {\n" +
+            "  s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\");\n" +
+            "  if (Array.isArray(s)) { for (let i = s.length - 1; i >= 0; i--) if (f === undefined || f(s[i])) return s[i]; return $qNone(f, d); }\n" +
+            "  let found = false, v; for (const x of $each(s)) if (f === undefined || f(x)) { found = true; v = x; } return found ? v : $qNone(f, d);\n" +
+            "};\n" +
+            "const $qSingle = (s, f, d) => {\n" +
+            "  s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\");\n" +
+            "  let found = false, v;\n" +
+            "  for (const x of $each(s)) if (f === undefined || f(x)) { if (found) throw new Error(f === undefined ? \"Sequence contains more than one element\" : \"Sequence contains more than one matching element\"); found = true; v = x; }\n" +
+            "  return found ? v : $qNone(f, d);\n" +
+            "};\n" +
+            // An array's or a list's index is checked as its indexer checks it; another sequence's as Enumerable's own.
+            "const $qElementAt = (s, i, d) => {\n" +
+            "  const listed = Array.isArray($notNull(s, \"source\")); s = $chars(s);\n" +
+            "  if (listed) { if (i >= 0 && i < s.length) return s[i]; if (d) return d[0]; throw new Error(\"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\"); }\n" +
+            "  if (i >= 0) for (const x of $each(s)) if (i-- === 0) return x;\n" +
+            "  if (d) return d[0]; throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'index')\");\n" +
+            "};\n" +
+            // Sum and Average: kind 1 int (checked: an overflow throws), 2 float (added as doubles, then rounded), else double. Nulls are left out.
+            "const $qSum = (s, f, kind) => {\n" +
+            "  s = $qSrc(s); if (f !== undefined) $notNull(f, \"selector\");\n" +
+            "  let t = 0;\n" +
+            "  for (const x of $each(s)) { const v = f === undefined ? x : f(x); if (v == null) continue; t += v; if (kind === 1 && (t > 2147483647 || t < -2147483648)) throw new Error(\"Arithmetic operation resulted in an overflow.\"); }\n" +
+            "  return kind === 2 ? Math.fround(t) : t;\n" +
+            "};\n" +
+            "const $qAverage = (s, f, kind, nullable) => {\n" +
+            "  s = $qSrc(s); if (f !== undefined) $notNull(f, \"selector\");\n" +
+            "  let t = 0, n = 0;\n" +
+            "  for (const x of $each(s)) { const v = f === undefined ? x : f(x); if (v == null) continue; t += v; n++; }\n" +
+            "  if (!n) { if (nullable) return null; throw new Error(\"Sequence contains no elements\"); }\n" +
+            "  return kind === 2 ? Math.fround(t / n) : t / n;\n" +
+            "};\n" +
+            // Min and Max by $compare (or the comparer passed): NaN below every number (Min returns at the first), nulls left out.
+            "const $qMinMax = (s, f, max, nullable, c = $compare) => {\n" +
+            "  s = $qSrc(s); if (f !== undefined) $notNull(f, \"selector\");\n" +
+            "  let found = false, m;\n" +
+            "  for (const x of $each(s)) {\n" +
+            "    const v = f === undefined ? x : f(x);\n" +
+            "    if (v == null && nullable) continue;\n" +
+            "    if (!max && v !== v) return v;\n" +
+            "    if (!found || (max ? c(v, m) > 0 : c(v, m) < 0)) { found = true; m = v; }\n" +
+            "  }\n" +
+            "  if (found) return m; if (nullable) return null; throw new Error(\"Sequence contains no elements\");\n" +
+            "};\n" +
+            "const $qAggregate = (s, f) => { s = $qSrc(s); $notNull(f, \"func\"); const it = $qIter(s); let r = it.next(); if (r.done) throw new Error(\"Sequence contains no elements\"); let a = r.value; while (!(r = it.next()).done) a = f(a, r.value); return a; };\n" +
+            "const $qFold = (s, a, f, g) => { s = $qSrc(s); $notNull(f, \"func\"); if (g !== undefined) $notNull(g, \"resultSelector\"); for (const x of $each(s)) a = f(a, x); return g === undefined ? a : g(a); };\n" +
+            "const $qZip = (s, t, f) => {\n" +
+            "  s = $qSrc(s, \"first\"); t = $qSrc(t, \"second\"); $notNull(f, \"resultSelector\");\n" +
+            "  return $qLazy(() => { const a = $qIter(s), b = $qIter(t); return { next() { const x = a.next(); if (x.done) return $qEnd; const y = b.next(); return y.done ? $qEnd : { value: f(x.value, y.value), done: false }; } }; });\n" +
+            "};\n" +
+            "const $qRange = (start, n) => { if (n < 0 || start + n - 1 > 2147483647) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'count')\"); return $qLazy(() => { let i = 0; return { next: () => i < n ? { value: start + i++, done: false } : $qEnd }; }); };\n" +
+            "const $qRepeat = (x, n) => { if (n < 0) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'count')\"); return $qLazy(() => { let i = 0; return { next: () => i++ < n ? { value: x, done: false } : $qEnd }; }); };\n" +
+            // Structs: a sequence's items copied as they're read, and a delegate given copies (cs: each parameter's copy, or null).
+            "const $qCopies = (s, c) => s == null ? s : $qPipe($chars(s), it => () => { const r = it.next(); return r.done ? $qEnd : { value: c(r.value), done: false }; });\n" +
+            "const $qCopying = (f, cs) => f == null ? f : (...a) => f(...a.map((x, i) => cs[i] ? cs[i](x) : x));\n" +
             // Math where .NET throws, or gives another value.
             "const $abs = (x, min) => { if (x === min) throw new Error(\"Negating the minimum value of a twos complement number is invalid.\"); return Math.abs(x); };\n" +
             "const $mathSign = x => { if (Number.isNaN(x)) throw new Error(\"Function does not accept floating point Not-a-Number values.\"); return Math.sign(x) + 0; };\n" +

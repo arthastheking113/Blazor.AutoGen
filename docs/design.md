@@ -290,7 +290,8 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 - **The script.** Each `[ClientOnly]` class becomes `$B["Ns.Class"] = { Method(a, b) { ... }, ... };`.
   The translator walks each method's syntax with the semantic model: constants become their value,
   calls resolve by symbol to a `[JsTemplate]` (the browser types), a table of BCL members
-  (`string`, `List<T>`, `Math`, `Task`...), another `[ClientOnly]` method (`$B["Ns.Other"].M(...)`)
+  (`string`, `List<T>`, `Math`, `Task`...), `System.Linq.Enumerable` (the runtime's `$q` helpers: lazy, with .NET's
+  exceptions and argument names; see `JsTranslator.Linq`), another `[ClientOnly]` method (`$B["Ns.Other"].M(...)`)
   or a camelCase member of a `[BrowserType]`; DTOs become object literals with their JSON names.
   Anything else is BAG032 at its node, and translation continues, so one build shows every problem.
   Names the translator adds start with `$`, which C# identifiers can't; a local or parameter named
@@ -491,8 +492,12 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 19. **`[ClientOnly]` translates a C# subset instead of taking JavaScript in a string.** A raw
     JavaScript string would have needed no translator, but nothing in it would be checked: a typo
     shows up as a console error in production. The subset is small on purpose: what it can't
-    translate faithfully (LINQ's deferred execution, `long`, `decimal`, type tests, .NET exception
-    types) is a build error, not an approximation. The browser API is ordinary annotated C#
+    translate faithfully (`long`, `decimal`, type tests, .NET exception types) is a build error, not
+    an approximation. LINQ was on that list until its deferred execution was translated as such: each
+    operator that returns a sequence is an iterable whose iterator pulls from its source when read
+    (written by hand, not as generator functions, which Jint runs only as an experimental feature),
+    so a query runs again each time it is enumerated and sees the list as it is then, as in .NET.
+    Translating it to a loop or to `Array.prototype.filter` would have run it once, when it was made. The browser API is ordinary annotated C#
     (`[JsTemplate]`), so it grows without touching the translator, and apps can add their own.
     Calling is an HTML attribute (`onclick="..."`), not `IJSRuntime`, because the point is that the
     click never reaches the circuit: an `@onclick` handler in Interactive Server is a SignalR
@@ -668,7 +673,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 1,254 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 1,268 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

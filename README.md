@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,254 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,268 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1620,6 +1620,14 @@ Of .NET's own members, these work:
 * **Lists and arrays:** `Count`, `Length`, `[i]`, `foreach`, `Add`, `AddRange`, `Insert`, `Remove`, `RemoveAt`, `Clear`,
   `Contains`, `IndexOf`, `Reverse`, `Sort` (of numbers, chars, bools and enums, or with a comparison:
   `items.Sort((a, b) => a.Price.CompareTo(b.Price))`, `names.Sort(string.CompareOrdinal)`), `ToArray`, `Array.IndexOf`, `Array.Empty`, collection expressions and spreads.
+* **LINQ:** `Where`, `Select`, `SelectMany`, `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Concat`, `Append`, `Prepend`,
+  `Distinct`, `Reverse`, `DefaultIfEmpty`, `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Order`, `Zip` (with
+  a result selector), `ToList`, `ToArray`, `Count`, `Any`, `All`, `Contains`, `SequenceEqual`, `First`, `Last`, `Single` and
+  their `OrDefault`, `ElementAt`, `Sum`, `Average`, `Min`, `Max`, `Aggregate`, `Enumerable.Range`, `Repeat` and `Empty`. As in
+  .NET, a query is lazy: it runs when it's enumerated, again each time, on the list as it is then, and a list changed while
+  a query reads it throws. Ordering text, and `Min` or `Max` of text, need `StringComparer.Ordinal` or `OrdinalIgnoreCase`
+  (.NET's default order is the culture's); `Distinct` and `Contains` take those too. Not `GroupBy`, `Join`, `ToDictionary`,
+  `Cast`, `OfType`, the `By` operators (`DistinctBy`, `MinBy`...) or query syntax (`from x in ...`).
 * **Numbers:** `int.Parse`, `double.Parse`, `int.TryParse(s, out var n)`, `double.TryParse`, `double.IsNaN`, `CompareTo`,
   `ToString`, and `Math`'s `Abs`, `Min`, `Max`, `Clamp`, `Sign`, `Round` (to even or by `MidpointRounding`, with digits or not),
   `Floor`, `Ceiling`, `Truncate`, `Sqrt`, `Cbrt`, `Pow`, `Exp`, the logarithms and the trigonometric ones.
@@ -1638,7 +1646,7 @@ error in one goes to the console, not to `BlazorAutoGen.onError`: give them thei
 **Prices and other `decimal`s.** The methods can hold and pass on a DTO's `decimal` or `long`, not calculate with it, compare
 or show it. Give the DTO a `double`, or the text to show, for what the browser works with.
 
-**What you can't.** Anything else in .NET: LINQ, `DateTime`, dictionaries, reflection, `long` and
+**What you can't.** Anything else in .NET: `DateTime`, dictionaries, reflection, `long` and
 `decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), and what needs a
 value's .NET type when it's held as `object`, an interface or a type parameter (`==` between them,
 constant patterns and `switch` on them, `Contains`/`IndexOf` among them, unboxing `(int)o` and casts to a

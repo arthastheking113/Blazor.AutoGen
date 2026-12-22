@@ -1,0 +1,178 @@
+using Jint;
+using Microsoft.CodeAnalysis;
+using Xunit;
+using static Blazor.AutoGen.Tests.ClientOnlyTests;
+using static Blazor.AutoGen.Tests.GeneratorTests;
+
+namespace Blazor.AutoGen.Tests;
+
+/// <summary>
+/// [ClientOnly] LINQ (System.Linq.Enumerable): each case runs in .NET and as its script, and the two must agree, values,
+/// exceptions and when the code runs (queries are lazy, and run again each time they are enumerated).
+/// </summary>
+public sealed class ClientOnlyLinqTests
+{
+    private const string Usings = "using Blazor.AutoGen.Browser;\nusing System.Linq;\n";
+
+    private static (Engine Engine, Compilation Output) Run(string source) => ClientOnlyTests.Run("using System.Linq;\n" + source);
+
+    // The operators, their overloads and their exceptions, against .NET's.
+    [Fact]
+    public void Operators_give_what_dotnet_gives()
+    {
+        var (js, output) = Run("""
+            namespace L
+            {
+                [ClientOnly]
+                public static partial class Ops
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static string J(IEnumerable<int> s) => string.Join(",", s);
+                    private static string D(IEnumerable<double> s) => string.Join(",", s);
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        int[] a = [5, 3, 8, 1, 9, 2];
+                        var l = new List<int> { 4, 4, 1, 7 };
+                        int[] none = [];
+                        r.Add(J(a.Where(x => x > 2)) + "|" + J(a.Where((x, i) => i % 2 == 0)));
+                        r.Add(J(a.Select(x => x * 2)) + "|" + J(a.Select((x, i) => x + i)));
+                        r.Add(J(a.SelectMany(x => new[] { x, -x }).Take(4)) + "|" + J(l.SelectMany(x => a.Take(1), (x, y) => x + y)));
+                        r.Add(J(a.Take(2)) + "|" + J(a.Skip(4)) + "|" + J(a.Take(-1)) + "|" + J(a.Skip(10)) + "|" + J(a.Skip(-3)));
+                        r.Add(J(a.TakeWhile(x => x > 2)) + "|" + J(a.SkipWhile(x => x > 2)) + "|" + J(a.TakeWhile((x, i) => i < 3)));
+                        r.Add(J(a.Concat(l)) + "|" + J(l.Distinct()) + "|" + J(l.Append(0).Prepend(-1)) + "|" + J(Enumerable.Reverse(l)));
+                        r.Add(J(none.DefaultIfEmpty()) + "|" + J(none.DefaultIfEmpty(7)) + "|" + J(l.DefaultIfEmpty(7)));
+                        r.Add(J(a.OrderBy(x => x)) + "|" + J(a.OrderByDescending(x => x)) + "|" + J(a.Order()) + "|" + J(a.OrderDescending()));
+                        r.Add(J(a.OrderBy(x => x % 3).ThenByDescending(x => x)) + "|" + J(a.OrderBy(x => x % 2).ThenBy(x => -x)) + "|" + J(a.OrderBy(x => x % 2)));
+                        r.Add(J(a.Zip(l, (x, y) => x * y)) + "|" + J(Enumerable.Range(3, 4)) + "|" + J(Enumerable.Repeat(2, 3)) + "|" + J(Enumerable.Empty<int>()));
+                        r.Add(a.Count() + "," + a.Count(x => x > 4) + "," + a.Any() + "," + none.Any() + "," + a.Any(x => x > 8) + "," + a.All(x => x > 0) + "," + a.All(x => x > 1));
+                        r.Add(a.Contains(8) + "," + a.Contains(4) + "," + new[] { double.NaN }.Contains(double.NaN) + "," + a.SequenceEqual(a.ToList()) + "," + a.SequenceEqual(l) + "," + l.SequenceEqual(new[] { 4, 4, 1 }));
+                        r.Add(a.First() + "," + a.First(x => x > 5) + "," + a.Last() + "," + a.Last(x => x < 5) + "," + new[] { 3 }.Single() + "," + a.Single(x => x > 8));
+                        r.Add(none.FirstOrDefault() + "," + a.FirstOrDefault(x => x > 50) + "," + a.FirstOrDefault(x => x > 50, -1) + "," + none.LastOrDefault(-2) + "," + none.SingleOrDefault() + "," + a.SingleOrDefault(x => x > 50, -3));
+                        r.Add(a.ElementAt(2) + "," + a.Where(x => true).ElementAt(3) + "," + a.ElementAtOrDefault(10) + "," + a.Where(x => true).ElementAtOrDefault(-1));
+                        r.Add(a.Sum() + "," + a.Sum(x => x * 2) + "," + a.Average() + "," + a.Min() + "," + a.Max() + "," + a.Min(x => -x) + "," + a.Max(x => x % 5));
+                        r.Add(new[] { 0.1f, 0.2f }.Sum() + "," + new[] { 0.1f, 0.2f }.Average() + "," + new[] { 0.1, 0.2 }.Sum() + "," + new[] { 1.5, double.NaN }.Max() + "," + new[] { 1.5, double.NaN }.Min());
+                        r.Add(new int?[] { 1, null, 3 }.Sum() + "," + new int?[] { 1, null, 3 }.Average() + "," + (new int?[0].Average() is null) + "," + (new int?[] { null }.Min() is null) + "," + new int?[] { 2, null, 1 }.Max());
+                        r.Add(a.Aggregate((x, y) => x * 10 + y) + "," + a.Aggregate(100, (x, y) => x - y) + "," + a.Aggregate(0, (x, y) => x + y, x => x * 2));
+                        r.Add(string.Join("", "hello".Where(c => c != 'l')) + "," + "hello".Count() + "," + "hello".Max() + "," + "hello".First() + "," + "abc".Reverse().First());
+                        r.Add(string.Join(",", new[] { "b", "C", "a", "B" }.OrderBy(x => x, StringComparer.Ordinal)) + "|" + string.Join(",", new[] { "b", "C", "a", "B" }.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
+                        r.Add(string.Join(",", new[] { "b", "B", "a" }.Distinct(StringComparer.OrdinalIgnoreCase)) + "|" + new[] { "Ab" }.Contains("aB", StringComparer.OrdinalIgnoreCase) + "|" + new[] { "Ab" }.Contains("aB") + "|" + new[] { "b", "a" }.Max(StringComparer.Ordinal));
+                        r.Add(D(new double?[] { 2.0, double.NaN, null, 1.0 }.OrderByDescending(x => x).Select(x => x ?? -1)) + "|" + D(new double?[] { 2.0, double.NaN, null, 1.0 }.OrderBy(x => x).Select(x => x ?? -1)));
+                        r.Add(a.ToList().Count + "," + a.Where(x => x > 2).ToArray().Length + "," + l.ToList().Remove(4) + "," + l.Count);
+
+                        int[]? nothing = null;
+                        List<int>? maybe = null;
+                        r.Add((maybe?.Count() ?? -1) + "," + (l?.Count(x => x == 4) ?? -1));
+                        r.Add(M(() => J(nothing!.Where(x => true))));
+                        Func<int, bool>? test = null;
+                        r.Add(M(() => J(a.Where(test!))));
+                        r.Add(M(() => J(a.Concat(nothing!))));
+                        r.Add(M(() => none.First().ToString()));
+                        r.Add(M(() => a.First(x => x > 50).ToString()));
+                        r.Add(M(() => a.Single().ToString()));
+                        r.Add(M(() => a.Single(x => x > 1).ToString()));
+                        r.Add(M(() => none.Min().ToString()) + "|" + M(() => none.Where(x => true).Max().ToString()) + "|" + M(() => none.Max(x => x).ToString()) + "|" + M(() => none.Average().ToString()));
+                        r.Add(M(() => a.ElementAt(9).ToString()) + "|" + M(() => a.Where(x => true).ElementAt(9).ToString()) + "|" + M(() => "ab".ElementAt(5).ToString()));
+                        r.Add(M(() => new[] { int.MaxValue, 1, -5 }.Sum().ToString()) + "|" + M(() => none.Aggregate((x, y) => x + y).ToString()));
+                        r.Add(M(() => J(Enumerable.Range(0, -1))) + "|" + M(() => J(Enumerable.Repeat(1, -1))));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "L.Ops");
+    }
+
+    // Queries are lazy: nothing runs until they're enumerated, they run again each time, they read a list as it is then,
+    // and a list changed while one enumerates it throws. Struct items are copies, as .NET's are.
+    [Fact]
+    public void Queries_are_lazy_and_run_again_as_in_dotnet()
+    {
+        var (js, output) = Run("""
+            namespace L
+            {
+                public struct P { public int X { get; set; } }
+                [ClientOnly]
+                public static partial class Lazy
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        var l = new List<int> { 1, 2, 3 };
+                        var calls = 0;
+                        var q = l.Where(x => { calls++; return x > 1; });
+                        r.Add(calls.ToString());
+                        l.Add(10);
+                        r.Add(string.Join(",", q) + "|" + calls);
+                        r.Add(q.Count() + "|" + calls);
+                        r.Add(q.First() + "|" + calls); // stops at the first match
+                        var taken = l.Select(x => { calls++; return x; }).Take(2).ToList();
+                        r.Add(taken.Count + "|" + calls); // Take doesn't read a third
+                        var keys = 0;
+                        var sorted = l.OrderBy(x => { keys++; return -x; });
+                        r.Add(keys + "|" + string.Join(",", sorted) + "|" + keys + "|" + string.Join(",", sorted) + "|" + keys);
+                        r.Add(M(() => { foreach (var x in l.Where(x => true)) l.Add(x); return "none"; }));
+                        r.Add(M(() => { var s = l.Select(x => x * 2); foreach (var x in s) l.Remove(x); return "none"; }));
+                        var e = l.Where(x => x > 2);
+                        l.Clear();
+                        r.Add(e.Any() + "," + e.Count());
+
+                        var ps = new List<P> { new P { X = 1 }, new P { X = 2 } };
+                        var first = ps.First();
+                        first.X = 9;
+                        var changed = ps.Where(p => { p.X = 5; return true; }).ToList();
+                        r.Add(ps[0].X + "," + changed[0].X + "," + ps.Select(p => p).Last().X);
+                        var copies = new List<P>(ps.Where(p => p.X > 1));
+                        copies[0] = new P { X = 7 };
+                        r.Add(ps[1].X + "," + copies[0].X + "," + ps.OrderByDescending(p => p.X).First().X);
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "L.Lazy");
+    }
+
+    // A query sent as JSON is sent as its items, an array, as .NET writes it.
+    [Fact]
+    public void A_query_is_sent_as_its_items()
+    {
+        var (js, _) = Run("""
+            public class Order { public IEnumerable<int> Ids { get; set; } = []; public IEnumerable<char> Code { get; set; } = []; }
+            [ClientOnly]
+            public static partial class Send
+            {
+                public static async Task Go(List<int> ids)
+                {
+                    await Http.PostJson("a", ids.Where(x => x > 1));
+                    await Http.PostJson("a", new Order { Ids = ids.Select(x => x * 10), Code = "ab".Reverse() });
+                }
+            }
+            """);
+        js.Execute("responses.a = null;");
+        Call(js, "BlazorAutoGen['Send'].Go([1, 2, 3])");
+        Assert.Equal("""[2,3]|{"ids":[10,20,30],"code":["b","a"]}""", js.Evaluate("requests.map(r => r.init.body).join('|')").AsString());
+    }
+
+    // What JavaScript can't do as .NET does is a build error at the call.
+    [Theory]
+    [InlineData("current culture's rules", "public static string M(string[] a) => string.Join(\",\", a.OrderBy(x => x));")]
+    [InlineData("current culture's rules", "public static string? M(string[] a) => a.Max();")]
+    [InlineData("its own .NET code", "public class K { } private static IEnumerable<K> M(K[] a) => a.OrderBy(x => x);")]
+    [InlineData("found by value", "public record R(int X); private static int M(R[] a) => a.Distinct().Count();")]
+    [InlineData("found by value", "public struct S { public int X { get; set; } } private static bool M(S[] a, S s) => a.Contains(s);")]
+    [InlineData("only StringComparer.Ordinal", "public static int M(string[] a) => a.Distinct(StringComparer.CurrentCulture).Count();")]
+    [InlineData("tests each item's .NET type", "public static int M(object[] a) => a.OfType<string>().Count();")]
+    [InlineData("makes tuples", "public static int M(int[] a, int[] b) => a.Zip(b).Count();")]
+    [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.GroupBy(x => x).Count();")]
+    [InlineData("long or decimal", "public static long M(long[] a) => a.Sum();")]
+    [InlineData("query syntax isn't supported", "public static int M(int[] a) => (from x in a where x > 1 select x).Count();")]
+    public void Refused(string reason, string members)
+    {
+        var at = members.IndexOf(members.Contains("private static") ? "private static" : "public static", StringComparison.Ordinal);
+        var source = Usings + members[..at] + "[ClientOnly] public static partial class Ui { " + members[at..] + " }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains(reason));
+    }
+}

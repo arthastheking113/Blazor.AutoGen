@@ -743,6 +743,8 @@ namespace Blazor.AutoGen.Generator
                     return Error(e, "out variables are supported in int.TryParse and double.TryParse only");
                 case RangeExpressionSyntax:
                     return Error(e, "ranges aren't supported");
+                case QueryExpressionSyntax:
+                    return Error(e, "query syntax isn't supported; write the methods: items.Where(x => ...).Select(x => ...)");
                 default:
                     return Error(e, "this expression isn't supported in a [ClientOnly] method");
             }
@@ -793,7 +795,9 @@ namespace Blazor.AutoGen.Generator
             };
             // A string's items are its UTF-16 chars, where JavaScript's iterator yields code points.
             if (IsString(collection) || IsChar(element)) return "$chars(" + code + ")";
-            return IsStructDto(element) ? Wrap(code) + ".map($v => " + Copy(element!, "$v") + ")" : code;
+            // (An IEnumerable<T> may be a query: spread, not mapped.)
+            if (!IsStructDto(element)) return code;
+            return (collection is IArrayTypeSymbol || collection is not null && IsListLike(collection) ? Wrap(code) : "[..." + code + "]") + ".map($v => " + Copy(element!, "$v") + ")";
         }
 
         private string Identifier(IdentifierNameSyntax id)
@@ -1211,7 +1215,12 @@ namespace Blazor.AutoGen.Generator
                 if (t.SpecialType is SpecialType.System_String or SpecialType.System_Char) return "$wstr";
                 if ((t is IArrayTypeSymbol || IsListLike(t) || t.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.IEnumerable<T>")
                     && t.SpecialType != SpecialType.System_String && ElementType(t) is { } element)
-                    return Write(element) is { } each ? "(($x) => $x == null ? $x : " + (IsChar(element) ? "$chars($x)" : "$x") + ".map(" + each + "))" : null;
+                {
+                    var each = Write(element);
+                    // An IEnumerable<T> may be a query, which JSON enumerates: its items, as an array, whatever they are.
+                    if (!IsListLike(t) && t is not IArrayTypeSymbol) return "(($x) => $x == null ? $x : [...$chars($x)]" + (each is null ? "" : ".map(" + each + ")") + ")";
+                    return each is not null ? "(($x) => $x == null ? $x : " + (IsChar(element) ? "$chars($x)" : "$x") + ".map(" + each + "))" : null;
+                }
                 // .NET writes a value held as object by its own type, and one held as an interface or a base class by
                 // the properties of that type: a JavaScript value doesn't carry its type, nor which properties are whose.
                 if (Untyped(t) && ElementType(t) is null && !IsDictionary(t))
@@ -1396,6 +1405,7 @@ namespace Blazor.AutoGen.Generator
             // One error, not another for each argument (the out variable, a NumberStyles).
             if (symbol.Parameters.Any(p => p.RefKind is RefKind.Out or RefKind.Ref) && IsFramework(symbol.ContainingType.ContainingNamespace?.ToDisplayString())) return Error(inv, NotInBrowser(symbol));
 
+            if (Linq(symbol, operation, inv) is { } linq) return linq;
             var args = Arguments(operation, inv);
             string? self = null;
             if (!symbol.IsStatic || symbol.ReducedFrom is not null)
@@ -1488,14 +1498,7 @@ namespace Blazor.AutoGen.Generator
                     case "System.Collections.Generic.List<T>.Contains(T)":
                     case "System.Collections.Generic.List<T>.IndexOf(T)":
                     case "System.Array.IndexOf(T[], T)":
-                        var item = symbol.Parameters[symbol.Parameters.Length - 1].Type;
-                        if (IsStructDto(item) || IsRecord(item) || item.IsAnonymousType || HasOwnEquals(item) || EqualsBelow(item))
-                            return Error(inv, "structs, records, anonymous types and classes that define Equals are found by value in .NET and by reference in JavaScript; compare their properties in a loop");
-                        if (IsDelegate(item)) return Error(inv, DelegateEquality);
-                        if (item.IsValueType && !IsNumeric(item) && !IsBool(item) && !IsChar(item) && Underlying(item) is { TypeKind: not TypeKind.Enum } framework
-                            && framework.ToDisplayString() is not ("System.Guid" or "System.DateOnly"))
-                            return Error(inv, $"'{item.ToDisplayString()}' items are found by value in .NET, and here they are JSON's text or objects, which one value may have several of");
-                        if (Untyped(item)) return Error(inv, UntypedReason);
+                        if (ByValue(symbol.Parameters[symbol.Parameters.Length - 1].Type) is { } byValue) return Error(inv, byValue);
                         break;
                 }
                 // A JSON body is what .NET writes of it (see JsonWrite).
@@ -1519,6 +1522,164 @@ namespace Blazor.AutoGen.Generator
             if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
                 return CallTemplate("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv);
             return Error(inv, NotInBrowser(symbol));
+        }
+
+        // ---------------------------------------------------------------- LINQ
+
+        // System.Linq.Enumerable, by the runtime's $q helpers (see ClientOnly): lazy where .NET is, so a query runs its
+        // source again each time it is enumerated, and with .NET's exceptions. What JavaScript can't do as .NET does
+        // (order text by the culture, find structs by value, test types) is refused. Null where it isn't Enumerable's.
+        private string? Linq(IMethodSymbol symbol, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            var d = (symbol.ReducedFrom ?? symbol).OriginalDefinition;
+            if (d.ContainingType.ToDisplayString() != "System.Linq.Enumerable") return null;
+            if (operation is null) return Error(inv, "the call can't be resolved");
+            var m = operation.TargetMethod;
+            if (m.ReducedFrom is not null) m = m.GetConstructedReducedFrom() ?? m;
+            var ps = m.Parameters;
+            var name = d.Name;
+
+            static bool IsComparer(ITypeSymbol t) => t.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IComparer<T>" or "System.Collections.Generic.IEqualityComparer<T>";
+            ITypeSymbol? ItemType(ITypeSymbol? t) => IsString(t) ? _compilation.GetSpecialType(SpecialType.System_Char) : ElementType(t);
+            static bool IsSequence(ITypeSymbol t) => t is IArrayTypeSymbol || t.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T;
+            static IMethodSymbol? Invoke(ITypeSymbol t) => (t as INamedTypeSymbol)?.DelegateInvokeMethod;
+
+            // A comparer: StringComparer.Ordinal ("", a string's own order and equality) or OrdinalIgnoreCase ("ci"); null, the default.
+            string? comparer = null;
+            foreach (var a in operation.Arguments.Where(a => a.Parameter is not null && IsComparer(a.Parameter.Type)))
+            {
+                if (Written(a) is not { } e || IsNullLiteral(e)) continue;
+                var property = _model.GetSymbolInfo(e, _ct).Symbol is IPropertySymbol p ? p.ContainingType.ToDisplayString() + "." + p.Name : null;
+                comparer = property switch { "System.StringComparer.Ordinal" => "", "System.StringComparer.OrdinalIgnoreCase" => "ci", _ => null };
+                if (comparer is null) return Error(e, "only StringComparer.Ordinal and StringComparer.OrdinalIgnoreCase can be passed here: another comparer is .NET code");
+            }
+
+            // The arguments by parameter, comparers left out. Through ?. (list?.Count()), the source is the bound receiver.
+            var bound = symbol.ReducedFrom is not null && inv.Expression is MemberBindingExpressionSyntax;
+            var passed = operation.Arguments.Where(a => a.Parameter is not null && !IsComparer(a.Parameter.Type) && !(bound && a.Parameter.Ordinal == 0)).ToList();
+            var translated = Arguments(passed, inv.ArgumentList);
+            var code = new string?[ps.Length];
+            var ordinals = passed.Select(a => a.Parameter!.Ordinal).OrderBy(o => o).ToList();
+            for (var k = 0; k < ordinals.Count; k++) code[ordinals[k]] = translated[k];
+            if (bound)
+            {
+                code[0] = _binding;
+                _guard = true; // used as a value: ConditionalAccess tests it for null first
+            }
+            // Struct items are copies, as .NET's are: a sequence's as they're read, and a delegate's arguments.
+            for (var i = 0; i < ps.Length; i++)
+            {
+                if (code[i] is null) continue;
+                if (IsSequence(ps[i].Type) && ItemType(ps[i].Type) is { } item && IsStructDto(item))
+                    code[i] = "$qCopies(" + code[i] + ", $v => " + Copy(item, "$v") + ")";
+                else if (Invoke(ps[i].Type) is { } invoke && invoke.Parameters.Any(x => IsStructDto(x.Type)))
+                    code[i] = "$qCopying(" + code[i] + ", [" + string.Join(", ", invoke.Parameters.Select(x => IsStructDto(x.Type) ? "$v => " + Copy(x.Type, "$v") : "null")) + "])";
+            }
+
+            var source = ps.Length > 0 ? ItemType(ps[0].Type) : null;
+            string Arg(int i) => i < code.Length && code[i] is { } c ? c : "undefined";
+            string Call(string helper, params string[] a)
+            {
+                var list = a.ToList();
+                while (list.Count > 1 && list[list.Count - 1] == "undefined") list.RemoveAt(list.Count - 1);
+                return helper + "(" + string.Join(", ", list) + ")";
+            }
+            // The predicate or selector (the parameter that is a delegate), and an OrDefault's default value.
+            var fn = Enumerable.Range(1, Math.Max(ps.Length - 1, 0)).Where(i => Invoke(ps[i].Type) is not null).Select(i => (int?)i).FirstOrDefault();
+            var value = Enumerable.Range(1, Math.Max(ps.Length - 1, 0)).Where(i => Invoke(ps[i].Type) is null && !IsComparer(ps[i].Type)).Select(i => (int?)i).FirstOrDefault();
+            ITypeSymbol? Returned(int? i) => i is { } at ? Invoke(ps[at].Type)?.ReturnType : null;
+            string OrDefault() => name.EndsWith("OrDefault", StringComparison.Ordinal) ? "[" + (value is { } v ? Arg(v) : Default(source, inv)) + "]" : "undefined";
+            string Flag(bool b) => b ? "true" : "false";
+            string Order() => comparer switch { "" => "$ordinal", "ci" => "($a, $b) => $ordinal($a, $b, true)", _ => "undefined" };
+            string? Equality() => source is null ? null : ByValue(source);
+            string Key() => comparer == "ci" ? "$ci" : "undefined";
+
+            switch (name)
+            {
+                case "Where": case "Select": case "TakeWhile": case "SkipWhile": case "All":
+                    return Call("$q" + name, Arg(0), Arg(1));
+                case "SelectMany":
+                    return Call("$qSelectMany", Arg(0), Arg(1), Arg(2));
+                case "Take": case "Skip":
+                    if (ps[1].Type.SpecialType != SpecialType.System_Int32) return Error(inv, $"{name}(Range) isn't supported; use {name}(count)");
+                    return Call("$q" + name, Arg(0), Arg(1));
+                case "Concat": case "Zip" when ps.Length == 3:
+                    return Call("$q" + name, Arg(0), Arg(1), Arg(2));
+                case "Zip":
+                    return Error(inv, "Zip without a result selector makes tuples, which aren't supported; pass one: a.Zip(b, (x, y) => ...)");
+                case "Append": case "Prepend":
+                    return Call("$qAppend", Arg(0), Arg(1), Flag(name == "Prepend"));
+                case "Reverse":
+                    return Call("$qReverse", Arg(0));
+                case "DefaultIfEmpty":
+                    return Call("$qDefaultIfEmpty", Arg(0), "[" + (ps.Length > 1 ? Arg(1) : Default(source, inv)) + "]");
+                case "Distinct": case "Contains": case "SequenceEqual":
+                    if (Equality() is { } byValue) return Error(inv, byValue);
+                    return name == "Distinct" ? Call("$qDistinct", Arg(0), Key()) : Call("$q" + name, Arg(0), Arg(1), Key());
+                case "OrderBy": case "OrderByDescending": case "ThenBy": case "ThenByDescending": case "Order": case "OrderDescending":
+                {
+                    var key = name.StartsWith("Order", StringComparison.Ordinal) && !name.StartsWith("OrderBy", StringComparison.Ordinal) ? source : Returned(fn);
+                    if (key is not null && Ordered(key, comparer is not null) is { } why) return Error(inv, why);
+                    var selector = fn is null ? "$v => $v" : Arg(fn.Value);
+                    return Call(name.StartsWith("Then", StringComparison.Ordinal) ? "$qThenBy" : "$qOrderBy", Arg(0), selector, Flag(name.EndsWith("Descending", StringComparison.Ordinal)), Order());
+                }
+                case "ToList": case "ToArray":
+                    return Call("$q" + name, Arg(0));
+                case "Count": case "Any":
+                    return Call("$q" + name, Arg(0), fn is { } f ? Arg(f) : "undefined");
+                case "First": case "FirstOrDefault": case "Last": case "LastOrDefault": case "Single": case "SingleOrDefault":
+                    return Call("$q" + name.Replace("OrDefault", ""), Arg(0), fn is { } p ? Arg(p) : "undefined", OrDefault());
+                case "ElementAt": case "ElementAtOrDefault":
+                    if (ps[1].Type.SpecialType != SpecialType.System_Int32) return Error(inv, $"{name}(Index) isn't supported; use {name}(int)");
+                    return Call("$qElementAt", Arg(0), Arg(1), name == "ElementAt" ? "undefined" : "[" + Default(source, inv) + "]");
+                case "Sum": case "Average":
+                {
+                    var of = fn is null ? source : Returned(fn);
+                    var kind = Underlying(of)?.SpecialType switch { SpecialType.System_Int32 => "1", SpecialType.System_Single => "2", SpecialType.System_Double => "0", _ => null };
+                    if (kind is null) return Error(inv, $"{name} of '{of?.ToDisplayString()}' isn't supported: JavaScript numbers can't hold long or decimal exactly; use int or double");
+                    return name == "Sum" ? Call("$qSum", Arg(0), fn is { } s ? Arg(s) : "undefined", kind)
+                        : Call("$qAverage", Arg(0), fn is { } a ? Arg(a) : "undefined", kind, Flag(IsNullable(of)));
+                }
+                case "Min": case "Max":
+                {
+                    var of = fn is null ? source : Returned(fn);
+                    if (of is null) return Error(inv, "the items' type can't be resolved");
+                    if (Ordered(of, comparer is not null) is { } why) return Error(inv, why);
+                    return Call("$qMinMax", Arg(0), fn is { } s ? Arg(s) : "undefined", Flag(name == "Max"), Flag(IsNullable(of) || of.IsReferenceType), Order());
+                }
+                case "Aggregate":
+                    return ps.Length == 2 ? Call("$qAggregate", Arg(0), Arg(1)) : Call("$qFold", Arg(0), Arg(1), Arg(2), Arg(3));
+                case "Range": case "Repeat":
+                    return Call("$q" + name, Arg(0), Arg(1));
+                case "Empty":
+                    return "[]";
+                case "Cast": case "OfType":
+                    return Error(inv, $"{name}<T>() tests each item's .NET type, which JavaScript values don't carry; select or filter by a property");
+                default:
+                    return Error(inv, $"'Enumerable.{name}' isn't supported. The LINQ methods translated are Where, Select, SelectMany, Take, Skip, TakeWhile, SkipWhile, Concat, Append, Prepend, Distinct, Reverse, DefaultIfEmpty, OrderBy, OrderByDescending, ThenBy, ThenByDescending, Order, OrderDescending, Zip, ToList, ToArray, Count, Any, All, Contains, SequenceEqual, First, Last, Single (and their OrDefault), ElementAt, ElementAtOrDefault, Sum, Average, Min, Max, Aggregate, Range, Repeat and Empty");
+            }
+        }
+
+        // Why values of this type can't be ordered here as .NET orders them (Comparer<T>.Default, or the comparer passed);
+        // null when they can.
+        private static string? Ordered(ITypeSymbol t, bool comparer)
+        {
+            if (IsString(t)) return comparer ? null : "text is ordered by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase";
+            if (IsNumeric(t) || IsBool(t) || IsChar(t) || Underlying(t)?.TypeKind == TypeKind.Enum) return null;
+            return $"'{t.ToDisplayString()}' is ordered by its own .NET code (IComparable), which isn't in the browser; order by one of its properties";
+        }
+
+        // Why items of this type can't be found or compared as .NET's default equality does it (List.Contains, LINQ's
+        // Distinct...); null when they can.
+        private string? ByValue(ITypeSymbol item)
+        {
+            if (IsStructDto(item) || IsRecord(item) || item.IsAnonymousType || HasOwnEquals(item) || EqualsBelow(item))
+                return "structs, records, anonymous types and classes that define Equals are found by value in .NET and by reference in JavaScript; compare their properties in a loop";
+            if (IsDelegate(item)) return DelegateEquality;
+            if (item.IsValueType && !IsNumeric(item) && !IsBool(item) && !IsChar(item) && Underlying(item) is { TypeKind: not TypeKind.Enum } framework
+                && framework.ToDisplayString() is not ("System.Guid" or "System.DateOnly"))
+                return $"'{item.ToDisplayString()}' items are found by value in .NET, and here they are JSON's text or objects, which one value may have several of";
+            return Untyped(item) ? UntypedReason : null;
         }
 
         // Members that take a culture: Parse(s, provider), number.ToString(provider), FormattableString.Invariant($"..."),
@@ -2428,7 +2589,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var items = new List<string>();
                 var capacity = ctor?.Parameters.FirstOrDefault() is { Type.SpecialType: SpecialType.System_Int32 };
-                if (ctor?.Parameters.Length > 0 && !capacity) items.Add("..." + Wrap(Items(type, "$notNull(" + args[0] + ", \"collection\")")));
+                if (ctor?.Parameters.Length > 0 && !capacity) items.Add("..." + Wrap(Items(oc.ArgumentList?.Arguments.FirstOrDefault() is { } given ? _model.GetTypeInfo(given.Expression, _ct).Type ?? type : type, "$notNull(" + args[0] + ", \"collection\")")));
                 if (oc.Initializer is { } init)
                     foreach (var x in init.Expressions)
                         items.Add(x is InitializerExpressionSyntax ? Error(x, "unsupported list initializer") : Value(x));
