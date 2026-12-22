@@ -760,6 +760,8 @@ namespace Blazor.AutoGen.Generator
             var code = Expr(e);
             var info = _model.GetTypeInfo(e, _ct);
             var type = info.Type ?? info.ConvertedType; // (c ? point : null, given to a Point?, has no type of its own)
+            // A query given to a browser API (JsObject.Call, Set...) is its items, an array, as a library expects one.
+            if (type?.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T && ToBrowser(e)) return "$qArray(" + code + ")";
             return IsStructDto(type) && !Fresh(e) ? Copy(type!, code) : code;
         }
 
@@ -1532,7 +1534,11 @@ namespace Blazor.AutoGen.Generator
         private string? Linq(IMethodSymbol symbol, IInvocationOperation? operation, InvocationExpressionSyntax inv)
         {
             var d = (symbol.ReducedFrom ?? symbol).OriginalDefinition;
-            if (d.ContainingType.ToDisplayString() != "System.Linq.Enumerable") return null;
+            // C# 14 binds array.Contains(x) and array.SequenceEqual(other) to MemoryExtensions' span overloads, which do
+            // what Enumerable's do (the items' default equality, or the comparer passed).
+            var span = d.ContainingType.ToDisplayString() == "System.MemoryExtensions" && d.Name is "Contains" or "SequenceEqual"
+                       && d.Parameters.FirstOrDefault()?.Type.OriginalDefinition.ToDisplayString() is "System.ReadOnlySpan<T>" or "System.Span<T>";
+            if (d.ContainingType.ToDisplayString() != "System.Linq.Enumerable" && !span) return null;
             if (operation is null) return Error(inv, "the call can't be resolved");
             var m = operation.TargetMethod;
             if (m.ReducedFrom is not null) m = m.GetConstructedReducedFrom() ?? m;
@@ -1580,6 +1586,9 @@ namespace Blazor.AutoGen.Generator
             }
 
             var source = ps.Length > 0 ? ItemType(ps[0].Type) : null;
+            // A dictionary is a JSON object here, not a sequence of pairs (as foreach over one is refused).
+            if (source?.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>")
+                return Error(inv, "dictionaries aren't supported; use a list or an array");
             string Arg(int i) => i < code.Length && code[i] is { } c ? c : "undefined";
             string Call(string helper, params string[] a)
             {
@@ -1654,6 +1663,9 @@ namespace Blazor.AutoGen.Generator
                     {
                         var of = fn is null ? source : Returned(fn);
                         if (of is null) return Error(inv, "the items' type can't be resolved");
+                        // (A selector's Min and Max take no comparer: text is selected first, then compared.)
+                        if (fn is not null && IsString(of) && comparer is null)
+                            return Error(inv, $"text is ordered by the current culture's rules (ICU's), which JavaScript doesn't have; select it, then pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase: .Select(x => ...).{name}(StringComparer.Ordinal)");
                         if (Ordered(of, comparer is not null) is { } why) return Error(inv, why);
                         return Call("$qMinMax", Arg(0), fn is { } s ? Arg(s) : "undefined", Flag(name == "Max"), Flag(IsNullable(of) || of.IsReferenceType), Order());
                     }
@@ -1677,6 +1689,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (IsString(t)) return comparer ? null : "text is ordered by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase";
             if (IsNumeric(t) || IsBool(t) || IsChar(t) || Underlying(t)?.TypeKind == TypeKind.Enum) return null;
+            if (IsWide(Underlying(t))) return null; // (long and decimal: reported as values JavaScript can't hold)
             return $"'{t.ToDisplayString()}' is ordered by its own .NET code (IComparable), which isn't in the browser; order by one of its properties";
         }
 

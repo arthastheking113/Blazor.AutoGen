@@ -134,6 +134,27 @@ public sealed class ClientOnlyLinqTests
                         var last = ps.Last();
                         last.X = 42;
                         r.Add(ps[1].X + "," + ps.Single(p => p.X == 1).X + "," + ps.ElementAt(0).X);
+                        // What .NET reads as a list: Skip and Take of one read it as it is, by index, without the check for
+                        // changes; Last looks for its match from the end of it (Range, Repeat, Skip and Take of a list), and in
+                        // a sorted query's source order.
+                        r.Add(M(() => { var sl = new List<int> { 1, 2, 3 }; foreach (var x in sl.Skip(1)) if (sl.Count < 6) sl.Add(x * 10); return string.Join(",", sl); }));
+                        r.Add(M(() => { var tl = new List<int> { 1, 2, 3 }; foreach (var x in tl.Take(10)) if (tl.Count < 6) tl.Add(x * 10); return string.Join(",", tl); }));
+                        r.Add(M(() => { var rl = new List<int> { 1, 2, 3, 4, 5 }; var sum = 0; foreach (var x in rl.Skip(1).Select(x => x * 2)) { sum += x; rl.Remove(x); } return sum + "|" + string.Join(",", rl); }));
+                        r.Add(M(() => Enumerable.Range(0, 3).Last(x => 10 / x > 1).ToString()));
+                        r.Add(M(() => new List<string?> { null, "a", "bbb" }.Take(10).Last(s => s!.Length > 2) ?? ""));
+                        var seen = new List<int>();
+                        r.Add(Enumerable.Range(1, 4).Last(x => { seen.Add(x); return x < 4; }) + ":" + string.Join(",", seen)); seen.Clear();
+                        r.Add(Enumerable.Repeat(7, 3).Last(x => { seen.Add(x); return true; }) + ":" + string.Join(",", seen)); seen.Clear();
+                        var sk = new List<int> { 1, 2, 3 };
+                        r.Add(sk.Skip(1).Last(x => { seen.Add(x); return x < 3; }) + ":" + string.Join(",", seen)); seen.Clear();
+                        r.Add(sk.Take(2).Last(x => { seen.Add(x); return true; }) + ":" + string.Join(",", seen)); seen.Clear();
+                        r.Add(new[] { 2, 3, 1, 3 }.OrderBy(x => x).Last(x => { seen.Add(x); return x < 3; }) + ":" + string.Join(",", seen)); seen.Clear();
+                        r.Add(new[] { 2, 3, 1 }.OrderBy(x => x).First(x => { seen.Add(x); return x > 1; }) + ":" + string.Join(",", seen)); seen.Clear();
+                        r.Add(sk.Skip(1).Take(5).Skip(-2).Last() + "," + Enumerable.Range(5, 3).Skip(1).Last() + "," + string.Join(",", Enumerable.Range(0, 5).Skip(1).Take(2)));
+                        // Contains and SequenceEqual on arrays: C# 14 calls MemoryExtensions' span overloads.
+                        int[] arr = [3, 1, 2];
+                        string[] names = ["x", "Y"];
+                        r.Add(MemoryExtensions.Contains<int>(arr, 1) + "," + MemoryExtensions.Contains<string>(names, "y") + "," + MemoryExtensions.SequenceEqual<int>(arr, new[] { 3, 1, 2 }) + "," + MemoryExtensions.SequenceEqual<int>(arr, new[] { 3, 1 }));
                         // A delegate item's default is the default, not a predicate.
                         var funcs = new List<Func<int>>();
                         Func<int> fallback = () => 3;
@@ -155,6 +176,7 @@ public sealed class ClientOnlyLinqTests
             [ClientOnly]
             public static partial class Send
             {
+                public static void Lib(List<int> ids) { JsObject.Global("lib").Call("f", ids.Where(x => x > 1)); JsObject.Global("lib").Set("v", ids.Select(x => x * 2)); }
                 public static async Task Go(List<int> ids)
                 {
                     await Http.PostJson("a", ids.Where(x => x > 1));
@@ -165,6 +187,10 @@ public sealed class ClientOnlyLinqTests
         js.Execute("responses.a = null;");
         Call(js, "BlazorAutoGen['Send'].Go([1, 2, 3])");
         Assert.Equal("""[2,3]|{"ids":[10,20,30],"code":["b","a"]}""", js.Evaluate("requests.map(r => r.init.body).join('|')").AsString());
+        // Given to JavaScript (a library), a query is an array too.
+        js.Execute("globalThis.lib = { f(a) { this.got = Array.isArray(a) + JSON.stringify(a); } };");
+        Call(js, "BlazorAutoGen['Send'].Lib([1, 2, 3])");
+        Assert.Equal("true[2,3]|true[2,4,6]", js.Evaluate("lib.got + '|' + Array.isArray(lib.v) + JSON.stringify(lib.v)").AsString());
     }
 
     // What JavaScript can't do as .NET does is a build error at the call.
@@ -179,6 +205,8 @@ public sealed class ClientOnlyLinqTests
     [InlineData("makes tuples", "public static int M(int[] a, int[] b) => a.Zip(b).Count();")]
     [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.GroupBy(x => x).Count();")]
     [InlineData("long or decimal", "public static long M(long[] a) => a.Sum();")]
+    [InlineData("dictionaries aren't supported", "public static int M(Dictionary<string, int> d) => d.Count();")]
+    [InlineData("select it, then pass StringComparer.Ordinal", "public class It { public string Name { get; set; } = \"\"; } private static string? M(List<It> i) => i.Max(x => x.Name);")]
     [InlineData("query syntax isn't supported", "public static int M(int[] a) => (from x in a where x > 1 select x).Count();")]
     public void Refused(string reason, string members)
     {
@@ -186,5 +214,15 @@ public sealed class ClientOnlyLinqTests
         var source = Usings + members[..at] + "[ClientOnly] public static partial class Ui { " + members[at..] + " }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out _, out var diagnostics);
         Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains(reason));
+    }
+
+    // long and decimal are refused for what they are, not as types that order themselves by .NET code.
+    [Fact]
+    public void A_long_is_refused_as_a_long()
+    {
+        var source = Usings + "[ClientOnly] public static partial class Ui { private static double M(long[] a) => a.Max(); }";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out _, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("can't hold exactly"));
+        Assert.DoesNotContain(diagnostics, d => d.GetMessage().Contains("its own .NET code"));
     }
 }

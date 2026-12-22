@@ -11,7 +11,7 @@ All notable changes to this project are documented here. The format follows
   `Enumerable.Range` and the rest the README lists. Queries are lazy, as in .NET: one runs when it's enumerated, again
   each time, and a list changed while it's read throws. Exceptions and their messages are .NET's. Text is ordered with
   `StringComparer.Ordinal` or `OrdinalIgnoreCase` (BAG032 without one: .NET's default order is the culture's).
-  A query sent as JSON is sent as its items, and `new List<T>(query)` copies struct items, as .NET does.
+  A query sent as JSON, or given to `JsObject`, is sent as its items, and `new List<T>(query)` copies struct items, as .NET does.
 
 ## [1.2.0] - 2026-12-21
 

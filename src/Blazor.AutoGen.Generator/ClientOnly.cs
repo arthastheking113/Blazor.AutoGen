@@ -657,8 +657,13 @@ namespace Blazor.AutoGen.Generator
             "    const o = it.next(); if (o.done) return $qEnd; x = o.value; inner = $qIter($chars(f(x, i++)));\n" +
             "  } }; });\n" +
             "};\n" +
-            "const $qTake = (s, n) => { s = $qSrc(s); return $qPipe(s, it => { let k = n; return () => k-- > 0 ? it.next() : $qEnd; }); };\n" +
-            "const $qSkip = (s, n) => { s = $qSrc(s); return $qPipe(s, it => { let k = n; return () => { for (; k > 0; k--) if (it.next().done) { k = 0; return $qEnd; } return it.next(); }; }); };\n" +
+            // What .NET reads as a list (IList<T>): an array, a List<T>, and Range, Repeat, and Skip and Take of one. Its count and items,
+            // read when asked: Skip and Take of one read it by index, as it is then, without the version check (.NET's ListPartition),
+            // and Last looks for its last match from its end. (Not a string: .NET reads one as a sequence.)
+            "const $qView = s => Array.isArray(s) ? { n: () => s.length, at: i => s[i] } : s.$qView;\n" +
+            "const $qViewed = v => { const o = $qLazy(() => { let i = 0; return { next: () => i < v.n() ? { value: v.at(i++), done: false } : $qEnd }; }); o.$qView = v; return o; };\n" +
+            "const $qTake = (s, n) => { const v = $qView($notNull(s, \"source\")); if (v) return $qViewed({ n: () => Math.max(0, Math.min(v.n(), n)), at: v.at }); s = $chars(s); return $qPipe(s, it => { let k = n; return () => k-- > 0 ? it.next() : $qEnd; }); };\n" +
+            "const $qSkip = (s, n) => { const v = $qView($notNull(s, \"source\")); if (v) { const k = Math.max(n, 0); return $qViewed({ n: () => Math.max(0, v.n() - k), at: i => v.at(i + k) }); } s = $chars(s); return $qPipe(s, it => { let k = n; return () => { for (; k > 0; k--) if (it.next().done) { k = 0; return $qEnd; } return it.next(); }; }); };\n" +
             "const $qTakeWhile = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0, on = true; return () => { if (!on) return $qEnd; const r = it.next(); if (r.done || !f(r.value, i++)) { on = false; return $qEnd; } return r; }; }); };\n" +
             "const $qSkipWhile = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0, on = true; return () => { for (let r; !(r = it.next()).done;) { if (on && f(r.value, i++)) continue; on = false; return r; } return $qEnd; }; }); };\n" +
             "const $qConcat = (s, t) => {\n" +
@@ -674,10 +679,11 @@ namespace Blazor.AutoGen.Generator
             // d: [the default].
             "const $qDefaultIfEmpty = (s, d) => { s = $qSrc(s); return $qLazy(() => { const it = $qIter(s); let first = true; return { next() { const r = it.next(); if (first) { first = false; if (r.done) return { value: d[0], done: false }; } return r; } }; }); };\n" +
             // OrderBy and ThenBy: stable, each key computed once per item (the first key's for all items, then the next's), as .NET does. keys: [selector, descending, compare].
+            "const $qCompareKeys = (keys, a, b) => { for (let j = 0; j < keys.length; j++) { const c = keys[j][2](a[j], b[j]); if (c) return keys[j][1] ? -c : c; } return 0; };\n" +
             "const $qSorted = (s, keys) => {\n" +
             "  const o = $qLazy(() => {\n" +
             "    const a = [...$each(s)], ks = keys.map(k => a.map(x => k[0](x))), ix = a.map((_, i) => i);\n" +
-            "    ix.sort((x, y) => { for (let j = 0; j < keys.length; j++) { const c = keys[j][2](ks[j][x], ks[j][y]); if (c) return keys[j][1] ? -c : c; } return x - y; });\n" +
+            "    ix.sort((x, y) => $qCompareKeys(keys, ks.map(k => k[x]), ks.map(k => k[y])) || x - y);\n" +
             "    return ix.map(i => a[i])[Symbol.iterator]();\n" +
             "  });\n" +
             "  o.$qSource = s; o.$qKeys = keys; return o;\n" +
@@ -699,11 +705,14 @@ namespace Blazor.AutoGen.Generator
             // First, Last, Single and their OrDefault: f the predicate (undefined: none), d [the default] (undefined: throw).
             "const $qNone = (f, d) => { if (d) return d[0]; throw new Error(f === undefined ? \"Sequence contains no elements\" : \"Sequence contains no matching element\"); };\n" +
             "const $qFirst = (s, f, d) => { s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\"); for (const x of $each(s)) if (f === undefined || f(x)) return x; return $qNone(f, d); };\n" +
-            // (A list's last match is looked for from its end, as .NET does; a string's from its start.)
+            // (A list's last match is looked for from its end, as .NET does, a string's from its start, and a sorted query's in its
+            // source's order, keeping the last of the greatest.)
             "const $qLast = (s, f, d) => {\n" +
-            "  const listed = Array.isArray($notNull(s, \"source\")); s = $chars(s); if (f !== undefined) $notNull(f, \"predicate\");\n" +
-            "  if (listed) { for (let i = s.length - 1; i >= 0; i--) if (f === undefined || f(s[i])) return s[i]; return $qNone(f, d); }\n" +
-            "  let found = false, v; for (const x of $each(s)) if (f === undefined || f(x)) { found = true; v = x; } return found ? v : $qNone(f, d);\n" +
+            "  const v = $qView($notNull(s, \"source\")); if (f !== undefined) $notNull(f, \"predicate\");\n" +
+            "  if (v) { for (let i = v.n() - 1; i >= 0; i--) { const x = v.at(i); if (f === undefined || f(x)) return x; } return $qNone(f, d); }\n" +
+            "  if (s.$qKeys) { let found = false, m, mk; for (const x of $each(s.$qSource)) if (f === undefined || f(x)) { const k = s.$qKeys.map(q => q[0](x)); if (!found || $qCompareKeys(s.$qKeys, k, mk) >= 0) { found = true; m = x; mk = k; } } return found ? m : $qNone(f, d); }\n" +
+            "  s = $chars(s);\n" +
+            "  let found = false, m; for (const x of $each(s)) if (f === undefined || f(x)) { found = true; m = x; } return found ? m : $qNone(f, d);\n" +
             "};\n" +
             "const $qSingle = (s, f, d) => {\n" +
             "  s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\");\n" +
@@ -750,10 +759,12 @@ namespace Blazor.AutoGen.Generator
             "  s = $qSrc(s, \"first\"); t = $qSrc(t, \"second\"); $notNull(f, \"resultSelector\");\n" +
             "  return $qLazy(() => { const a = $qIter(s), b = $qIter(t); return { next() { const x = a.next(); if (x.done) return $qEnd; const y = b.next(); return y.done ? $qEnd : { value: f(x.value, y.value), done: false }; } }; });\n" +
             "};\n" +
-            "const $qRange = (start, n) => { if (n < 0 || start + n - 1 > 2147483647) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'count')\"); return $qLazy(() => { let i = 0; return { next: () => i < n ? { value: start + i++, done: false } : $qEnd }; }); };\n" +
-            "const $qRepeat = (x, n) => { if (n < 0) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'count')\"); return $qLazy(() => { let i = 0; return { next: () => i++ < n ? { value: x, done: false } : $qEnd }; }); };\n" +
+            "const $qRange = (start, n) => { if (n < 0 || start + n - 1 > 2147483647) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'count')\"); return $qViewed({ n: () => n, at: i => start + i }); };\n" +
+            "const $qRepeat = (x, n) => { if (n < 0) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'count')\"); return $qViewed({ n: () => n, at: () => x }); };\n" +
             // Structs: a sequence's items copied as they're read, and a delegate given copies (cs: each parameter's copy, or null).
-            "const $qCopies = (s, c) => s == null ? s : $qPipe($chars(s), it => () => { const r = it.next(); return r.done ? $qEnd : { value: c(r.value), done: false }; });\n" +
+            "const $qCopies = (s, c) => { if (s == null) return s; const o = $qPipe($chars(s), it => () => { const r = it.next(); return r.done ? $qEnd : { value: c(r.value), done: false }; }); const v = $qView(s); if (v) o.$qView = { n: v.n, at: i => c(v.at(i)) }; return o; };\n" +
+            // A query given to a browser API: its items, as an array.
+            "const $qArray = s => s == null ? s : [...$chars(s)];\n" +
             "const $qCopying = (f, cs) => f == null ? f : (...a) => f(...a.map((x, i) => cs[i] ? cs[i](x) : x));\n" +
             // Math where .NET throws, or gives another value.
             "const $abs = (x, min) => { if (x === min) throw new Error(\"Negating the minimum value of a twos complement number is invalid.\"); return Math.abs(x); };\n" +
