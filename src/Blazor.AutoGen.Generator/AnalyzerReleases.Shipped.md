@@ -42,3 +42,15 @@ BAG029 | Blazor.AutoGen | Warning | Diagnostics
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
 BAG030 | Blazor.AutoGen | Error | Diagnostics
+
+## Release 1.2.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+BAG031 | Blazor.AutoGen | Error | Diagnostics
+BAG032 | Blazor.AutoGen | Error | Diagnostics
+BAG033 | Blazor.AutoGen | Warning | Diagnostics
+BAG034 | Blazor.AutoGen | Warning | Diagnostics
+BAG035 | Blazor.AutoGen | Warning | Diagnostics

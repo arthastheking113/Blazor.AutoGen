@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-21
+
 - **Added: `[ClientOnly]` methods, C# that runs in the browser as JavaScript** (opt-in). Mark a
   `static partial class` with `[ClientOnly]` and the generator translates its methods to JavaScript and adds a
   `Js` class whose methods write the `onclick="..."` call. The click runs in the browser alone: no SignalR
