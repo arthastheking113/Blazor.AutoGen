@@ -95,8 +95,8 @@ first.
 ## Tags already used
 
 `v0.1.0-preview.1` (published as `InteractiveAutoCodeGen`), then `v0.1.0-preview.2` to `v0.1.0-preview.14`, `v1.0.0-rc.1`,
-`v1.0.0-rc.2` and `v1.0.0-rc.3` (`Blazor.AutoGen`). The stable release is `v1.0.0`; fixes after it go out as
-`v1.0.1` and so on. A tag can only be published once.
+`v1.0.0-rc.2` and `v1.0.0-rc.3` (`Blazor.AutoGen`). The stable releases are `v1.0.0`, `v1.1.0` and `v1.2.0`;
+fixes after them go out as `v1.2.1` and so on. A tag can only be published once.
 
 ## The old package ID
 
