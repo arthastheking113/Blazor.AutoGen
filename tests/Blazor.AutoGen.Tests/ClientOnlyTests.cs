@@ -2489,7 +2489,9 @@ public sealed class ClientOnlyTests
         Same(() => TestClient.Parity.Exceptions(message, param), $"Exceptions({JsLiteral.String(message)}, {JsLiteral.String(param)})", sinceNet10: true);
 
     [Theory]
-    [InlineData("has no JavaScript equivalent", "public class P { public int A { get; set; } } [ClientOnly] public static partial class Ui { private static string M(P p) => System.Text.Json.JsonSerializer.Serialize(p); }")]
+    [InlineData("the options must be written here", "public class P { public int A { get; set; } } [ClientOnly] public static partial class Ui { private static string M(P p, System.Text.Json.JsonSerializerOptions o) => System.Text.Json.JsonSerializer.Serialize(p, o); }")]
+    [InlineData("'object' can't be sent from the browser", "[ClientOnly] public static partial class Ui { private static string M(object p) => System.Text.Json.JsonSerializer.Serialize(p); }")]
+    [InlineData("Serialize(value) and Deserialize<T>(text), with or without options, have", "[ClientOnly] public static partial class Ui { private static string M(int p) => System.Text.Json.JsonSerializer.Serialize(p, typeof(int)); }")]
     [InlineData("joining object items isn't supported", "[ClientOnly] public static partial class Ui { private static string M(object[] items) => string.Join(\",\", items); }")]
     [InlineData("case NaN never matches", "[ClientOnly] public static partial class Ui { private static int M(double d) { switch (d) { case double.NaN: return 1; default: return 0; } } }")]
     [InlineData("travels as its enum's names", "[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))] public enum Color { Red } public class P { public Color C { get; set; } } [ClientOnly] public static partial class Ui { private static bool M(P p) => p.C == Color.Red; }")]

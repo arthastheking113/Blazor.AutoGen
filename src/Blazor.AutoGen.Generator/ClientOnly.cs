@@ -632,13 +632,13 @@ namespace Blazor.AutoGen.Generator
             // (Made once per type: the names, and each key's folded form, are looked up, not recomputed.) A missing
             // required property throws before a constructor with parameters runs, and after a parameterless one.
             "const $obj = (fold, props, make, type, req) => {\n" +
-            "  const at = new Map(props.map(x => [fold(x[0]), x])), params = props.some(x => x[2]), folded = new Map();\n" +
+            "  const at = new Map(props.map(x => [fold(x[3] ?? x[0]), x])), params = props.some(x => x[2]), folded = new Map();\n" +
             "  const find = k => { let u = folded.get(k); if (u === undefined) { if (folded.size > 4096) folded.clear(); folded.set(k, u = fold(k)); } return at.get(u); };\n" +
             "  return (v, p) => {\n" +
             "    if (v == null) return v;\n" +
             "    const keys = Object.keys(v), j = Object.create(null);\n" +
             "    const read = ph => { for (const k of keys) { const x = find(k); if (x && (x[2] | 0) === ph) j[x[0]] = x[1] ? x[1](v[k], p + $pk(k)) : v[k]; } };\n" +
-            "    const check = () => { if (req) $required(new Set(keys.map(k => find(k)?.[0])), type, req); };\n" +
+            "    const check = () => { if (req) $required(new Set(keys.map(k => { const x = find(k); return x && (x[3] ?? x[0]); })), type, req); };\n" +
             "    read(1);\n" +
             "    if (params) check();\n" +
             "    const o = make(j);\n" +

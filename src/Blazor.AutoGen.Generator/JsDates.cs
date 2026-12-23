@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -140,7 +141,11 @@ namespace Blazor.AutoGen.Generator
             string Bound() { _guard = true; return _binding!; }
         }
 
-        private static bool Template(string key, out string? template) => Regexes.TryGetValue(key, out template) || Builtins.TryGetValue(key, out template) || Times.TryGetValue(key, out template) || Collections.TryGetValue(key, out template) || Simple.TryGetValue(key, out template);
+        private static bool Template(string key, out string? template) => Regexes.TryGetValue(key, out template) || Builtins.TryGetValue(key, out template) || Times.TryGetValue(key, out template) || Collections.TryGetValue(key, out template) || Simple.TryGetValue(key, out template)
+            // (A set held as an interface is a HashSet: another isn't converted to one.)
+            || key.StartsWith("System.Collections.Generic.I", StringComparison.Ordinal) && Regex.Match(key, @"^System\.Collections\.Generic\.I(ReadOnly)?Set<T>\.(.*)$") is { Success: true } set && Collections0(set.Groups[2].Value, out template);
+
+        private static bool Collections0(string member, out string? template) => Template("System.Collections.Generic.HashSet<T>." + member, out template);
 
         // Static fields of the framework's that have a value here.
         private static readonly Dictionary<string, string> Constants = new(StringComparer.Ordinal)

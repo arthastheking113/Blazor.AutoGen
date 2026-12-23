@@ -466,9 +466,45 @@ namespace Blazor.AutoGen.Generator
               let t; if (c.on) return no();
               t = ms < 0 ? 0 : setTimeout(() => { c.f.delete(no); y(); }, ms); c.f.add(no);
             });
+            // (NaN is negative, as .NET's double.NaN and 0.0 / 0.0 are.)
+            const $signed = x => !(x > 0 || Object.is(x, 0));
+            const $dblBits = (x, b) => { const v = new DataView(new ArrayBuffer(8)); if (b !== void 0) { v.setBigInt64(0, b); return v.getFloat64(0); } v.setFloat64(0, x); return v.getBigInt64(0); };
+            const $nextUp = x => !(x < Infinity) ? x : x === 0 ? 5e-324 : $dblBits(0, $dblBits(x) + (x > 0 ? 1n : -1n));
+            const $ilogb = x => { if (x === 0) return -2147483648; if (!Number.isFinite(x)) return 2147483647; const small = Math.abs(x) < 2.2250738585072014e-308; return Number($dblBits(small ? x * 2 ** 54 : x) >> 52n & 0x7ffn) - 1023 - (small ? 54 : 0); };
+            // (In steps, as .NET's: a result that isn't normal is rounded once.)
+            const $scaleb = (x, n) => {
+              for (let i = 0; i < 2 && n > 1023; i++) { x *= 2 ** 1023; n -= 1023; }
+              for (let i = 0; i < 2 && n < -1022; i++) { x *= 2 ** -969; n += 969; }
+              return x * 2 ** Math.max(-1022, Math.min(1023, n));
+            };
+            const $lines = (s, by) => $self(s).replace(/\r\n|[\n\r\f\u0085\u2028\u2029]/g, () => by);
+            const $utf8 = {
+              bytes: s => (encodeURIComponent($wstr(s)).match(/%..|[^]/g) ?? []).map(c => c.length > 1 ? parseInt(c.slice(1), 16) : c.charCodeAt()),
+              text: b => { try { return decodeURIComponent(b.map(x => "%" + x.toString(16).padStart(2, "0")).join("")); } catch { return new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(b)); } },
+            };
+            const $base64 = b => btoa($notNull(b, "inArray").map(x => String.fromCharCode(x)).join(""));
+            const $unbase64 = s => {
+              const t = $notNull(s, "s").replace(/[ \t\r\n]/g, "");
+              if (t.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(t)) throw $ex("FormatException", new Error("The input is not a valid Base-64 string as it contains a non-base 64 character, more than two padding characters, or an illegal character among the padding characters."));
+              return Array.from(atob(t), c => c.charCodeAt());
+            };
+            // A day's or a month's name (from: the first's number; a 13th month's is empty).
+            const $named = (names, n, from, p) => {
+              if (n < from || n > (from ? 13 : 6)) throw new Error((from ? "Valid values are between 1 and 13, inclusive." : "Valid values are between Sunday and Saturday, inclusive.") + " (Parameter '" + p + "')\nActual value was " + n + ".");
+              return names[n - from] ?? "";
+            };
+            // Array.Sort(keys, items): the items go where their keys go.
+            const $sortKeys = (keys, items, compare) => {
+              if (items != null && items.length < keys.length) throw $ex("ArgumentException", new Error("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection."));
+              const both = keys.map((k, i) => ({ k, v: items?.[i] }));
+              $sort(both, (a, b) => compare(a.k, b.k), "", true);
+              both.forEach((x, i) => { keys[i] = x.k; if (items != null) items[i] = x.v; });
+            };
             // Comparers: a and b's order as a function, a StringComparer's with what equal texts share.
             const $scOrdinal = Object.assign((a, b) => $ordinal(a, b), { key: v => v });
             const $scAnyCase = Object.assign((a, b) => $ordinal(a, b, true), { key: v => $ci(v) });
+            // (By a culture's rules texts have no key of their own: the first of equal ones is.)
+            const $scBy = how => Object.defineProperty((a, b) => $collate(a, b, how), "key", { get: () => $uniq(() => 0, (a, b) => $collate(a, b, how) === 0) });
             const $scKey = c => $notNull(c, "comparer").key;
             const $stat = (get, set) => ({ get v() { return get(); }, set v(x) { set(x); } });
             const $clone = o => Object.defineProperties({}, Object.getOwnPropertyDescriptors(o));
@@ -572,11 +608,20 @@ namespace Blazor.AutoGen.Generator
             };
             const $wbig = x => x == null ? x : $tag + x;
             const $wdec = d => d == null ? d : $tag + (d.m < 0 ? "-" : "") + $dtext(d);
-            const $stringify = v => JSON.stringify(v).split("\"" + JSON.stringify($kt).slice(1, -1)).join("\"").split("\"" + JSON.stringify($tag).slice(1, -1)).map((p, i) => i ? p.replace("\"", "") : p).join("");
+            const $stringify = (v, n) => JSON.stringify(v, null, n).split("\"" + JSON.stringify($kt).slice(1, -1)).join("\"").split("\"" + JSON.stringify($tag).slice(1, -1)).map((p, i) => i ? p.replace("\"", "") : p).join("");
+            // ---- JsonSerializer (see JsonText). Its text, escaped as .NET's encoder does. Half a surrogate pair, which no text has once
+            // it's written ($wstr), stands for a + of a number or a time, which .NET doesn't escape.
+            const $jsonText = s => s.replace(/\\u([\da-f]{4})|\\"|\\.|[&'+<>`\x7f-\uffff]/g, (m, h) => h === "d800" ? "+" : h ? "\\u" + (/^d[89a-f]/.test(h) ? "FFFD" : h.toUpperCase()) : m === "\\\"" ? "\\u0022" : m[0] === "\\" ? m : "\\u" + m.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
+            const $jsonPlus = s => s?.replace("+", "\ud800");
+            const $jsonReal = text => x => $fin(x) == null ? null : $tag + $jsonPlus(text(x, true));
+            // (raw keeps a long's digits; it would take 01, which isn't JSON.)
+            const $jsonParse = (s, raw) => { $notNull(s, "json"); try { const v = JSON.parse(s); return raw ? raw(s) : v; } catch { throw $ex("System.Text.Json.JsonException", new Error("The text isn't valid JSON.")); } };
+            const $jsonStrict = (read, type) => (x, q) => { if (typeof x === "string") throw $jsonNull(type, q); return read(x, q); };
+            const $same = x => x;
             // A dictionary as JSON writes it: in its order. text: a key's.
             const $wdict = (write, text) => d => { if (d == null) return d; const o = {}; for (const p of d) o[(/^\d+$/.test(text ? text(p.key) : p.key) ? $kt : "") + (text ? text(p.key) : p.key)] = write ? write(p.value) : p.value; return o; };
             // JSON's object read as a dictionary, in its text's order: each value read by read (at its path), each key by key.
-            const $hashOf = (read, key, ci, t) => (v, p) => { if (v == null || Array.isArray(v) || typeof v !== "object") return v; const d = new $Hash(ci, 0, t); for (const n of Object.keys(v)) { const k = n.startsWith($kt) ? n.slice($kt.length) : n, q = p + $pk(k); d.put(key ? key(k, q) : k, read ? read(v[n], q) : v[n], 0); } return d; };
+            const $hashOf = (read, key, ci, t) => (v, p) => { if (v == null || Array.isArray(v) || typeof v !== "object") return v; const d = new $Hash(ci, 0, t); let at = p; for (const n of Object.keys(v)) { const k = n.startsWith($kt) ? n.slice($kt.length) : n, q = p + $pk(k); if (!key && $wstr(k) !== k) throw $jsonNull("System.String", at); at = q; d.put(key ? key(k, q) : k, read ? read(v[n], q) : v[n], 0); } return d; };
             // A key that's an integer (min to max, big: a long), as .NET reads one from a name.
             const $keyInt = (type, min, max, big) => (k, p) => { const n = /^-?\d+$/.test(k) ? BigInt(k) : null; if (n === null || n < BigInt(min) || n > BigInt(max)) throw $jsonNull(type, p); return big ? n : Number(n); };
             """;

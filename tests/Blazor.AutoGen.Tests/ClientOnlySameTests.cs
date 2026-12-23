@@ -334,6 +334,24 @@ public sealed partial class ClientOnlySameTests
         Assert.Equal("4x", Call(js, "BlazorAutoGen['C'].Run()").UnwrapIfPromise().AsString());
     }
 
+    // JsonSerializer's options are read where a static readonly field makes them.
+    [Fact]
+    public void Json_options_are_read_from_a_static_readonly_field()
+    {
+        var (js, _) = Run(Head + "public record Jf(int A); public static class Jo { public static readonly System.Text.Json.JsonSerializerOptions Web = new(System.Text.Json.JsonSerializerDefaults.Web); }\n"
+            + "[ClientOnly] public static partial class C { private static readonly System.Text.Json.JsonSerializerOptions Own = new() { WriteIndented = true }; public static string Run() => System.Text.Json.JsonSerializer.Serialize(new Jf(1), Jo.Web) + System.Text.Json.JsonSerializer.Serialize(new Jf(2), Own); }");
+        Assert.Equal("{\"a\":1}{\n  \"A\": 2\n}", Call(js, "BlazorAutoGen['C'].Run()").AsString());
+    }
+
+    // Half a surrogate pair in a dictionary's key throws, as in a value.
+    [Fact]
+    public void Json_with_half_a_surrogate_pair_in_a_key_throws()
+    {
+        var (js, _) = Run(Head + "[ClientOnly] public static partial class C { public static string Run(string json) { try { return \"\" + System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(json)!.Count; } catch (System.Text.Json.JsonException e) { return e.Message; } } }");
+        Assert.Equal("1", Call(js, "BlazorAutoGen['C'].Run('{\"\\\\ud83d\\\\ude00\":1}')").AsString());
+        Assert.Equal("The JSON value could not be converted to System.String. Path: $.", Call(js, "BlazorAutoGen['C'].Run('{\"a\\\\ud83d\":1}')").AsString());
+    }
+
     // An override that reads base.P: JSON runs its setter, which keeps the value in the base's.
     [Fact]
     public void Json_sets_an_overridden_property_through_its_own_setter()

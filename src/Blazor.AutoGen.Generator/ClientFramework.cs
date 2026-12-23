@@ -611,6 +611,44 @@ namespace Blazor.AutoGen.Generator
                     }
                 }
                 """),
+            ["ISOWeek"] = (new[] { "System.Globalization.ISOWeek." }, """
+                namespace System.Globalization
+                {
+                    public static class ISOWeek
+                    {
+                        public static int GetWeekOfYear(DateTime date)
+                        {
+                            var week = Number(date);
+                            if (week < 1) return GetWeeksInYear(date.Year - 1);
+                            return week > GetWeeksInYear(date.Year) ? 1 : week;
+                        }
+                        public static int GetYear(DateTime date)
+                        {
+                            var week = Number(date);
+                            if (week < 1) return date.Year - 1;
+                            return week > GetWeeksInYear(date.Year) ? date.Year + 1 : date.Year;
+                        }
+                        public static DateTime GetYearStart(int year) => ToDateTime(year, 1, DayOfWeek.Monday);
+                        public static DateTime GetYearEnd(int year) => ToDateTime(year, GetWeeksInYear(year), DayOfWeek.Sunday);
+                        public static int GetWeeksInYear(int year)
+                        {
+                            if (year < 1 || year > 9999) throw new ArgumentOutOfRangeException(nameof(year), "Year must be between 1 and 9999.");
+                            return P(year) == 4 || P(year - 1) == 3 ? 53 : 52;
+                        }
+                        public static DateTime ToDateTime(int year, int week, DayOfWeek dayOfWeek)
+                        {
+                            if (year < 1 || year > 9999) throw new ArgumentOutOfRangeException(nameof(year), "Year must be between 1 and 9999.");
+                            if (week < 1 || week > 53) throw new ArgumentOutOfRangeException(nameof(week), "The week parameter must be in the range 1 through 53.");
+                            if ((int)dayOfWeek < 0 || (int)dayOfWeek > 7) throw new ArgumentOutOfRangeException(nameof(dayOfWeek), "The DayOfWeek enumeration must be in the range 0 through 6.");
+                            var jan4 = new DateTime(year, 1, 4);
+                            return new DateTime(year, 1, 1).AddDays(week * 7 + Day(dayOfWeek) - (Day(jan4.DayOfWeek) + 3) - 1);
+                        }
+                        private static int Number(DateTime date) => (date.DayOfYear - Day(date.DayOfWeek) + 10) / 7;
+                        private static int Day(DayOfWeek day) => day == DayOfWeek.Sunday ? 7 : (int)day;
+                        private static int P(int y) => (y + y / 4 - y / 100 + y / 400) % 7;
+                    }
+                }
+                """),
             ["Tuple"] = (new[] { "System.Tuple<", "System.Tuple." }, """
                 namespace System
                 {

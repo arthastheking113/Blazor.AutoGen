@@ -26,10 +26,11 @@ All notable changes to this project are documented here. The format follows
   - **Your own `Equals`, comparers and collections**, wherever .NET would use them.
   - **`using`, `checked`, `goto`, `await foreach`**, `yield` where a `finally` follows, arrays of more dimensions, `Index` and `Range` values.
   - **Regular expressions** with constant patterns, matched as .NET matches them.
+  - **`JsonSerializer.Serialize` and `Deserialize<T>`**, with .NET's own text, or its options for the web.
   - **More of the framework**: `SortedDictionary`, `SortedList`, `SortedSet`, `LinkedList`, `PriorityQueue`, `ObservableCollection`, `Lazy`, `Tuple`, `Version`,
     `Stopwatch`, `Random` with a seed, `TaskCompletionSource`, `CancellationTokenSource`.
   - **Everyday members**: the `ThrowIfNull` family, `Enum.GetValues<T>()`, `TryParse<T>` and `HasFlag`, `GetValueOrDefault`, `string.Insert`,
-    `Remove` and `Concat`, `Random`, `Array.Copy` and `Resize`, .NET's own methods and your data types' as delegates (`words.Where(string.IsNullOrEmpty)`).
+    `Remove` and `Concat`, `Random`, `Array.Copy` and `Resize`, `Encoding.UTF8`, base64, the number types' own functions, .NET's own methods and your data types' as delegates (`words.Where(string.IsNullOrEmpty)`).
   - **Overloads, generic and extension methods, `out` and `ref`, iterators**, every pattern, `when`, `catch` by type and with filters.
   - **Format strings**, standard and custom, alignment, `string.Format`; ranges and `^`; `Split` with every option; the `Find` family;
     the `char` categories; `Uri.EscapeDataString`.

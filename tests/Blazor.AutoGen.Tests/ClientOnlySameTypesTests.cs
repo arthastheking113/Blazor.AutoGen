@@ -1239,4 +1239,116 @@ public sealed partial class ClientOnlySameTests
         var n = 0; var z = new Lazy<int>(() => { n++; if (n < 3) throw new Exception("e" + n); return n; }, System.Threading.LazyThreadSafetyMode.PublicationOnly); M(() => "" + z.Value); M(() => "" + z.Value); M(() => "" + z.Value); var k = 0; var y = new Lazy<int>(() => { k++; throw new Exception("k" + k); }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication); M(() => "" + y.Value); M(() => "" + y.Value);
         """)]
     public void Framework_types_in_use_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Framework_types_in_useTypes, body);
+
+    // JsonSerializer's own text, not the web's: names, numbers, escapes and options.
+    private const string Json_textTypes = """
+        public class Jp { public int Id { get; set; } public string? Name { get; set; } [System.Text.Json.Serialization.JsonPropertyName("the-price")] public decimal Price { get; set; } public double D { get; set; } public float F { get; set; } public long L { get; set; } public List<Jq> Kids { get; set; } = new(); public DateTimeOffset At { get; set; } [System.Text.Json.Serialization.JsonIgnore] public int No { get; set; } = 4; public string Sum => Id + Name; [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? Opt { get; set; } public bool? B { get; set; } public Je E { get; set; } }
+        public record Jq(string Key, int Value); public enum Je { A, B = 5 } public struct Jst { public int A { get; set; } public char C { get; set; } }
+        public class Jr { public required string Name { get; set; } public int N { get; set; } }
+        """;
+
+    [Theory]
+    [InlineData("write", """
+        L(System.Text.Json.JsonSerializer.Serialize(new Jp { Id = 1, Name = "a\"b'<é&+`\\/\n\u0001\u007f😀", Price = 1.50m, D = 1e21, F = 0.1f, L = long.MaxValue, At = new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.FromHours(2)), E = Je.B, Kids = { new("k", 2) } }));
+        """)]
+    [InlineData("doubles", """
+        foreach (var d in new[] { 0, -0.0, 1, 1e15, 1e16, 1.5e-7, 123456789.125, 1e21, double.MaxValue, double.Epsilon }) L(System.Text.Json.JsonSerializer.Serialize(d)); L(System.Text.Json.JsonSerializer.Serialize(new[] { 1f, 0.1f, 1e10f, 3.4e38f })); M(() => System.Text.Json.JsonSerializer.Serialize(double.NaN));
+        """)]
+    [InlineData("simple", """
+        L(System.Text.Json.JsonSerializer.Serialize("x<y") + System.Text.Json.JsonSerializer.Serialize(5) + System.Text.Json.JsonSerializer.Serialize(true) + System.Text.Json.JsonSerializer.Serialize<string?>(null) + System.Text.Json.JsonSerializer.Serialize(new List<int> { 1, 2 }) + System.Text.Json.JsonSerializer.Serialize(new Jst { A = 1, C = 'é' }) + System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, int> { ["2"] = 1, ["1"] = 2, ["é"] = 3 }) + System.Text.Json.JsonSerializer.Serialize(new DateTime(2024, 1, 2)) + System.Text.Json.JsonSerializer.Serialize(TimeSpan.FromHours(1)) + System.Text.Json.JsonSerializer.Serialize<decimal>(1) + System.Text.Json.JsonSerializer.Serialize<long>(1) + System.Text.Json.JsonSerializer.Serialize("\ud800x"));
+        """)]
+    [InlineData("options", """
+        var q = new Jq("k", 1); L(System.Text.Json.JsonSerializer.Serialize(q, System.Text.Json.JsonSerializerOptions.Web)); L(System.Text.Json.JsonSerializer.Serialize(new List<Jq> { q, q }, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { WriteIndented = true }).Replace("\r", "")); L(System.Text.Json.JsonSerializer.Serialize(new List<int>(), new System.Text.Json.JsonSerializerOptions { WriteIndented = true })); L(System.Text.Json.JsonSerializer.Serialize(q, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }));
+        """)]
+    [InlineData("read", """
+        var p = System.Text.Json.JsonSerializer.Deserialize<Jp>("{\"Id\":3,\"name\":\"no\",\"Name\":\"yes\",\"the-price\":1.50,\"Price\":9,\"L\":9223372036854775807,\"D\":1e3,\"Kids\":[{\"Key\":\"a\",\"Value\":2,\"value\":7}],\"No\":8,\"E\":5,\"At\":\"2024-01-02T03:04:05+02:00\"}")!; L("" + p.Id + p.Name + p.Price + p.L + p.D + p.Kids[0] + p.No + p.E + p.At.ToString("o")); L(System.Text.Json.JsonSerializer.Serialize(p));
+        var w = System.Text.Json.JsonSerializer.Deserialize<Jq>("{\"KEY\":\"a\",\"value\":\"7\"}", System.Text.Json.JsonSerializerOptions.Web)!; L("" + w); var c = System.Text.Json.JsonSerializer.Deserialize<Jq>("{\"KEY\":\"a\",\"value\":7}", new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!; L("" + c);
+        """)]
+    [InlineData("errors", """
+        string T(Func<string?> f) { try { return "" + f(); } catch (System.Text.Json.JsonException e) { return "json " + e.Message.Split(" Path:")[0].Length / 1000; } catch (ArgumentNullException e) { return "null " + e.ParamName; } }
+        L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<int>("\"5\""))); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<int>("01"))); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<long>("01"))); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<int>(""))); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<int>("null"))); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<string>("null"))); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<List<int>>("[1,2,]"))); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<List<int>>("[1,2]")!.Count)); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<string>((string)null!))); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<Jr>("{\"name\":\"a\"}"))); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<Jr>("{\"Name\":\"a\",\"N\":2}")!.N)); L(T(() => "" + System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>("{\"b\":1,\"a\":2}")!.Count));
+        """)]
+    public void Json_text_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Json_textTypes, body);
+
+    // Number types' own functions, names of days, comparers by a culture, UTF-8 and base64.
+    private const string Statics_names_and_bytesTypes = """
+
+        """;
+
+    [Theory]
+    [InlineData("signs", """
+        L("" + Math.CopySign(3, -0.0) + Math.CopySign(-3.5, 2) + Math.CopySign(2, double.NaN) + "|" + Math.CopySign(0, -1.0));
+        """)]
+    [InlineData("exponents", """
+        foreach (var d in new[] { 8.5, 0, 0.3, -9, double.NaN, double.PositiveInfinity, 5e-324, 1e-310, double.MaxValue, 1 }) L("" + Math.ILogB(d) + "|" + Math.BitIncrement(d) + "|" + Math.BitDecrement(d) + "|" + Math.ScaleB(d, 4) + "|" + Math.ScaleB(d, -1070) + "|" + Math.ScaleB(d, 2100) + "|" + Math.ScaleB(d, -2100) + "|" + Math.ScaleB(d, 1000));
+        """)]
+    [InlineData("kinds of double", """
+        foreach (var d in new[] { 8, 0, -0.0, 3, -3, 1.5, 1e-310, double.NaN, double.NegativeInfinity }) L("" + double.IsNegative(d) + double.IsInteger(d) + double.IsFinite(d) + double.IsSubnormal(d) + double.IsNormal(d) + double.IsEvenInteger(d) + double.IsOddInteger(d) + double.DegreesToRadians(d) + double.RadiansToDegrees(d));
+        """)]
+    [InlineData("bits", """
+        foreach (var i in new[] { 0, 1, 7, 8, -1, -8, int.MinValue, int.MaxValue }) L("" + int.PopCount(i) + "|" + int.LeadingZeroCount(i) + "|" + int.TrailingZeroCount(i) + "|" + int.IsPow2(i) + "|" + int.RotateLeft(i, 33) + "|" + int.RotateRight(i, 4) + "|" + int.RotateLeft(i, 0) + int.IsEvenInteger(i) + int.IsOddInteger(i) + int.IsNegative(i) + int.IsPositive(i));
+        """)]
+    [InlineData("unsigned bits", """
+        foreach (var i in new[] { 0u, 1u, 9u, uint.MaxValue }) L("" + System.Numerics.BitOperations.PopCount(i) + "|" + System.Numerics.BitOperations.Log2(i) + "|" + System.Numerics.BitOperations.LeadingZeroCount(i) + "|" + System.Numerics.BitOperations.RotateLeft(i, 31) + "|" + System.Numerics.BitOperations.RotateRight(i, 1) + "|" + System.Numerics.BitOperations.TrailingZeroCount(i));
+        """)]
+    [InlineData("statics", """
+        L("" + int.Clamp(5, 1, 3) + double.Max(1, 2) + int.Abs(-3) + int.Sign(-4) + double.Sqrt(9) + double.Floor(2.7) + int.Max(3, 4) + double.Min(1, double.NaN) + double.Sign(-2.0) + double.Abs(-1.5) + double.Clamp(9, 1, 3)); M(() => "" + int.Clamp(1, 3, 2)); M(() => "" + int.Abs(int.MinValue)); M(() => "" + double.Sign(double.NaN));
+        """)]
+    [InlineData("keys and items", """
+        var k = new[] { 3, 1, 2 }; var v = new[] { "c", "a", "b" }; Array.Sort(k, v); L(string.Join(",", k) + string.Join(",", v)); M(() => { Array.Sort(new[] { 1, 2 }, new[] { 1 }); return ""; }); M(() => { Array.Sort((int[])null!, new[] { 1 }); return ""; });
+        """)]
+    [InlineData("many keys", """
+        var k = Enumerable.Range(0, 100).Select(x => x * 37 % 11).ToArray(); var v = Enumerable.Range(0, 100).ToArray(); Array.Sort(k, v); L(string.Join(",", v)); var s = "the quick brown fox jumps over the lazy dog the end".Split(' '); var n = Enumerable.Range(0, s.Length).ToArray(); Array.Sort(s, n); L(string.Join(",", s) + string.Join(",", n));
+        """)]
+    [InlineData("day names", """
+        var f = CultureInfo.InvariantCulture.DateTimeFormat; L(f.GetDayName(DayOfWeek.Monday) + f.GetMonthName(3) + f.GetAbbreviatedMonthName(13) + f.GetAbbreviatedDayName((DayOfWeek)6) + string.Join(",", f.DayNames) + f.MonthNames.Length + string.Join(",", f.AbbreviatedMonthNames)); M(() => CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(14)); M(() => CultureInfo.InvariantCulture.DateTimeFormat.GetDayName((DayOfWeek)7));
+        """)]
+    [InlineData("names here", """
+        var g = DateTimeFormatInfo.CurrentInfo; L(g.GetDayName(DayOfWeek.Monday) + g.GetMonthName(3) + string.Join(",", CultureInfo.CurrentCulture.DateTimeFormat.AbbreviatedDayNames));
+        """)]
+    [InlineData("culture comparers", """
+        var l = new List<string> { "b", "A", "a", "B", null!, "é", "e", "f" }; l.Sort(StringComparer.CurrentCulture); L(string.Join(",", l)); l.Sort(StringComparer.InvariantCultureIgnoreCase); L(string.Join(",", l)); L(string.Join(",", l.OrderBy(x => x, StringComparer.CurrentCultureIgnoreCase)) + "|" + string.Join(",", l.Distinct(StringComparer.CurrentCultureIgnoreCase)) + l.GroupBy(x => x ?? "", StringComparer.InvariantCultureIgnoreCase).Count() + StringComparer.CurrentCulture.Compare("a", "B"));
+        """)]
+    [InlineData("sets", """
+        IReadOnlySet<int> r = new HashSet<int> { 1, 2 }; L("" + r.Contains(1) + r.Count + r.IsSubsetOf(new[] { 1, 2, 3 }) + r.Overlaps(new[] { 2 }) + r.SetEquals(new[] { 2, 1 })); ISet<int> w = new HashSet<int>(); L("" + w.Add(1) + w.Add(1) + w.Count); w.UnionWith(new[] { 4, 5 }); L(string.Join(",", w));
+        """)]
+    [InlineData("lines", """
+        L("a\r\nb\rc\nd\u2028e\ff\vg".ReplaceLineEndings("$&|") + "a\r\nb".Length); M(() => "a".ReplaceLineEndings(null!));
+        """)]
+    [InlineData("utf8", """
+        var b = Encoding.UTF8.GetBytes("é😀a\ud800%"); L(string.Join(",", b) + Encoding.UTF8.GetString(b) + Encoding.UTF8.GetByteCount("éa") + Convert.ToBase64String(Encoding.UTF8.GetBytes("héllo")) + Encoding.UTF8.GetString(Convert.FromBase64String("aMOpbGxv")) + Encoding.UTF8.GetBytes("").Length);
+        """)]
+    [InlineData("iso weeks", """
+        for (var y = 1995; y < 2030; y++) L("" + ISOWeek.GetWeeksInYear(y) + "|" + ISOWeek.GetWeekOfYear(new DateTime(y, 1, 1)) + "|" + ISOWeek.GetYear(new DateTime(y, 12, 31)) + "|" + ISOWeek.GetWeekOfYear(new DateTime(y, 12, 30)) + ISOWeek.ToDateTime(y, 5, DayOfWeek.Sunday).ToString("o") + ISOWeek.GetYearStart(y).Day);
+        """)]
+    public void Statics_names_and_bytes_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Statics_names_and_bytesTypes, body);
+
+    // Ordinary programs that use several of these together.
+    private const string Mixed_programsTypes = """
+        public record Cart(string Id, List<CartLine> Lines) { [System.Text.Json.Serialization.JsonIgnore] public decimal Total => Lines.Sum(l => l.Price * l.Qty); }
+        public record CartLine(string Sku, int Qty, decimal Price);
+        public static class Opt { public static readonly System.Text.Json.JsonSerializerOptions Web = new(System.Text.Json.JsonSerializerDefaults.Web); }
+        public class Store { static readonly SortedDictionary<string, string> Kept = new(StringComparer.Ordinal); public static event Action<string>? Changed; public static void Save(string k, Cart c) { Kept[k] = System.Text.Json.JsonSerializer.Serialize(c, System.Text.Json.JsonSerializerOptions.Web); Changed?.Invoke(k); } public static Cart? Load(string k) => Kept.TryGetValue(k, out var t) ? System.Text.Json.JsonSerializer.Deserialize<Cart>(t, System.Text.Json.JsonSerializerOptions.Web) : null; public static IEnumerable<string> Keys => Kept.Keys; }
+        """;
+
+    [Theory]
+    [InlineData("cart", """
+        Store.Changed += k => L("saved " + k); Store.Save("b", new Cart("b", new() { new("x", 2, 1.50m), new("é<", 1, 0.1m) })); Store.Save("a", new Cart("a", new())); var c = Store.Load("b")!; L("" + c.Total + c.Lines[1] + (c.Lines[0] == new CartLine("x", 2, 1.5m)) + string.Join(",", Store.Keys) + (Store.Load("z") is null));
+        """)]
+    [InlineData("csv", """
+        var text = "name,qty\r\nAda, 3\r\nBob,x\r\n\"Li, X\",7"; var rx = new System.Text.RegularExpressions.Regex("\"([^\"]*)\"|([^,]+)"); foreach (var line in text.ReplaceLineEndings("\n").Split('\n').Skip(1)) { var f = rx.Matches(line).Select(m => (m.Groups[1].Success ? m.Groups[1] : m.Groups[2]).Value.Trim()).ToArray(); L(f[0] + "=" + (int.TryParse(f[1], out var q) ? q : -1)); }
+        """)]
+    [InlineData("token", """
+        var body = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string> { ["sub"] = "ü" }); var tok = Convert.ToBase64String(Encoding.UTF8.GetBytes(body)).TrimEnd('=').Replace('+', '-').Replace('/', '_'); L(tok); var pad = tok.Replace('-', '+').Replace('_', '/'); pad = pad.PadRight(pad.Length + (4 - pad.Length % 4) % 4, '='); L(System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(Encoding.UTF8.GetString(Convert.FromBase64String(pad)))!["sub"]);
+        """)]
+    [InlineData("weeks", """
+        var f = CultureInfo.CurrentCulture.DateTimeFormat; foreach (var g in Enumerable.Range(0, 20).Select(i => new DateTime(2024, 12, 23).AddDays(i)).GroupBy(d => (ISOWeek.GetYear(d), ISOWeek.GetWeekOfYear(d)))) L("" + g.Key + ":" + string.Join(" ", g.Select(d => f.GetAbbreviatedDayName(d.DayOfWeek) + d.Day)));
+        """)]
+    [InlineData("clone", """
+        var a = new Cart("q", new() { new("s", 1, 2m) }); var b = System.Text.Json.JsonSerializer.Deserialize<Cart>(System.Text.Json.JsonSerializer.Serialize(a))!; b.Lines.Add(new("t", 1, 3m)); L("" + a.Lines.Count + b.Lines.Count + a.Total + b.Total); L(System.Text.Json.JsonSerializer.Serialize(a with { Id = "w" }));
+        """)]
+    [InlineData("arrays", """
+        L(System.Text.Json.JsonSerializer.Serialize(new[] { (int?)1, null })); L(System.Text.Json.JsonSerializer.Serialize(new[] { 1, 2 }.Where(x => x > 1))); L(System.Text.Json.JsonSerializer.Serialize(new[] { new[] { 1.5 }, new[] { 2.0 } })); L(System.Text.Json.JsonSerializer.Serialize(DateTime.UnixEpoch)); L(System.Text.Json.JsonSerializer.Serialize(DayOfWeek.Friday) + System.Text.Json.JsonSerializer.Serialize('é') + System.Text.Json.JsonSerializer.Serialize(Guid.Empty) + System.Text.Json.JsonSerializer.Serialize(ulong.MaxValue));
+        """)]
+    public void Mixed_programs_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Mixed_programsTypes, body);
 }

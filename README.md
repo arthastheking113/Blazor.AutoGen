@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,960 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,008 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1670,18 +1670,19 @@ Of .NET's own members, these work:
 * **`string`:** `new string('-', 20)` and `new string(chars)`, its indexer, `Length`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `IndexOfAny`, `LastIndexOfAny`,
   `Substring`, `Insert`, `Remove`, `Concat`, `ToCharArray`, `Replace`, `Split` (every separator, count and option), `Trim`, `PadLeft`, `PadRight`, `ToUpper`, `ToLower`,
   `Equals`, `CompareTo`, `string.Compare`, `CompareOrdinal`, `Join`, `Format` (with a constant format), `IsNullOrEmpty`,
-  `IsNullOrWhiteSpace`, `Empty`, `Normalize`; and `StringBuilder`.
+  `IsNullOrWhiteSpace`, `Empty`, `Normalize`, `ReplaceLineEndings`; `StringBuilder`; and `Encoding.UTF8`'s `GetBytes`, `GetByteCount` and `GetString`.
 * **`char`:** the categories (`IsDigit`, `IsLetter`, `IsWhiteSpace`...), the `IsAscii` ones, `IsBetween`, `ToUpper`, `ToLower`, `c++`.
   (The categories are the browser's Unicode tables, whose version may be newer than .NET's.)
 * **Numbers:** `Parse` and `TryParse` of every integer type, `double` and `decimal`, `CompareTo`, `Equals`, `ToString`, `Math`, and
   `decimal`'s own functions; `bool.Parse` and `TryParse`; `Random`, which with a seed gives .NET's own numbers; `Convert`'s everyday
-  conversions, bases and hex text too. With a `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`,
+  conversions, bases, hex and base64 text too; the types' own static functions (`int.Clamp`, `double.IsInteger`, `int.PopCount`,
+  `BitOperations`...). With a `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`,
   `Float | AllowThousands`), `Float`, and the hex ones.
 * **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()`, `GetNames<T>()`, `IsDefined`,
   `Parse<T>` and `TryParse<T>`; `ArgumentNullException.ThrowIfNull`, `ArgumentException.ThrowIfNullOrEmpty`,
   `ArgumentOutOfRangeException.ThrowIfNegative` and the like, with .NET's messages.
 * **Lists and arrays:** all of `List<T>`'s everyday methods, and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find`,
-  `Copy`, `CopyTo`, `Resize`, `Clone` and the like; arrays of more dimensions (`int[,]`); `Index` and `Range` values. In
+  `Copy`, `CopyTo`, `Resize`, `Clone` and the like (keys and items sorted together too, but not by `double` keys); arrays of more dimensions (`int[,]`); `Index` and `Range` values. In
   C# 14, an array's span methods too (`IndexOf`, `StartsWith`, `Sort`...).
 * **`Dictionary<TKey, TValue>`, `HashSet<T>`, `Queue<T>` and `Stack<T>`**, in .NET's order: a removed key's place is taken by the
   next one added. A change during a `foreach` throws where .NET throws.
@@ -1691,7 +1692,13 @@ Of .NET's own members, these work:
   name, `[GeneratedRegex]`. The pattern is made into the browser's when the app is built, with .NET's `\d`, `\w`, `$` and `\b`; what the browser's
   engine does another way is a build error: atomic groups, conditionals, options within the pattern, `RightToLeft`, and a repeated group in which another group
   doesn't take part each time.
-* **Others:** `Lazy<T>`, `Tuple`, `Version`, `Stopwatch`, `Interlocked`, `PropertyChangedEventArgs`, `Guid`'s parsing and formats.
+* **JSON text:** `JsonSerializer.Serialize(value)` and `Deserialize<T>(text)`, whose text is .NET's to the letter: names as you wrote them,
+  numbers and escapes as .NET has them. The options are read when the app is built, so write them in the call or in a `static readonly` field of the same
+  project: `JsonSerializerOptions.Web`, or `new() { ... }` with `WriteIndented`, `PropertyNameCaseInsensitive`, `PropertyNamingPolicy`
+  (`CamelCase`) and `NumberHandling` (`AllowReadingFromString`). The types it takes are those `Http` does, and a `JsonException` for
+  text that isn't JSON doesn't say where.
+* **Others:** `Lazy<T>`, `Tuple`, `Version`, `Stopwatch`, `Interlocked`, `PropertyChangedEventArgs`, `Guid`'s parsing and formats, `ISOWeek`, and the names of days and months
+  (`DateTimeFormatInfo.GetDayName`...).
 * **LINQ:** nearly all of it: filtering, projecting, ordering, grouping, joining (`Join`, `GroupJoin`, `LeftJoin`, `RightJoin`), sets,
   `ToLookup`, `Zip`, `Chunk`, `Aggregate`, `CountBy`, `AggregateBy`... As in .NET, a query is lazy: it runs when it's enumerated,
   again each time, on the list as it is then, and a list changed while a query reads it throws. A query given to `JsObject` is
@@ -1737,7 +1744,7 @@ compiles runs:
 
 * **The server and the rest of .NET.** A client-only method can't call a `[Remote]` method or the class that implements one (call
   its endpoint with `Http.GetJson` or `Http.PostJson`), static classes not marked `[ClientOnly]` (mark them too), `HttpClient`,
-  `IJSRuntime`, files, reflection, `JsonSerializer`, or other framework types not listed above.
+  `IJSRuntime`, files, reflection, `Uri`, spans, immutable collections, or other framework types not listed above.
 * **What a value held as `object`, or as an interface of .NET's, is.** `o is string`, unboxing, `==` between them: a boxed `5` isn't
   `5.0` in .NET, and here both are numbers. Type tests work between your own classes, and on exceptions.
 * **`==` between delegates**, whose answer in .NET depends on what the compiler made of a lambda.

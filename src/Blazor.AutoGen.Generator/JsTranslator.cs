@@ -1593,6 +1593,7 @@ namespace Blazor.AutoGen.Generator
                 if (Underlying(type)?.SpecialType == SpecialType.System_UInt64) args.AddRange(new[] { "0", "\"18446744073709551615\"" });
                 while (args.Count > 3 && args[args.Count - 1] == "0") args.RemoveAt(args.Count - 1);
                 var code = "$rd(" + string.Join(", ", args) + ")";
+                if (!_json.FromText && kind is "i" or "u" or "d" or "f" or "m") code = "$jsonStrict(" + code + ", " + Str(name) + ")";
                 if (!reads.TryGetValue(code, out var fn))
                 {
                     reads[code] = fn = "$r" + reads.Count;
@@ -1679,7 +1680,8 @@ namespace Blazor.AutoGen.Generator
                     var isParameter = parameters.Contains(p);
                     if (!isParameter && p.SetMethod is not { DeclaredAccessibility: Accessibility.Public }) continue; // read-only: the JSON can't set it
                     var read = Read(p.Type, isParameter ? dto : null);
-                    entries.Add("[" + Str(JsonName(p)) + (read is null && !isParameter ? "" : ", " + (read ?? "0")) + (isParameter ? ", 1" : "") + "]");
+                    var text = TextName(p) == JsonName(p) ? null : Str(TextName(p));
+                    entries.Add("[" + Str(JsonName(p)) + (read is null && !isParameter && text is null ? "" : ", " + (read ?? "0")) + (isParameter ? ", 1" : text is null ? "" : ", 0") + (text is null ? "" : ", " + text) + "]");
                 }
                 // The constructor's arguments: the JSON's values, or the parameters' defaults.
                 var args = signature.Select((parameter, i) =>
@@ -1687,14 +1689,14 @@ namespace Blazor.AutoGen.Generator
                 var made = make(args);
                 var required = properties.Where(p => p.IsRequired && !setsRequired || p.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonRequiredAttribute"))
                     .OrderBy(JsonOrder).ThenBy(p => { var depth = 0; for (var t = dto; t is not null && !SymbolEqualityComparer.Default.Equals(t, p.ContainingType); t = t.BaseType) depth++; return depth; }).ToList(); // in the order .NET writes them
-                var fold = properties.All(p => JsonName(p).All(c => c < 128)) ? "$fa" : "$ci";
+                var fold = !_json.AnyCase ? "$same" : properties.All(p => JsonName(p).All(c => c < 128)) ? "$fa" : "$ci";
                 return "$obj(" + fold + ", [" + string.Join(", ", entries) + "], ($j) => " + (made.StartsWith("{", StringComparison.Ordinal) ? "(" + made + ")" : made)
-                       + (required.Count == 0 ? "" : ", " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(JsonName(p)))) + "]") + ")";
+                       + (required.Count == 0 ? "" : ", " + Str(MetadataName(dto)) + ", [" + string.Join(", ", required.Select(p => Str(TextName(p)))) + "]") + ")";
             }
 
             var rootRead = Read(root);
             if (rootRead is null) return null;
-            return "(() => { " + (_wide ? string.Join(" ", definitions).Replace(" = $rd(", " = $rdW(") : string.Join(" ", definitions)) + " return " + rootRead + "; })()";
+            return "(() => { " + (_wide ? string.Join(" ", definitions).Replace(" = $rd(", " = $rdW(").Replace("$jsonStrict($rd(", "$jsonStrict($rdW(") : string.Join(" ", definitions)) + " return " + rootRead + "; })()";
         }
 
         private const int MaxTypes = 200;
@@ -1815,6 +1817,12 @@ namespace Blazor.AutoGen.Generator
                 if (t is null) return null;
                 if (IsTuple(t)) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: .NET's JSON leaves out a tuple's items (they are fields); use a class or a record"); return null; }
                 if ((JsonEnum(t) ?? JsonCollection(t)) is { } issue) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: {issue}"); return null; }
+                if (_json.Text && t.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
+                {
+                    _wide = true; // (1E+21 and -0, which JavaScript writes otherwise)
+                    return "$jsonReal(" + NumberText(t) + ")";
+                }
+                if (_json.Text && IsTime(t) && TimeOf(t) == Time.Offset) return "(($x) => $jsonPlus($doJson($x)))";
                 if (t.SpecialType == SpecialType.System_Double) return "$fin";
                 if (IsTime(t)) return TimeOf(t) switch { Time.DateTime => "$dtJson", Time.Offset => "$doJson", Time.Day => "$dayJson", Time.Clock => "$timeJson", _ => "(($x) => $x == null ? $x : $tsText($x))" };
                 if (IsWide(t)) { _wide = true; return t.SpecialType == SpecialType.System_Decimal ? "$wdec" : "$wbig"; }
@@ -1872,9 +1880,10 @@ namespace Blazor.AutoGen.Generator
                         if (condition is 1 or 4) continue;
                         string? get = null; // a computed property is sent too: its getter
                         if (!IsData(p) && !Getter(p) && (get = Computed(p, node)) is null) continue;
+                        if (get is null && TextName(p) != JsonName(p)) get = "($v) => $v" + Access(p);
                         var write = Write(p.Type);
                         var skip = condition == 3 ? "1" : condition == 2 ? "($x) => " + IsDefault(p.Type, "$x") : null;
-                        entries.Add((JsonOrder(p), "[" + Str(JsonName(p)) + (write is null && skip is null && get is null ? "" : ", " + (write ?? "0")) + (skip is null && get is null ? "" : ", " + (skip ?? "0")) + (get is null ? "" : ", " + get) + "]"));
+                        entries.Add((JsonOrder(p), "[" + Str(TextName(p)) + (write is null && skip is null && get is null ? "" : ", " + (write ?? "0")) + (skip is null && get is null ? "" : ", " + (skip ?? "0")) + (get is null ? "" : ", " + get) + "]"));
                     }
                 // Stable: the same order keeps the type's own properties first.
                 definitions.Add("const " + fn + " = ($x) => $out($x, [" + string.Join(", ", entries.Select((e, i) => (e, i)).OrderBy(x => x.e.Order).ThenBy(x => x.i).Select(x => x.e.Code)) + "]);");
@@ -2033,6 +2042,7 @@ namespace Blazor.AutoGen.Generator
                     && IsWritten(x.Parent is MemberAccessExpressionSyntax of && of.Name == x ? of : x) && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(x, _ct).Symbol, changed)))
                 return Error(inv, $"an argument changes '{changed.Name}', which {symbol.Name} is called on; assign the argument to a local first");
             if (RegexCall(symbol, operation, inv) is { } matched) return matched;
+            if (JsonText(symbol, operation, inv) is { } json) return json;
             if (TimeCall(symbol, operation, inv) is { } timed) return timed;
             if (symbol.Name == "Format" && Format(symbol, operation, inv) is { } formatted0) return formatted0;
             if (DequeTry(symbol, operation, inv) is { } tried0) return tried0;
@@ -2354,7 +2364,7 @@ namespace Blazor.AutoGen.Generator
             if (span)
                 for (var i = 0; i < ps.Length; i++)
                     if (code[i] is { } spanCode && IsSpan(ps[i].Type) && !(i == 0 && bound)) code[i] = "(" + Wrap(spanCode) + " ?? [])";
-            if (arraySort && code[0] is { } sortedArray) code[0] = "$notNull(" + sortedArray + ", \"array\")";
+            if (arraySort && code[0] is { } sortedArray) code[0] = "$notNull(" + sortedArray + (ps.Length == 2 && ps[1].Type is IArrayTypeSymbol ? ", \"keys\")" : ", \"array\")");
             // Struct items are copies, as .NET's are: a sequence's as they're read, and a delegate's arguments. An operator
             // that returns one item copies that instead, and reads its source as it is (a list stays a list: ElementAt's
             // message, Last's order).
@@ -2402,6 +2412,8 @@ namespace Blazor.AutoGen.Generator
             {
                 if (name == "Sort")
                 {
+                    if (ps.Length == 2 && ps[0].Type is IArrayTypeSymbol && ps[1].Type is IArrayTypeSymbol && !IsFloatingPoint(source))
+                        return Ordered(source!, false) is { } unordered ? Error(inv, unordered) : "$sortKeys(" + Arg(0) + ", " + Arg(1) + ", " + (OwnOrder(source) ?? "$compare") + ")";
                     if (ps.Length > 1 && (IsSpan(ps[1].Type) || ps[1].Type is IArrayTypeSymbol)) return Error(inv, "sorting keys and items together isn't supported; sort items that hold their key, by a comparison");
                     var sorted = source!;
                     if (ps.Length > 1 && Invoke(ps[1].Type) is not null)
@@ -5176,6 +5188,11 @@ namespace Blazor.AutoGen.Generator
             var containing = d.ContainingType.OriginalDefinition;
             if (WrittenAgain(containing)) return null;
             if (Template(Key(d), out var builtin)) return builtin;
+            // int.Max, double.Sqrt: Math's with the same parameters.
+            if (d.IsStatic && (containing.SpecialType == SpecialType.System_Double || IntRange(containing) is not null) && containing.TypeKind == TypeKind.Struct && d.Name is not "Round"
+                && containing.ContainingAssembly.GetTypeByMetadataName("System.Math") is { } math
+                && math.GetMembers(d.Name).OfType<IMethodSymbol>().FirstOrDefault(x => x.Parameters.Length > 0 && x.Parameters.Select(p => p.Type).SequenceEqual(d.Parameters.Select(p => p.Type), SymbolEqualityComparer.Default)) is { } same)
+                return MethodTemplate(same, node);
             if (containing.ToDisplayString() == "System.Math")
             {
                 // Where .NET throws, or gives another value: Abs(int.MinValue) overflows, Sign(NaN) throws, Sign(-0.0) is 0,
@@ -5356,6 +5373,10 @@ namespace Blazor.AutoGen.Generator
             ["System.StringComparer.Compare(string, string)"] = "{this}({0}, {1})",
             ["System.StringComparer.Equals(string, string)"] = "({this}({0}, {1}) === 0)",
             ["System.StringComparer.Ordinal"] = "$scOrdinal",
+            ["System.StringComparer.CurrentCulture"] = "$scBy(0)",
+            ["System.StringComparer.CurrentCultureIgnoreCase"] = "$scBy(1)",
+            ["System.StringComparer.InvariantCulture"] = "$scBy(2)",
+            ["System.StringComparer.InvariantCultureIgnoreCase"] = "$scBy(3)",
             ["System.StringComparer.OrdinalIgnoreCase"] = "$scAnyCase",
             ["System.Collections.Generic.IEqualityComparer<T>.Equals(T, T)"] = "(($k, $a, $b) => $k($a) === $k($b))({this}, {0}, {1})",
             ["System.Collections.Generic.EqualityComparer<T>.Create(System.Func<T, T, bool>, System.Func<T, int>)"] = "(($e, $h) => $uniq($h ?? (() => 0), $e))($notNull({0}, \"equals\"), {1})",
