@@ -704,6 +704,7 @@ public sealed class ClientOnlyMoreTests
     [Fact]
     public void Longs_and_decimals_calculate_as_in_dotnet()
     {
+        if (Environment.Version.Major < 9) return; // the script does what .NET 10 does: .NET 8 doesn't saturate (long)1e30
         var (js, output) = Run("""
             using System.Globalization;
             namespace M
@@ -877,6 +878,7 @@ public sealed class ClientOnlyMoreTests
     [Fact]
     public void Dates_and_times_give_what_dotnet_gives()
     {
+        if (Environment.Version.Major < 9) return; // the script does what .NET 10 does: .NET 8 leaves the text out of ParseExact's message
         var (js, output) = Run("""
             using System.Globalization;
             namespace M
@@ -933,6 +935,7 @@ public sealed class ClientOnlyMoreTests
     [Fact]
     public void Dates_and_times_are_read_from_and_written_to_json_as_dotnet_does()
     {
+        if (Environment.Version.Major < 9) return; // the script does what .NET 10 does: .NET 8's System.Text.Json refuses "10:20" for a TimeSpan
         var (js, output) = Run("""
             using System.Text.Json;
             namespace M
