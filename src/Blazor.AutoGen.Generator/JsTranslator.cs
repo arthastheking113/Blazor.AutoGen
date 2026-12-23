@@ -828,6 +828,7 @@ namespace Blazor.AutoGen.Generator
             var set = type.TypeArguments.Length == 1;
             var key = type.TypeArguments[0];
             if (ByValue(key) is { } byValue) return Error(oc, byValue);
+            if (!set && KeyEnum(key) is { } keyEnum) return Error(oc, keyEnum);
             if (!set && ByValue(type.TypeArguments[1]) is null) { } // (values are compared by ContainsValue only: checked there)
             var ci = "false";
             string? source = null, capacity = null;
@@ -865,8 +866,25 @@ namespace Blazor.AutoGen.Generator
         // type name (its ToString).
         private static string? KeyText(ITypeSymbol k) =>
             IsFloat(k) ? "$numF"
-            : Underlying(k) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e ? "($v => " + EnumNames(e) + "[$v] ?? $numI($v))"
+            : Underlying(k) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e ? (OneNameEach(e) ? "($v => " + EnumNames(e) + "[$v] ?? $numI($v))" : FlagsText(e))
             : k.IsReferenceType && !IsString(k) ? "(() => " + Str(ClrTypeName(k)) + ")" : null;
+
+        // A [Flags] enum's value as .NET writes it ("A, B"), from its members' names and values, largest first (see $flags);
+        // null for one with two members of one value, whose name .NET picks its own way.
+        private static string? FlagsText(INamedTypeSymbol e)
+        {
+            var members = e.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
+                .Select(f => (f.Name, Value: Convert.ToInt64(f.ConstantValue, CultureInfo.InvariantCulture))).OrderBy(m => m.Value).ToList();
+            if (!e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute") || members.GroupBy(m => m.Value).Any(g => g.Count() > 1)
+                || members.Any(m => m.Value < 0 || m.Value > int.MaxValue)) return null;
+            return "($v => $flags($v, [" + string.Join(", ", members.Select(m => Str(m.Name))) + "], [" + string.Join(", ", members.Select(m => m.Value.ToString(CultureInfo.InvariantCulture))) + "]))";
+        }
+
+        // Why a dictionary's keys of this enum type can't be written in its messages as .NET writes them; null when they can.
+        private static string? KeyEnum(ITypeSymbol k) =>
+            Underlying(k) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e && !OneNameEach(e) && FlagsText(e) is null
+                ? $"'{e.Name}' has members of one value (or negative flags), which .NET's messages name in a way JavaScript can't; key by its number: (int)value"
+                : null;
 
         // A list's or array's items, each copied when they are structs: what C# copies when it copies a collection.
         private string Items(ITypeSymbol? collection, string code)
@@ -1858,6 +1876,7 @@ namespace Blazor.AutoGen.Generator
                         string? Named(string parameter) => dps.Select((x, i) => (x, i)).Where(x => x.x.Name == parameter).Select(x => code[x.i] ?? "undefined").FirstOrDefault();
                         var keyType = dps.Any(x => x.Name == "keySelector") ? Returned(dps.Select((x, i) => (x, i)).First(x => x.x.Name == "keySelector").i) : source;
                         if (keyType is not null && ByValue(keyType) is { } byKey) return Error(inv, byKey);
+                        if (name == "ToDictionary" && keyType is not null && KeyEnum(keyType) is { } keyEnum) return Error(inv, keyEnum);
                         var ci = Flag(comparer == "ci");
                         return name switch
                         {

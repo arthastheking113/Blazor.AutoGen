@@ -447,6 +447,7 @@ public sealed class ClientOnlyMoreTests
                 public struct Pt { public int X { get; set; } }
                 public class K { }
                 public enum Color { Red, Green }
+                [Flags] public enum Fl { None = 0, A = 1, B = 2, C = 4 }
                 public class Node { public string? Name { get; set; } public Node? Next { get; set; } }
                 [ClientOnly]
                 public static partial class Round2
@@ -478,6 +479,8 @@ public sealed class ClientOnlyMoreTests
                         var byFloat = new Dictionary<float, int> { [0.1f] = 1 };
                         var byColor = new Dictionary<Color, int> { [Color.Green] = 1 };
                         r.Add(M(() => byClass[new K()].ToString()) + "|" + M(() => { byClass.Add(k, 2); return ""; }) + "|" + M(() => byFloat[0.2f].ToString()) + "|" + M(() => { byFloat.Add(0.1f, 2); return ""; }) + "|" + M(() => byColor[Color.Red].ToString()) + "|" + M(() => { byColor.Add(Color.Green, 2); return ""; }) + "|" + M(() => { byColor.Add((Color)7, 2); return byColor[(Color)9].ToString(); }));
+                        var fl = new Dictionary<Fl, int> { [Fl.A | Fl.B] = 1 };
+                        r.Add(M(() => fl[Fl.A | Fl.C].ToString()) + "|" + M(() => { fl.Add(Fl.A | Fl.B, 2); return ""; }) + "|" + M(() => fl[Fl.None].ToString()) + "|" + M(() => fl[(Fl)8].ToString()) + "|" + M(() => fl[(Fl)9].ToString()) + "|" + M(() => fl[Fl.B].ToString()));
                         var counted = new Dictionary<string, int>(); r.Add(Kind(null) + Kind("x") + Kind(3) + Kind2(null) + Kind2(1));
                         var ss = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "a", "b", "c" }; ss.Remove("b"); var sc = new HashSet<string>(ss, StringComparer.OrdinalIgnoreCase); sc.Add("z"); r.Add(string.Join(",", sc));
                         return string.Join("\n", r);

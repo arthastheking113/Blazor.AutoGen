@@ -813,6 +813,9 @@ namespace Blazor.AutoGen.Generator
             "  }\n" +
             "  if (found) return m; if (nullable) return null; throw new Error(\"Sequence contains no elements\");\n" +
             "};\n" +
+            // A [Flags] enum's value as .NET writes it: its name, or its flags' names from the largest down, written smallest first; a
+            // number when they don't make it up.
+            "const $flags = (v, ns, vs) => { let i = vs.indexOf(v); if (i >= 0) return ns[i]; let r = v; const out = []; for (i = vs.length - 1; i >= 0 && r; i--) if (vs[i] && (r & vs[i]) === vs[i]) { r -= vs[i]; out.unshift(ns[i]); } return r || !out.length ? $numI(v) : out.join(\", \"); };\n" +
             // .NET's sizes for a set's slots (HashHelpers.GetPrime), which decide when copying a set keeps its gaps.
             "const $prime = n => { for (const p of [3,7,11,17,23,29,37,47,59,71,89,107,131,163,197,239,293,353,431,521,631,761,919,1103,1327,1597,1931,2333,2801,3371,4049,4861,5839,7013,8419,10103,12143,14591,17519,21023,25229,30293,36353,43627,52361,62851,75431,90523,108631,130363,156437,187751,225307,270371,324449,389357,467237,560689,672827,807403,968897,1162687,1395263,1674319,2009191,2411033,2893249,3471899,4166287,4999559,5999471,7199369]) if (p >= n) return p; for (let i = n | 1; ; i += 2) if ((i - 1) % 101) { let ok = true; for (let j = 3; j * j <= i; j += 2) if (i % j === 0) { ok = false; break; } if (ok) return i; } };\n" +
             // Dictionary<TKey, TValue> and HashSet<T> (s) as .NET keeps them: entries in slots, a removed one's slot taken again

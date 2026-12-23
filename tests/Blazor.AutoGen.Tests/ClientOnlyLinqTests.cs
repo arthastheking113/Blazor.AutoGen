@@ -390,6 +390,7 @@ public sealed class ClientOnlyLinqTests
     [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.ToLookup(x => x).Count;")]
     [InlineData("long or decimal", "public static long M(long[] a) => a.Sum();")]
     [InlineData("only Dictionary<TKey, TValue>", "public static int M(SortedDictionary<string, int> d) => d.Count();")]
+    [InlineData("members of one value", "public enum Dup { A = 1, B = 1 } public static int M() => new Dictionary<Dup, int>().Count;")]
     [InlineData("order by a number the server sends", "public class Ev { public DateTime When { get; set; } } private static IEnumerable<Ev> M(List<Ev> es) => es.OrderBy(e => e.When);")]
     [InlineData("select it, then pass StringComparer.Ordinal", "public class It { public string Name { get; set; } = \"\"; } private static string? M(List<It> i) => i.Max(x => x.Name);")]
     [InlineData("current culture's rules", "public static void M(string[] a) => MemoryExtensions.Sort<string>(a);")]
