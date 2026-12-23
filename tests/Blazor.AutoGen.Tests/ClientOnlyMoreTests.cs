@@ -1005,4 +1005,72 @@ public sealed class ClientOnlyMoreTests
         InCulture("en-US", () => SameAsDotnet(js, output, "M.Coll"));
         InCulture("da-DK", () => SameAsDotnet(js, output, "M.Coll"));
     }
+
+    [Fact]
+    public void Members_type_tests_and_typed_catches_run_as_in_dotnet()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                public interface IArea { double Area(); string Label { get; } }
+                public abstract class Shape : IArea { public string Name { get; set; } = "s"; public abstract double Area(); public virtual string Kind() => "shape " + Name; public string Label => Kind() + ":" + Area(); public string Twice() => Label + Label; }
+                public class Circle : Shape { public double R { get; set; } public override double Area() => R * R * 3; public override string Kind() => "circle " + base.Name; }
+                public sealed class Ring : Circle { public double Hole { get; set; } public override double Area() { var full = R * R * 3; return full - Hole * Hole * 3; } }
+                public class Box : Shape { public Box(double w, double h) { W = w; H = h; } public double W { get; } public double H { get; } public override double Area() => W * H; }
+                public class Item { public int Qty { get; set; } public decimal Price { get; set; } public decimal Total => Qty * Price; public bool Big { get { if (Qty > 10) return true; return Total > 100; } } public Item Add(int n) { Qty += n; return this; } public decimal With(decimal rate, int digits = 2) => Math.Round(Total * (1 + rate), digits); public static Item Of(int q, decimal p) => new Item { Qty = q, Price = p }; public override string ToString() => $"{Qty}x{Price}"; }
+                public struct Money { public Money(decimal a) { A = a; } public decimal A { get; } public static Money operator +(Money x, Money y) => new Money(x.A + y.A); public static Money operator -(Money x) => new Money(-x.A); public static bool operator >(Money x, Money y) => x.A > y.A; public static bool operator <(Money x, Money y) => x.A < y.A; public static implicit operator Money(decimal d) => new Money(d); public static explicit operator decimal(Money m) => m.A; public Money Half() => new Money(A / 2); }
+                public class Node { public int V { get; set; } public Node? L { get; set; } public Node? R { get; set; } public int Sum => V + (L?.Sum ?? 0) + (R?.Sum ?? 0); public int Depth() => 1 + Math.Max(L?.Depth() ?? 0, R?.Depth() ?? 0); }
+                public record Pt(int X, int Y) { public int Len => X * X + Y * Y; public Pt Move(int d) => this with { X = X + d }; }
+                public class NotFound : Exception { public NotFound(int id) : base("no " + id) { } }
+                [ClientOnly]
+                public static partial class Mem
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static string What(object? o) => o switch { Ring r => "ring" + r.Hole, Circle { R: > 5 } => "big circle", Circle c => "circle" + c.R, Shape s => "shape" + s.Name, _ => "none" };
+                    private static string Sw(Shape s) { switch (s) { case Ring: return "R"; case Circle c when c.R > 1: return "C" + c.R; case Box b: return "B" + b.W; default: return "?"; } }
+                    private static string Try(int n)
+                    {
+                        try
+                        {
+                            switch (n)
+                            {
+                                case 0: throw new ArgumentNullException("p"); case 1: throw new InvalidOperationException("inv"); case 2: throw new NotFound(7); case 3: var one = new int[1]; return one[5 + n] + "";
+                                case 4: string? s = null; return s!.Length + ""; case 5: return int.Parse("x") + ""; case 6: return new Dictionary<string, int>()["k"] + ""; case 7: return (n / (n - 7)) + "";
+                                case 8: return new List<int>().First() + ""; case 9: return "abc".Substring(9); case 10: return ((Circle)Make(3)).R + ""; case 11: throw new ArgumentException("arg"); case 12: throw new Exception("plain"); case 13: return checkedMax() + ""; default: return "fine";
+                            }
+                        }
+                        catch (NotFound e) { return "nf " + e.Message; }
+                        catch (ArgumentNullException) { return "null arg"; }
+                        catch (ArgumentException e) when (e.Message.Length < 5) { return "short " + e.Message; }
+                        catch (ArgumentException) { return "arg"; }
+                        catch (InvalidOperationException e) { return "op " + e.Message; }
+                        catch (Exception e) when (e is FormatException or OverflowException) { return "fmt"; }
+                        catch (ArithmeticException e) { return "math " + e.Message; }
+                        catch (NullReferenceException) { return "nre"; }
+                        catch (Exception e) when (e is KeyNotFoundException k) { return "key " + k.Message; }
+                        catch (IndexOutOfRangeException) { return "idx"; }
+                        finally { n = 0; }
+                        static int checkedMax() => (int)decimal.Parse("99999999999");
+                    }
+                    private static Shape Make(int k) => k switch { 0 => new Circle { R = 2 }, 1 => new Circle { R = 9, Name = "nine" }, 2 => new Ring { R = 3, Hole = 1 }, _ => new Box(2, 3) { Name = "b" } };
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        for (var i = 0; i < 4; i++) { var s = Make(i); IArea a = s; r.Add(s.Area() + "|" + s.Kind() + "|" + s.Label + "|" + s.Twice() + "|" + a.Area() + "|" + What(s) + "|" + Sw(s) + "|" + (s is Circle) + (s is Ring { Hole: 1 }) + ((s as Box)?.H ?? -1) + (s is IArea) + "|" + M(() => ((Circle)s).R.ToString())); }
+                        r.Add(What(null) + What(new Pt(1, 2)));
+                        var it = new Item { Qty = 3, Price = 1.50m }; r.Add(it.Total + "," + it.Big + "," + it.Add(20).Total + "," + it.Qty + "," + it.With(0.1m) + "," + it.With(0.155m, 1) + "," + Item.Of(2, 60).Big + "," + it + "," + $"{Item.Of(1, 2)}");
+                        r.Add(new[] { it, Item.Of(1, 5) }.Sum(x => x.Total) + "," + string.Join(",", new[] { it, Item.Of(1, 5) }.OrderBy(x => x.Total).Select(x => x.Qty)) + "," + (it is { Total: > 10 }));
+                        Money m = 1.5m; m += 2m; var n = -m; r.Add(m.A + "," + n.A + "," + (m > n) + "," + (decimal)m + "," + (m + n).A + "," + m.Half().A + "," + (m < n));
+                        var t = new Node { V = 1, L = new Node { V = 2, R = new Node { V = 3 } } }; r.Add(t.Sum + "," + t.Depth());
+                        var p = new Pt(3, 4); r.Add(p.Len + "," + p.Move(1) + "," + p + "," + (p == new Pt(3, 4)));
+                        for (var i = 0; i < 15; i++) r.Add(i + ": " + M(() => Try(i)));
+                        r.Add(M(() => { try { throw new InvalidOperationException("a"); } catch (ArgumentException) { return "no"; } finally { r.Add("fin"); } }));
+                        r.Add(M(() => { try { try { throw new NotFound(1); } catch (NotFound) { throw; } } catch (Exception e) { return e is NotFound ? "same" : "other"; } }));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Mem");
+    }
 }

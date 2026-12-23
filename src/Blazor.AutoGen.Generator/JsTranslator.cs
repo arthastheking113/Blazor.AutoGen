@@ -82,6 +82,8 @@ namespace Blazor.AutoGen.Generator
                 try { t.Instances(body); }
                 catch (InsufficientExecutionStackException) { t.Error(bodies[0], TooDeep); }
             }
+            try { t.OwnMembers(body); }
+            catch (InsufficientExecutionStackException) { t.Error(type.DeclaringSyntaxReferences[0].GetSyntax(ct), TooDeep); }
             // When its methods call each other, $C names the class's object, in a block of its own.
             var calls = t._callsOwn;
             var sb = new StringBuilder(calls ? "{\nconst $C = " : "");
@@ -449,12 +451,9 @@ namespace Blazor.AutoGen.Generator
         {
             w.Line("try {");
             Embedded(t.Block, w);
-            if (t.Catches.Count > 1) Error(t.Catches[1], "one catch per try: JavaScript can't tell exception types apart");
-            if (t.Catches.FirstOrDefault() is { } c)
+            if (t.Catches.Count > 1 || t.Catches.Any(x => x.Filter is not null || x.Declaration is not null && _model.GetTypeInfo(x.Declaration.Type, _ct).Type?.ToDisplayString() != "System.Exception")) Catches(t, w);
+            else if (t.Catches.FirstOrDefault() is { } c)
             {
-                if (c.Filter is not null) Error(c.Filter, "exception filters ('when') aren't supported");
-                if (c.Declaration is not null && _model.GetTypeInfo(c.Declaration.Type, _ct).Type?.ToDisplayString() != "System.Exception")
-                    Error(c.Declaration.Type, "catch only Exception: JavaScript errors don't carry .NET exception types");
                 var named = c.Declaration is not null && c.Declaration.Identifier != default;
                 var name = named ? Name(c.Declaration!.Identifier.ValueText) : "$e" + _temp++;
                 // throw; rethrows the exception caught, even after the code assigns its variable: then it's kept apart.
@@ -496,6 +495,7 @@ namespace Blazor.AutoGen.Generator
             // Cases with patterns or 'when': switch (true), each case the test of the subject, held once. Their variables are
             // each section's own in C#: declared before the switch, by names of their own.
             var patterned = sw.Sections.SelectMany(x => x.Labels).Any(l => l is CasePatternSwitchLabelSyntax c && !(c.Pattern is ConstantPatternSyntax && c.WhenClause is null))
+                || sw.Sections.SelectMany(x => x.Labels).Any(l => l is CaseSwitchLabelSyntax c && _model.GetSymbolInfo(c.Value, _ct).Symbol is INamedTypeSymbol)
                 || IsDecimalType(_model.GetTypeInfo(sw.Expression, _ct).Type);
             if (patterned)
                 locals.AddRange(sw.Sections.SelectMany(x => x.Labels).OfType<CasePatternSwitchLabelSyntax>()
@@ -524,6 +524,9 @@ namespace Blazor.AutoGen.Generator
                 {
                     switch (label)
                     {
+                        case CaseSwitchLabelSyntax { Value: var type } when subject is not null && _model.GetSymbolInfo(type, _ct).Symbol is INamedTypeSymbol typeCase:
+                            w.Line("case " + (TypeTest(subject, _model.GetTypeInfo(sw.Expression, _ct).Type, typeCase, out var noCase) ?? Error(type, noCase!)) + ":");
+                            break;
                         case CaseSwitchLabelSyntax c when subject is not null:
                             w.Line("case " + (IsNullLiteral(c.Value) ? subject + " == null" : IsNaN(c.Value) ? "Number.isNaN(" + subject + ")" : IsDecimalType(_model.GetTypeInfo(sw.Expression, _ct).Type) ? "$deq(" + subject + ", " + Expr(c.Value) + ")" : subject + " === " + Wrap(Expr(c.Value))) + ":");
                             break;
@@ -687,9 +690,13 @@ namespace Blazor.AutoGen.Generator
             if (info.Type is { } type && e is not LambdaExpressionSyntax && !_nullTested.Contains(e)) CheckType(type, e, null);
 
             // An implicit conversion the app's code defines (implicit operator) is .NET code too.
-            if (_model.GetConversion(e, _ct) is { IsUserDefined: true, MethodSymbol: { } conversion } && IsAppCode(conversion.ContainingType)
-                && UserOperator(e, conversion) is { } refused)
-                return refused;
+            // (What it converts is e itself, translated with the conversion set aside.)
+            if (_operand != e && _model.GetConversion(e, _ct) is { IsUserDefined: true, MethodSymbol: { } conversion } && IsAppCode(conversion.ContainingType))
+            {
+                _operand = e;
+                var operand = Converted(ExprCore(e, false), info.Type, conversion.Parameters[0].Type);
+                return OwnOperator(conversion, e, operand) ?? UserOperator(e, conversion) ?? "undefined";
+            }
 
             // Constants (literals, const fields and locals, enum members, nameof...) are written as their value.
             if (e is not InterpolatedStringExpressionSyntax && _model.GetConstantValue(e, _ct) is { HasValue: true } constant)
@@ -1111,7 +1118,7 @@ namespace Blazor.AutoGen.Generator
                         return IsFloat(p.Type) ? (IsNullable(p.Type) ? "$fround(" : "Math.fround(") + access + ")" : access; // a null float? stays null
                     }
                     if (IsDto(p.ContainingType))
-                        return Error(node, $"'{p.ContainingType.Name}.{p.Name}' is computed by .NET code, which isn't in the browser (an object made here wouldn't have it); compute it in this method from the properties it reads");
+                        return write ? Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set here") : Computed(p, node) is { } computed ? computed + "(" + Substitute("{this}", self, new List<string>(), node) + ")" : "undefined";
                     return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
                 }
                 default:
@@ -1290,7 +1297,7 @@ namespace Blazor.AutoGen.Generator
                     return Error(node, $"'{type.ToDisplayString()}'s constructor runs code that can't be translated, so the object can't be made in the browser: {script.Substring(1)}");
                 var w = new Writer(1);
                 if (!DefineGetters(type, w, node)) return "undefined";
-                return "(($this) => {\n" + w + "  (" + script + ")(" + string.Join(", ", new[] { "$this", Skips(type) }.Concat(args)) + ");\n  return $this;\n})(" + Zeros(type, node) + ")";
+                return "(($this) => {\n" + w + "  (" + script + ")(" + string.Join(", ", new[] { "$this", Skips(type) }.Concat(args)) + ");\n  return $this;\n})(" + AsTagged(type, Zeros(type, node)) + ")";
             });
         }
 
@@ -1439,14 +1446,11 @@ namespace Blazor.AutoGen.Generator
                             || p.Name == "EqualityContract" || !seen.Add(p.Name)) continue;
                         var condition = IgnoreCondition(p);
                         if (condition is 1 or 4) continue;
-                        if (!IsData(p) && !Getter(p))
-                        {
-                            Error(node, $"'{dto.Name}.{p.Name}' is computed by .NET code, which isn't in the browser, and .NET would send it; send an object without it");
-                            continue;
-                        }
+                        string? get = null; // a computed property is sent too: its getter
+                        if (!IsData(p) && !Getter(p) && (get = Computed(p, node)) is null) continue;
                         var write = Write(p.Type);
                         var skip = condition == 3 ? "1" : condition == 2 ? "($x) => " + IsDefault(p.Type, "$x") : null;
-                        entries.Add((JsonOrder(p), "[" + Str(JsonName(p)) + (write is null && skip is null ? "" : ", " + (write ?? "0")) + (skip is null ? "" : ", " + skip) + "]"));
+                        entries.Add((JsonOrder(p), "[" + Str(JsonName(p)) + (write is null && skip is null && get is null ? "" : ", " + (write ?? "0")) + (skip is null && get is null ? "" : ", " + (skip ?? "0")) + (get is null ? "" : ", " + get) + "]"));
                     }
                 // Stable: the same order keeps the type's own properties first.
                 definitions.Add("const " + fn + " = ($x) => $out($x, [" + string.Join(", ", entries.Select((e, i) => (e, i)).OrderBy(x => x.e.Order).ThenBy(x => x.i).Select(x => x.e.Code)) + "]);");
@@ -1739,7 +1743,7 @@ namespace Blazor.AutoGen.Generator
                         // (Text by the culture's order.)
                         if (IsWide(Underlying(sorted)) || IsTime(sorted) || IsString(sorted))
                         {
-                            if (OwnOrder(sorted) is { } own) template = "$sort({this}, " + own + ")";
+                            if (OwnOrder(sorted) is { } order) template = "$sort({this}, " + order + ")";
                             break;
                         }
                         if (!IsNumeric(sorted) && !IsBool(sorted) && !IsChar(sorted) && Underlying(sorted)?.TypeKind != TypeKind.Enum)
@@ -1795,6 +1799,7 @@ namespace Blazor.AutoGen.Generator
             }
             if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
                 return FromBrowser(CallTemplate("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv), symbol, inv);
+            if (OwnCall(symbol, self, args, inv) is { } own) return own;
             return Error(inv, NotInBrowser(symbol));
         }
 
@@ -2399,20 +2404,25 @@ namespace Blazor.AutoGen.Generator
             if (kind == SyntaxKind.AsExpression)
                 return _model.GetTypeInfo(b.Right, _ct).Type is { } asType && _model.ClassifyConversion(b.Left, asType).IsImplicit
                     ? Expr(b.Left)
-                    : Error(b, "'as' to a derived type is a type test, which isn't supported: JavaScript values don't carry .NET types");
+                    : TypeTest("$a", _model.GetTypeInfo(b.Left, _ct).Type, _model.GetTypeInfo(b.Right, _ct).Type!, out var whyAs) is { } isOne ? "(($a) => " + isOne + " ? $a : null)(" + Expr(b.Left) + ")" : Error(b, whyAs!);
             // x is Color.Red, x is Max: written as a type test, it's a constant pattern.
             if (kind == SyntaxKind.IsExpression && _model.GetOperation(b, _ct) is IIsPatternOperation { Pattern: IConstantPatternOperation } matched && _model.GetConstantValue(b.Right, _ct) is { HasValue: true, Value: var tested })
                 return Untyped(matched.Value.Type) ? Error(b, UntypedReason)
                     : tested is null ? Wrap(NullTested(b.Left)) + " == null"
                     : IsNaN(b.Right) ? "Number.isNaN(" + Expr(b.Left) + ")"
                     : Wrap(Expr(b.Left)) + " === " + Wrap(Expr(b.Right));
-            if (kind == SyntaxKind.IsExpression) return Error(b, "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types");
+            if (kind == SyntaxKind.IsExpression)
+                return _model.GetTypeInfo(b.Right, _ct).Type is not { } isType ? Error(b, "the type can't be resolved")
+                    : TypeTest("$a", _model.GetTypeInfo(b.Left, _ct).Type, isType, out var whyNot) is { } typeTest ? "(($a) => " + typeTest + ")(" + Expr(b.Left) + ")" : Error(b, whyNot!);
             // x == null is a null test whatever == the type defines.
             var nullTest = kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && (IsNullLiteral(b.Left) || IsNullLiteral(b.Right));
             if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && ValueEquality(b) is { } equality) return equality;
             if (!nullTest && (IsTime(_model.GetTypeInfo(b.Left, _ct).Type) || IsTime(_model.GetTypeInfo(b.Right, _ct).Type)) && kind is not (SyntaxKind.CoalesceExpression or SyntaxKind.AddExpression)
                 || kind == SyntaxKind.AddExpression && IsTime(_model.GetTypeInfo(b.Left, _ct).Type) && IsTime(_model.GetTypeInfo(b.Right, _ct).Type))
                 return TimeOperator(kind, _model.GetTypeInfo(b.Left, _ct).Type, _model.GetTypeInfo(b.Right, _ct).Type, Expr(b.Left), Expr(b.Right), b) ?? Error(b, "this operator isn't supported");
+            // (Asked before its operands are translated: a long a + b + c... would be translated twice at every level.)
+            if (!nullTest && _model.GetSymbolInfo(b, _ct).Symbol is { } operation && IsOwnOperator(operation) && !IsNullable(_model.GetTypeInfo(b.Left, _ct).ConvertedType) && !IsNullable(_model.GetTypeInfo(b.Right, _ct).ConvertedType)
+                && OwnOperator(operation, b, Value(b.Left), Value(b.Right)) is { } operated) return operated;
             if (!nullTest && UserOperator(b, _model.GetSymbolInfo(b, _ct).Symbol) is { } refused) return refused;
             if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression
                 && (Untyped(_model.GetTypeInfo(b.Left, _ct).Type) || Untyped(_model.GetTypeInfo(b.Right, _ct).Type)))
@@ -2600,6 +2610,12 @@ namespace Blazor.AutoGen.Generator
             // e => _ = Refresh(): the value is evaluated and nothing kept (as a statement, see Translate).
             if (a.IsKind(SyntaxKind.SimpleAssignmentExpression) && _model.GetOperation(a.Left, _ct) is IDiscardOperation) return Wrap(Value(a.Right));
             if (_model.GetSymbolInfo(a.Left, _ct).Symbol is IEventSymbol) return Error(a, "events aren't supported; use Element.AddEventListener");
+            if (!a.IsKind(SyntaxKind.SimpleAssignmentExpression) && _model.GetSymbolInfo(a, _ct).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } combine && IsAppCode(combine.ContainingType) && IsDto(combine.ContainingType))
+            {
+                var by = Value(a.Right);
+                return ReadWrite(a.Left, Target(a.Left), a.Right, a, (t, r) => t + " = " + (OwnOperator(combine, a, r, by) ?? "undefined"))
+                       ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
+            }
             if (UserOperator(a, _model.GetSymbolInfo(a, _ct).Symbol) is { } refused) return refused;
             if (a.Kind() is SyntaxKind.AddAssignmentExpression or SyntaxKind.SubtractAssignmentExpression && IsDelegateCombination(a.Left))
                 return Error(a, "combining delegates isn't supported: a JavaScript function holds one");
@@ -2763,6 +2779,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     if (TimeOf(_model.GetTypeInfo(u.Operand, _ct).Type) == Time.Span)
                         return "(($a) => $a == null ? null : " + (u.IsKind(SyntaxKind.UnaryMinusExpression) ? "$tsNeg($a)" : "$a") + ")(" + Expr(u.Operand) + ")";
+                    if (!IsNullable(_model.GetTypeInfo(u.Operand, _ct).Type) && _model.GetSymbolInfo(u, _ct).Symbol is { } operation && IsOwnOperator(operation) && OwnOperator(operation, u, Value(u.Operand)) is { } operated) return operated;
                     if (UserOperator(u, _model.GetSymbolInfo(u, _ct).Symbol) is { } refused) return refused;
                     var type = _model.GetTypeInfo(u, _ct).Type;
                     // -int.MinValue and ~ on a uint wrap; a null operand gives null (JavaScript has -null === -0, !null === true).
@@ -2783,8 +2800,10 @@ namespace Blazor.AutoGen.Generator
             var to = _model.GetTypeInfo(c.Type, _ct).Type;
             var from = _model.GetTypeInfo(c.Expression, _ct).Type;
             if (_model.GetOperation(c, _ct) is IConversionOperation { OperatorMethod: { } conversion } && IsAppCode(conversion.ContainingType)
-                && UserOperator(c, conversion) is { } refused)
-                return refused;
+)
+                return (IsOwnOperator(conversion) ? OwnOperator(conversion, c, Value(c.Expression)) : null) ?? UserOperator(c, conversion) ?? "undefined";
+            if (to is not null && from is not null && _model.ClassifyConversion(c.Expression, to, isExplicitInSource: true) is { IsReference: true, IsExplicit: true } && !IsBrowserType(to) && TypeTest("$a", from, to, out _) is { } castable)
+                return "(($a) => { if ($a == null || " + castable + ") return $a; throw " + Typed("System.InvalidCastException", "new Error(\"Unable to cast object of type '\" + ($a[$ty] ?? $a.constructor.name) + \"' to type '" + ClrTypeName(to) + "'.\")") + "; })(" + Expr(c.Expression) + ")";
             if (to is not null && _model.ClassifyConversion(c.Expression, to, isExplicitInSource: true) is var cv && (cv.IsUnboxing || cv.IsReference && cv.IsExplicit) && !IsBrowserType(to))
                 return Error(c, "a cast that checks the value's type (unboxing, or to a derived type or an interface) isn't supported: JavaScript values don't carry .NET types");
             var value = Expr(c.Expression);
@@ -2869,12 +2888,7 @@ namespace Blazor.AutoGen.Generator
             if (t is not { TypeKind: TypeKind.Class, IsSealed: false, SpecialType: SpecialType.None } item) return false;
             if (!_derived.TryGetValue(item, out var derived))
             {
-                var compilation = _model.Compilation;
-                var assemblies = new[] { compilation.Assembly }.Concat(compilation.SourceModule.ReferencedAssemblySymbols
-                    .Where(a => !a.Name.StartsWith("System", StringComparison.Ordinal) && !a.Name.StartsWith("Microsoft", StringComparison.Ordinal)
-                                && a.Name is not ("mscorlib" or "netstandard")));
-                _derived[item] = derived = assemblies.SelectMany(a => AllTypes(a.GlobalNamespace))
-                    .Where(d => !SymbolEqualityComparer.Default.Equals(d, item) && Derives(d, item)).ToList();
+                _derived[item] = derived = AppTypes().Where(d => !SymbolEqualityComparer.Default.Equals(d, item) && Derives(d, item)).ToList();
             }
             return derived.Any(match);
 
@@ -2959,6 +2973,8 @@ namespace Blazor.AutoGen.Generator
         {
             switch (pattern)
             {
+                case ConstantPatternSyntax { Expression: var named } when _model.GetSymbolInfo(named, _ct).Symbol is INamedTypeSymbol:
+                    return PatternTest(pattern, subject, named) ?? "false";
                 case ConstantPatternSyntax c when IsNullLiteral(c.Expression):
                     return subject + " == null";
                 case ConstantPatternSyntax or RelationalPatternSyntax when _model.GetOperation(pattern, _ct) is IPatternOperation { InputType: var input } && Untyped(input):
@@ -2995,19 +3011,23 @@ namespace Blazor.AutoGen.Generator
                     return Error(pattern, "this 'var' pattern isn't supported");
                 // int n of an int?, string s of a string: a test for null. Of another type, a type test.
                 case DeclarationPatternSyntax d:
-                    if (NotNullOnly(pattern) is { } declaredType) return Error(d.Type, declaredType);
-                    return d.Designation is SingleVariableDesignationSyntax one ? "(" + Bind(one, subject) + ") != null" : subject + " != null";
+                {
+                    if (PatternTest(pattern, subject, d.Type) is not { } fits) return "false";
+                    return d.Designation is not SingleVariableDesignationSyntax one ? fits
+                        : fits.EndsWith(" != null", StringComparison.Ordinal) ? "(" + Bind(one, subject) + ") != null" : "(" + fits + " && ((" + Bind(one, subject) + "), true))";
+                }
                 case TypePatternSyntax t:
-                    if (NotNullOnly(pattern) is { } typeTest) return Error(t.Type, typeTest);
-                    return subject + " != null";
+                    return PatternTest(pattern, subject, t.Type) ?? "false";
                 case RecursivePatternSyntax r:
                 {
-                    if (r.Type is not null && NotNullOnly(pattern) is { } recursiveType) return Error(r.Type, recursiveType);
+                    var typed = r.Type is null ? null : PatternTest(pattern, subject, r.Type);
+                    if (r.Type is not null && typed is null) return "false";
                     List<string>? positional = null;
                     if (r.PositionalPatternClause is { } clause
                         && (_model.GetOperation(pattern, _ct) is not IRecursivePatternOperation { MatchedType: var matched } || (positional = Positional(subject, matched, clause)) is null))
                         return Error(clause, "positional patterns work on tuples, records' positional properties and key/value pairs: another type's Deconstruct is .NET code; name the properties: { X: 1, Y: 2 }");
                     var parts = new List<string> { r.Designation is SingleVariableDesignationSyntax named ? "(" + Bind(named, subject) + ") != null" : subject + " != null" };
+                    if (typed is not null && !typed.EndsWith(" != null", StringComparison.Ordinal)) parts.Insert(0, typed);
                     if (positional is not null) parts.AddRange(positional);
                     foreach (var sub in r.PropertyPatternClause?.Subpatterns ?? default)
                         parts.Add(Subpattern(subject, sub.ExpressionColon?.Expression ?? sub.NameColon?.Name, sub.Pattern));
@@ -3080,23 +3100,21 @@ namespace Blazor.AutoGen.Generator
             return LocalName(local) + " = " + (IsStructDto(local.Type) ? Copy(local.Type, value) : value);
         }
 
-        // A declaration or type pattern that only tests for null (int of an int?, string of a string?, the subject's own
-        // type); null when that's all it does, else why it's refused.
-        private string? NotNullOnly(PatternSyntax pattern)
+        // Whether the subject is what a declaration, type or recursive pattern names; null, reported, when that can't be told.
+        private string? PatternTest(PatternSyntax pattern, string subject, SyntaxNode at)
         {
-            if (_model.GetOperation(pattern, _ct) is not IPatternOperation op) return "the pattern can't be resolved";
+            var op = _model.GetOperation(pattern, _ct) as IPatternOperation;
             var narrowed = op switch
             {
                 IDeclarationPatternOperation d => d.MatchedType,
                 ITypePatternOperation t => t.MatchedType,
                 IRecursivePatternOperation r => r.MatchedType,
-                _ => null,
+                _ => _model.GetTypeInfo(at, _ct).Type,
             };
-            if (narrowed is null) return null;
-            var input = op.InputType;
-            var same = SymbolEqualityComparer.Default.Equals(narrowed.WithNullableAnnotation(NullableAnnotation.NotAnnotated), input.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
-                       || SymbolEqualityComparer.Default.Equals(narrowed, Underlying(input));
-            return same ? null : "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types";
+            if (narrowed is null) return subject + " != null";
+            if (TypeTest(subject, op?.InputType ?? InputOf(pattern), narrowed, out var why) is { } test) return test;
+            Error(at, why!);
+            return null;
         }
 
         private string SwitchExpression(SwitchExpressionSyntax se)
@@ -3248,9 +3266,9 @@ namespace Blazor.AutoGen.Generator
                 if (!args.All(a => IsSimple(a) || IsLiteralCode(a)) && (args.Count > 1 || IsAppCode(type)))
                 {
                     var names = args.Select((_, i) => "$x" + i).ToList();
-                    return "((" + string.Join(", ", names) + ") => new Error(" + ExceptionMessage(type, ctor, names, values, oc, 0) + "))(" + string.Join(", ", args) + ")";
+                    return "((" + string.Join(", ", names) + ") => " + Typed(MetadataName(type), "new Error(" + ExceptionMessage(type, ctor, names, values, oc, 0) + ")") + ")(" + string.Join(", ", args) + ")";
                 }
-                return "new Error(" + ExceptionMessage(type, ctor, args, values, oc, 0) + ")";
+                return Typed(MetadataName(type), "new Error(" + ExceptionMessage(type, ctor, args, values, oc, 0) + ")");
             }
             if (IsList(type))
             {
@@ -3265,10 +3283,8 @@ namespace Blazor.AutoGen.Generator
             }
             // (In a data type's own initializer or constructor, = new Contact(), the object is only data, which JSON fills in:
             // its methods can't be called here either way.)
-            if (IsDto(type) && Behaviour(type) is { } behaviour
-                && (type.AllInterfaces.Any(IsRemoteInterface) || oc.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault() is not { } within
-                    || _model.GetDeclaredSymbol(within, _ct) is not INamedTypeSymbol around || !IsDto(around)))
-                return Error(oc, $"'{type.Name}' isn't plain data: {behaviour}, which can't run in the browser; create a class or record with only properties");
+            if (IsDto(type) && type.AllInterfaces.Any(IsRemoteInterface))
+                return Error(oc, $"'{type.Name}' isn't plain data: it implements a [Remote] interface, which can't run in the browser; create a class or record with only data");
             if (IsDto(type)) WarnUnknown(type, oc);
             if (IsDto(type) && Layout(type) is { } layout) return Error(oc, $"'{type.Name}' can't be made in the browser: {layout}");
             if (IsDto(type) && Plain(type, ctor)) return Nested(ObjectLiteral(type, ctor, args, oc.Initializer, oc), oc.Initializer);
@@ -3292,6 +3308,9 @@ namespace Blazor.AutoGen.Generator
         // parameter, the actual value or the object name the framework adds. An app's own exception class works when its
         // constructors only pass their parameters on (: base(message), : this(...)); anything else in them is .NET code.
         // values: the arguments' types before they are boxed, for the actual value's text.
+        // An error that says which .NET exception it is, for a catch by type.
+        private static string Typed(string type, string error) => type == "System.Exception" ? error : "$ex(" + Str(type) + ", " + error + ")";
+
         private string ExceptionMessage(INamedTypeSymbol created, IMethodSymbol ctor, IReadOnlyList<string> args, IReadOnlyList<ITypeSymbol?> values, SyntaxNode node, int depth)
         {
             var type = ctor.ContainingType;
@@ -3340,7 +3359,14 @@ namespace Blazor.AutoGen.Generator
                     if (value is IParameterReferenceOperation parameter && parameter.Parameter.Ordinal < args.Count) passed.Add(args[parameter.Parameter.Ordinal]);
                     else if (value.ConstantValue is { HasValue: true } constant) passed.Add(Literal(constant.Value, node));
                     else if (a.ArgumentKind == ArgumentKind.DefaultValue && a.Parameter!.HasExplicitDefaultValue) passed.Add(Literal(a.Parameter.ExplicitDefaultValue, node));
-                    else return Error(node, $"'{type.Name}'s constructor computes the message in .NET code; pass its parameters to the base constructor as they are");
+                    else if ((a.Syntax as ArgumentSyntax)?.Expression is { } computed)
+                    {
+                        // (Made from the constructor's parameters, which are the arguments given.)
+                        var code = Apart(null, () => { Use(computed.SyntaxTree); return Value(computed); });
+                        passed.Add("((" + string.Join(", ", ctor.Parameters.Select(p => Name(p.Name))) + ") => " + Wrap(code) + ")(" + string.Join(", ", args) + ")");
+                        continue;
+                    }
+                    else return Error(node, $"'{type.Name}'s constructor computes the message in .NET code that can't be translated");
                     passed[passed.Count - 1] = Converted(passed[passed.Count - 1], origin, a.Parameter!.Type); // a char to an int, an int to a float
                 }
             }
@@ -3413,7 +3439,10 @@ namespace Blazor.AutoGen.Generator
         };
 
         // A DTO as the plain object JSON makes of it: every property, by its JSON name, with its value or its default.
-        private string ObjectLiteral(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, InitializerExpressionSyntax? initializer, SyntaxNode node)
+        private string ObjectLiteral(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, InitializerExpressionSyntax? initializer, SyntaxNode node) =>
+            AsTagged(type, Literal(type, ctor, args, initializer, node));
+
+        private string Literal(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, InitializerExpressionSyntax? initializer, SyntaxNode node)
         {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             var evaluated = new List<(string Name, string Code)>(); // the values given, in the order C# evaluates them
@@ -3566,7 +3595,7 @@ namespace Blazor.AutoGen.Generator
             var written = DefineGetters(type, w, node) && Constructor(type, ctor, w, node);
             _recording = recording;
             if (!written) return "undefined";
-            return "((" + string.Join(", ", ctor.Parameters.Select(p => Name(p.Name))) + ") => {\n  const $this = " + Zeros(type, node) + ";\n" + w + "  return $this;\n})("
+            return "((" + string.Join(", ", ctor.Parameters.Select(p => Name(p.Name))) + ") => {\n  const $this = " + AsTagged(type, Zeros(type, node)) + ";\n" + w + "  return $this;\n})("
                    + string.Join(", ", args) + ")";
         }
 

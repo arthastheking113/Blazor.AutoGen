@@ -177,6 +177,8 @@ namespace Blazor.AutoGen.Generator
                 if (Bases(n).FirstOrDefault(b => b.GetMembers().OfType<IMethodSymbol>().Any(m => m.Name is "ToString" or "PrintMembers" && !m.IsStatic
                         && (b.IsRecord ? m.DeclaringSyntaxReferences.Any(r => r.GetSyntax(_ct) is MethodDeclarationSyntax) : m.Name == "ToString" && m.Parameters.Length == 0))) is { } own)
                 {
+                    var written = own.GetMembers("ToString").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.Length == 0 && Source(m).Length > 0);
+                    if (CanOwn && written is not null && !own.IsGenericType && !Below(n, _ => true) && OwnMethod(written, written.DeclaringSyntaxReferences[0].GetSyntax(_ct)) is { } mine) return "($v => $v == null ? \"\" : " + mine + "($v))";
                     why = $"'{own.Name}' writes itself with .NET code (ToString), which isn't in the browser; write its properties";
                     return "0";
                 }
@@ -194,12 +196,14 @@ namespace Blazor.AutoGen.Generator
                     }
                     var printed = Bases(n).Reverse().SelectMany(b => b.GetMembers().OfType<IPropertySymbol>())
                         .Where(p => !p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod is not null).ToList();
-                    if (printed.FirstOrDefault(p => !IsData(p)) is { } computed)
-                    {
-                        why = $"'{n.Name}.{computed.Name}' is computed by .NET code, and the record's text shows it; write the properties";
-                        return "0";
-                    }
-                    return Written(n.Name + " { ", printed.Select(p => (p.Name + " = ", p.Type, Access(p))), printed.Count > 0 ? " }" : "}", out why);
+                    // (A computed one is written too, by its getter.)
+                    foreach (var p in printed)
+                        if (!IsData(p) && !Getter(p) && (!CanOwn || Source(p).Length == 0 && RecordedScript(p.ContainingType, ComputedKey(p)) is not { } known2 || Source(p).Length == 0 && RecordedScript(p.ContainingType, ComputedKey(p))!.StartsWith("!", StringComparison.Ordinal)))
+                        {
+                            why = $"'{n.Name}.{p.Name}' is computed by .NET code, and the record's text shows it; write the properties";
+                            return "0";
+                        }
+                    return Written(n.Name + " { ", printed.Select(p => (p.Name + " = ", p.Type, IsData(p) || Getter(p) ? Access(p) : "\u0003" + Computed(p, p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault() ?? _model.SyntaxTree.GetRoot(_ct)))), printed.Count > 0 ? " }" : "}", out why);
                 }
             }
             // Any other class or struct writes its type's name; a query, one of .NET's internal types.
@@ -214,7 +218,7 @@ namespace Blazor.AutoGen.Generator
                 var parts = new List<string>();
                 foreach (var (label, memberType, access) in members)
                 {
-                    parts.Add(label + "${" + TextCode(memberType, making, out bad) + "($v" + access + ")}");
+                    parts.Add(label + "${" + TextCode(memberType, making, out bad) + (access[0] == '\u0003' ? "(" + access.Substring(1) + "($v))}" : "($v" + access + ")}"));
                     if (bad is not null) { bad = $"'{type.ToDisplayString()}' has '{access.TrimStart('.')}': {bad}"; return "0"; }
                 }
                 making.Remove(id);

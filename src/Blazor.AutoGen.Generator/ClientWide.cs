@@ -5,6 +5,22 @@ namespace Blazor.AutoGen.Generator
     internal static class ClientWide
     {
         internal const string Script = """
+            // ---- types: $as names the type of an object of a hierarchy, $isa tests it; $virtual calls the method its type has.
+            const $ty = Symbol("type");
+            const $as = (type, o) => { if (o != null) o[$ty] = type; return o; };
+            const $isa = (o, types) => o != null && types.includes(o[$ty]);
+            const $virtual = (methods, o, ...a) => methods[o[$ty]](o, ...a);
+            // An exception made here says its type; one the runtime (or the browser) throws is told by its message.
+            const $ex = (type, e) => { e.$t = type; return e; };
+            const $xt = e => e?.$t ?? (m => /^Object reference not set/.test(m) ? "System.NullReferenceException" : /^Value cannot be null/.test(m) ? "System.ArgumentNullException" : /^Attempted to divide by zero/.test(m) ? "System.DivideByZeroException"
+              : /^Index was outside the bounds of the array/.test(m) ? "System.IndexOutOfRangeException" : /^The given key '[^]*' was not present in the dictionary/.test(m) ? "System.Collections.Generic.KeyNotFoundException"
+              : /^(The input string '[^]*' was not in a correct format|Input string was not in a correct format|String '[^]*' was not recognized as a valid|The DateTime represented by the string)/.test(m) ? "System.FormatException"
+              : /^(Value was either too large or too small|Arithmetic operation resulted in an overflow|Negating the minimum value|TimeSpan overflowed|The duration cannot be returned)/.test(m) ? "System.OverflowException"
+              : /^(The JSON value could not be converted|JSON deserialization for type)/.test(m) || e instanceof SyntaxError ? "System.Text.Json.JsonException" : /^(Sequence contains|Collection was modified|Nullable object must have a value|Queue empty|Stack empty|Unable to sort|Each parameter in the deserialization)/.test(m) ? "System.InvalidOperationException"
+              : /^Non-exhaustive switch expression/.test(m) ? "System.Runtime.CompilerServices.SwitchExpressionException" : /^(HTTP \d+$|Failed to fetch|NetworkError|Load failed)/.test(m) ? "System.Net.Http.HttpRequestException"
+              : /^(An item with the same key|Offset and length were out of bounds|'[^]*' cannot be greater than|\.NET number values|TimeSpan does not accept|The string being searched|String cannot be of zero length|Value of flags)/.test(m) || /\(Parameter '(options|oldValue|offset)'\)$/.test(m) ? "System.ArgumentException"
+              : /\(Parameter '\w*'\)/.test(m) || /un-representable DateTime/.test(m) ? "System.ArgumentOutOfRangeException" : "System.Exception")($message(e) ?? "");
+            const $isx = (e, types) => types.includes($xt(e));
             // ---- text by a culture's rules, which are ICU's in .NET and in Intl. how: 0 the browser's language, 1 ignoring case, 2 and 3 the invariant
             // culture's (the root order, which English has).
             const $colls = [];

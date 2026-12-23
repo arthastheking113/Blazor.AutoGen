@@ -290,7 +290,7 @@ namespace Blazor.AutoGen.Generator
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.SetterKey(p), "!its accessors run code") };
             // A computed get-only property (not virtual): its getter is .NET code the app can't keep ("code:Name").
             if (p.SetMethod is null && !p.IsVirtual && !p.IsOverride && !p.IsAbstract && JsTranslator.RunsCode(p, ct))
-                return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.ComputedKey(p), "!computed") };
+                return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.ComputedKey(p), JsTranslator.RecordedComputedScript(p, model.Compilation, ct)) };
             // A virtual computed property: its getter, which an object of the type made in another project carries.
             if (JsTranslator.IsRecordedData(p.ContainingType) && JsTranslator.RecordedGetterScript(p, model.Compilation, ct) is { } getter)
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.GetterKey(p), getter) };
@@ -615,7 +615,7 @@ namespace Blazor.AutoGen.Generator
             // A JSON array's items as .NET reads them (read), a list's with a version (l).
             "const $items = (read, l) => (v, p) => { if (Array.isArray(v)) { if (l) $newList(v); if (read) v.forEach((x, i) => { v[i] = read(x, p + \"[\" + i + \"]\"); }); } return v; };\n" +
             // What .NET writes (see JsTranslator.JsonWrite): props [name, write, skip (1: when null; or a test for the default)].
-            "const $out = (v, props) => { if (v == null) return v; const o = {}; for (const [k, w, c] of props) { const x = v[k]; if (c === 1 ? x == null : c && c(x)) continue; o[k] = w ? w(x) : x; } return o; };\n" +
+            "const $out = (v, props) => { if (v == null) return v; const o = {}; for (const [k, w, c, g] of props) { const x = g ? g(v) : v[k]; if (c === 1 ? x == null : c && c(x)) continue; o[k] = w ? w(x) : x; } return o; };\n" +
             "const $fin = x => { if (x != null && !Number.isFinite(x)) throw new Error(\".NET number values such as positive and negative infinity cannot be written as valid JSON. To make it work when using 'JsonSerializer', consider specifying 'JsonNumberHandling.AllowNamedFloatingPointLiterals' (see https://learn.microsoft.com/dotnet/api/system.text.json.serialization.jsonnumberhandling).\"); return x; };\n" +
             // .NET writes half a surrogate pair as U+FFFD.
             "const $wstr = s => s == null ? s : s.replace(/[\\ud800-\\udbff][\\udc00-\\udfff]|[\\ud800-\\udfff]/g, m => m[1] ? m : \"\\ufffd\");\n" +
