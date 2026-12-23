@@ -1451,8 +1451,6 @@ can see (its own and its referenced projects'). If the app uses `[Remote]` inter
 otherwise add it to the server's `Program.cs`:
 
 ```csharp
-using Blazor.AutoGen;
-...
 app.MapStaticAssets();
 app.MapRemoteServices();
 ```
