@@ -104,7 +104,7 @@ public static partial class RemoteFromBrowser
         log.Add(await Try(async () => { await advanced.FailAsync("secret"); return "no"; }));
         using var cts = new CancellationTokenSource();
         log.Add(await calculator.AddAsync(1, 2, cts.Token) + await items.WaitAsync("w", cts.Token));
-        cts.CancelAfter(300);
+        cts.CancelAfter(2000); // (long enough for the request to reach a busy machine's server)
         log.Add(await Try(async () => "" + await items.HangAsync(cts.Token)));
         log.Add(await Try(async () => "" + await calculator.AddAsync(1, 2, cts.Token)));
         IPersonRepository? none = null;

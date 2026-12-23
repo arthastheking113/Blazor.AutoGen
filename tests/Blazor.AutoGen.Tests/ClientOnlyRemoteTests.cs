@@ -58,6 +58,22 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
     public Task Streamed_items_are_the_dotnet_clients() =>
         Same("Streams", () => RemoteFromBrowser.Streams(Client<IStreamingService>(), Client<IFaultService>()));
 
+    // The requests in the order they came, but for those made at once (Task.WhenAll), which come in any order: neighbors to one
+    // endpoint, put in the order of their bodies.
+    private string[] Sent()
+    {
+        var all = _requests.ToArray();
+        static string Endpoint(string request) => string.Join(' ', request.Split(' ').Take(2));
+        for (var i = 0; i < all.Length;)
+        {
+            var end = i + 1;
+            while (end < all.Length && Endpoint(all[end]) == Endpoint(all[i])) end++;
+            Array.Sort(all, i, end - i, StringComparer.Ordinal);
+            i = end;
+        }
+        return all;
+    }
+
     private async Task Same(string method, Func<Task<string>> dotnet)
     {
         var culture = CultureInfo.CurrentCulture;
@@ -65,13 +81,13 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
         try
         {
             var expected = await dotnet();
-            var sent = _requests.ToArray();
+            var sent = Sent();
             _requests.Clear();
             var script = "{ const f = fetch; globalThis.fetch = (u, i) => f(new URL(u, '" + _app.Urls.First() + "/'), i); }\n" + BlazorAutoGenScripts.Script
                          + "\nBlazorAutoGen.Test = { Run: () => BlazorAutoGen['TestClient.RemoteFromBrowser']." + method + "(1, 1, 1, 1, 1, 1) };";
             if (await Task.Run(() => ClientOnlyTests.InNode(script, "Test")) is not { } result) return; // no node here
             Assert.Equal(expected.Replace("\r\n", "\n"), result);
-            Assert.Equal(sent, _requests.ToArray());
+            Assert.Equal(sent, Sent());
         }
         finally { CultureInfo.CurrentCulture = culture; }
     }
