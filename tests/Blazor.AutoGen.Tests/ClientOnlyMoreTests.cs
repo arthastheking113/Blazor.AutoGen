@@ -14,6 +14,14 @@ public sealed class ClientOnlyMoreTests
 {
     private static (Engine Engine, Compilation Output) Run(string source) => ClientOnlyTests.Run("using System.Linq;\n" + source);
 
+    private static void InCulture(string name, Action test)
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(name);
+        try { test(); }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+    }
+
     // Number.prototype.toFixed as the spec (and V8) has it: the exact value, halfway rounded up ("let n be the larger").
     private const string SpecToFixed = """
         Number.prototype.toFixed = function (f) {
@@ -69,7 +77,8 @@ public sealed class ClientOnlyMoreTests
                 }
             }
             """);
-        SameAsDotnet(js, output, "M.Text");
+        // In a language, as a browser always is: without one (a build server's invariant culture), .NET leaves the dotless i as it is.
+        InCulture("en-US", () => SameAsDotnet(js, output, "M.Text"));
     }
 
     [Fact]
