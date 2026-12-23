@@ -1975,7 +1975,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { try { } catch (InvalidOperationException) { } } }")]
     [InlineData("BAG032", "public enum E { A } [ClientOnly] public static partial class Ui { public static string M(E e) => $\"{e}\"; }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(double d) => $\"{d:F2}\"; }")]
-    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static bool M(bool a, bool b) { a &= b; return a; } }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(string s) { var r = 1..2; return s[r]; } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static char M(char c) { c += (char)1; return c; } }")]
     [InlineData("BAG032", "public class A { } public class B : A { } [ClientOnly] public static partial class Ui { private static B? M(A a) => a as B; }")]
     [InlineData("BAG033", "public class Dto { } [ClientOnly] public static partial class Ui { public static void M(Dto d) { } }")]

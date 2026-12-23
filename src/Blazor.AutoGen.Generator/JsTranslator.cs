@@ -1454,8 +1454,23 @@ namespace Blazor.AutoGen.Generator
                     if (operation is not null && operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == index) is { } arg
                         && arg.ArgumentKind != ArgumentKind.DefaultValue && !(arg.Value.ConstantValue is { HasValue: true, Value: 0 }))
                         Error(arg.Syntax, "only the default value is supported for this argument");
+                if (template.Contains("{copy}") || template.Contains("{default}") || template.Contains("{copies}"))
+                {
+                    // A list's T, or an Array method's array's items: a struct's are copies, given to the predicate and returned.
+                    var item = (symbol.IsStatic ? ElementType(symbol.Parameters[0].Type) : symbol.ContainingType.TypeArguments[0])!;
+                    var copy = IsStructDto(item) ? "$v => " + Copy(item, "$v") : "undefined";
+                    if (symbol.Name == "Fill" && IsStructDto(item)) return Error(inv, "Array.Fill with a struct would put one object in every place; fill it in a loop with copies");
+                    template = template.Replace("{copy}", copy).Replace("{copies}", IsStructDto(item) ? ".map(" + copy + ")" : "").Replace("{default}", Default(item, inv));
+                    if (symbol.Name is "Find" or "FindLast" && IsStructDto(item)) template = Copy(item, template);
+                }
                 switch (Key((symbol.ReducedFrom ?? symbol).OriginalDefinition))
                 {
+                    // With options other than None, by .NET's steps (see $split).
+                    case "string.Split(char, System.StringSplitOptions)" or "string.Split(char[], System.StringSplitOptions)" or "string.Split(string, System.StringSplitOptions)"
+                        when operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 1) is { } options && options.ArgumentKind != ArgumentKind.DefaultValue && !(options.Value.ConstantValue is { HasValue: true, Value: 0 }):
+                        template = symbol.Parameters[0].Type is IArrayTypeSymbol ? "$split({this}, {0}, 2147483647, {1})"
+                            : IsString(symbol.Parameters[0].Type) ? "$split({this}, [{0}], 2147483647, {1}, true)" : "$split({this}, [{0}], 2147483647, {1})";
+                        break;
                     // Structs are copied into and out of a list, as .NET does.
                     case "System.Collections.Generic.List<T>.AddRange(System.Collections.Generic.IEnumerable<T>)" when args.Count == 1:
                         if (IsStructDto(symbol.ContainingType.TypeArguments[0])) template = "$addRange({this}, {0}, $v => " + Copy(symbol.ContainingType.TypeArguments[0], "$v") + ")";
@@ -1515,7 +1530,9 @@ namespace Blazor.AutoGen.Generator
                     case "System.Collections.Generic.List<T>.Remove(T)":
                     case "System.Collections.Generic.List<T>.Contains(T)":
                     case "System.Collections.Generic.List<T>.IndexOf(T)":
+                    case "System.Collections.Generic.List<T>.LastIndexOf(T)":
                     case "System.Array.IndexOf(T[], T)":
+                    case "System.Array.LastIndexOf(T[], T)":
                         if (ByValue(symbol.Parameters[symbol.Parameters.Length - 1].Type) is { } byValue) return Error(inv, byValue);
                         break;
                 }
@@ -1557,6 +1574,10 @@ namespace Blazor.AutoGen.Generator
             var span = d.ContainingType.ToDisplayString() == "System.MemoryExtensions"
                        && d.Name is "Contains" or "SequenceEqual" or "IndexOf" or "LastIndexOf" or "StartsWith" or "EndsWith" or "Sort"
                        && d.Parameters.FirstOrDefault() is { } spanned && IsSpan(spanned.Type);
+            // Array.Sort(array), (array, comparison) and (array, comparer) sort as a span's Sort does (a null array throws).
+            var arraySort = d.ContainingType.ToDisplayString() == "System.Array" && d.Name == "Sort" && d.IsGenericMethod && d.Parameters.Length is 1 or 2
+                            && d.Parameters[0].Type is IArrayTypeSymbol;
+            span |= arraySort;
             if (d.ContainingType.ToDisplayString() != "System.Linq.Enumerable" && !span) return null;
             if (operation is null) return Error(inv, "the call can't be resolved");
             var m = operation.TargetMethod;
@@ -1599,6 +1620,7 @@ namespace Blazor.AutoGen.Generator
             if (span)
                 for (var i = 0; i < ps.Length; i++)
                     if (code[i] is { } spanCode && IsSpan(ps[i].Type) && !(i == 0 && bound)) code[i] = "(" + Wrap(spanCode) + " ?? [])";
+            if (arraySort && code[0] is { } sortedArray) code[0] = "$notNull(" + sortedArray + ", \"array\")";
             // Struct items are copies, as .NET's are: a sequence's as they're read, and a delegate's arguments. An operator
             // that returns one item copies that instead, and reads its source as it is (a list stays a list: ElementAt's
             // message, Last's order).
@@ -1643,7 +1665,7 @@ namespace Blazor.AutoGen.Generator
             {
                 if (name == "Sort")
                 {
-                    if (ps.Length > 1 && IsSpan(ps[1].Type)) return Error(inv, "sorting keys and items together isn't supported; sort items that hold their key, by a comparison");
+                    if (ps.Length > 1 && (IsSpan(ps[1].Type) || ps[1].Type is IArrayTypeSymbol)) return Error(inv, "sorting keys and items together isn't supported; sort items that hold their key, by a comparison");
                     var sorted = source!;
                     if (ps.Length > 1 && Invoke(ps[1].Type) is not null)
                         return "$sort(" + Arg(0) + ", $notNull(" + Arg(1) + ", \"comparison\"), " + Str(ClrTypeName(sorted)) + ", true)";
@@ -1896,8 +1918,8 @@ namespace Blazor.AutoGen.Generator
             var type = _model.GetTypeInfo(ea.Expression, _ct).Type;
             if (ea.ArgumentList.Arguments.Count != 1) return Error(ea, "only one index is supported");
             var index = ea.ArgumentList.Arguments[0].Expression;
-            if (index is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } or RangeExpressionSyntax)
-                return Error(index, "^ indexes and ranges aren't supported");
+            if (UnwrapParens(index) is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } or RangeExpressionSyntax)
+                return FromEnd(ea, UnwrapParens(index), type, write);
             if (_model.GetSymbolInfo(ea, _ct).Symbol is IPropertySymbol { IsIndexer: true } indexer && Attribute(indexer, TemplateAttributeName) is { } template)
                 return Substitute(template, Wrap(Expr(ea.Expression)), new List<string> { Expr(index) }, ea);
             if (type is null || !IsListLike(type)) return Error(ea, "indexing works on strings, arrays and lists");
@@ -1911,6 +1933,30 @@ namespace Blazor.AutoGen.Generator
             if (IsSimple(receiver) && !byRef && !ComputedRead(ea.Expression))
                 return kind.Length == 0 ? receiver + "[$range(" + i + ", " + receiver + ".length)]" : receiver + "[$wi(" + receiver + ", " + i + kind + ")]";
             return "$ref(" + receiver + ", " + i + (kind.Length == 0 ? ", 0" : kind) + ").v";
+        }
+
+        // a[^i], as C# reads it: a[a.Length - i] (no check of i itself); a[i..j], as C# makes it: Substring of a string,
+        // GetSubArray of an array, Slice (GetRange) of a list. Index and Range values held in variables aren't supported.
+        private string FromEnd(ElementAccessExpressionSyntax ea, ExpressionSyntax index, ITypeSymbol? type, bool write)
+        {
+            if (type is null || !IsListLike(type) || type is not IArrayTypeSymbol && !IsString(type) && !IsList(type))
+                return Error(index, "^ indexes and ranges work on strings, arrays and lists");
+            var receiver = Expr(ea.Expression);
+            if (index is PrefixUnaryExpressionSyntax end)
+            {
+                var kind = RangeKind(type);
+                if (!write) return "$fromEnd(" + receiver + ", " + Expr(end.Operand) + (kind.Length == 0 ? ", 0" : kind) + ")";
+                if (!IsSimple(receiver)) return Error(ea, "assign it to a local first: a[^i] = x reads it twice");
+                return "$ref(" + receiver + ", " + receiver + ".length - " + Wrap(Expr(end.Operand)) + (kind.Length == 0 ? ", 0" : kind) + ").v";
+            }
+            if (write) return Error(ea, "a range can't be assigned to");
+            var range = (RangeExpressionSyntax)index;
+            string Bound(ExpressionSyntax? e, bool start) => e is null ? (start ? "0, false" : "0, true")
+                : UnwrapParens(e) is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } fromEnd ? Expr(fromEnd.Operand) + ", true"
+                : _model.GetTypeInfo(e, _ct).Type?.SpecialType == SpecialType.System_Int32 ? Expr(e) + ", false"
+                : Error(e, "an Index held in a variable isn't supported; write the number, or ^ and the number");
+            var copies = IsStructDto(ElementType(type)) ? ".map($v => " + Copy(ElementType(type)!, "$v") + ")" : "";
+            return "$slice(" + receiver + ", " + Bound(range.LeftOperand, true) + ", " + Bound(range.RightOperand, false) + ", " + (IsString(type) ? "0" : IsList(type) ? "2" : "1") + ")" + copies;
         }
 
         private static ExpressionSyntax? ArgumentSyntaxFor(IInvocationOperation? operation, int ordinal) =>
@@ -2029,7 +2075,7 @@ namespace Blazor.AutoGen.Generator
                 case SyntaxKind.BitwiseAndExpression:
                 case SyntaxKind.BitwiseOrExpression:
                 case SyntaxKind.ExclusiveOrExpression:
-                    if (IsBool(left) || IsBool(right)) return Error(b, "& | ^ on bools give numbers in JavaScript; use && or ||");
+                    if (IsBool(left) || IsBool(right)) return BoolOp(kind, IsNullable(left) || IsNullable(right) || IsNullable(result), Expr(b.Left), Expr(b.Right));
                     return Arithmetic(kind, result, Expr(b.Left), Expr(b.Right));
                 case SyntaxKind.LeftShiftExpression:
                 case SyntaxKind.RightShiftExpression:
@@ -2187,7 +2233,11 @@ namespace Blazor.AutoGen.Generator
                 if (_recording) return "$skip && $skip.has(" + Str(SkipKey(own)) + ") ? " + Wrap(DataValue(own.Type, a.Right)) + " : (" + Self(own) + " = " + DataValue(own.Type, a.Right) + ")";
             }
             if (a.Kind() is SyntaxKind.AndAssignmentExpression or SyntaxKind.OrAssignmentExpression or SyntaxKind.ExclusiveOrAssignmentExpression && IsBool(leftType))
-                return Error(a, "&= |= ^= on bools give numbers in JavaScript; write x = x && y");
+            {
+                var boolValue = Value(a.Right);
+                return ReadWrite(a.Left, Target(a.Left), a.Right, a, (t, r) => t + " = " + BoolOp(Compound[a.Kind()], IsNullable(leftType), r, boolValue))
+                       ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x & y");
+            }
             if (a.Kind() is not (SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression) && IsChar(leftType))
                 return Error(a, "compound assignment on a char isn't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
             if (UnwrapParens(a.Left) is MemberAccessExpressionSyntax member && StructMayBeReplaced(member.Expression, a.Right)) return ReplacedStruct(a, member, leftType);
@@ -2239,6 +2289,25 @@ namespace Blazor.AutoGen.Generator
                 .Any(n => n is LambdaExpressionSyntax or AnonymousMethodExpressionSyntax or LocalFunctionStatementSyntax && n.DescendantNodes().Any(Is));
         }
 
+        // & | ^ on bools: both sides run (JavaScript's would give a number), and bool? is three-valued: null & false is false,
+        // null | true is true, else null with a null.
+        private static string BoolOp(SyntaxKind kind, bool nullable, string x, string y)
+        {
+            if (!nullable)
+                return kind switch
+                {
+                    SyntaxKind.BitwiseAndExpression => "!!(" + Wrap(x) + " & " + Wrap(y) + ")",
+                    SyntaxKind.BitwiseOrExpression => "!!(" + Wrap(x) + " | " + Wrap(y) + ")",
+                    _ => "(" + Wrap(x) + " !== " + Wrap(y) + ")",
+                };
+            return "(($a, $b) => " + kind switch
+            {
+                SyntaxKind.BitwiseAndExpression => "$a === false || $b === false ? false : $a == null || $b == null ? null : true",
+                SyntaxKind.BitwiseOrExpression => "$a === true || $b === true ? true : $a == null || $b == null ? null : false",
+                _ => "$a == null || $b == null ? null : $a !== $b",
+            } + ")(" + x + ", " + y + ")";
+        }
+
         private string ReplacedStruct(AssignmentExpressionSyntax a, MemberAccessExpressionSyntax member, ITypeSymbol? leftType)
         {
             var simple = a.IsKind(SyntaxKind.SimpleAssignmentExpression);
@@ -2253,7 +2322,9 @@ namespace Blazor.AutoGen.Generator
             else
             {
                 value = Value(a.Right);
-                result = Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType))
+                result = Compound.TryGetValue(a.Kind(), out var binary) && IsBool(leftType) && binary is SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression or SyntaxKind.ExclusiveOrExpression
+                    ? BoolOp(binary, IsNullable(leftType), "$o", "$x")
+                    : Compound.TryGetValue(a.Kind(), out binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType))
                     ? Arithmetic(binary, leftType, "$o", "$x") : "$o " + a.OperatorToken.Text.TrimEnd('=') + " $x";
             }
             return "(($e) => (($o, $x) => " + write + " = " + result + ")(" + Member(member, member.Expression, write: false, receiverCode: "$e()") + ", " + value + "))(" + slot + ")";
@@ -3752,6 +3823,89 @@ namespace Blazor.AutoGen.Generator
             ["System.Collections.Generic.List<T>.Reverse()"] = "$bump({this}).reverse()",
             ["System.Array.IndexOf(T[], T)"] = "$indexOf($notNull({0}, \"array\"), {1})",
             ["System.Array.Empty()"] = "[]",
+            ["char.IsDigit(char)"] = "/^\\p{Nd}$/u.test({0})",
+            ["char.IsDigit(string, int)"] = "/^\\p{Nd}$/u.test($charAt({0}, {1}))",
+            ["char.IsLetter(char)"] = "/^\\p{L}$/u.test({0})",
+            ["char.IsLetter(string, int)"] = "/^\\p{L}$/u.test($charAt({0}, {1}))",
+            ["char.IsLetterOrDigit(char)"] = "/^[\\p{L}\\p{Nd}]$/u.test({0})",
+            ["char.IsLetterOrDigit(string, int)"] = "/^[\\p{L}\\p{Nd}]$/u.test($charAt({0}, {1}))",
+            ["char.IsUpper(char)"] = "/^\\p{Lu}$/u.test({0})",
+            ["char.IsUpper(string, int)"] = "/^\\p{Lu}$/u.test($charAt({0}, {1}))",
+            ["char.IsLower(char)"] = "/^\\p{Ll}$/u.test({0})",
+            ["char.IsLower(string, int)"] = "/^\\p{Ll}$/u.test($charAt({0}, {1}))",
+            ["char.IsNumber(char)"] = "/^\\p{N}$/u.test({0})",
+            ["char.IsNumber(string, int)"] = "/^\\p{N}$/u.test($charAt({0}, {1}))",
+            ["char.IsPunctuation(char)"] = "/^\\p{P}$/u.test({0})",
+            ["char.IsPunctuation(string, int)"] = "/^\\p{P}$/u.test($charAt({0}, {1}))",
+            ["char.IsSymbol(char)"] = "/^\\p{S}$/u.test({0})",
+            ["char.IsSymbol(string, int)"] = "/^\\p{S}$/u.test($charAt({0}, {1}))",
+            ["char.IsSeparator(char)"] = "/^\\p{Z}$/u.test({0})",
+            ["char.IsSeparator(string, int)"] = "/^\\p{Z}$/u.test($charAt({0}, {1}))",
+            ["char.IsControl(char)"] = "/^\\p{Cc}$/u.test({0})",
+            ["char.IsControl(string, int)"] = "/^\\p{Cc}$/u.test($charAt({0}, {1}))",
+            ["char.IsWhiteSpace(char)"] = "$wsOne.test({0})",
+            ["char.IsWhiteSpace(string, int)"] = "$wsOne.test($charAt({0}, {1}))",
+            ["char.IsSurrogate(char)"] = "/^[\\ud800-\\udfff]$/.test({0})",
+            ["char.IsSurrogate(string, int)"] = "/^[\\ud800-\\udfff]$/.test($charAt({0}, {1}))",
+            ["char.IsHighSurrogate(char)"] = "/^[\\ud800-\\udbff]$/.test({0})",
+            ["char.IsHighSurrogate(string, int)"] = "/^[\\ud800-\\udbff]$/.test($charAt({0}, {1}))",
+            ["char.IsLowSurrogate(char)"] = "/^[\\udc00-\\udfff]$/.test({0})",
+            ["char.IsLowSurrogate(string, int)"] = "/^[\\udc00-\\udfff]$/.test($charAt({0}, {1}))",
+            ["char.IsAscii(char)"] = "/^[\\0-\\x7f]$/.test({0})",
+            ["char.IsAsciiDigit(char)"] = "/^[0-9]$/.test({0})",
+            ["char.IsAsciiLetter(char)"] = "/^[A-Za-z]$/.test({0})",
+            ["char.IsAsciiLetterLower(char)"] = "/^[a-z]$/.test({0})",
+            ["char.IsAsciiLetterUpper(char)"] = "/^[A-Z]$/.test({0})",
+            ["char.IsAsciiLetterOrDigit(char)"] = "/^[A-Za-z0-9]$/.test({0})",
+            ["char.IsAsciiHexDigit(char)"] = "/^[0-9A-Fa-f]$/.test({0})",
+            ["char.IsAsciiHexDigitLower(char)"] = "/^[0-9a-f]$/.test({0})",
+            ["char.IsAsciiHexDigitUpper(char)"] = "/^[0-9A-F]$/.test({0})",
+            ["char.IsBetween(char, char, char)"] = "(($c, $a, $b) => $c >= $a && $c <= $b)({0}, {1}, {2})",
+            ["char.ToUpper(char)"] = "$case({0}, true)",
+            ["char.ToLower(char)"] = "$case({0}, false)",
+            ["char.ToUpperInvariant(char)"] = "$case({0}, true, true)",
+            ["char.ToLowerInvariant(char)"] = "$case({0}, false, true)",
+            ["System.Uri.EscapeDataString(string)"] = "$escData({0})",
+            ["string.IndexOf(char, int)"] = "$indexFrom({this}, {0}, {1})",
+            ["string.IndexOf(char, int, int)"] = "$indexFrom({this}, {0}, {1}, {2})",
+            ["string.LastIndexOf(char, int)"] = "$lastIndexFrom({this}, {0}, {1})",
+            ["string.LastIndexOf(char, int, int)"] = "$lastIndexFrom({this}, {0}, {1}, {2})",
+            ["string.IndexOfAny(char[])"] = "$indexAny({this}, {0})",
+            ["string.LastIndexOfAny(char[])"] = "$indexAny({this}, {0}, true)",
+            ["string.Split(char, int, System.StringSplitOptions)"] = "$split({this}, [{0}], {1}, {2})",
+            ["string.Split(char[], int)"] = "$split({this}, {0}, {1}, 0)",
+            ["string.Split(char[], int, System.StringSplitOptions)"] = "$split({this}, {0}, {1}, {2})",
+            ["string.Split(string, int, System.StringSplitOptions)"] = "$split({this}, [{0}], {1}, {2}, true)",
+            ["string.Split(string[], System.StringSplitOptions)"] = "$split({this}, {0}, 2147483647, {1}, true)",
+            ["string.Split(string[], int, System.StringSplitOptions)"] = "$split({this}, {0}, {1}, {2}, true)",
+            // {default}: T's default; {copy}: a struct item's copy, or undefined; {copies}: a struct list's items copied.
+            ["System.Collections.Generic.List<T>.Find(System.Predicate<T>)"] = "$find({this}, {0}, 0, {default}, {copy})",
+            ["System.Collections.Generic.List<T>.FindLast(System.Predicate<T>)"] = "$find({this}, {0}, 1, {default}, {copy})",
+            ["System.Collections.Generic.List<T>.FindIndex(System.Predicate<T>)"] = "$find({this}, {0}, 2, undefined, {copy})",
+            ["System.Collections.Generic.List<T>.FindIndex(int, System.Predicate<T>)"] = "$find({this}, {1}, 2, undefined, {copy}, {0})",
+            ["System.Collections.Generic.List<T>.FindLastIndex(System.Predicate<T>)"] = "$find({this}, {0}, 3, undefined, {copy})",
+            ["System.Collections.Generic.List<T>.Exists(System.Predicate<T>)"] = "($find({this}, {0}, 2, undefined, {copy}) >= 0)",
+            ["System.Collections.Generic.List<T>.TrueForAll(System.Predicate<T>)"] = "$trueForAll({this}, {0}, {copy})",
+            ["System.Collections.Generic.List<T>.FindAll(System.Predicate<T>)"] = "$newList($findAll({this}, {0}, {copy}){copies})",
+            ["System.Collections.Generic.List<T>.RemoveAll(System.Predicate<T>)"] = "$removeAll({this}, {0}, {copy})",
+            ["System.Collections.Generic.List<T>.ForEach(System.Action<T>)"] = "$forEach({this}, {0}, {copy})",
+            ["System.Collections.Generic.List<T>.ConvertAll(System.Converter<T, TOutput>)"] = "$newList($convertAll({this}, {0}, {copy}))",
+            ["System.Collections.Generic.List<T>.GetRange(int, int)"] = "$getRange({this}, {0}, {1}){copies}",
+            ["System.Collections.Generic.List<T>.Slice(int, int)"] = "$getRange({this}, {0}, {1}){copies}",
+            ["System.Collections.Generic.List<T>.RemoveRange(int, int)"] = "$removeRange({this}, {0}, {1})",
+            ["System.Collections.Generic.List<T>.InsertRange(int, System.Collections.Generic.IEnumerable<T>)"] = "$insertRange({this}, {0}, {1}, {copy})",
+            ["System.Collections.Generic.List<T>.LastIndexOf(T)"] = "$lastIndexOf({this}, {0})",
+            ["System.Array.Find(T[], System.Predicate<T>)"] = "$find($notNull({0}, \"array\"), {1}, 0, {default}, {copy})",
+            ["System.Array.FindLast(T[], System.Predicate<T>)"] = "$find($notNull({0}, \"array\"), {1}, 1, {default}, {copy})",
+            ["System.Array.FindIndex(T[], System.Predicate<T>)"] = "$find($notNull({0}, \"array\"), {1}, 2, undefined, {copy})",
+            ["System.Array.FindLastIndex(T[], System.Predicate<T>)"] = "$find($notNull({0}, \"array\"), {1}, 3, undefined, {copy})",
+            ["System.Array.Exists(T[], System.Predicate<T>)"] = "($find($notNull({0}, \"array\"), {1}, 2, undefined, {copy}) >= 0)",
+            ["System.Array.TrueForAll(T[], System.Predicate<T>)"] = "$trueForAll($notNull({0}, \"array\"), {1}, {copy})",
+            ["System.Array.FindAll(T[], System.Predicate<T>)"] = "$findAll($notNull({0}, \"array\"), {1}, {copy}){copies}",
+            ["System.Array.ConvertAll(TInput[], System.Converter<TInput, TOutput>)"] = "$convertAll($notNull({0}, \"array\"), {1}, {copy})",
+            ["System.Array.LastIndexOf(T[], T)"] = "$lastIndexOf($notNull({0}, \"array\"), {1})",
+            ["System.Array.Reverse(T[])"] = "$notNull({0}, \"array\").reverse()",
+            ["System.Array.Fill(T[], T)"] = "$notNull({0}, \"array\").fill({1})",
         };
 
         // .NET's culture-sensitive searches: they follow ICU's collation (ignorable characters, canonical equivalence),
@@ -3759,6 +3913,7 @@ namespace Blazor.AutoGen.Generator
         private static readonly HashSet<string> CultureSearch = new(StringComparer.Ordinal)
         {
             "string.StartsWith(string)", "string.EndsWith(string)", "string.IndexOf(string)", "string.LastIndexOf(string)",
+            "string.IndexOf(string, int)", "string.IndexOf(string, int, int)", "string.LastIndexOf(string, int)", "string.LastIndexOf(string, int, int)",
         };
 
         // The members that take a StringComparison (the last argument), as JavaScript writes them for Ordinal and for
@@ -3769,6 +3924,8 @@ namespace Blazor.AutoGen.Generator
             ["string.StartsWith(string, System.StringComparison)"] = ("{this}.startsWith($notNull({0}, \"value\"))", "$ci({this}).startsWith($ci($notNull({0}, \"value\")))"),
             ["string.EndsWith(string, System.StringComparison)"] = ("{this}.endsWith($notNull({0}, \"value\"))", "$ci({this}).endsWith($ci($notNull({0}, \"value\")))"),
             ["string.IndexOf(string, System.StringComparison)"] = ("{this}.indexOf($notNull({0}, \"value\"))", "$ci({this}).indexOf($ci($notNull({0}, \"value\")))"),
+            ["string.IndexOf(string, int, System.StringComparison)"] = ("$indexFrom({this}, $notNull({0}, \"value\"), {1})", "$indexFrom({this}, $notNull({0}, \"value\"), {1}, undefined, true)"),
+            ["string.IndexOf(string, int, int, System.StringComparison)"] = ("$indexFrom({this}, $notNull({0}, \"value\"), {1}, {2})", "$indexFrom({this}, $notNull({0}, \"value\"), {1}, {2}, true)"),
             ["string.IndexOf(char, System.StringComparison)"] = ("{this}.indexOf({0})", "$ci({this}).indexOf($ci({0}))"),
             ["string.LastIndexOf(string, System.StringComparison)"] = ("{this}.lastIndexOf($notNull({0}, \"value\"))", "$ci({this}).lastIndexOf($ci($notNull({0}, \"value\")))"),
             ["string.Contains(string, System.StringComparison)"] = ("{this}.includes($notNull({0}, \"value\"))", "$ci({this}).includes($ci($notNull({0}, \"value\")))"),
@@ -3781,9 +3938,6 @@ namespace Blazor.AutoGen.Generator
         // Builtins whose other arguments must be left out (or 0): the JavaScript has no equivalent of them.
         private static readonly Dictionary<string, int[]> DefaultOnly = new()
         {
-            ["string.Split(char, System.StringSplitOptions)"] = new[] { 1 },
-            ["string.Split(string, System.StringSplitOptions)"] = new[] { 1 },
-            ["string.Split(char[], System.StringSplitOptions)"] = new[] { 1 },
         };
 
         private static string Key(IMethodSymbol m) =>

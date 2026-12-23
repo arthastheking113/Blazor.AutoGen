@@ -498,6 +498,47 @@ namespace Blazor.AutoGen.Generator
             "const $chars = v => typeof v === \"string\" ? v.split(\"\") : v;\n" +
             // The index is checked first: a call that throws hasn't changed the list.
             "const $removeAt = (l, i) => { $range(i, l.length, 1); $bump(l).splice(i, 1); };\n" +
+            // List<T>'s and Array's Find (how: 0), FindLast (1), FindIndex (2) and FindLastIndex (3), from a start for
+            // FindIndex; d: the default for none; c: a struct's copy, for the predicate.
+            "const $find = (l, f, how, d, c, from) => {\n" +
+            "  if (from !== undefined && (from < 0 || from > l.length)) throw new Error(\"Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'startIndex')\");\n" +
+            "  $notNull(f, \"match\"); const last = how & 1;\n" +
+            "  for (let i = last ? l.length - 1 : from ?? 0; last ? i >= 0 : i < l.length; last ? i-- : i++) if (f(c ? c(l[i]) : l[i])) return how & 2 ? i : l[i];\n" +
+            "  return how & 2 ? -1 : d;\n" +
+            "};\n" +
+            "const $findAll = (l, f, c) => { $notNull(f, \"match\"); return l.filter(x => f(c ? c(x) : x)); };\n" +
+            "const $trueForAll = (l, f, c) => { $notNull(f, \"match\"); for (let i = 0; i < l.length; i++) if (!f(c ? c(l[i]) : l[i])) return false; return true; };\n" +
+            "const $convertAll = (l, f, c) => { $notNull(f, \"converter\"); const r = []; for (let i = 0; i < l.length; i++) r.push(f(c ? c(l[i]) : l[i])); return r; };\n" +
+            // RemoveAll by .NET's steps: what the predicate sees of the list as it goes, and the version moved if one went.
+            "const $removeAll = (l, f, c) => {\n" +
+            "  $notNull(f, \"match\"); const t = x => f(c ? c(x) : x);\n" +
+            "  let k = 0; while (k < l.length && !t(l[k])) k++;\n" +
+            "  if (k >= l.length) return 0;\n" +
+            "  let i = k + 1;\n" +
+            "  while (i < l.length) { while (i < l.length && t(l[i])) i++; if (i < l.length) l[k++] = l[i++]; }\n" +
+            "  const n = l.length - k; $bump(l).length = k; return n;\n" +
+            "};\n" +
+            "const $forEach = (l, f, c) => { $notNull(f, \"action\"); const v = l[$ver]; for (let i = 0; i < l.length; i++) { if (l[$ver] !== v) break; f(c ? c(l[i]) : l[i]); } if (l[$ver] !== v) throw new Error(\"Collection was modified; enumeration operation may not execute.\"); };\n" +
+            "const $rangeArgs = (l, i, n) => { if (i < 0) throw new Error(\"Non-negative number required. (Parameter 'index')\"); if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'count')\"); if (l.length - i < n) throw new Error(\"Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.\"); };\n" +
+            "const $getRange = (l, i, n) => { $rangeArgs(l, i, n); return $newList(l.slice(i, i + n)); };\n" +
+            "const $removeRange = (l, i, n) => { $rangeArgs(l, i, n); if (n > 0) $bump(l).splice(i, n); };\n" +
+            // A list or an array is inserted at once, a query item by item (as .NET's InsertRange does an ICollection<T>, or not).
+            "const $insertRange = (l, i, v, copy) => {\n" +
+            "  $notNull(v, \"collection\");\n" +
+            "  if (i < 0 || i > l.length) throw new Error(\"Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')\");\n" +
+            "  if (Array.isArray(v)) { let a = [...v]; if (copy) a = a.map(copy); if (a.length) $bump(l).splice(i, 0, ...a); }\n" +
+            "  else for (const x of $chars(v)) $insert(l, i++, copy ? copy(x) : x);\n" +
+            "};\n" +
+            "const $lastIndexOf = (a, x) => { for (let i = a.length - 1; i >= 0; i--) if (a[i] === x || a[i] !== a[i] && x !== x) return i; return -1; };\n" +
+            // a[^i]: from the end; a[i..j] of a string (0, as Substring), an array (1) or a list (2, as GetRange).
+            "const $fromEnd = (a, i, k) => a[$range(a.length - i, a.length, k)];\n" +
+            "const $slice = (a, i, ie, j, je, k) => {\n" +
+            "  const n = a.length; if (ie) i = n - i; if (je) j = n - j;\n" +
+            "  if (k === 0) return $sub(a, i, j - i);\n" +
+            "  if (k === 2) return $getRange(a, i, j - i);\n" +
+            "  if (j < 0 || j > n || i < 0 || i > j) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'length')\");\n" +
+            "  return a.slice(i, j);\n" +
+            "};\n" +
             "const $wi = (l, i, k) => { $range(i, l.length, k); if ($versioned(l, k)) $bump(l); return i; };\n" +
             // a[i] = x: the array, the index and x are evaluated, then the array and the index checked, as .NET does.
             "const $set = (a, i, k, x) => { $range(i, a.length, k); if ($versioned(a, k)) $bump(a); return a[i] = x; };\n" +
@@ -820,6 +861,53 @@ namespace Blazor.AutoGen.Generator
             "const $isSep = (c, cs) => cs == null || !cs.length ? $wsOne.test(c) : cs.includes(c);\n" +
             "const $splitAny = (s, cs) => { const r = []; let from = 0; for (let i = 0; i < s.length; i++) if ($isSep(s[i], cs)) { r.push(s.slice(from, i)); from = i + 1; } r.push(s.slice(from)); return r; };\n" +
             "const $trimAny = (s, cs, how) => { let a = 0, b = s.length; if (how & 1) while (a < b && $isSep(s[a], cs)) a++; if (how & 2) while (b > a && $isSep(s[b - 1], cs)) b--; return s.slice(a, b); };\n" +
+            // Split with a count and options (1 RemoveEmptyEntries, 2 TrimEntries), by .NET's steps (SplitInternal): seps is
+            // the chars (none: white space) or, strs, the strings, the first of them that matches at a place (none: white space).
+            "const $split = (s, seps, count, opt, strs) => {\n" +
+            "  const l = s.length;\n" +
+            "  if (count < 0) throw new Error(\"count ('\" + $numI(count) + \"') must be a non-negative value. (Parameter 'count')\\nActual value was \" + $numI(count) + \".\");\n" +
+            "  if (opt & ~3) throw new Error(\"Value of flags is invalid. (Parameter 'options')\");\n" +
+            "  const one = () => { if (count === 0) return []; const c = opt & 2 ? $trim(s, 3) : s; return opt & 1 && !c.length ? [] : [c]; };\n" +
+            "  if (strs && (seps == null || !seps.length)) { strs = false; seps = null; }\n" +
+            "  if (count <= 1 || !l) return one();\n" +
+            "  const at = [], len = [];\n" +
+            "  for (let i = 0; i < l; ) {\n" +
+            "    let n = 0;\n" +
+            "    if (!strs) n = $isSep(s[i], seps) ? 1 : 0; else for (const x of seps) if (x != null && x.length && s.startsWith(x, i)) { n = x.length; break; }\n" +
+            "    if (n) { at.push(i); len.push(n); i += n; } else i++;\n" +
+            "  }\n" +
+            "  if (!at.length) return one();\n" +
+            "  const r = []; let from = 0;\n" +
+            "  if (!opt) { const k = Math.min(at.length, count - 1); for (let i = 0; i < k; i++) { r.push(s.slice(from, at[i])); from = at[i] + len[i]; } r.push(s.slice(from)); return r; }\n" +
+            "  const part = (a, b) => opt & 2 ? $trim(s.slice(a, b), 3) : s.slice(a, b);\n" +
+            "  for (let i = 0; i < at.length; i++) {\n" +
+            "    const e = part(from, at[i]);\n" +
+            "    if (e.length || !(opt & 1)) r.push(e);\n" +
+            "    from = at[i] + len[i];\n" +
+            "    if (r.length === count - 1) { if (opt & 1) while (++i < at.length) { if (part(from, at[i]).length) break; from = at[i] + len[i]; } break; }\n" +
+            "  }\n" +
+            "  const e = part(from); if (e.length || !(opt & 1)) r.push(e);\n" +
+            "  return r;\n" +
+            "};\n" +
+            // IndexOf from a start (and for a count), LastIndexOf back from one, with .NET's checks; ci: ignoring case.
+            "const $indexFrom = (s, v, i, n, ci) => {\n" +
+            "  const l = s.length;\n" +
+            "  if (i >>> 0 > l || i < 0) throw new Error(\"Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'startIndex')\");\n" +
+            "  if (n === undefined) n = l - i; else if (n < 0 || n > l - i) throw new Error(\"Count must be positive and count must refer to a location within the string/array/collection. (Parameter 'count')\");\n" +
+            "  if (ci) { s = $ci(s); v = $ci(v); }\n" +
+            "  return s.slice(0, i + n).indexOf(v, i);\n" +
+            "};\n" +
+            "const $lastIndexFrom = (s, c, i, n) => {\n" +
+            "  if (!s.length) return -1;\n" +
+            "  if (i < 0 || i >= s.length) throw new Error(\"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'startIndex')\");\n" +
+            "  if (n === undefined) n = i + 1; else if (n < 0 || n > i + 1) throw new Error(\"Count must be positive and count must refer to a location within the string/array/collection. (Parameter 'count')\");\n" +
+            "  const r = s.lastIndexOf(c, i); return r > i - n ? r : -1;\n" +
+            "};\n" +
+            "const $indexAny = (s, cs, last) => { $notNull(cs, \"anyOf\"); for (let i = last ? s.length - 1 : 0; last ? i >= 0 : i < s.length; last ? i-- : i++) if (cs.includes(s[i])) return i; return -1; };\n" +
+            // char.IsDigit(s, i) and the others of a string's char.
+            "const $charAt = (s, i) => { $notNull(s, \"s\"); if (i < 0 || i >= s.length) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'index')\"); return s[i]; };\n" +
+            // Uri.EscapeDataString: all but A-Z a-z 0-9 - _ . ~ as UTF-8, half a surrogate pair as U+FFFD.
+            "const $escData = s => { $notNull(s, \"stringToEscape\"); let w = \"\"; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) { w += s[i] + s[++i]; } else w += c >= 0xd800 && c < 0xe000 ? \"\\ufffd\" : s[i]; } return encodeURIComponent(w).replace(/[!'()*]/g, c => \"%\" + c.charCodeAt(0).toString(16).toUpperCase()); };\n" +
             "const $blank = s => s == null || $wsAll.test(s);\n" +
             "const $pad = (s, n, c, left) => { if (s.length >= 0 && n < 0) throw new Error(\"totalWidth ('\" + $numI(n) + \"') must be a non-negative value. (Parameter 'totalWidth')\\nActual value was \" + $numI(n) + \".\"); return left ? s.padStart(n, c) : s.padEnd(n, c); };\n" +
             "const $eq = (a, b, ci) => (a ?? null) === (b ?? null) || !!ci && a != null && b != null && $ci(a) === $ci(b);\n" +
