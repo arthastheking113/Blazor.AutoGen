@@ -592,7 +592,7 @@ namespace Blazor.AutoGen.Generator
             "};\n" +
             // List.Sort, step by step as .NET's: it isn't stable, and items that compare equal must end up in the same order.
             // (ArraySortHelper<T>: insertion sort up to 16, else quicksort by a median of three, else heapsort.)
-            "const $sort = (l, compare, type) => {\n" +
+            "const $sort = (l, compare, type, array) => {\n" +
             "  const wrong = () => new Error(\"Unable to sort because the IComparer.Compare() method returns inconsistent results. Either a value does not compare equal to itself, or one value repeatedly compared to another value yields different results. IComparer: 'System.Comparison`1[\" + type + \"]'.\");\n" +
             "  const c = (a, b) => { try { return compare(a, b); } catch (e) { throw e?.message === \"Index was outside the bounds of the array.\" ? wrong() : new Error(\"Failed to compare two elements in the array.\"); } };\n" +
             "  const swap = (i, j) => { const t = l[i]; l[i] = l[j]; l[j] = t; }, order = (i, j) => { if (c(l[i], l[j]) > 0) swap(i, j); };\n" +
@@ -627,7 +627,7 @@ namespace Blazor.AutoGen.Generator
             "    }\n" +
             "  };\n" +
             "  intro(0, l.length, 2 * (32 - Math.clz32(l.length)));\n" +
-            "  $bump(l);\n" +
+            "  if (!array) $bump(l); // (an array has no version: a foreach over it carries on)\n" +
             "};\n" +
             "const $insert = (l, i, x) => { if (!(i <= l.length && i >= 0)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
@@ -705,6 +705,16 @@ namespace Blazor.AutoGen.Generator
             "  if (Array.isArray(s) && Array.isArray(t) && s.length !== t.length) return false;\n" +
             "  const a = $qIter(s), b = $qIter(t);\n" +
             "  for (;;) { const x = a.next(), y = b.next(); if (x.done || y.done) return x.done && y.done; if (!$qSame($qKey(x.value, key), $qKey(y.value, key))) return false; }\n" +
+            "};\n" +
+            // MemoryExtensions' searches of a span (an array, or a string's chars): how 0 IndexOf, 1 LastIndexOf, 2 StartsWith,
+            // 3 EndsWith, of an item or (seq) of a run of items, found as Contains finds them.
+            "const $qFind = (s, v, how, seq, key) => {\n" +
+            "  const items = x => (typeof x === \"string\" ? x.split(\"\") : x).map(y => $qKey(y, key));\n" +
+            "  const a = items(s), b = seq ? items(v) : [$qKey(v, key)], at = i => b.every((x, j) => $qSame(a[i + j], x));\n" +
+            "  if (how > 1) return b.length <= a.length && at(how === 2 ? 0 : a.length - b.length);\n" +
+            "  if (how === 0) { for (let i = 0; i + b.length <= a.length; i++) if (at(i)) return i; return -1; }\n" +
+            "  for (let i = a.length - b.length; i >= 0; i--) if (at(i)) return i;\n" +
+            "  return -1;\n" +
             "};\n" +
             // First, Last, Single and their OrDefault: f the predicate (undefined: none), d [the default] (undefined: throw).
             "const $qNone = (f, d) => { if (d) return d[0]; throw new Error(f === undefined ? \"Sequence contains no elements\" : \"Sequence contains no matching element\"); };\n" +
@@ -801,6 +811,11 @@ namespace Blazor.AutoGen.Generator
             "const $wsClass = \"[\\\\t-\\\\r \\\\x85\\\\xa0\\\\u1680\\\\u2000-\\\\u200a\\\\u2028\\\\u2029\\\\u202f\\\\u205f\\\\u3000]\";\n" +
             "const $wsStart = new RegExp(\"^\" + $wsClass + \"+\"), $wsEnd = new RegExp($wsClass + \"+$\"), $wsAll = new RegExp(\"^\" + $wsClass + \"*$\");\n" +
             "const $trim = (s, how) => { if (how & 1) s = s.replace($wsStart, \"\"); if (how & 2) s = s.replace($wsEnd, \"\"); return s; };\n" +
+            // Split and Trim by chars: none (null or empty) is .NET's white space.
+            "const $wsOne = new RegExp(\"^\" + $wsClass + \"$\");\n" +
+            "const $isSep = (c, cs) => cs == null || !cs.length ? $wsOne.test(c) : cs.includes(c);\n" +
+            "const $splitAny = (s, cs) => { const r = []; let from = 0; for (let i = 0; i < s.length; i++) if ($isSep(s[i], cs)) { r.push(s.slice(from, i)); from = i + 1; } r.push(s.slice(from)); return r; };\n" +
+            "const $trimAny = (s, cs, how) => { let a = 0, b = s.length; if (how & 1) while (a < b && $isSep(s[a], cs)) a++; if (how & 2) while (b > a && $isSep(s[b - 1], cs)) b--; return s.slice(a, b); };\n" +
             "const $blank = s => s == null || $wsAll.test(s);\n" +
             "const $pad = (s, n, c, left) => { if (s.length >= 0 && n < 0) throw new Error(\"totalWidth ('\" + $numI(n) + \"') must be a non-negative value. (Parameter 'totalWidth')\\nActual value was \" + $numI(n) + \".\"); return left ? s.padStart(n, c) : s.padEnd(n, c); };\n" +
             "const $eq = (a, b, ci) => (a ?? null) === (b ?? null) || !!ci && a != null && b != null && $ci(a) === $ci(b);\n" +

@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   each time, and a list changed while it's read throws. Exceptions and their messages are .NET's. Text is ordered with
   `StringComparer.Ordinal` or `OrdinalIgnoreCase` (BAG032 without one: .NET's default order is the culture's).
   A query sent as JSON, or given to `JsObject`, is sent as its items, and `new List<T>(query)` copies struct items, as .NET does.
+- **Added: C# 14's span methods on arrays, and `Split` and `Trim` by chars.** `a.IndexOf(x)`, `LastIndexOf`,
+  `StartsWith`, `EndsWith` and `a.Sort()` (which C# 14 binds to `MemoryExtensions`) run as .NET runs them, a null array
+  as an empty span. `s.Split(',', ';')`, `s.Trim('x')`, `TrimStart` and `TrimEnd` of chars translate, with .NET's white
+  space when no chars are passed.
 
 ## [1.2.0] - 2026-12-21
 

@@ -1549,9 +1549,12 @@ namespace Blazor.AutoGen.Generator
         {
             var d = (symbol.ReducedFrom ?? symbol).OriginalDefinition;
             // C# 14 binds array.Contains(x) and array.SequenceEqual(other) to MemoryExtensions' span overloads, which do
-            // what Enumerable's do (the items' default equality, or the comparer passed).
-            var span = d.ContainingType.ToDisplayString() == "System.MemoryExtensions" && d.Name is "Contains" or "SequenceEqual"
-                       && d.Parameters.FirstOrDefault()?.Type.OriginalDefinition.ToDisplayString() is "System.ReadOnlySpan<T>" or "System.Span<T>";
+            // what Enumerable's do (the items' default equality, or the comparer passed), and lets arrays call its IndexOf,
+            // LastIndexOf, StartsWith, EndsWith and Sort. A span here is an array (a null one is empty), or a string's chars.
+            static bool IsSpan(ITypeSymbol t) => t.OriginalDefinition.ToDisplayString() is "System.ReadOnlySpan<T>" or "System.Span<T>";
+            var span = d.ContainingType.ToDisplayString() == "System.MemoryExtensions"
+                       && d.Name is "Contains" or "SequenceEqual" or "IndexOf" or "LastIndexOf" or "StartsWith" or "EndsWith" or "Sort"
+                       && d.Parameters.FirstOrDefault() is { } spanned && IsSpan(spanned.Type);
             if (d.ContainingType.ToDisplayString() != "System.Linq.Enumerable" && !span) return null;
             if (operation is null) return Error(inv, "the call can't be resolved");
             var m = operation.TargetMethod;
@@ -1559,7 +1562,10 @@ namespace Blazor.AutoGen.Generator
             var ps = m.Parameters;
             var name = d.Name;
 
-            static bool IsComparer(ITypeSymbol t) => t.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IComparer<T>" or "System.Collections.Generic.IEqualityComparer<T>";
+            static bool IsComparerType(ITypeSymbol t) => t.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IComparer<T>" or "System.Collections.Generic.IEqualityComparer<T>";
+            // (By the definition's parameter: Sort's comparer is a TComparer, constrained to be one.)
+            bool IsComparer(IParameterSymbol p) => IsComparerType(p.Type)
+                || p.Ordinal < d.Parameters.Length && d.Parameters[p.Ordinal].Type is ITypeParameterSymbol tp && tp.ConstraintTypes.Any(IsComparerType);
             ITypeSymbol? ItemType(ITypeSymbol? t) => IsString(t) ? _compilation.GetSpecialType(SpecialType.System_Char) : ElementType(t);
             static bool IsSequence(ITypeSymbol t) => t is IArrayTypeSymbol || t.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T;
             static IMethodSymbol? Invoke(ITypeSymbol t) => (t as INamedTypeSymbol)?.DelegateInvokeMethod;
@@ -1567,7 +1573,7 @@ namespace Blazor.AutoGen.Generator
             // A comparer: StringComparer.Ordinal ("", a string's own order and equality) or OrdinalIgnoreCase ("ci"); null, the default.
             string? comparer = null;
             // (Only one passed: C# 14's span Contains has an optional comparer, null when left out.)
-            foreach (var a in operation.Arguments.Where(a => a.Parameter is not null && IsComparer(a.Parameter.Type) && a.ArgumentKind == ArgumentKind.Explicit))
+            foreach (var a in operation.Arguments.Where(a => a.Parameter is not null && IsComparer(a.Parameter) && a.ArgumentKind == ArgumentKind.Explicit))
             {
                 if (Written(a) is not { } e || IsNullLiteral(e)) continue;
                 var property = _model.GetSymbolInfo(e, _ct).Symbol is IPropertySymbol p ? p.ContainingType.ToDisplayString() + "." + p.Name : null;
@@ -1577,7 +1583,7 @@ namespace Blazor.AutoGen.Generator
 
             // The arguments by parameter, comparers left out. Through ?. (list?.Count()), the source is the bound receiver.
             var bound = symbol.ReducedFrom is not null && inv.Expression is MemberBindingExpressionSyntax;
-            var passed = operation.Arguments.Where(a => a.Parameter is not null && !IsComparer(a.Parameter.Type) && !(bound && a.Parameter.Ordinal == 0)).ToList();
+            var passed = operation.Arguments.Where(a => a.Parameter is not null && !IsComparer(a.Parameter) && !(bound && a.Parameter.Ordinal == 0)).ToList();
             var translated = Arguments(passed, inv.ArgumentList);
             var code = new string?[ps.Length];
             var ordinals = passed.Select(a => a.Parameter!.Ordinal).OrderBy(o => o).ToList();
@@ -1587,6 +1593,10 @@ namespace Blazor.AutoGen.Generator
                 code[0] = _binding;
                 _guard = true; // used as a value: ConditionalAccess tests it for null first
             }
+            // A null array is an empty span (null.Contains(x) is false).
+            if (span)
+                for (var i = 0; i < ps.Length; i++)
+                    if (code[i] is { } spanCode && IsSpan(ps[i].Type) && !(i == 0 && bound)) code[i] = "(" + Wrap(spanCode) + " ?? [])";
             // Struct items are copies, as .NET's are: a sequence's as they're read, and a delegate's arguments. An operator
             // that returns one item copies that instead, and reads its source as it is (a list stays a list: ElementAt's
             // message, Last's order).
@@ -1615,7 +1625,7 @@ namespace Blazor.AutoGen.Generator
             // (By the method's definition: in funcs.FirstOrDefault(f), f is a TSource, the default, though it's a delegate.)
             var dps = d.Parameters;
             var fn = Enumerable.Range(1, Math.Max(ps.Length - 1, 0)).Where(i => Invoke(dps[i].Type) is not null).Select(i => (int?)i).FirstOrDefault();
-            var value = Enumerable.Range(1, Math.Max(ps.Length - 1, 0)).Where(i => Invoke(dps[i].Type) is null && !IsComparer(ps[i].Type)).Select(i => (int?)i).FirstOrDefault();
+            var value = Enumerable.Range(1, Math.Max(ps.Length - 1, 0)).Where(i => Invoke(dps[i].Type) is null && !IsComparer(ps[i])).Select(i => (int?)i).FirstOrDefault();
             ITypeSymbol? Returned(int? i) => i is { } at ? Invoke(ps[at].Type)?.ReturnType : null;
             string OrDefault() => name.EndsWith("OrDefault", StringComparison.Ordinal) ? "[" + (value is { } v ? Arg(v) : Default(source, inv)) + "]" : "undefined";
             string Flag(bool b) => b ? "true" : "false";
@@ -1623,8 +1633,26 @@ namespace Blazor.AutoGen.Generator
             string? Equality() => source is null ? null : ByValue(source);
             string Key() => comparer == "ci" ? "$ci" : "undefined";
 
-            var result = Op();
+            var result = span && name is not ("Contains" or "SequenceEqual") ? SpanOp() : Op();
             return returnsItem ? Copy(m.ReturnType, result) : result;
+
+            // MemoryExtensions' own: the searches as Contains finds, and Sort as List.Sort orders (in place, by .NET's steps).
+            string SpanOp()
+            {
+                if (name == "Sort")
+                {
+                    if (ps.Length > 1 && IsSpan(ps[1].Type)) return Error(inv, "sorting keys and items together isn't supported; sort items that hold their key, by a comparison");
+                    var sorted = source!;
+                    if (ps.Length > 1 && Invoke(ps[1].Type) is not null)
+                        return "$sort(" + Arg(0) + ", $notNull(" + Arg(1) + ", \"comparison\"), " + Str(ClrTypeName(sorted)) + ", true)";
+                    if (comparer is null && ps.Length > 1) return Error(inv, "only StringComparer.Ordinal and StringComparer.OrdinalIgnoreCase can be passed here: another comparer is .NET code");
+                    if (Ordered(sorted, comparer is not null) is { } why) return Error(inv, why + "; or pass a comparison: (a, b) => ...");
+                    return "$sort(" + Arg(0) + ", " + (comparer is null ? "$compare" : Order()) + ", undefined, true)";
+                }
+                if (Equality() is { } byValue) return Error(inv, byValue);
+                var how = name switch { "IndexOf" => "0", "LastIndexOf" => "1", "StartsWith" => "2", _ => "3" };
+                return Call("$qFind", Arg(0), Arg(1), how, Flag(IsSpan(ps[1].Type)), Key());
+            }
 
             string Op()
             {
@@ -3644,6 +3672,16 @@ namespace Blazor.AutoGen.Generator
             ["string.Trim()"] = "$trim({this}, 3)", // .NET's white space, which isn't JavaScript's
             ["string.TrimStart()"] = "$trim({this}, 1)",
             ["string.TrimEnd()"] = "$trim({this}, 2)",
+            // By chars: none (null or empty) is .NET's white space. (params ReadOnlySpan<char> is .NET 9's, which C# 13 picks.)
+            ["string.Trim(char)"] = "$trimAny({this}, [{0}], 3)",
+            ["string.TrimStart(char)"] = "$trimAny({this}, [{0}], 1)",
+            ["string.TrimEnd(char)"] = "$trimAny({this}, [{0}], 2)",
+            ["string.Trim(char[])"] = "$trimAny({this}, {0}, 3)",
+            ["string.TrimStart(char[])"] = "$trimAny({this}, {0}, 1)",
+            ["string.TrimEnd(char[])"] = "$trimAny({this}, {0}, 2)",
+            ["string.Trim(System.ReadOnlySpan<char>)"] = "$trimAny({this}, {0}, 3)",
+            ["string.TrimStart(System.ReadOnlySpan<char>)"] = "$trimAny({this}, {0}, 1)",
+            ["string.TrimEnd(System.ReadOnlySpan<char>)"] = "$trimAny({this}, {0}, 2)",
             ["string.Contains(string)"] = "{this}.includes($notNull({0}, \"value\"))",
             ["string.Contains(char)"] = "{this}.includes({0})",
            ["string.StartsWith(char)"] = "{this}.startsWith({0})",
@@ -3656,6 +3694,9 @@ namespace Blazor.AutoGen.Generator
             ["string.Replace(string, string)"] = "{this}.split($nonEmpty({0}, \"oldValue\")).join({1} ?? \"\")",
             ["string.Replace(char, char)"] = "{this}.split({0}).join({1})",
             ["string.Split(char, System.StringSplitOptions)"] = "{this}.split({0})",
+            ["string.Split(char[])"] = "$splitAny({this}, {0})",
+            ["string.Split(System.ReadOnlySpan<char>)"] = "$splitAny({this}, {0})",
+            ["string.Split(char[], System.StringSplitOptions)"] = "$splitAny({this}, {0})",
             // A null or empty separator splits nothing in .NET, and into chars in JavaScript: /(?!)/ never matches.
             ["string.Split(string, System.StringSplitOptions)"] = "{this}.split({0} || /(?!)/)",
             ["string.PadLeft(int)"] = "$pad({this}, {0}, \" \", true)",
@@ -3737,6 +3778,7 @@ namespace Blazor.AutoGen.Generator
         {
             ["string.Split(char, System.StringSplitOptions)"] = new[] { 1 },
             ["string.Split(string, System.StringSplitOptions)"] = new[] { 1 },
+            ["string.Split(char[], System.StringSplitOptions)"] = new[] { 1 },
         };
 
         private static string Key(IMethodSymbol m) =>

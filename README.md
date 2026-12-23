@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,323 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,334 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1614,12 +1614,15 @@ writes it as JSON, or reads the property).
 Of .NET's own members, these work:
 
 * **`string`:** `Length`, `[i]`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `Substring`, `Replace`,
-  `Split`, `Trim`, `TrimStart`, `TrimEnd`, `PadLeft`, `PadRight`, `ToUpper`, `ToLower` (and `Invariant`), `Equals`,
+  `Split` (by one char, a string or several chars), `Trim`, `TrimStart`, `TrimEnd` (of white space or the chars passed), `PadLeft`, `PadRight`, `ToUpper`, `ToLower` (and `Invariant`), `Equals`,
   `ToString`, `string.Join`, `IsNullOrEmpty`, `IsNullOrWhiteSpace`, `Empty`, `string.CompareOrdinal`, and `string.Compare` with
   `StringComparison.Ordinal` or `OrdinalIgnoreCase`.
 * **Lists and arrays:** `Count`, `Length`, `[i]`, `foreach`, `Add`, `AddRange`, `Insert`, `Remove`, `RemoveAt`, `Clear`,
   `Contains`, `IndexOf`, `Reverse`, `Sort` (of numbers, chars, bools and enums, or with a comparison:
   `items.Sort((a, b) => a.Price.CompareTo(b.Price))`, `names.Sort(string.CompareOrdinal)`), `ToArray`, `Array.IndexOf`, `Array.Empty`, collection expressions and spreads.
+  In C# 14, which lets an array call `MemoryExtensions`' span methods, also an array's `IndexOf`, `LastIndexOf`,
+  `StartsWith` and `EndsWith` (of an item or of a run of items, with `StringComparer.Ordinal` or `OrdinalIgnoreCase` or
+  without), and `Sort` in place (as `List.Sort` sorts, or with one of those comparers). A null array is an empty span there, as in .NET.
 * **LINQ:** `Where`, `Select`, `SelectMany`, `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Concat`, `Append`, `Prepend`,
   `Distinct`, `Reverse`, `DefaultIfEmpty`, `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Order`, `Zip` (with
   a result selector), `ToList`, `ToArray`, `Count`, `Any`, `All`, `Contains`, `SequenceEqual`, `First`, `Last`, `Single` and
@@ -1638,8 +1641,7 @@ Of .NET's own members, these work:
   `Floor`, `Ceiling`, `Truncate`, `Sqrt`, `Cbrt`, `Pow`, `Exp`, the logarithms and the trigonometric ones.
 * **Tasks:** `Task.Delay`, `WhenAll`, `FromResult`, `CompletedTask`, `ConfigureAwait`.
 
-In these forms: `Trim()` without characters, `IndexOf` and `LastIndexOf` without a start, `Split` with one separator and no
-options, `Math.Log(x)` with one argument. Among those that don't work yet: `List.Find` and `RemoveAll`, `Array.Sort`, `char.IsDigit`, `s[1..]`, ordering text by the culture (`a.CompareTo(b)`),
+In these forms: `IndexOf` and `LastIndexOf` without a start, `Split` without a count or options, `Math.Log(x)` with one argument. Among those that don't work yet: `List.Find` and `RemoveAll`, `Array.Sort`, `char.IsDigit`, `s[1..]`, ordering text by the culture (`a.CompareTo(b)`),
 `is { } x` and `Uri.EscapeDataString` (for a URL, `JsObject.Global("globalThis").Call<string>("encodeURIComponent", text)`). Your own browser APIs can be added with `[BrowserType]` and
 `[JsTemplate("...")]`, the way the types above are written.
 

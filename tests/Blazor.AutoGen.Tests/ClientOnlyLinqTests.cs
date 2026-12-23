@@ -198,6 +198,115 @@ public sealed class ClientOnlyLinqTests
         Assert.Equal("True,False,True", SameAsDotnet(js, output, "L.Span"));
     }
 
+    // C# 14 lets an array call MemoryExtensions' IndexOf, LastIndexOf, StartsWith, EndsWith and Sort (a.IndexOf(x),
+    // a.Sort()): found as Contains finds (NaN finds NaN), sorted in place by .NET's steps, a null array as an empty span.
+    // (Called by name: the tests compile as C# 12.)
+    [Fact]
+    public void Span_searches_and_sort_give_what_dotnet_gives()
+    {
+        var (js, output) = Run("""
+            namespace L
+            {
+                public struct P { public int X { get; set; } }
+                [ClientOnly]
+                public static partial class Spans
+                {
+                    private static string T(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    public static string Run()
+                    {
+                        double[] d = [1, double.NaN, 3, double.NaN, 1];
+                        int[] none = null!;
+                        string[] s = ["b", "a", "B", "a"];
+                        var r = new List<string>
+                        {
+                            MemoryExtensions.IndexOf<double>(d, double.NaN) + "," + MemoryExtensions.LastIndexOf<double>(d, double.NaN) + "," + MemoryExtensions.IndexOf<double>(d, 7),
+                            MemoryExtensions.IndexOf<double>(d, [3, double.NaN]) + "," + MemoryExtensions.LastIndexOf<double>(d, [1]) + "," + MemoryExtensions.IndexOf<double>(d, []) + "," + MemoryExtensions.LastIndexOf<double>(d, []) + "," + MemoryExtensions.IndexOf<double>(d, [1, 2, 3, 4, 5, 6]),
+                            MemoryExtensions.StartsWith<double>(d, [1, double.NaN]) + "," + MemoryExtensions.EndsWith<double>(d, [double.NaN, 1]) + "," + MemoryExtensions.StartsWith<double>(d, [3]) + "," + MemoryExtensions.EndsWith<double>(d, []) + "," + MemoryExtensions.EndsWith<double>([1], [0, 1]),
+                            MemoryExtensions.IndexOf<string>(s, "a") + "," + MemoryExtensions.LastIndexOf<string>(s, "a") + "," + MemoryExtensions.IndexOf<string>(s, ["a", "B"]),
+                            MemoryExtensions.IndexOf<int>(none, 1) + "," + MemoryExtensions.Contains<int>(none, 1) + "," + MemoryExtensions.SequenceEqual<int>(none, []) + "," + MemoryExtensions.StartsWith<int>(none, []),
+                            T(() => { int[] a = [5, 3, 9, 1, 3]; MemoryExtensions.Sort<int>(a); return string.Join(",", a); }),
+                            T(() => { double[] a = [2, double.NaN, -1, 0]; MemoryExtensions.Sort<double>(a); return string.Join(",", a); }),
+                            T(() => { int[] a = [5, 3, 9, 1]; MemoryExtensions.Sort<int>(a, (x, y) => y - x); return string.Join(",", a); }),
+                            T(() => { MemoryExtensions.Sort<int>(none); MemoryExtensions.Sort<int>(none, (x, y) => 0); return "sorted none"; }),
+                            T(() => { int[] a = [2, 1]; MemoryExtensions.Sort<int>(a, (Comparison<int>)null!); return "no"; }),
+                            T(() => { string[] a = ["b", "a", "B"]; MemoryExtensions.Sort<string, StringComparer>(a, StringComparer.Ordinal); return string.Join(",", a); }),
+                            T(() => { P[] a = [new P { X = 2 }, new P { X = 1 }]; MemoryExtensions.Sort<P>(a, (x, y) => { x.X = 9; return x.X - y.X; }); return a[0].X + "," + a[1].X; }),
+                            T(() => { var a = new int[20].Select((_, i) => (i * 7) % 20).ToArray(); var n = 0; foreach (var x in a) { if (n++ == 0) MemoryExtensions.Sort<int>(a); } return n + ":" + string.Join(",", a); }),
+                        };
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        Assert.Equal("""
+            1,3,-1
+            2,4,0,5,-1
+            True,True,False,True,False
+            1,3,1
+            -1,False,True,True
+            1,3,3,5,9
+            NaN,-1,0,2
+            9,5,3,1
+            sorted none
+            !Value cannot be null. (Parameter 'comparison')
+            B,a,b
+            1,2
+            20:0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19
+            """.Replace("\r\n", "\n"), SameAsDotnet(js, output, "L.Spans"));
+    }
+
+    // Split and Trim by chars: each char a separator, or trimmed; none (null or empty) is .NET's white space.
+    [Fact]
+    public void Split_and_trim_by_chars_give_what_dotnet_gives()
+    {
+        var (js, output) = Run("""
+            namespace L
+            {
+                [ClientOnly]
+                public static partial class Chars
+                {
+                    public static string Run()
+                    {
+                        char[] seps = [',', ';'];
+                        var r = new List<string>
+                        {
+                            string.Join("|", "a,b;;c,".Split(',', ';')) + "/" + string.Join("|", "a,b".Split(seps)) + "/" + string.Join("|", "a,,b".Split(seps, StringSplitOptions.None)),
+                            string.Join("|", "a b\tc\u00a0d\u200be".Split((char[])null!)) + "/" + string.Join("|", "a b".Split(new char[0])) + "/" + "".Split(',').Length,
+                            "xxaxx".Trim('x') + "/" + "xyaxyb".Trim('x', 'y') + "/" + "xya".TrimStart('x', 'y') + "/" + "axy".TrimEnd('y') + "/" + "axy".TrimStart('y'),
+                            "[" + " \u00a0a\u0085 ".Trim((char[])null!) + "][" + " a ".TrimEnd(new char[0]) + "][" + "xxx".Trim('x') + "][" + "\ud83d\ude00a".Trim('\ud83d') + "]",
+                        };
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        Assert.Equal("a|b||c|/a|b/a||b\na|b|c|d\u200be/a|b/1\na/axyb/a/ax/axy\n[a][ a][][\ude00a]", SameAsDotnet(js, output, "L.Chars"));
+    }
+
+    // .NET 10's span searches with a comparer, and .NET 9's StartsWith/EndsWith of one item.
+    [Fact]
+    public void Span_searches_with_a_comparer()
+    {
+        if (Environment.Version.Major < 10) return; // (the overloads are .NET 10's)
+        var (js, output) = Run("""
+            namespace L
+            {
+                [ClientOnly]
+                public static partial class Cmp
+                {
+                    public static string Run()
+                    {
+                        string[] s = ["b", "a", "B", "a"];
+                        return MemoryExtensions.IndexOf<string>(s, "B", StringComparer.OrdinalIgnoreCase) + "," + MemoryExtensions.LastIndexOf<string>(s, "A", StringComparer.OrdinalIgnoreCase)
+                            + "," + MemoryExtensions.StartsWith<string>(s, "B", StringComparer.OrdinalIgnoreCase) + "," + MemoryExtensions.EndsWith<string>(s, "a")
+                            + "," + MemoryExtensions.IndexOf<string>(s, ["A", "b"], StringComparer.OrdinalIgnoreCase) + "," + MemoryExtensions.StartsWith<string>(s, "B");
+                    }
+                }
+            }
+            """);
+        Assert.Equal("0,3,True,True,1,False", SameAsDotnet(js, output, "L.Cmp"));
+    }
+
     // A query sent as JSON is sent as its items, an array, as .NET writes it.
     [Fact]
     public void A_query_is_sent_as_its_items()
@@ -248,6 +357,9 @@ public sealed class ClientOnlyLinqTests
     [InlineData("dictionaries aren't supported", "public static int M(Dictionary<string, int> d) => d.Count();")]
     [InlineData("order by a number the server sends", "public class Ev { public DateTime When { get; set; } } private static IEnumerable<Ev> M(List<Ev> es) => es.OrderBy(e => e.When);")]
     [InlineData("select it, then pass StringComparer.Ordinal", "public class It { public string Name { get; set; } = \"\"; } private static string? M(List<It> i) => i.Max(x => x.Name);")]
+    [InlineData("current culture's rules", "public static void M(string[] a) => MemoryExtensions.Sort<string>(a);")]
+    [InlineData("sorting keys and items together", "public static void M(int[] k, string[] v) => MemoryExtensions.Sort<int, string>(k, v);")]
+    [InlineData("found by value", "public record R(int X); private static int M(R[] a, R r) => MemoryExtensions.IndexOf<R>(a, r);")]
     [InlineData("query syntax isn't supported", "public static int M(int[] a) => (from x in a where x > 1 select x).Count();")]
     public void Refused(string reason, string members)
     {
