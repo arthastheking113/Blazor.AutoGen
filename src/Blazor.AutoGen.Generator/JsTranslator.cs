@@ -782,8 +782,8 @@ namespace Blazor.AutoGen.Generator
                     return Error(e, "out variables are supported in int.TryParse and double.TryParse only");
                 case RangeExpressionSyntax:
                     return Error(e, "ranges aren't supported");
-                case QueryExpressionSyntax:
-                    return Error(e, "query syntax isn't supported; write the methods: items.Where(x => ...).Select(x => ...)");
+                case QueryExpressionSyntax q:
+                    return Query(q);
                 default:
                     return Error(e, "this expression isn't supported in a [ClientOnly] method");
             }
@@ -868,12 +868,7 @@ namespace Blazor.AutoGen.Generator
             var adds = new List<string>();
             foreach (var x in oc.Initializer?.Expressions ?? default)
             {
-                if (x is InitializerExpressionSyntax { RawKind: (int)SyntaxKind.ComplexElementInitializerExpression } pair && pair.Expressions.Count == 2 && !set)
-                    adds.Add("$h.put(" + Value(pair.Expressions[0]) + ", " + Value(pair.Expressions[1]) + ", 1)");
-                else if (x is AssignmentExpressionSyntax { Left: ImplicitElementAccessSyntax { ArgumentList.Arguments.Count: 1 } at } assigned && !set)
-                    adds.Add("$h.put(" + Value(at.ArgumentList.Arguments[0].Expression) + ", " + Value(assigned.Right) + ", 0)");
-                else if (set && x is not (InitializerExpressionSyntax or AssignmentExpressionSyntax))
-                    adds.Add("$h.put(" + Value(x) + ", undefined, 2)");
+                if (HashAdd("$h", x, set) is { } add) adds.Add(add);
                 else adds.Add(Error(x, "this initializer isn't supported; write { key, value }, [key] = value, or the set's items"));
             }
             if (oc.Initializer is { } init && HasAwait(init)) return Error(init, "assign the awaited values to locals first: an initializer here can't await");
@@ -929,6 +924,8 @@ namespace Blazor.AutoGen.Generator
                     return LocalName(local);
                 case IParameterSymbol parameter:
                     return Name(parameter.Name);
+                case IRangeVariableSymbol range:
+                    return Name(range.Name);
                 case IMethodSymbol method:
                     return MethodGroup(method, id);
                 case IPropertySymbol:
@@ -1929,10 +1926,28 @@ namespace Blazor.AutoGen.Generator
                         if (Ordered(keyType, comparer is not null) is { } why) return Error(inv, why);
                         return Call("$qMinBy", Arg(0), Arg(fn!.Value), Flag(name == "MaxBy"), Flag(source is { } item && (item.IsReferenceType || IsNullable(item))), Flag(keyType.IsReferenceType || IsNullable(keyType)), Order());
                     }
+                    case "Join": case "GroupJoin": case "LeftJoin": case "RightJoin":
+                    {
+                        if (Returned(2) is { } joined && ByValue(joined) is { } byKey) return Error(inv, byKey);
+                        return Call(name == "GroupJoin" ? "$qGroupJoin" : "$qJoin", Arg(0), Arg(1), Arg(2), Arg(3), Arg(4), comparer == "ci" ? "true" : "undefined",
+                            name == "LeftJoin" ? "[" + Default(ItemType(ps[1].Type), inv) + "]" : name == "RightJoin" ? "[" + Default(source, inv) + ", 1]" : "undefined");
+                    }
+                    case "ToLookup":
+                    {
+                        if (Returned(1) is { } looked && ByValue(looked) is { } byKey) return Error(inv, byKey);
+                        return Call("$qToLookup", Arg(0), Arg(1), dps.Length > 2 && dps[2].Name == "elementSelector" ? Arg(2) : "undefined", Flag(comparer == "ci"));
+                    }
+                    case "CountBy": case "AggregateBy":
+                    {
+                        if (Returned(1) is { } counted && ByValue(counted) is { } byKey) return Error(inv, byKey);
+                        // (AggregateBy's seed: a value, or a function of the key.)
+                        return name == "CountBy" ? Call("$qAggregateBy", Arg(0), Arg(1), "0", "($n) => $n + 1", Flag(comparer == "ci"), "false")
+                            : Call("$qAggregateBy", Arg(0), Arg(1), Arg(2), Arg(3), Flag(comparer == "ci"), Flag(Invoke(dps[2].Type) is not null));
+                    }
                     case "Chunk":
                         return Call("$qChunk", Arg(0), Arg(1));
                     default:
-                        return Error(inv, $"'Enumerable.{name}' isn't supported. The LINQ methods translated are Where, Select, SelectMany, Take, Skip, TakeWhile, SkipWhile, Concat, Append, Prepend, Distinct, DistinctBy, Reverse, DefaultIfEmpty, OrderBy, OrderByDescending, ThenBy, ThenByDescending, Order, OrderDescending, Zip, GroupBy, Union, Intersect, Except (and By), Chunk, Cast and OfType (to the items' own type), ToList, ToArray, ToDictionary, ToHashSet, Count, Any, All, Contains, SequenceEqual, First, Last, Single (and their OrDefault), ElementAt, ElementAtOrDefault, Sum, Average, Min, Max, MinBy, MaxBy, Aggregate, Range, Repeat and Empty");
+                        return Error(inv, $"'Enumerable.{name}' isn't supported. The LINQ methods translated are Where, Select, SelectMany, Take, Skip, TakeWhile, SkipWhile, Concat, Append, Prepend, Distinct, DistinctBy, Reverse, DefaultIfEmpty, OrderBy, OrderByDescending, ThenBy, ThenByDescending, Order, OrderDescending, Zip, GroupBy, Join, GroupJoin, LeftJoin, RightJoin, Union, Intersect, Except (and By), Chunk, Cast and OfType (to the items' own type), ToList, ToArray, ToDictionary, ToLookup, ToHashSet, Count, CountBy, AggregateBy, Any, All, Contains, SequenceEqual, First, Last, Single (and their OrDefault), ElementAt, ElementAtOrDefault, Sum, Average, Min, Max, MinBy, MaxBy, Aggregate, Range, Repeat and Empty");
                 }
             }
         }
@@ -2144,6 +2159,8 @@ namespace Blazor.AutoGen.Generator
                 return FromEnd(ea, UnwrapParens(index), type, write);
             if (_model.GetSymbolInfo(ea, _ct).Symbol is IPropertySymbol { IsIndexer: true } indexer && Attribute(indexer, TemplateAttributeName) is { } template)
                 return Substitute(template, Wrap(Expr(ea.Expression)), new List<string> { Expr(index) }, ea);
+            if (type?.OriginalDefinition.ToDisplayString() == "System.Linq.ILookup<TKey, TElement>") // no items for a key it doesn't have
+                return write ? Error(ea, "a lookup can't be changed") : Wrap(Expr(ea.Expression)) + ".get(" + Expr(index) + ")";
             // d[k]: KeyNotFoundException when it isn't there; written, it adds the key or replaces its value.
             if (type is not null && IsDictionary(type))
             {
@@ -3092,7 +3109,7 @@ namespace Blazor.AutoGen.Generator
                 return Error(oc, $"'{type.Name}' isn't plain data: {behaviour}, which can't run in the browser; create a class or record with only properties");
             if (IsDto(type)) WarnUnknown(type, oc);
             if (IsDto(type) && Layout(type) is { } layout) return Error(oc, $"'{type.Name}' can't be made in the browser: {layout}");
-            if (IsDto(type) && Plain(type, ctor)) return ObjectLiteral(type, ctor, args, oc.Initializer, oc);
+            if (IsDto(type) && Plain(type, ctor)) return Nested(ObjectLiteral(type, ctor, args, oc.Initializer, oc), oc.Initializer);
             if (IsDto(type))
             {
                 // The constructor runs, then the initializer sets what it lists, in the order written.
@@ -3103,8 +3120,8 @@ namespace Blazor.AutoGen.Generator
                     if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax name } a && !a.Right.IsKind(SyntaxKind.ObjectInitializerExpression) && !a.Right.IsKind(SyntaxKind.CollectionInitializerExpression)
                         && Members(type).FirstOrDefault(p => p.Name == name.Identifier.ValueText) is { } prop)
                         sets.Add(PropertyKey(prop) + ": " + DataValue(prop.Type, a.Right));
-                    else Error(x, "only 'Property = value' is supported in an object initializer");
-                return "Object.assign(" + made + ", { " + string.Join(", ", sets) + " })";
+                    else if (!IsNested(x)) Error(x, "only 'Property = value' is supported in an object initializer");
+                return Nested("Object.assign(" + made + ", { " + string.Join(", ", sets) + " })", oc.Initializer);
             }
             return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript");
         }
@@ -3263,7 +3280,7 @@ namespace Blazor.AutoGen.Generator
                         values[name.Identifier.ValueText] = properties.FirstOrDefault(x => x.Name == name.Identifier.ValueText) is { } given ? DataValue(given.Type, a.Right) : Value(a.Right);
                         evaluated.Add((name.Identifier.ValueText, values[name.Identifier.ValueText]));
                     }
-                    else Error(x, "only 'Property = value' is supported in an object initializer");
+                    else if (!IsNested(x)) Error(x, "only 'Property = value' is supported in an object initializer"); // (see Nested)
                 }
 
             // The literal lists the properties in their declared order (as JSON does), which is the order JavaScript
@@ -4268,6 +4285,8 @@ namespace Blazor.AutoGen.Generator
             ["System.Collections.Generic.KeyValuePair<TKey, TValue>.Key"] = "{this}.key",
             ["System.Collections.Generic.KeyValuePair<TKey, TValue>.Value"] = "{this}.value",
             ["System.Linq.IGrouping<TKey, TElement>.Key"] = "{this}.Key",
+            ["System.Linq.ILookup<TKey, TElement>.Count"] = "{this}.length",
+            ["System.Linq.ILookup<TKey, TElement>.Contains(TKey)"] = "{this}.has({0})",
             ["System.Collections.Generic.HashSet<T>.Add(T)"] = "{this}.put({0}, undefined, 2)",
             ["System.Collections.Generic.HashSet<T>.Remove(T)"] = "{this}.del({0})",
             ["System.Collections.Generic.HashSet<T>.Contains(T)"] = "{this}.has({0})",

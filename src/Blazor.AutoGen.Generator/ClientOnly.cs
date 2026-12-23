@@ -915,6 +915,25 @@ namespace Blazor.AutoGen.Generator
             "  return $qLazy(() => { const set = new Set(); for (const x of $each($chars(t))) set.add(id(x)); const it = $qIter(s); return { next: () => { for (let r; !(r = it.next()).done;) { const v = key(r.value); if (how === 1 ? set.delete(v) : !set.has(v) && set.add(v)) return r; } return $qEnd; } }; });\n" +
             "};\n" +
             "const $qChunk = (s, n) => { s = $qSrc(s); if (n < 1) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'size')\"); return $qPipe(s, it => () => { const c = []; for (let r; c.length < n && !(r = it.next()).done;) c.push(r.value); return c.length ? { value: c, done: false } : $qEnd; }); };\n" +
+            // Join (a key's inner items kept in order, null keys never matching), LeftJoin and RightJoin (none: [the default of the side
+            // that may be missing], and 1 for RightJoin, which goes through the inner items), and GroupJoin: the lookup is made when the first outer item is read.
+            "const $qLookup = (s, k, ci, e) => { const m = new Map(), gs = []; for (const x of $each(s)) { const key = k(x), id = ci && key != null ? $ci(key) : key ?? null; let g = m.get(id); if (!g) { g = []; g.Key = key; m.set(id, g); gs.push(g); } g.push(e ? e(x) : x); } return { m, gs, of: key => key == null ? undefined : m.get(ci ? $ci(key) : key) }; };\n" +
+            "const $qJoin = (o, i, ok, ik, f, ci, none) => {\n" +
+            "  o = $qSrc(o, \"outer\"); i = $qSrc(i, \"inner\"); $notNull(ok, \"outerKeySelector\"); $notNull(ik, \"innerKeySelector\"); $notNull(f, \"resultSelector\");\n" +
+            "  const right = none && none.length > 1, a = right ? i : o, b = right ? o : i, ak = right ? ik : ok, bk = right ? ok : ik;\n" +
+            "  return $qLazy(() => { const it = $qIter(a); let l, x, g = [], n = 0; return { next: () => { for (;;) {\n" +
+            "    if (n < g.length) { const y = g[n++]; return { value: right ? f(y, x) : f(x, y), done: false }; }\n" +
+            "    const r = it.next(); if (r.done) return $qEnd;\n" +
+            "    l ??= $qLookup(b, bk, ci); x = r.value; g = l.of(ak(x)) ?? (none ? [none[0]] : []); n = 0;\n" +
+            "  } } }; });\n" +
+            "};\n" +
+            "const $qGroupJoin = (o, i, ok, ik, f, ci) => {\n" +
+            "  o = $qSrc(o, \"outer\"); i = $qSrc(i, \"inner\"); $notNull(ok, \"outerKeySelector\"); $notNull(ik, \"innerKeySelector\"); $notNull(f, \"resultSelector\");\n" +
+            "  return $qPipe(o, it => { let l; return () => { const r = it.next(); if (r.done) return $qEnd; l ??= $qLookup(i, ik, ci); return { value: f(r.value, l.of(ok(r.value)) ?? []), done: false }; }; });\n" +
+            "};\n" +
+            "const $qToLookup = (s, k, e, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); const l = $qLookup(s, k, ci, e), at = key => l.m.get(ci && key != null ? $ci(key) : key ?? null); return { get length() { return l.gs.length; }, has: key => !!at(key), get: key => at(key) ?? [], [Symbol.iterator]: () => l.gs[Symbol.iterator](), [$qIs]: 1 }; };\n" +
+            // CountBy and AggregateBy: pairs in the order of their keys' first items.
+            "const $qAggregateBy = (s, k, seed, f, ci, made) => { s = $qSrc(s); $notNull(k, \"keySelector\"); $notNull(f, \"func\"); return $qLazy(() => { const d = new $Hash(ci); for (const x of $each(s)) { const key = k(x), i = d.at(key); d.put(key, f(i === undefined ? made ? seed(key) : seed : d.v[i], x), 0); } return d[Symbol.iterator](); }); };\n" +
             "const $qAggregate = (s, f) => { s = $qSrc(s); $notNull(f, \"func\"); const it = $qIter(s); let r = it.next(); if (r.done) throw new Error(\"Sequence contains no elements\"); let a = r.value; while (!(r = it.next()).done) a = f(a, r.value); return a; };\n" +
             "const $qFold = (s, a, f, g) => { s = $qSrc(s); $notNull(f, \"func\"); if (g !== undefined) $notNull(g, \"resultSelector\"); for (const x of $each(s)) a = f(a, x); return g === undefined ? a : g(a); };\n" +
             "const $qZip = (s, t, f) => {\n" +

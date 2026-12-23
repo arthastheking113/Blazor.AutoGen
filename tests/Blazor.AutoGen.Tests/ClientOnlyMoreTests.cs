@@ -565,4 +565,78 @@ public sealed class ClientOnlyMoreTests
     [InlineData("(with T = int)", "private static string F<T>(T x) => typeof(T).Name; public static string M() => F(1);")]
     [InlineData("the overload chosen for a type parameter", "private static string S(object? o) => \"o\"; private static string S(int o) => \"i\"; private static string F<T>(T x) => S(x); public static string M() => F(1);")]
     public void Generic_calls_that_cant_be_written_out_are_refused(string reason, string members) => new ClientOnlyAuditTests().Refused(reason, members);
+
+    [Fact]
+    public void Joins_lookups_and_query_syntax_give_what_dotnet_gives()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                public class C { public int Id { get; set; } public string Name { get; set; } = ""; public int? Boss { get; set; } }
+                public class O { public int CId { get; set; } public double Total { get; set; } public List<string> Tags { get; set; } = new(); }
+                public struct S { public int X { get; set; } }
+                public class Deep { public List<int> L { get; set; } = new() { 0 }; public C In { get; set; } = new() { Id = 5 }; public Dictionary<string, int> D { get; set; } = new(); public Deep? Next { get; set; } }
+                [ClientOnly]
+                public static partial class Joins
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static string J(IEnumerable<string> s) => string.Join(";", s);
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        var cs = new List<C> { new C { Id = 1, Name = "ann" }, new C { Id = 2, Name = "bob", Boss = 1 }, new C { Id = 3, Name = "cy", Boss = 1 }, new C { Id = 3, Name = "dup" } };
+                        var os = new List<O> { new O { CId = 3, Total = 5, Tags = ["a", "b"] }, new O { CId = 1, Total = 7.5 }, new O { CId = 1, Total = 2, Tags = ["c"] }, new O { CId = 9 } };
+                        r.Add(J(cs.Join(os, c => c.Id, o => o.CId, (c, o) => c.Name + o.Total)));
+                        r.Add(J(cs.GroupJoin(os, c => c.Id, o => o.CId, (c, g) => c.Name + g.Count() + g.Sum(o => o.Total))));
+                        r.Add(J(cs.Join(cs, c => c.Boss, c => (int?)c.Id, (c, b) => c.Name + "<" + b.Name)));
+                        r.Add(J(new[] { "a", "B" }.Join(new[] { "b", "A", "a" }, x => x, x => x, (x, y) => x + y, StringComparer.OrdinalIgnoreCase)));
+                        var look = os.ToLookup(o => o.CId); r.Add(look.Count + "," + look[1].Count() + "," + look[77].Count() + "," + look.Contains(3) + "," + J(look.Select(g => g.Key + ":" + g.Count())));
+                        var tags = os.ToLookup(o => o.CId, o => o.Total); r.Add(string.Join(",", tags[1])); foreach (var g in tags) r.Add(g.Key + "=" + g.Sum());
+                        r.Add(M(() => J(cs.Join((List<O>)null!, c => c.Id, o => o.CId, (c, o) => "")))); 
+                        r.Add(J(from c in cs where c.Id > 1 orderby c.Id descending, c.Name.Length select c.Name));
+                        r.Add(J(from c in cs join o in os on c.Id equals o.CId let t = o.Total * 2 where t > 4 select c.Name + t));
+                        r.Add(J(from c in cs join o in os on c.Id equals o.CId into g select c.Name + g.Count()));
+                        r.Add(J(from o in os from t in o.Tags let u = t + o.CId from z in new[] { 1, 2 } where z < 2 || o.CId == 1 select u + z));
+                        r.Add(J(from c in cs group c.Name by c.Id into g orderby g.Key select g.Key + ":" + string.Join("+", g)));
+                        r.Add(J(from c in cs join o in os on c.Id equals o.CId into g from o in g.DefaultIfEmpty() select c.Name + (o == null ? "-" : o.Total.ToString())));
+                        r.Add((from ch in "hello" where ch != 'l' select ch).Count() + "," + (from c in cs select c).First().Name + "," + J(from g in from c in cs group c by c.Name.Length where g.Count() > 1 select g.Key.ToString()));
+                        var list = new List<int> { 1, 2 }; var q = from x in list where x > 1 select x * 10; list.Add(3); r.Add(string.Join(",", q));
+                        var ss = new List<S> { new S { X = 1 } }; var copy = (from s in ss select s).First(); copy.X = 9; r.Add(ss[0].X + "," + copy.X);
+                        var d = new Deep { L = { 1, 2 }, In = { Name = "n", Boss = 4 }, D = { ["a"] = 1, ["b"] = 2 } };
+                        r.Add(string.Join(",", d.L) + "|" + d.In.Id + d.In.Name + d.In.Boss + "|" + string.Join(",", d.D.Select(p => p.Key + p.Value)));
+                        r.Add(M(() => new Deep { Next = { L = { 1 } } }.L.Count.ToString()));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Joins");
+    }
+
+#if NET10_0
+    // .NET 9's and 10's.
+    [Fact]
+    public void Newer_linq_operators_give_what_dotnet_gives()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                [ClientOnly]
+                public static partial class Newer
+                {
+                    private static string J(IEnumerable<string> s) => string.Join(";", s);
+                    public static string Run()
+                    {
+                        int[] a = [1, 2, 3, 4, 4], b = [4, 2, 7, 2];
+                        return J(a.LeftJoin(b, x => x, y => y, (x, y) => x + "-" + y)) + "\n" + J(a.RightJoin(b, x => x, y => y, (x, y) => x + "-" + y)) + "\n"
+                            + J(new[] { "a", "b" }.LeftJoin(new[] { "b" }, x => x, y => y, (x, y) => x + (y ?? "null"))) + "\n"
+                            + J(new[] { "x", "yy", "z", "X" }.CountBy(s => s.Length).Select(p => p.Key + "=" + p.Value)) + "\n" + J(new[] { "x", "X" }.CountBy(s => s, StringComparer.OrdinalIgnoreCase).Select(p => p.Key + p.Value)) + "\n"
+                            + J(a.AggregateBy(x => x % 2, 10, (s, x) => s + x).Select(p => p.Key + "=" + p.Value)) + "\n" + J(a.AggregateBy(x => x % 2, k => k * 100, (s, x) => s + x).Select(p => p.Key + "=" + p.Value));
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Newer");
+    }
+#endif
 }

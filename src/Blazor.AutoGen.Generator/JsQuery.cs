@@ -1,0 +1,181 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace Blazor.AutoGen.Generator
+{
+    // Query syntax (from x in xs where ... select ...), clause by clause as the C# specification rewrites it into calls of
+    // Enumerable's methods. Several range variables travel as one object, which each clause's function takes apart: ({ x, y }) => ...
+    internal sealed partial class JsTranslator
+    {
+        private string Query(QueryExpressionSyntax query)
+        {
+            var from = query.FromClause;
+            if (Clause(from) is { } wrong) return wrong;
+            var source = Source(from.Expression);
+            var names = new List<string> { Name(from.Identifier.ValueText) };
+            return QueryBody(query.Body, source, names);
+        }
+
+        // What the lambda of a clause takes: x, or { x, y }.
+        private static string Row(List<string> names) => names.Count == 1 ? names[0] : "{ " + string.Join(", ", names) + " }";
+        private static string Function(List<string> names, string code) => "(" + Row(names) + ") => " + (code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code);
+
+        // The items of a clause's source: structs are copied, as .NET's are.
+        private string Source(ExpressionSyntax e)
+        {
+            var type = _model.GetTypeInfo(e, _ct).Type;
+            var item = type switch { IArrayTypeSymbol a => a.ElementType, INamedTypeSymbol { TypeArguments.Length: 1 } n when !IsString(n) => n.TypeArguments[0], _ => null };
+            var code = Expr(e);
+            return item is not null && IsStructDto(item) ? "$qCopies(" + code + ", $v => " + Copy(item, "$v") + ")" : code;
+        }
+
+        // Why a clause can't be translated: it isn't Enumerable's method, or it casts the items; null when it can.
+        private string? Clause(QueryClauseSyntax clause)
+        {
+            var info = _model.GetQueryClauseInfo(clause, _ct);
+            foreach (var symbol in new[] { info.OperationInfo.Symbol, info.CastInfo.Symbol })
+                if (symbol is IMethodSymbol m && Refused(m, clause) is { } refused) return refused;
+            var (typed, expression) = clause switch
+            {
+                FromClauseSyntax f => (f.Type, f.Expression),
+                JoinClauseSyntax j => (j.Type, j.InExpression),
+                _ => (null, null),
+            };
+            if (typed is not null && _model.GetTypeInfo(typed, _ct).Type is { } to && _model.GetTypeInfo(expression!, _ct).Type is { } given
+                && !(ElementType(given) is { } item && _compilation.ClassifyConversion(item, to) is { IsImplicit: true, IsUserDefined: false, IsNumeric: false }))
+                return Error(typed, "a range variable of another type than the items tests each item's .NET type, which JavaScript values don't carry");
+            return null;
+        }
+
+        private string? Refused(IMethodSymbol m, SyntaxNode node) =>
+            (m.ReducedFrom ?? m).ContainingType.ToDisplayString() == "System.Linq.Enumerable" ? null : Error(node, $"'{m.ContainingType.ToDisplayString()}.{m.Name}' is .NET code, which isn't in the browser: query syntax works on lists, arrays and LINQ's results");
+
+        private string QueryBody(QueryBodySyntax body, string source, List<string> names)
+        {
+            for (var k = 0; k < body.Clauses.Count; k++)
+            {
+                var clause = body.Clauses[k];
+                if (clause is not OrderByClauseSyntax && Clause(clause) is { } wrong) return wrong;
+                switch (clause)
+                {
+                    case WhereClauseSyntax w:
+                        source = "$qWhere(" + source + ", " + Function(names, Expr(w.Condition)) + ")";
+                        break;
+                    case LetClauseSyntax l:
+                        var let = Name(l.Identifier.ValueText);
+                        source = "$qSelect(" + source + ", " + Function(names, "{ " + string.Join(", ", names) + ", " + let + ": " + Wrap(Value(l.Expression)) + " }") + ")";
+                        names.Add(let);
+                        break;
+                    case FromClauseSyntax f:
+                    {
+                        var inner = Source(f.Expression);
+                        var added = Name(f.Identifier.ValueText);
+                        source = "$qSelectMany(" + source + ", " + Function(names, inner) + ", " + Pair(names, added) + ")";
+                        names.Add(added);
+                        break;
+                    }
+                    case JoinClauseSyntax j:
+                    {
+                        if (_model.GetTypeInfo(j.LeftExpression, _ct).ConvertedType is { } key && JoinKey(key) is { } byValue) return Error(j.LeftExpression, byValue);
+                        var added = Name(j.Identifier.ValueText);
+                        var inner = Source(j.InExpression);
+                        var left = Function(names, Expr(j.LeftExpression));
+                        var right = Function(new List<string> { added }, Expr(j.RightExpression));
+                        if (j.Into is { } into) added = Name(into.Identifier.ValueText);
+                        source = (j.Into is null ? "$qJoin(" : "$qGroupJoin(") + source + ", " + inner + ", " + left + ", " + right + ", " + Pair(names, added) + ")";
+                        names.Add(added);
+                        break;
+                    }
+                    case OrderByClauseSyntax o:
+                        for (var i = 0; i < o.Orderings.Count; i++)
+                        {
+                            var ordering = o.Orderings[i];
+                            if (_model.GetSymbolInfo(ordering, _ct).Symbol is IMethodSymbol m && Refused(m, ordering) is { } refused) return refused;
+                            if (_model.GetTypeInfo(ordering.Expression, _ct).Type is { } ordered && Ordered(ordered, false) is { } why)
+                                return Error(ordering.Expression, IsString(ordered) ? why.Replace("pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase", "write the method, which takes a comparer: .OrderBy(x => ..., StringComparer.Ordinal)") : why);
+                            source = (i == 0 ? "$qOrderBy(" : "$qThenBy(") + source + ", " + Function(names, Expr(ordering.Expression)) + ", " + (ordering.AscendingOrDescendingKeyword.IsKind(SyntaxKind.DescendingKeyword) ? "true" : "false") + ")";
+                        }
+                        break;
+                    default:
+                        return Error(clause, "this query clause isn't supported");
+                }
+            }
+            switch (body.SelectOrGroup)
+            {
+                case SelectClauseSyntax s:
+                    if (_model.GetSymbolInfo(s, _ct).Symbol is IMethodSymbol select && Refused(select, s) is { } refusedSelect) return refusedSelect;
+                    // (select x alone after other clauses adds no call in C#; one more changes nothing here.)
+                    source = "$qSelect(" + source + ", " + Function(names, Value(s.Expression)) + ")";
+                    break;
+                case GroupClauseSyntax g:
+                    if (_model.GetSymbolInfo(g, _ct).Symbol is IMethodSymbol group && Refused(group, g) is { } refusedGroup) return refusedGroup;
+                    if (_model.GetTypeInfo(g.ByExpression, _ct).Type is { } by && ByValue(by) is { } groupedByValue) return Error(g.ByExpression, groupedByValue);
+                    source = "$qGroupBy(" + source + ", " + Function(names, Expr(g.ByExpression)) + ", " + Function(names, Value(g.GroupExpression)) + ")";
+                    break;
+            }
+            return body.Continuation is { } next ? QueryBody(next.Body, source, new List<string> { Name(next.Identifier.ValueText) }) : source;
+
+            static string Pair(List<string> names, string added) => "(" + Row(names) + ", " + added + ") => ({ " + string.Join(", ", names) + ", " + added + " })";
+        }
+
+        // Join's keys are found as .NET's default equality finds them. Why a type's can't be; null when they can.
+        private string? JoinKey(ITypeSymbol key) => ByValue(key);
+
+        // new Order { Items = { a, b }, Address = { City = "x" } }: what the braces say is added to, or set on, the value the
+        // object's own initializer made.
+        private static bool IsNested(ExpressionSyntax x) =>
+            x is AssignmentExpressionSyntax { Right: InitializerExpressionSyntax { RawKind: (int)SyntaxKind.ObjectInitializerExpression or (int)SyntaxKind.CollectionInitializerExpression } };
+
+        private string Nested(string made, InitializerExpressionSyntax? initializer)
+        {
+            if (initializer is null || !initializer.Expressions.Any(IsNested)) return made;
+            var after = false;
+            foreach (var x in initializer.Expressions)
+            {
+                if (IsNested(x)) after = true;
+                else if (after && x is AssignmentExpressionSyntax { Right: var later } && !IsPure(later)) return Error(x, "write it before the nested { ... }: it would run before them here");
+            }
+            var o = "$o" + _temp++;
+            var steps = new List<string>();
+            foreach (var x in initializer.Expressions.Where(IsNested)) Fill(o, (AssignmentExpressionSyntax)x, steps);
+            if (HasAwait(initializer)) return Error(initializer, "assign the awaited values to locals first: a nested initializer can't await");
+            return "((" + o + ") => (" + string.Join(", ", steps.Concat(new[] { o })) + "))(" + made + ")";
+        }
+
+        private void Fill(string owner, AssignmentExpressionSyntax set, List<string> steps)
+        {
+            var braces = (InitializerExpressionSyntax)set.Right;
+            var type = _model.GetTypeInfo(set.Left, _ct).Type;
+            var target = Member(set.Left, null, write: false, receiverCode: owner);
+            if (type is null) { Error(set, "the property's type can't be resolved"); return; }
+            if (braces.IsKind(SyntaxKind.ObjectInitializerExpression) && !IsHash(type))
+            {
+                if (IsStructDto(type)) { Error(set, "a struct's property can't be set in place"); return; }
+                foreach (var x in braces.Expressions)
+                    if (IsNested(x)) Fill(target, (AssignmentExpressionSyntax)x, steps);
+                    else if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax left } a) steps.Add(Member(left, null, write: true, receiverCode: target) + " = " + (_model.GetTypeInfo(left, _ct).Type is { } t ? DataValue(t, a.Right) : Value(a.Right)));
+                    else Error(x, "only 'Property = value' is supported in an object initializer");
+                return;
+            }
+            foreach (var x in braces.Expressions)
+                if (IsHash(type) && HashAdd(target, x, ((INamedTypeSymbol)type).TypeArguments.Length == 1) is { } add) steps.Add(add);
+                else if (IsList(type) && x is not InitializerExpressionSyntax) steps.Add("$bump(" + target + ").push(" + Value(x) + ")");
+                else Error(x, "a nested { ... } adds to a List, a Dictionary or a HashSet");
+        }
+
+        // One element of a dictionary's or a set's initializer; null for a form they don't have.
+        private string? HashAdd(string hash, ExpressionSyntax x, bool set) => x switch
+        {
+            InitializerExpressionSyntax { RawKind: (int)SyntaxKind.ComplexElementInitializerExpression, Expressions: { Count: 2 } pair } when !set =>
+                hash + ".put(" + Value(pair[0]) + ", " + Value(pair[1]) + ", 1)",
+            AssignmentExpressionSyntax { Left: ImplicitElementAccessSyntax { ArgumentList.Arguments: { Count: 1 } at }, Right: var value } when !set && value is not InitializerExpressionSyntax =>
+                hash + ".put(" + Value(at[0].Expression) + ", " + Value(value) + ", 0)",
+            not (InitializerExpressionSyntax or AssignmentExpressionSyntax) when set => hash + ".put(" + Value(x) + ", undefined, 2)",
+            _ => null,
+        };
+    }
+}
