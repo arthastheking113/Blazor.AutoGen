@@ -887,8 +887,8 @@ public sealed class ClientOnlyAuditTests
     [Theory]
     [InlineData("private static readonly string[] Names = [\"a\"]; public static void X() { }", "holds only methods and constants")]
     [InlineData("static Ui() { } public static void X() { }", "can't have a static constructor")]
-    [InlineData("public static string X(double d) => d.ToString(\"F2\");", "'double.ToString' has no JavaScript equivalent with these parameters")]
-    [InlineData("public static string X(int d) => d.ToString(\"N0\");", "'int.ToString' has no JavaScript equivalent with these parameters")]
+    [InlineData("public static string X(double d) => d.ToString(\"0.00\");", "custom formats such as")]
+    [InlineData("public static string X(int d) => d.ToString(\"C\");", "use F, N, D or X")]
     [InlineData("public static bool X(string s) => double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d);", "'double.TryParse' has no JavaScript equivalent with these parameters")]
     [InlineData("public static bool X(string s) => long.TryParse(s, out var d);", "'long.TryParse' has no JavaScript equivalent")]
     public void An_unsupported_member_is_one_clear_error(string code, string message)

@@ -319,7 +319,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     if (fe.AwaitKeyword != default) { Error(fe, "'await foreach' isn't supported"); break; }
                     var collection = _model.GetTypeInfo(fe.Expression, _ct).Type;
-                    if (collection is not null && IsDictionary(collection)) Error(fe.Expression, "dictionaries aren't supported; use a list or an array");
+                    if (collection is not null && IsDictionary(collection) && UnreadDictionary(collection) is { } unread) Error(fe.Expression, unread);
                     var local = (ILocalSymbol?)_model.GetDeclaredSymbol(fe, _ct);
                     // foreach (Derived d in bases) casts each item, checking its type.
                     var info = _model.GetForEachStatementInfo(fe);
@@ -821,6 +821,48 @@ namespace Blazor.AutoGen.Generator
             return "(($s) => $s == null ? $s : { ...$s, " + string.Join(", ", nested.Select(p => PropertyKey(p) + ": " + Copy(p.Type, "$s" + Access(p)))) + " })(" + code + ")";
         }
 
+        // new Dictionary<TKey, TValue>(...) and new HashSet<T>(...): with StringComparer.Ordinal or OrdinalIgnoreCase or none,
+        // from a collection, with a capacity, and their initializers ({ k, v }, [k] = v, items), in the order written.
+        private string NewHash(INamedTypeSymbol type, IMethodSymbol? ctor, IObjectCreationOperation? operation, BaseObjectCreationExpressionSyntax oc)
+        {
+            var set = type.TypeArguments.Length == 1;
+            var key = type.TypeArguments[0];
+            if (ByValue(key) is { } byValue) return Error(oc, byValue);
+            if (!set && ByValue(type.TypeArguments[1]) is null) { } // (values are compared by ContainsValue only: checked there)
+            var ci = "false";
+            string? source = null;
+            var steps = new List<string>();
+            foreach (var a in operation?.Arguments ?? ImmutableArray<IArgumentOperation>.Empty)
+            {
+                if (a.Parameter is not { } p || Written(a) is not { } e) continue;
+                if (p.Type.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.IEqualityComparer<T>")
+                {
+                    if (IsNullLiteral(e)) continue;
+                    var property = _model.GetSymbolInfo(e, _ct).Symbol is IPropertySymbol prop ? prop.ContainingType.ToDisplayString() + "." + prop.Name : null;
+                    if (property == "System.StringComparer.OrdinalIgnoreCase") ci = "true";
+                    else if (property != "System.StringComparer.Ordinal") return Error(e, "only StringComparer.Ordinal and StringComparer.OrdinalIgnoreCase can be passed here: another comparer is .NET code");
+                }
+                else if (p.Type.SpecialType == SpecialType.System_Int32) steps.Add("$cap(" + Expr(e) + ")");
+                else source = "(" + Value(e) + "), " + Str(p.Name);
+            }
+            var made = "new $Hash(" + ci + (set ? ", 1)" : ")");
+            if (source is not null) made = "$hashFill(" + made + ", " + source + ")";
+            var adds = new List<string>();
+            foreach (var x in oc.Initializer?.Expressions ?? default)
+            {
+                if (x is InitializerExpressionSyntax { RawKind: (int)SyntaxKind.ComplexElementInitializerExpression } pair && pair.Expressions.Count == 2 && !set)
+                    adds.Add("$h.put(" + Value(pair.Expressions[0]) + ", " + Value(pair.Expressions[1]) + ", 1)");
+                else if (x is AssignmentExpressionSyntax { Left: ImplicitElementAccessSyntax { ArgumentList.Arguments.Count: 1 } at } assigned && !set)
+                    adds.Add("$h.put(" + Value(at.ArgumentList.Arguments[0].Expression) + ", " + Value(assigned.Right) + ", 0)");
+                else if (set && x is not (InitializerExpressionSyntax or AssignmentExpressionSyntax))
+                    adds.Add("$h.put(" + Value(x) + ", undefined, 2)");
+                else adds.Add(Error(x, "this initializer isn't supported; write { key, value }, [key] = value, or the set's items"));
+            }
+            if (oc.Initializer is { } init && HasAwait(init)) return Error(init, "assign the awaited values to locals first: an initializer here can't await");
+            if (steps.Count > 0) made = "(" + string.Join(", ", steps) + ", " + made + ")";
+            return adds.Count == 0 ? made : "(($h) => (" + string.Join(", ", adds) + ", $h))(" + made + ")";
+        }
+
         // A list's or array's items, each copied when they are structs: what C# copies when it copies a collection.
         private string Items(ITypeSymbol? collection, string code)
         {
@@ -969,6 +1011,7 @@ namespace Blazor.AutoGen.Generator
                         && owner.GetMembers(p.Name).OfType<IPropertySymbol>().Any(x => x.IsOverride))
                         return Error(node, $"'base.{p.Name}' is the base's own value, which .NET keeps apart from the override's and a JavaScript object can't");
                     if (IsDto(p.ContainingType) && AccessorCode(p) is { } accessorCode) return Error(node, accessorCode);
+                    if (IsDto(p.ContainingType) && JsonKeyed(p) is { } keyed) return Error(node, keyed);
                     if (IsDto(p.ContainingType) && (IsData(p) || Dispatched(p)))
                     {
                         // A JSON name that isn't an identifier ("my-prop", "größe") is read with brackets. A float read from
@@ -1060,6 +1103,9 @@ namespace Blazor.AutoGen.Generator
                 // .NET can't make an interface (it throws), and makes a JsonElement of object.
                 if (Untyped(t) && ElementType(t) is null && !IsDictionary(t!))
                     return Error(node, $"'{t!.ToDisplayString()}' can't be read in the browser: .NET doesn't read JSON as an interface (it throws) and reads object as a JsonElement; read a class");
+                // A dictionary of string keys: its values read, in a $Hash. (Others stay as JSON has them: the methods can't use them.)
+                if (t is INamedTypeSymbol { TypeArguments.Length: 2 } map && IsDictionary(map) && IsString(map.TypeArguments[0]))
+                    return "$hashOf(" + (Read(map.TypeArguments[1]) ?? "0") + ")";
                 if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
                 // Written: by name. Being written (a type inside itself): through a function, as the name isn't defined yet.
                 if (types.TryGetValue(dto, out var known)) return done.Contains(known) ? known : "(($v, $p) => " + known + "($v, $p))";
@@ -1439,6 +1485,11 @@ namespace Blazor.AutoGen.Generator
                 return symbol.IsGenericMethod ? Error(inv, "generic local functions aren't supported") : Name(symbol.Name) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
 
             if (Culture(symbol, operation, inv) is { } cultured) return cultured;
+            // d.TryGetValue(k, out var v): v is the value, or TValue's default.
+            if (symbol.Name == "TryGetValue" && symbol.Parameters.Length == 2 && symbol.Parameters[1].RefKind == RefKind.Out && symbol.ContainingType is { TypeArguments.Length: 2 } held
+                && held.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.Dictionary<TKey, TValue>" or "System.Collections.Generic.IDictionary<TKey, TValue>" or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>"
+                && inv.Expression is MemberAccessExpressionSyntax tried)
+                return Wrap(Expr(tried.Expression)) + ".tryGet(" + (ArgumentSyntaxFor(operation, 0) is { } k ? Expr(k) : Error(inv, "unsupported argument")) + (OutTarget(ArgumentSyntaxFor(operation, 1), inv) is { Length: > 0 } outTo ? outTo : ", undefined") + ", " + Default(held.TypeArguments[1], inv) + ")";
             // One error, not another for each argument (the out variable, a NumberStyles).
             if (symbol.Parameters.Any(p => p.RefKind is RefKind.Out or RefKind.Ref) && IsFramework(symbol.ContainingType.ContainingNamespace?.ToDisplayString())) return Error(inv, NotInBrowser(symbol));
 
@@ -1475,6 +1526,15 @@ namespace Blazor.AutoGen.Generator
                     if (operation is not null && operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == index) is { } arg
                         && arg.ArgumentKind != ArgumentKind.DefaultValue && !(arg.Value.ConstantValue is { HasValue: true, Value: 0 }))
                         Error(arg.Syntax, "only the default value is supported for this argument");
+                if (template.Contains("{vdefault}"))
+                    template = template.Replace("{vdefault}", Default(((INamedTypeSymbol)(symbol.ReducedFrom is not null ? symbol.ReceiverType! : symbol.Parameters[0].Type)).TypeArguments[1], inv));
+                switch (Key((symbol.ReducedFrom ?? symbol).OriginalDefinition))
+                {
+                    // .NET finds values with their default equality.
+                    case "System.Collections.Generic.Dictionary<TKey, TValue>.ContainsValue(TValue)":
+                        if (ByValue(symbol.ContainingType.TypeArguments[1]) is { } valued) return Error(inv, valued);
+                        break;
+                }
                 if (template.Contains("{copy}") || template.Contains("{default}") || template.Contains("{copies}"))
                 {
                     // A list's T, or an Array method's array's items: a struct's are copies, given to the predicate and returned.
@@ -1658,7 +1718,7 @@ namespace Blazor.AutoGen.Generator
             var source = ps.Length > 0 ? ItemType(ps[0].Type) : null;
             // A dictionary is a JSON object here, not a sequence of pairs (as foreach over one is refused).
             var given = bound ? _bindingType : operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0) is { } first && Written(first) is { } e0 ? _model.GetTypeInfo(e0, _ct).Type : null;
-            if (given is not null && IsDictionary(given)) return Error(inv, "dictionaries aren't supported; use a list or an array");
+            if (given is not null && IsDictionary(given) && UnreadDictionary(given) is { } unread) return Error(inv, unread);
             string Arg(int i) => i < code.Length && code[i] is { } c ? c : "undefined";
             string Call(string helper, params string[] a)
             {
@@ -1768,9 +1828,44 @@ namespace Blazor.AutoGen.Generator
                     case "Empty":
                         return "[]";
                     case "Cast": case "OfType":
-                        return Error(inv, $"{name}<T>() tests each item's .NET type, which JavaScript values don't carry; select or filter by a property");
+                    {
+                        // To the items' own type or a base of it: no test of a type, only OfType's of null.
+                        var to = m.TypeArguments.FirstOrDefault();
+                        // (They take a plain IEnumerable: the items' type is the argument's.)
+                        var from = given is not null ? ItemType(given) : null;
+                        var conversion = from is not null && to is not null ? _compilation.ClassifyConversion(from, to) : default;
+                        if (!conversion.Exists || !conversion.IsImplicit || conversion.IsUserDefined || conversion.IsNumeric)
+                            return Error(inv, $"{name}<T>() tests each item's .NET type, which JavaScript values don't carry; select or filter by a property");
+                        return name == "Cast" ? Call("$qSelect", Arg(0), "$v => $v") : Call("$qWhere", Arg(0), "$v => $v != null");
+                    }
+                    case "ToDictionary": case "ToHashSet": case "GroupBy": case "DistinctBy": case "Union": case "Intersect": case "Except":
+                    case "UnionBy": case "IntersectBy": case "ExceptBy":
+                    {
+                        // Keys found as .NET's default equality finds them (or OrdinalIgnoreCase's).
+                        string? Named(string parameter) => dps.Select((x, i) => (x, i)).Where(x => x.x.Name == parameter).Select(x => code[x.i] ?? "undefined").FirstOrDefault();
+                        var keyType = dps.Any(x => x.Name == "keySelector") ? Returned(dps.Select((x, i) => (x, i)).First(x => x.x.Name == "keySelector").i) : source;
+                        if (keyType is not null && ByValue(keyType) is { } byKey) return Error(inv, byKey);
+                        var ci = Flag(comparer == "ci");
+                        return name switch
+                        {
+                            "ToDictionary" => Call("$qToDictionary", Arg(0), Named("keySelector")!, Named("elementSelector") ?? "undefined", ci),
+                            "ToHashSet" => Call("$qToHashSet", Arg(0), ci),
+                            "GroupBy" => Call("$qGroupBy", Arg(0), Named("keySelector")!, Named("elementSelector") ?? "undefined", Named("resultSelector") ?? "undefined", ci),
+                            "DistinctBy" => Call("$qDistinctBy", Arg(0), Named("keySelector")!, ci),
+                            _ => Call("$qSetOp", Arg(0), Arg(1), name.StartsWith("Union", StringComparison.Ordinal) ? "0" : name.StartsWith("Intersect", StringComparison.Ordinal) ? "1" : "2", Named("keySelector") ?? "undefined", ci),
+                        };
+                    }
+                    case "MinBy": case "MaxBy":
+                    {
+                        var keyType = Returned(fn);
+                        if (keyType is null) return Error(inv, "the key's type can't be resolved");
+                        if (Ordered(keyType, comparer is not null) is { } why) return Error(inv, why);
+                        return Call("$qMinBy", Arg(0), Arg(fn!.Value), Flag(name == "MaxBy"), Flag(source is { } item && (item.IsReferenceType || IsNullable(item))), Flag(keyType.IsReferenceType || IsNullable(keyType)), Order());
+                    }
+                    case "Chunk":
+                        return Call("$qChunk", Arg(0), Arg(1));
                     default:
-                        return Error(inv, $"'Enumerable.{name}' isn't supported. The LINQ methods translated are Where, Select, SelectMany, Take, Skip, TakeWhile, SkipWhile, Concat, Append, Prepend, Distinct, Reverse, DefaultIfEmpty, OrderBy, OrderByDescending, ThenBy, ThenByDescending, Order, OrderDescending, Zip, ToList, ToArray, Count, Any, All, Contains, SequenceEqual, First, Last, Single (and their OrDefault), ElementAt, ElementAtOrDefault, Sum, Average, Min, Max, Aggregate, Range, Repeat and Empty");
+                        return Error(inv, $"'Enumerable.{name}' isn't supported. The LINQ methods translated are Where, Select, SelectMany, Take, Skip, TakeWhile, SkipWhile, Concat, Append, Prepend, Distinct, DistinctBy, Reverse, DefaultIfEmpty, OrderBy, OrderByDescending, ThenBy, ThenByDescending, Order, OrderDescending, Zip, GroupBy, Union, Intersect, Except (and By), Chunk, Cast and OfType (to the items' own type), ToList, ToArray, ToDictionary, ToHashSet, Count, Any, All, Contains, SequenceEqual, First, Last, Single (and their OrDefault), ElementAt, ElementAtOrDefault, Sum, Average, Min, Max, MinBy, MaxBy, Aggregate, Range, Repeat and Empty");
                 }
             }
         }
@@ -1982,6 +2077,12 @@ namespace Blazor.AutoGen.Generator
                 return FromEnd(ea, UnwrapParens(index), type, write);
             if (_model.GetSymbolInfo(ea, _ct).Symbol is IPropertySymbol { IsIndexer: true } indexer && Attribute(indexer, TemplateAttributeName) is { } template)
                 return Substitute(template, Wrap(Expr(ea.Expression)), new List<string> { Expr(index) }, ea);
+            // d[k]: KeyNotFoundException when it isn't there; written, it adds the key or replaces its value.
+            if (type is not null && IsDictionary(type))
+            {
+                if (UnreadDictionary(type) is { } unread) return Error(ea, unread);
+                return write ? "$hashRef(" + Expr(ea.Expression) + ", " + Value(index) + ").v" : Wrap(Expr(ea.Expression)) + ".get(" + Expr(index) + ")";
+            }
             if (type is null || !IsListLike(type)) return Error(ea, "indexing works on strings, arrays and lists");
             var receiver = Wrap(Expr(ea.Expression));
             var i = Expr(index);
@@ -2252,7 +2353,7 @@ namespace Blazor.AutoGen.Generator
                 heldRead = ReadOf(left, heldTarget) == heldTarget ? heldTarget : Member(ma, ma.Expression, write: false, receiverCode: held);
             }
             else if (left is ElementAccessExpressionSyntax ea && ElementAccess(ea, write: true, byRef: true) is { } byRef
-                     && byRef.StartsWith("$ref(", StringComparison.Ordinal) && byRef.EndsWith(").v", StringComparison.Ordinal))
+                     && (byRef.StartsWith("$ref(", StringComparison.Ordinal) || byRef.StartsWith("$hashRef(", StringComparison.Ordinal)) && byRef.EndsWith(").v", StringComparison.Ordinal))
             {
                 holder = byRef.Substring(0, byRef.Length - 2);
                 heldTarget = heldRead = held + ".v";
@@ -2873,6 +2974,7 @@ namespace Blazor.AutoGen.Generator
                     .SelectMany(c => c?.Descendants() ?? Enumerable.Empty<IOperation>()).OfType<IObjectCreationOperation>().FirstOrDefault(o => o.Syntax == oc);
             type ??= operation?.Type as INamedTypeSymbol;
             ctor ??= operation?.Constructor;
+            if (type is not null && IsHash(type)) return NewHash(type, ctor, operation, oc);
             var args = operation is null ? new List<string>() : Arguments(operation.Arguments, oc.ArgumentList);
             if (type is null) return Error(oc, "the type can't be resolved");
             if (ctor is not null && Attribute(ctor, TemplateAttributeName) is { } template) return Substitute(template, null, args, oc);
@@ -4066,6 +4168,44 @@ namespace Blazor.AutoGen.Generator
             ["System.Array.LastIndexOf(T[], T)"] = "$lastIndexOf($notNull({0}, \"array\"), {1})",
             ["System.Array.Reverse(T[])"] = "$notNull({0}, \"array\").reverse()",
             ["System.Array.Fill(T[], T)"] = "$notNull({0}, \"array\").fill({1})",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.ContainsKey(TKey)"] = "{this}.has({0})",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.Keys"] = "{this}.view()",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.Values"] = "{this}.view(1)",
+            ["System.Collections.Generic.IDictionary<TKey, TValue>.ContainsKey(TKey)"] = "{this}.has({0})",
+            ["System.Collections.Generic.IDictionary<TKey, TValue>.Keys"] = "{this}.view()",
+            ["System.Collections.Generic.IDictionary<TKey, TValue>.Values"] = "{this}.view(1)",
+            ["System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>.ContainsKey(TKey)"] = "{this}.has({0})",
+            ["System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>.Keys"] = "{this}.view()",
+            ["System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>.Values"] = "{this}.view(1)",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.Add(TKey, TValue)"] = "{this}.put({0}, {1}, 1)",
+            ["System.Collections.Generic.IDictionary<TKey, TValue>.Add(TKey, TValue)"] = "{this}.put({0}, {1}, 1)",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.TryAdd(TKey, TValue)"] = "{this}.put({0}, {1}, 2)",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.Remove(TKey)"] = "{this}.del({0})",
+            ["System.Collections.Generic.IDictionary<TKey, TValue>.Remove(TKey)"] = "{this}.del({0})",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.ContainsValue(TValue)"] = "{this}.hasValue({0})",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.Clear()"] = "{this}.clear()",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.Count"] = "{this}.length",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.KeyCollection.Count"] = "{this}.length",
+            ["System.Collections.Generic.Dictionary<TKey, TValue>.ValueCollection.Count"] = "{this}.length",
+            ["System.Collections.Generic.KeyValuePair<TKey, TValue>.Key"] = "{this}.key",
+            ["System.Collections.Generic.KeyValuePair<TKey, TValue>.Value"] = "{this}.value",
+            ["System.Linq.IGrouping<TKey, TElement>.Key"] = "{this}.Key",
+            ["System.Collections.Generic.HashSet<T>.Add(T)"] = "{this}.put({0}, undefined, 2)",
+            ["System.Collections.Generic.HashSet<T>.Remove(T)"] = "{this}.del({0})",
+            ["System.Collections.Generic.HashSet<T>.Contains(T)"] = "{this}.has({0})",
+            ["System.Collections.Generic.HashSet<T>.Clear()"] = "{this}.clear()",
+            ["System.Collections.Generic.HashSet<T>.Count"] = "{this}.length",
+            ["System.Collections.Generic.HashSet<T>.UnionWith(System.Collections.Generic.IEnumerable<T>)"] = "$setWith({this}, {0}, 0)",
+            ["System.Collections.Generic.HashSet<T>.ExceptWith(System.Collections.Generic.IEnumerable<T>)"] = "$setWith({this}, {0}, 1)",
+            ["System.Collections.Generic.HashSet<T>.IntersectWith(System.Collections.Generic.IEnumerable<T>)"] = "$setWith({this}, {0}, 2)",
+            ["System.Collections.Generic.HashSet<T>.Overlaps(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 0)",
+            ["System.Collections.Generic.HashSet<T>.SetEquals(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 1)",
+            ["System.Collections.Generic.HashSet<T>.IsSubsetOf(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 2)",
+            ["System.Collections.Generic.HashSet<T>.IsSupersetOf(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 3)",
+            ["System.Collections.Generic.HashSet<T>.RemoveWhere(System.Predicate<T>)"] = "$removeWhere({this}, {0})",
+            ["System.Collections.Generic.CollectionExtensions.GetValueOrDefault(System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>, TKey)"] = "$notNull({0}, \"dictionary\").getOr({1}, {vdefault})",
+            ["System.Collections.Generic.CollectionExtensions.GetValueOrDefault(System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>, TKey, TValue)"] = "$notNull({0}, \"dictionary\").getOr({1}, {2})",
+            ["System.Collections.Generic.CollectionExtensions.TryAdd(System.Collections.Generic.IDictionary<TKey, TValue>, TKey, TValue)"] = "$notNull({0}, \"dictionary\").put({1}, {2}, 2)",
         };
 
         // .NET's culture-sensitive searches: they follow ICU's collation (ignorable characters, canonical equivalence),
@@ -4129,6 +4269,25 @@ namespace Blazor.AutoGen.Generator
             t.SpecialType == SpecialType.System_String || t is IArrayTypeSymbol
             || t is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>" or "System.Collections.Generic.IList<T>"
                 or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>";
+
+        // Dictionary<TKey, TValue> and HashSet<T>: $Hash in the runtime, as .NET orders and compares their keys.
+        private static bool IsHash(ITypeSymbol? t) => t?.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.Dictionary<TKey, TValue>" or "System.Collections.Generic.HashSet<T>";
+
+        // Why a dictionary of this type can't be used here; null when it can. JSON's objects are read as dictionaries of
+        // string keys only (.NET's own conversions of other keys aren't done), and only the framework's dictionaries are.
+        private static string? UnreadDictionary(ITypeSymbol t)
+        {
+            var dictionary = t is INamedTypeSymbol { TypeArguments.Length: 2 } n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.Dictionary<TKey, TValue>"
+                or "System.Collections.Generic.IDictionary<TKey, TValue>" or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>" ? n : null;
+            if (dictionary is null) return "only Dictionary<TKey, TValue>, IDictionary<TKey, TValue> and IReadOnlyDictionary<TKey, TValue> are supported";
+            return null;
+        }
+
+        // A data type's dictionary property of keys other than string: JSON's object as it is (see Of), not a dictionary.
+        private static string? JsonKeyed(IPropertySymbol p) =>
+            p.Type is INamedTypeSymbol { TypeArguments.Length: 2 } map && IsDictionary(map) && !IsString(map.TypeArguments[0])
+                ? $"'{p.Name}' is a dictionary of {map.TypeArguments[0].ToDisplayString()} keys, which JSON writes as text and the browser doesn't convert as .NET does; use string keys"
+                : null;
 
         private static bool IsDictionary(ITypeSymbol t) =>
             t.AllInterfaces.Concat(t is INamedTypeSymbol self ? new[] { self } : Array.Empty<INamedTypeSymbol>())
@@ -4388,7 +4547,9 @@ namespace Blazor.AutoGen.Generator
                 return value is CollectionExpressionSyntax { Elements.Count: 0 }
                        || value is BaseObjectCreationExpressionSyntax { Initializer: null or { Expressions.Count: 0 } } made && (made.ArgumentList?.Arguments ?? default).All(a =>
                            _model.GetSymbolInfo(a.Expression, _ct).Symbol is IPropertySymbol { IsStatic: true, ContainingType: { } comparer } && comparer.ToDisplayString() == "System.StringComparer")
-                    ? "{}" : null;
+                    ? "new $Hash(" + (value is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments: { Count: 1 } compared }
+                                      && _model.GetSymbolInfo(compared[0].Expression, _ct).Symbol is IPropertySymbol { Name: var named } && named.EndsWith("IgnoreCase", StringComparison.Ordinal) ? "true" : "false") + ")"
+                    : null;
             if (TextDefault(t) is not { } zero) return null;
             if (value is BaseObjectCreationExpressionSyntax { ArgumentList: null or { Arguments.Count: 0 } }) return Str(zero);
             var symbol = _model.GetSymbolInfo(value, _ct).Symbol;

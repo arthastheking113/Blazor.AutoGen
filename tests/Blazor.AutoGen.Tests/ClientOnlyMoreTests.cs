@@ -317,4 +317,103 @@ public sealed class ClientOnlyMoreTests
             """);
         SameAsDotnet(js, output, "M.Fmt");
     }
+    [Fact]
+    public void Dictionaries_and_sets_give_what_dotnet_gives()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                public class Holder { public int Id { get; set; } }
+                [ClientOnly]
+                public static partial class Maps
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static string D(Dictionary<string, int> d) => string.Join(",", d.Select(p => p.Key + "=" + p.Value));
+                    private static string S(HashSet<int> s) => string.Join(",", s);
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        var d = new Dictionary<string, int> { ["b"] = 2, ["a"] = 1 };
+                        d.Add("c", 3); d["d"] = 4; d["a"] = 10;
+                        r.Add(D(d) + "|" + d.Count + "|" + d["c"] + "|" + d.ContainsKey("z") + "|" + d.ContainsValue(10) + "|" + d.TryAdd("a", 5) + d.TryAdd("e", 5));
+                        d.Remove("b"); d.Remove("d"); d.Add("x", 7); d.Add("y", 8); d.Add("z", 9);
+                        r.Add(D(d) + "|" + string.Join(",", d.Keys) + "|" + string.Join(",", d.Values) + "|" + d.Keys.Count + "|" + d.Values.Sum());
+                        r.Add((d.TryGetValue("x", out var x) ? "got " + x : "none") + "|" + (d.TryGetValue("nope", out var y) ? "got" : "none " + y) + "|" + d.GetValueOrDefault("q") + "|" + d.GetValueOrDefault("q", -1) + "|" + d.GetValueOrDefault("x"));
+                        r.Add(M(() => d["nope"].ToString()) + "|" + M(() => { d.Add("x", 1); return ""; }) + "|" + M(() => { d[null!] = 1; return ""; }) + "|" + M(() => d.ContainsKey(null!).ToString()));
+                        r.Add(M(() => { foreach (var p in d) d["new"] = 1; return "no"; }) + "|" + M(() => { foreach (var p in d) d.Remove(p.Key); return "removed " + d.Count; }));
+                        var counts = new Dictionary<char, int>();
+                        foreach (var c in "hello world") { counts[c] = counts.GetValueOrDefault(c) + 1; }
+                        counts['l'] += 10; counts['o']++;
+                        r.Add(string.Join(",", counts.Select(p => p.Key + ":" + p.Value)));
+                        var ci = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { { "Ab", 1 } };
+                        ci["aB"] = 2; r.Add(ci.Count + "," + ci["AB"] + "," + string.Join(",", ci.Keys) + "," + ci.ContainsKey("ab"));
+                        var copy = new Dictionary<string, int>(d); copy.Add("w", 0); r.Add(D(copy) + "|" + M(() => { var e = new Dictionary<string, int>((IDictionary<string, int>)null!); return ""; }));
+                        var cleared = new Dictionary<int, int> { [1] = 1, [2] = 2 };
+                        r.Add(M(() => { foreach (var p in cleared) cleared.Clear(); return "cleared " + cleared.Count; }));
+                        cleared[5] = 5; cleared[3] = 3; r.Add(string.Join(",", cleared.Keys));
+                        // Sets.
+                        var s = new HashSet<int> { 3, 1, 2, 3 };
+                        r.Add(S(s) + "|" + s.Add(1) + s.Add(9) + "|" + s.Count + "|" + s.Contains(2) + "|" + s.Remove(1) + s.Remove(1));
+                        s.Add(7); s.UnionWith(new[] { 2, 8, 9, 10 }); r.Add(S(s));
+                        s.ExceptWith(new[] { 3, 8 }); s.Add(4); s.Add(5); r.Add(S(s));
+                        s.IntersectWith(new List<int> { 10, 9, 2, 4, 99 }); s.Add(6); r.Add(S(s));
+                        r.Add(s.Overlaps(new[] { 6 }) + "," + s.SetEquals(new[] { 6, 2, 9, 10, 4, 4 }) + "," + s.IsSubsetOf(new[] { 1, 2, 4, 6, 9, 10 }) + "," + s.IsSupersetOf(new[] { 2, 4 }) + "," + s.RemoveWhere(v => v > 8) + ":" + S(s));
+                        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "a", "A", "b" };
+                        var withNull = new HashSet<string?> { null, "x" };
+                        r.Add(names.Count + "," + names.Contains("B") + "," + withNull.Contains(null) + "," + withNull.Count);
+                        var holders = new HashSet<Holder>(); var h1 = new Holder { Id = 1 }; holders.Add(h1); holders.Add(new Holder { Id = 1 }); r.Add(holders.Count + "," + holders.Contains(h1));
+                        r.Add(M(() => { foreach (var v in s) s.Add(v + 100); return "no"; }) + "|" + M(() => { foreach (var v in s) s.Remove(v); return "ok " + s.Count; }));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Maps");
+    }
+
+    [Fact]
+    public void Grouping_and_set_operators_give_what_dotnet_gives()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                public class P { public string Name { get; set; } = ""; public int Age { get; set; } public string? Team { get; set; } }
+                [ClientOnly]
+                public static partial class Groups
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static string J(IEnumerable<int> s) => string.Join(",", s);
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        var ps = new List<P> { new P { Name = "ann", Age = 30, Team = "x" }, new P { Name = "bob", Age = 25, Team = "Y" }, new P { Name = "cy", Age = 30 }, new P { Name = "di", Age = 41, Team = "y" }, new P { Name = "ed", Age = 25, Team = "x" } };
+                        foreach (var g in ps.GroupBy(p => p.Age)) r.Add(g.Key + ":" + string.Join(",", g.Select(p => p.Name)) + ":" + g.Count());
+                        r.Add(string.Join(";", ps.GroupBy(p => p.Team).Select(g => (g.Key ?? "none") + "=" + g.Count())));
+                        r.Add(string.Join(";", ps.GroupBy(p => p.Team ?? "", StringComparer.OrdinalIgnoreCase).Select(g => g.Key + "=" + string.Join("+", g.Select(p => p.Name)))));
+                        r.Add(string.Join(";", ps.GroupBy(p => p.Age, p => p.Name).Select(g => g.Key + "=" + string.Join("+", g))));
+                        r.Add(string.Join(";", ps.GroupBy(p => p.Age, (k, items) => k + "#" + items.Count())));
+                        r.Add(string.Join(";", ps.GroupBy(p => p.Age > 28, p => p.Age, (k, ages) => k + "=" + ages.Sum())));
+                        var byName = ps.ToDictionary(p => p.Name);
+                        var ages = ps.ToDictionary(p => p.Name, p => p.Age);
+                        r.Add(byName["cy"].Age + "," + string.Join(",", ages.Keys) + "," + ages["di"]);
+                        r.Add(M(() => ps.ToDictionary(p => p.Age).Count.ToString()) + "|" + M(() => ps.ToDictionary(p => p.Team!).Count.ToString()));
+                        r.Add(string.Join(",", new[] { "b", "B", "a" }.ToHashSet(StringComparer.OrdinalIgnoreCase)) + "|" + string.Join(",", new[] { 3, 1, 3, 2 }.ToHashSet()));
+                        r.Add(string.Join(",", ps.DistinctBy(p => p.Age).Select(p => p.Name)) + "|" + ps.MinBy(p => p.Age)!.Name + "|" + ps.MaxBy(p => p.Age)!.Name + "|" + ps.MaxBy(p => p.Team, StringComparer.Ordinal)!.Name + "|" + ps.MinBy(p => p.Team, StringComparer.OrdinalIgnoreCase)!.Name);
+                        r.Add(M(() => new int[0].MinBy(x => x).ToString()) + "|" + (new P[0].MaxBy(p => p.Age) is null) + "|" + new[] { double.NaN, 1, -1 }.MinBy(x => x) + "|" + new[] { 2.0, double.NaN }.MaxBy(x => x));
+                        int[] a = [5, 1, 5, 3, 2], b = [3, 4, 5, 4];
+                        r.Add(J(a.Union(b)) + "|" + J(a.Intersect(b)) + "|" + J(a.Except(b)) + "|" + J(b.Except(a)) + "|" + J(a.UnionBy(b, x => x % 3)) + "|" + J(a.IntersectBy(new[] { 0, 2 }, x => x % 3)) + "|" + J(a.ExceptBy(new[] { 2 }, x => x % 3)));
+                        r.Add(string.Join(",", new[] { "a", "B" }.Union(new[] { "b", "A", "c" }, StringComparer.OrdinalIgnoreCase)) + "|" + string.Join("/", a.Chunk(2).Select(c => J(c))) + "|" + M(() => a.Chunk(0).Count().ToString()));
+                        var list = new List<int> { 1, 2 };
+                        var lazy = list.GroupBy(x => x % 2); list.Add(3);
+                        r.Add(lazy.Count() + "," + lazy.First().Count());
+                        string?[] maybe = ["a", null, "b"];
+                        r.Add(string.Join(",", maybe.OfType<string>()) + "|" + string.Join(",", maybe.Cast<object?>().Select(o => o == null ? "null" : "x")));
+                        r.Add(M(() => J(a.Union(null!))) + "|" + M(() => ps.GroupBy<P, int>(null!).Count().ToString()));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Groups");
+    }
 }

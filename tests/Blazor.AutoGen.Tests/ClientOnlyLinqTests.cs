@@ -387,9 +387,9 @@ public sealed class ClientOnlyLinqTests
     [InlineData("only StringComparer.Ordinal", "public static int M(string[] a) => a.Distinct(StringComparer.CurrentCulture).Count();")]
     [InlineData("tests each item's .NET type", "public static int M(object[] a) => a.OfType<string>().Count();")]
     [InlineData("makes tuples", "public static int M(int[] a, int[] b) => a.Zip(b).Count();")]
-    [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.GroupBy(x => x).Count();")]
+    [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.ToLookup(x => x).Count;")]
     [InlineData("long or decimal", "public static long M(long[] a) => a.Sum();")]
-    [InlineData("dictionaries aren't supported", "public static int M(Dictionary<string, int> d) => d.Count();")]
+    [InlineData("only Dictionary<TKey, TValue>", "public static int M(SortedDictionary<string, int> d) => d.Count();")]
     [InlineData("order by a number the server sends", "public class Ev { public DateTime When { get; set; } } private static IEnumerable<Ev> M(List<Ev> es) => es.OrderBy(e => e.When);")]
     [InlineData("select it, then pass StringComparer.Ordinal", "public class It { public string Name { get; set; } = \"\"; } private static string? M(List<It> i) => i.Max(x => x.Name);")]
     [InlineData("current culture's rules", "public static void M(string[] a) => MemoryExtensions.Sort<string>(a);")]
@@ -422,7 +422,6 @@ public sealed class ClientOnlyLinqTests
     {
         var source = Usings + "public class Ps { public List<KeyValuePair<string, int>> Pairs { get; set; } = []; } [ClientOnly] public static partial class Ui { private static int M(Ps d) => d.Pairs.Count(p => p.Value > 0); }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out _, out var diagnostics);
-        Assert.Contains(diagnostics, d => d.Id == "BAG032");
-        Assert.DoesNotContain(diagnostics, d => d.GetMessage().Contains("dictionaries"));
+        Assert.DoesNotContain(diagnostics, d => d.Id == "BAG032");
     }
 }

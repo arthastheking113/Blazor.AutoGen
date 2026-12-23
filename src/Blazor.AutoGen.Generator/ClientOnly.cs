@@ -812,6 +812,86 @@ namespace Blazor.AutoGen.Generator
             "  }\n" +
             "  if (found) return m; if (nullable) return null; throw new Error(\"Sequence contains no elements\");\n" +
             "};\n" +
+            // Dictionary<TKey, TValue> and HashSet<T> (s) as .NET keeps them: entries in slots, a removed one's slot taken again
+            // by the next add (the latest removed first), which is the order foreach gives. ci: keys equal ignoring case
+            // (OrdinalIgnoreCase). Adding a key moves the version, which a foreach checks; removing and clearing don't. A pair is
+            // { key, value }, as .NET's JSON (web defaults) writes a KeyValuePair.
+            "const $Hash = class {\n" +
+            "  constructor(ci, s) { this.ci = ci; this.s = s; this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m = new Map(); this[$ver] = 0; }\n" +
+            "  at(k) { if (!this.s) $notNull(k, \"key\"); return this.m.get(this.ci && k != null ? $ci(k) : k); }\n" +
+            "  get length() { return this.n - this.f.length; }\n" +
+            "  put(k, x, how) {\n" +
+            "    const i = this.at(k);\n" +
+            "    if (i !== undefined) { if (how === 1) throw new Error(\"An item with the same key has already been added. Key: \" + $text(k)); if (!how) this.v[i] = x; return false; }\n" +
+            "    const j = this.f.length ? this.f.pop() : this.n++;\n" +
+            "    this.k[j] = k; this.v[j] = x; this.u[j] = 1; this.m.set(this.ci && k != null ? $ci(k) : k, j); this[$ver]++; return true;\n" +
+            "  }\n" +
+            "  get(k) { const i = this.at(k); if (i === undefined) throw new Error(\"The given key '\" + $text(k) + \"' was not present in the dictionary.\"); return this.v[i]; }\n" +
+            "  has(k) { return this.at(k) !== undefined; }\n" +
+            "  hasValue(x) { for (let i = 0; i < this.n; i++) if (this.u[i] && $qSame(this.v[i], x)) return true; return false; }\n" +
+            "  tryGet(k, set, d) { const i = this.at(k); if (set) set(i === undefined ? d : this.v[i]); return i !== undefined; }\n" +
+            "  getOr(k, d) { const i = this.at(k); return i === undefined ? d : this.v[i]; }\n" +
+            "  del(k) { const i = this.at(k); if (i === undefined) return false; this.m.delete(this.ci && k != null ? $ci(k) : k); this.u[i] = 0; this.k[i] = this.v[i] = undefined; this.f.push(i); return true; }\n" +
+            "  clear() { if (this.n) { this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m.clear(); } }\n" +
+            "  walk(f) { const v = this[$ver]; let i = 0; return { next: () => { if (this[$ver] !== v) throw new Error(\"Collection was modified; enumeration operation may not execute.\"); while (i < this.n && !this.u[i]) i++; return i < this.n ? { value: f(i++), done: false } : { value: undefined, done: true }; }, [Symbol.iterator]() { return this; } }; }\n" +
+            "  [Symbol.iterator]() { return this.s ? this.walk(i => this.k[i]) : this.walk(i => ({ key: this.k[i], value: this.v[i] })); }\n" +
+            "  view(w) { const d = this; return { get length() { return d.length; }, [Symbol.iterator]: () => d.walk(i => (w ? d.v : d.k)[i]) }; }\n" +
+            "};\n" +
+            // d[k] written: compound assignments read it, then write it.
+            "const $hashRef = (d, k) => ({ get v() { return d.get(k); }, set v(x) { d.put(k, x, 0); } });\n" +
+            // new Dictionary(source) and new HashSet(source): a dictionary's pairs added (a key twice throws), a set's items.
+            "const $hashFill = (d, src, p) => { for (const x of $chars($notNull(src, p))) d.s ? d.put(x, undefined, 2) : d.put(x.key, x.value, 1); return d; };\n" +
+            // HashSet's set operations, by .NET's steps (IntersectWith removes in the slots' order).
+            "const $setWith = (d, o, how) => {\n" +
+            "  $notNull(o, \"other\");\n" +
+            "  if (how === 0) { for (const x of $chars(o)) d.put(x, undefined, 2); return; }\n" +
+            "  if (how === 1) { if (o === d) d.clear(); else for (const x of $chars(o)) d.del(x); return; }\n" +
+            "  if (!d.length || o === d) return;\n" +
+            "  const keep = new Set(); for (const x of $chars(o)) { const i = d.at(x); if (i !== undefined) keep.add(i); }\n" +
+            "  for (let i = 0; i < d.n; i++) if (d.u[i] && !keep.has(i)) d.del(d.k[i]);\n" +
+            "};\n" +
+            "const $setIs = (d, o, how) => {\n" +
+            "  $notNull(o, \"other\");\n" +
+            "  const other = new $Hash(d.ci, 1); for (const x of $chars(o)) other.put(x, undefined, 2);\n" +
+            "  const all = (a, b) => { for (const x of a) if (!b.has(x)) return false; return true; };\n" +
+            "  if (how === 0) { for (const x of other) if (d.has(x)) return true; return false; }\n" +
+            "  if (how === 1) return d.length === other.length && all(d, other);\n" +
+            "  return how === 2 ? all(d, other) : all(other, d);\n" +
+            "};\n" +
+            "const $removeWhere = (d, f) => { $notNull(f, \"match\"); let n = 0; for (let i = 0; i < d.n; i++) if (d.u[i] && f(d.k[i])) { d.del(d.k[i]); n++; } return n; };\n" +
+            // JSON's object read as a Dictionary<string, T>: each value read by read (at its path), in the object's order.
+            "const $hashOf = read => (v, p) => { if (v == null || Array.isArray(v) || typeof v !== \"object\") return v; const d = new $Hash(false); for (const k of Object.keys(v)) d.put(k, read ? read(v[k], p + \".\" + k) : v[k], 0); return d; };\n" +
+            // LINQ's: ToDictionary (a key twice throws), ToHashSet, GroupBy (lazy: groups in the order of their keys' first
+            // items, a group an array with its Key), DistinctBy, MinBy and MaxBy, Union, Intersect and Except (and By), Chunk.
+            "const $qToDictionary = (s, k, e, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); const d = new $Hash(ci); for (const x of $each(s)) { const key = k(x); d.put(key, e === undefined ? x : e(x), 1); } return d; };\n" +
+            "const $qToHashSet = (s, ci) => $hashFill(new $Hash(ci, 1), $qSrc(s), \"source\");\n" +
+            "const $qGroupBy = (s, k, e, r, ci) => {\n" +
+            "  s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); if (r !== undefined) $notNull(r, \"resultSelector\");\n" +
+            "  return $qLazy(() => {\n" +
+            "    const m = new Map(), gs = [];\n" +
+            "    for (const x of $each(s)) { const key = k(x), id = ci && key != null ? $ci(key) : key; let g = m.get(id); if (!g) { g = []; g.Key = key; m.set(id, g); gs.push(g); } g.push(e === undefined ? x : e(x)); }\n" +
+            "    return (r === undefined ? gs : gs.map(g => r(g.Key, g)))[Symbol.iterator]();\n" +
+            "  });\n" +
+            "};\n" +
+            "const $qDistinctBy = (s, k, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); return $qPipe(s, it => { const seen = new Set(); return () => { for (let r; !(r = it.next()).done;) { const key = $qKey(k(r.value), ci ? $ci : undefined); if (!seen.has(key)) { seen.add(key); return r; } } return $qEnd; }; }); };\n" +
+            "const $qMinBy = (s, k, max, nullItem, nullKey, c = $compare) => {\n" +
+            "  s = $qSrc(s); $notNull(k, \"keySelector\");\n" +
+            "  const it = $qIter(s); let r = it.next();\n" +
+            "  if (r.done) { if (nullItem) return null; throw new Error(\"Sequence contains no elements\"); }\n" +
+            "  let value = r.value, key = k(value);\n" +
+            "  if (nullKey && key == null) { const first = value; do { r = it.next(); if (r.done) return first; value = r.value; key = k(value); } while (key == null); }\n" +
+            "  while (!(r = it.next()).done) { const nk = k(r.value); if (nullKey && nk == null) continue; const c2 = c(nk, key); if (max ? c2 > 0 : c2 < 0) { key = nk; value = r.value; } }\n" +
+            "  return value;\n" +
+            "};\n" +
+            // how: 0 Union, 1 Intersect, 2 Except; k: the By's key selector.
+            "const $qSetOp = (s, t, how, k, ci) => {\n" +
+            "  s = $qSrc(s, \"first\"); $notNull(t, \"second\"); if (k !== undefined) $notNull(k, \"keySelector\");\n" +
+            "  const id = x => $qKey(x, ci ? $ci : undefined);\n" +
+            "  const key = x => $qKey(k === undefined ? x : k(x), ci ? $ci : undefined);\n" +
+            "  if (how === 0) return $qPipe($qConcat(s, $qSrc(t, \"second\")), it => { const seen = new Set(); return () => { for (let r; !(r = it.next()).done;) { const v = key(r.value); if (!seen.has(v)) { seen.add(v); return r; } } return $qEnd; }; });\n" +
+            "  return $qLazy(() => { const set = new Set(); for (const x of $each($chars(t))) set.add(id(x)); const it = $qIter(s); return { next: () => { for (let r; !(r = it.next()).done;) { const v = key(r.value); if (how === 1 ? set.delete(v) : !set.has(v) && set.add(v)) return r; } return $qEnd; } }; });\n" +
+            "};\n" +
+            "const $qChunk = (s, n) => { s = $qSrc(s); if (n < 1) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'size')\"); return $qPipe(s, it => () => { const c = []; for (let r; c.length < n && !(r = it.next()).done;) c.push(r.value); return c.length ? { value: c, done: false } : $qEnd; }); };\n" +
             "const $qAggregate = (s, f) => { s = $qSrc(s); $notNull(f, \"func\"); const it = $qIter(s); let r = it.next(); if (r.done) throw new Error(\"Sequence contains no elements\"); let a = r.value; while (!(r = it.next()).done) a = f(a, r.value); return a; };\n" +
             "const $qFold = (s, a, f, g) => { s = $qSrc(s); $notNull(f, \"func\"); if (g !== undefined) $notNull(g, \"resultSelector\"); for (const x of $each(s)) a = f(a, x); return g === undefined ? a : g(a); };\n" +
             "const $qZip = (s, t, f) => {\n" +
@@ -1004,7 +1084,7 @@ namespace Blazor.AutoGen.Generator
         // browser's language (read once from Intl), or the invariant culture when the code asks for it. Text is .NET's
         // shortest round-trip form: "1.5" (or "1,5"), "1E+17", "1E-05", "-0", "∞" or "Infinity", "NaN".
         private const string Numbers = """
-            const $invariant = { d: ".", g: ",", m: "-", p: "+", inf: "Infinity", nan: "NaN", gs: [3] };
+            const $invariant = { d: ".", g: ",", m: "-", p: "+", inf: "Infinity", nan: "NaN" };
             let $current;
             const $culture = inv => inv ? $invariant : $current ??= (() => {
               try {
@@ -1013,9 +1093,6 @@ namespace Blazor.AutoGen.Generator
                   if (p.type === "decimal") c.d = p.value;
                   else if (p.type === "group") c.g = p.value === "\u202f" ? "\u00a0" : p.value; // as .NET has it (French)
                 }
-                // The sizes of the digit groups, from the right (India's 3 then 2).
-                const groups = f.formatToParts(123456789012).filter(p => p.type === "integer").map(p => p.value.length);
-                if (groups.length > 1) c.gs = [groups[groups.length - 1], groups[groups.length - 2]];
                 c.m = f.format(-1).replace(f.format(1), ""); // with the direction mark of Hebrew's, Arabic's and Persian's signs
                 c.p = c.m.replace(/[-\u2212]/, "+");
                 c.inf = f.format(Infinity);
@@ -1057,7 +1134,9 @@ namespace Blazor.AutoGen.Generator
               const hi = v.getUint32(0);
               return ((BigInt(hi & 0xfffff | 0x100000) << BigInt(32) | BigInt(v.getUint32(4))) << BigInt((hi >>> 20 & 0x7ff) - 1075)).toString();
             };
+            // (The sizes of the digit groups, from the right, read when first needed: India's 3 then 2.)
             const $group = (i, c) => {
+              if (!c.gs) { c.gs = [3]; if (c !== $invariant) try { const g = new Intl.NumberFormat().formatToParts(123456789012).filter(p => p.type === "integer").map(p => p.value.length); if (g.length > 1) c.gs = [g[g.length - 1], g[g.length - 2]]; } catch (e) { } }
               const [a, b = a] = c.gs;
               if (i.length <= a) return i;
               let r = i.slice(-a);
