@@ -215,12 +215,15 @@ namespace Blazor.AutoGen.Generator
                                       || SymbolEqualityComparer.Default.Equals(to, Underlying(input)))) return code + " != null";
             // (Any value of a type that derives from T is one.)
             if (input is INamedTypeSymbol { TypeKind: TypeKind.Class } && !Untyped(input) && _compilation.ClassifyConversion(input, to) is { IsReference: true, IsImplicit: true }) return code + " != null";
-            if (IsException(to)) return "$isx(" + code + ", [" + string.Join(", ", ExceptionTypes(to).Select(Str)) + "])";
+            if (IsException(to)) return "$isx(" + code + ", [" + string.Join(", ", ExceptionTypes(to).Select(ShortName).Select(Str)) + "])";
             if (to is INamedTypeSymbol n && IsAppCode(n) && (n.TypeKind == TypeKind.Interface || IsDto(n)) && Tagged(n) is var types && types.Where(t => !t.IsAbstract).All(IsTagged) && types.Count > 0)
                 return "$isa(" + code + ", [" + string.Join(", ", types.Where(t => !t.IsAbstract).Select(t => Str(Tag(t)))) + "])";
             why = "type tests work between your classes and records that derive from one another (or implement an interface of yours), and on exceptions: another JavaScript value doesn't carry its .NET type";
             return null;
         }
+
+        // System.ArgumentException as the script has it: ArgumentException (it's written at every throw).
+        private static string ShortName(string type) => type.StartsWith("System.", StringComparison.Ordinal) && type.IndexOf('.', 7) < 0 ? type.Substring(7) : type;
 
         // The exceptions a catch of one catches: it and those deriving from it, .NET's and the app's.
         private IEnumerable<string> ExceptionTypes(ITypeSymbol type) =>
@@ -256,7 +259,7 @@ namespace Blazor.AutoGen.Generator
                 var type = c.Declaration is null ? null : _model.GetTypeInfo(c.Declaration.Type, _ct).Type;
                 var any = type is null || type.ToDisplayString() == "System.Exception";
                 var tests = new List<string>();
-                if (!any) tests.Add("$isx(" + error + ", [" + string.Join(", ", ExceptionTypes(type!).Select(Str)) + "])");
+                if (!any) tests.Add("$isx(" + error + ", [" + string.Join(", ", ExceptionTypes(type!).Select(ShortName).Select(Str)) + "])");
                 if (c.Filter is not null) tests.Add(Wrap(Expr(c.Filter.FilterExpression)));
                 w.Line((i == 0 ? "" : "} else ") + (tests.Count == 0 ? i == 0 ? "{" : "{" : "if (" + string.Join(" && ", tests) + ") {"));
                 _catches.Push(raw);

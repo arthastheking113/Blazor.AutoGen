@@ -1,0 +1,197 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Blazor.AutoGen.Generator
+{
+    // Everyday parts of .NET and C# that take more than a template: out and ref parameters, string.Format, StringBuilder, Queue,
+    // Stack and iterators.
+    internal sealed partial class JsTranslator
+    {
+        // ---------------------------------------------------------------- out and ref
+
+        // A parameter passed by reference is { v }: what's read and written through it is the caller's variable.
+        private static bool ByRef(IParameterSymbol p) => p.RefKind is RefKind.Out or RefKind.Ref;
+
+        // What an out or ref argument gives: the caller's own { v } for its by-ref parameter, an element's $ref, or an object that
+        // reads and writes the variable.
+        private string RefArgument(ExpressionSyntax? e, SyntaxNode node)
+        {
+            e = e is null ? null : UnwrapParens(e);
+            if (e is DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax } || e is not null && _model.GetSymbolInfo(e, _ct).Symbol is IDiscardSymbol) return "{ v: null }";
+            if (e is ElementAccessExpressionSyntax element && ElementAccess(element, write: true, byRef: true) is { } written && written.EndsWith(").v", StringComparison.Ordinal))
+                return written.Substring(0, written.Length - 2);
+            var symbol = e switch
+            {
+                DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax declared } => _model.GetDeclaredSymbol(declared, _ct),
+                IdentifierNameSyntax id => _model.GetSymbolInfo(id, _ct).Symbol,
+                _ => null,
+            };
+            if (symbol is IParameterSymbol p) return ByRef(p) ? Name(p.Name) : Accessors(Name(p.Name));
+            if (symbol is not ILocalSymbol local) return Error(e ?? node, "an out or ref argument is a variable, a parameter or an element");
+            if (e is DeclarationExpressionSyntax && !_outs.Contains(local)) return Error(e, "an out variable can't be declared here; declare it in a statement");
+            return Accessors(LocalName(local));
+
+            static string Accessors(string name) => "{ get v() { return " + name + "; }, set v($x) { " + name + " = $x; } }";
+        }
+
+        // ---------------------------------------------------------------- string.Format
+
+        // string.Format("{0:N2} of {1}", a, b): an interpolated string, its format known when it's built. Null for another method.
+        private string? Format(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            if (m.Name != "Format" || m.ContainingType.SpecialType != SpecialType.System_String || operation is null) return null;
+            ExpressionSyntax? format = null;
+            var invariant = "false";
+            var values = new List<ExpressionSyntax>();
+            foreach (var a in operation.Arguments.OrderBy(a => a.Parameter?.Ordinal))
+            {
+                if (a.Parameter is not { } p) continue;
+                if (p.Name == "provider") { if (Written(a) is { } provider) invariant = Provider(provider); }
+                else if (p.Name == "format") format = Written(a);
+                else if (a.ArgumentKind == ArgumentKind.Explicit)
+                {
+                    if (p.Type is IArrayTypeSymbol) return Error(inv, "string.Format with an array of values isn't supported; pass them one by one, or write $\"...\"");
+                    if (Written(a) is { } value) values.Add(value);
+                }
+                else if (a.ArgumentKind != ArgumentKind.DefaultValue) values.AddRange(inv.ArgumentList.Arguments.Skip(p.Ordinal).Select(x => x.Expression));
+            }
+            if (format is null || _model.GetConstantValue(format, _ct) is not { HasValue: true, Value: string text }) return Error(inv, "string.Format needs a constant format here; write $\"...\"");
+            if (invariant is not ("true" or "false")) return Error(inv, "string.Format takes CultureInfo.InvariantCulture or CultureInfo.CurrentCulture here");
+            var used = new List<int>();
+            var sb = new StringBuilder("`");
+            for (var i = 0; i < text.Length;)
+            {
+                if (text[i] is '{' or '}' && i + 1 < text.Length && text[i + 1] == text[i]) { sb.Append(Plainly(text[i].ToString())); i += 2; continue; }
+                if (text[i] == '{')
+                {
+                    var hole = Regex.Match(text.Substring(i), @"^\{\s*(\d+)\s*(?:,\s*(-?\d+)\s*)?(?::((?:[^{}])*))?\}");
+                    if (!hole.Success || int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture) is var at && at >= values.Count) return Error(format, "the format has a hole .NET would throw a FormatException for");
+                    at = int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture);
+                    used.Add(at);
+                    var shown = hole.Groups[3].Success ? FormatNumber(values[at], hole.Groups[3].Value, invariant, values[at]) : Text(values[at], invariant == "true");
+                    if (hole.Groups[2].Success) shown = "$align(" + shown + ", " + hole.Groups[2].Value + ")";
+                    sb.Append("${").Append(shown).Append('}');
+                    i += hole.Length;
+                    continue;
+                }
+                if (text[i] == '}') return Error(format, "the format has a } .NET would throw a FormatException for");
+                sb.Append(Plainly(text[i].ToString()));
+                i++;
+            }
+            // (Each value is evaluated once, in order: one used twice, or not at all, or out of order must not be able to tell.)
+            if (!used.SequenceEqual(Enumerable.Range(0, values.Count)) && !values.All(IsPure)) return Error(inv, "assign the values to locals first: they aren't used once each, in order");
+            return sb.Append('`').ToString();
+        }
+
+        private static string Plainly(string text) =>
+            Surrogates(text.Replace("\\", "\\\\").Replace("`", "\\`").Replace("$", "\\$").Replace("\r", "\\r").Replace("\n", "\\n"));
+
+        // ---------------------------------------------------------------- StringBuilder
+
+        private static bool IsBuilder(ITypeSymbol? t) => t?.ToDisplayString() is "System.Text.StringBuilder" or "System.Text.StringBuilder?";
+
+        // sb.Append($"..."), AppendLine($"..."): through a handler, passed by reference, in C#. Null for another call.
+        private string? Interpolated(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            if (!IsBuilder(m.ContainingType) || m.Parameters.Length == 0 || m.Parameters[m.Parameters.Length - 1].Type.Name != "AppendInterpolatedStringHandler" || inv.Expression is not MemberAccessExpressionSyntax ma) return null;
+            if (m.Parameters.Length != 1 || inv.ArgumentList.Arguments.Count != 1) return Error(inv, "append the text with its culture: sb.Append(string.Create(CultureInfo.InvariantCulture, $\"...\"))");
+            return Wrap(Expr(ma.Expression)) + ".add(" + Expr(inv.ArgumentList.Arguments[0].Expression) + (m.Name == "AppendLine" ? " + \"\\n\"" : "") + ")";
+        }
+
+        // A StringBuilder's methods: what's appended is written as .NET writes it, by its type. Null for another type's.
+        private string? BuilderCall(IMethodSymbol m, string? self, List<string> args, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            if (!IsBuilder(m.ContainingType) || self is null) return null;
+            if (self.Length > 0 && self[0] == Binding) { _guard = true; self = self.Substring(1); }
+            ExpressionSyntax? Given(int i) => ArgumentSyntaxFor(operation, i);
+            var types = string.Join(",", m.Parameters.Select(p => p.Type.Name));
+            string Shown(int i) => Given(i) is { } e ? Wrap(IsBuilder(_model.GetTypeInfo(e, _ct).Type) ? Wrap(Expr(e)) + "?.s ?? \"\"" : e is InterpolatedStringExpressionSyntax ? Expr(e) : Text(e)) : "\"\"";
+            var code = (m.Name, m.Parameters.Length) switch
+            {
+                ("Append", 1) when types is not ("Char[]" or "ReadOnlyMemory" or "ReadOnlySpan") => ".add(" + Shown(0) + ")",
+                ("Append", 2) when types == "Char,Int32" => ".add(" + args[0] + ".repeat($nonNeg(" + args[1] + ", \"repeatCount\")))",
+                ("Append", 3) when types == "String,Int32,Int32" => ".add($sub(" + args[0] + ", " + args[1] + ", " + args[2] + "))",
+                // (A line ends with \n, Environment.NewLine of .NET in the browser.)
+                ("AppendLine", 0) => ".add(\"\\n\")",
+                ("AppendLine", 1) => ".add(" + Shown(0) + " + \"\\n\")",
+                ("Insert", 2) when types is not ("Int32,Char[]" or "Int32,ReadOnlySpan") => ".insert(" + args[0] + ", " + Shown(1) + ")",
+                ("Remove", 2) => ".remove(" + args[0] + ", " + args[1] + ")",
+                ("Replace", 2) when types == "String,String" => ".set({s}.split($nonEmpty(" + args[0] + ", \"oldValue\")).join(" + Wrap(args[1]) + " ?? \"\"))",
+                ("Replace", 2) => ".set({s}.split(" + args[0] + ").join(" + args[1] + "))",
+                ("Clear", 0) => ".set(\"\")",
+                ("ToString", 0) => ".s",
+                ("ToString", 2) => ".sub(" + args[0] + ", " + args[1] + ")",
+                _ => null,
+            };
+            if (code is null) return Error(inv, $"StringBuilder.{m.Name} with these arguments isn't supported");
+            return code.Contains("{s}") ? "(($b) => $b" + code.Replace("{s}", "$b.s") + ")(" + self + ")" : self + code;
+        }
+
+        // ---------------------------------------------------------------- Queue and Stack
+
+        private static bool IsDeque(ITypeSymbol? t) => t?.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.Queue<T>" or "System.Collections.Generic.Stack<T>";
+
+        private string NewDeque(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, BaseObjectCreationExpressionSyntax oc)
+        {
+            if (oc.Initializer is not null) return Error(oc.Initializer, "a Queue or a Stack has no initializer in C#");
+            var stack = type.Name == "Stack" ? "true" : "false";
+            var given = ctor?.Parameters.FirstOrDefault();
+            if (given is null) return "new $Deque(" + stack + ")";
+            if (given.Type.SpecialType == SpecialType.System_Int32) return "($cap(" + args[0] + "), new $Deque(" + stack + "))";
+            return "new $Deque(" + stack + ", " + Items(oc.ArgumentList is { } list ? _model.GetTypeInfo(list.Arguments[0].Expression, _ct).Type : null, "$notNull(" + args[0] + ", \"collection\")") + ")";
+        }
+
+        // q.TryDequeue(out var x), TryPeek, s.TryPop: x is the item, or T's default. Null for another method.
+        private string? DequeTry(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv) =>
+            IsDeque(m.ContainingType) && m.Name is "TryDequeue" or "TryPeek" or "TryPop" && inv.Expression is MemberAccessExpressionSyntax ma
+                ? Wrap(Expr(ma.Expression)) + ".tryTake(" + (m.Name == "TryPeek" ? "true" : "false") + ", " + (OutTarget(ArgumentSyntaxFor(operation, 0), inv) is { Length: > 0 } set ? set.Substring(2) : "null") + ", " + Default(m.ContainingType.TypeArguments[0], inv) + ")"
+                : null;
+
+        // ---------------------------------------------------------------- iterators
+
+        private static bool Yields(SyntaxNode? body) =>
+            body is not null && body.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)).Any(n => n is YieldStatementSyntax);
+
+        // An iterator's body: a sequence that runs it from its start each time it's enumerated, on its own copies of the parameters.
+        private void Iterator(IMethodSymbol m, BlockSyntax body, Writer w)
+        {
+            if (m.ReturnType.OriginalDefinition.SpecialType != SpecialType.System_Collections_Generic_IEnumerable_T) Error(body, "an iterator returns IEnumerable<T> here");
+            if (body.DescendantNodes().OfType<TryStatementSyntax>().FirstOrDefault(t => Yields(t.Block) && t.Finally is not null) is { } tried)
+                Error(tried, "'yield' in a try with a finally isn't supported: LINQ here doesn't dispose what it stops reading, so the finally might not run");
+            var names = string.Join(", ", m.Parameters.Select(p => Name(p.Name)));
+            w.Line("return $qLazy(() => (function* (" + names + ") {");
+            w.Indent++;
+            foreach (var s in body.Statements) Statement(s, w);
+            w.Indent--;
+            w.Line("})(" + names + "));");
+        }
+
+        private static readonly Dictionary<string, string> Collections = MakeCollections();
+
+        private static Dictionary<string, string> MakeCollections()
+        {
+            var d = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (type, add, take, tryTake) in new[] { ("Queue", "Enqueue", "Dequeue", "TryDequeue"), ("Stack", "Push", "Pop", "TryPop") })
+            {
+                var t = "System.Collections.Generic." + type + "<T>.";
+                d[t + add + "(T)"] = "{this}.add({0})";
+                d[t + take + "()"] = "{this}.take()";
+                d[t + "Peek()"] = "{this}.peek()";
+                d[t + "Count"] = "{this}.length";
+                d[t + "Contains(T)"] = "$qContains({this}, {0})";
+                d[t + "Clear()"] = "{this}.clear()";
+                d[t + "ToArray()"] = "[...{this}]";
+            }
+            d["System.Text.StringBuilder.Length"] = "{this}.length";
+            return d;
+        }
+    }
+}

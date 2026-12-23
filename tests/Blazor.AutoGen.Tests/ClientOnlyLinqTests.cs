@@ -385,7 +385,7 @@ public sealed class ClientOnlyLinqTests
     [InlineData("only Ordinal and OrdinalIgnoreCase", "public static int M(string[] a) => a.Distinct(StringComparer.CurrentCulture).Count();")]
     [InlineData("tests each item's .NET type", "public static int M(object[] a) => a.OfType<string>().Count();")]
     [InlineData("Zip of three", "public static int M(int[] a, int[] b) => a.Zip(b, a).Count();")]
-    [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.UnionBy(a, x => x).TakeLast(2).Count();")]
+    [InlineData("has no JavaScript equivalent", "public static int M(int[] a) => a.AsParallel().Count();")]
     [InlineData("only Dictionary<TKey, TValue>", "public static int M(SortedDictionary<string, int> d) => d.Count();")]
     [InlineData("members of one value", "public enum Dup { A = 1, B = 1 } public static int M() => new Dictionary<Dup, int>().Count;")]
     [InlineData("sorting keys and items together", "public static void M(int[] k, string[] v) => MemoryExtensions.Sort<int, string>(k, v);")]

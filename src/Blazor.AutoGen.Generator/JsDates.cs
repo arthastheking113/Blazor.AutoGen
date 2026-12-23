@@ -132,7 +132,7 @@ namespace Blazor.AutoGen.Generator
             string Bound() { _guard = true; return _binding!; }
         }
 
-        private static bool Template(string key, out string? template) => Builtins.TryGetValue(key, out template) || Times.TryGetValue(key, out template);
+        private static bool Template(string key, out string? template) => Builtins.TryGetValue(key, out template) || Times.TryGetValue(key, out template) || Collections.TryGetValue(key, out template);
 
         // Static fields of the framework's that have a value here.
         private static readonly Dictionary<string, string> Constants = new(StringComparer.Ordinal)

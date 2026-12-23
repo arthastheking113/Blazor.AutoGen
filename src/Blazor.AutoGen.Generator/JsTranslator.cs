@@ -139,7 +139,6 @@ namespace Blazor.AutoGen.Generator
         private string Parameters(IEnumerable<IParameterSymbol> parameters, BaseParameterListSyntax? list) =>
             string.Join(", ", parameters.Select(p =>
             {
-                if (p.RefKind != RefKind.None && list is not null) Error(list.Parameters[p.Ordinal], "ref, out and in parameters don't exist in JavaScript");
                 // Discards, (_, _) =>, would be a duplicate parameter name, which JavaScript refuses.
                 var name = p.IsDiscard ? "$_" + p.Ordinal : Name(p.Name);
                 if (!p.HasExplicitDefaultValue) return name;
@@ -160,6 +159,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (block is not null)
             {
+                if (Yields(block)) { Iterator(m, block, w); return; }
                 foreach (var s in block.Statements) Statement(s, w);
                 return;
             }
@@ -367,6 +367,16 @@ namespace Blazor.AutoGen.Generator
                 case ForEachVariableStatementSyntax parts:
                     ForEachParts(parts, w);
                     break;
+                case YieldStatementSyntax y:
+                    w.Line(y.Expression is null ? "return;" : "yield " + Value(y.Expression) + ";");
+                    break;
+                // (One thread: nothing waits. Its object is evaluated, and must not be null.)
+                case LockStatementSyntax l:
+                    w.Line("$notNull(" + Expr(l.Expression) + ", \"obj\");");
+                    w.Line("{");
+                    Embedded(l.Statement, w);
+                    w.Line("}");
+                    break;
                 case ReturnStatementSyntax r:
                     w.Line(r.Expression is null ? "return;" : "return " + Value(r.Expression) + ";");
                     break;
@@ -412,8 +422,6 @@ namespace Blazor.AutoGen.Generator
         private static string Describe(StatementSyntax s) => s switch
         {
             UsingStatementSyntax => "'using'",
-            LockStatementSyntax => "'lock'",
-            YieldStatementSyntax => "'yield'",
             GotoStatementSyntax or LabeledStatementSyntax => "'goto'",
             CheckedStatementSyntax => "'checked'",
             UnsafeStatementSyntax or FixedStatementSyntax => "unsafe code",
@@ -824,7 +832,7 @@ namespace Blazor.AutoGen.Generator
         {
             var t = Underlying(type);
             if (t is null || IsString(t) || IsBrowserType(t) || IsDelegate(t) || !seen.Add(t)) return false;
-            if (IsWide(t) || IsTime(t) || IsHash(t) || IsDictionary(t)) return true;
+            if (IsWide(t) || IsTime(t) || IsHash(t) || IsDictionary(t) || IsDeque(t) || IsBuilder(t)) return true;
             if (IsTuple(t)) return Elements(t).Any(f => HoldsOwn(f.Type, seen));
             if (ElementType(t) is { } item) return HoldsOwn(item, seen);
             return t is INamedTypeSymbol n && (n.IsAnonymousType || IsDto(n)) && Members(n).Any(p => HoldsOwn(p.Type, seen));
@@ -956,7 +964,7 @@ namespace Blazor.AutoGen.Generator
                 case ILocalSymbol local:
                     return LocalName(local);
                 case IParameterSymbol parameter:
-                    return Name(parameter.Name);
+                    return ByRef(parameter) ? Name(parameter.Name) + ".v" : Name(parameter.Name);
                 case IRangeVariableSymbol range:
                     return Name(range.Name);
                 case IMethodSymbol method:
@@ -1591,12 +1599,15 @@ namespace Blazor.AutoGen.Generator
                 return symbol.IsGenericMethod ? Error(inv, "generic local functions aren't supported") : Name(symbol.Name) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
 
             if (TimeCall(symbol, operation, inv) is { } timed) return timed;
+            if (Format(symbol, operation, inv) is { } formatted0) return formatted0;
+            if (DequeTry(symbol, operation, inv) is { } tried0) return tried0;
             if (Culture(symbol, operation, inv) is { } cultured) return cultured;
             // d.TryGetValue(k, out var v): v is the value, or TValue's default.
             if (symbol.Name == "TryGetValue" && symbol.Parameters.Length == 2 && symbol.Parameters[1].RefKind == RefKind.Out && symbol.ContainingType is { TypeArguments.Length: 2 } held
                 && held.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.Dictionary<TKey, TValue>" or "System.Collections.Generic.IDictionary<TKey, TValue>" or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>"
                 && inv.Expression is MemberAccessExpressionSyntax tried)
                 return Wrap(Expr(tried.Expression)) + ".tryGet(" + (ArgumentSyntaxFor(operation, 0) is { } k ? Expr(k) : Error(inv, "unsupported argument")) + (OutTarget(ArgumentSyntaxFor(operation, 1), inv) is { Length: > 0 } outTo ? (IsStructDto(held.TypeArguments[1]) ? outTo.Substring(0, outTo.Length - 2) + Copy(held.TypeArguments[1], "$v") : outTo) : ", undefined") + ", " + Default(held.TypeArguments[1], inv) + ")";
+            if (Interpolated(symbol, operation, inv) is { } appended) return appended;
             // One error, not another for each argument (the out variable, a NumberStyles).
             if (symbol.Parameters.Any(p => p.RefKind is RefKind.Out or RefKind.Ref) && IsFramework(symbol.ContainingType.ContainingNamespace?.ToDisplayString())) return Error(inv, NotInBrowser(symbol));
 
@@ -1618,6 +1629,7 @@ namespace Blazor.AutoGen.Generator
                     _ => null,
                 };
 
+            if (BuilderCall(symbol, self, args, operation, inv) is { } built) return built;
             var key = Key((symbol.ReducedFrom ?? symbol).OriginalDefinition);
             // By the culture's rules, the browser's language's (which are ICU's, as .NET's are).
             if (key is "string.CompareTo(string)") return CallTemplate("$collate($self({this}), {0})", self, args, inv);
@@ -1756,6 +1768,11 @@ namespace Blazor.AutoGen.Generator
                         // (A struct's comparison gets copies.)
                         if (IsStructDto(symbol.ContainingType.TypeArguments[0]))
                             template = template.Replace("$notNull({0}, \"comparison\")", "(($f) => ($a, $b) => $f(" + Copy(symbol.ContainingType.TypeArguments[0], "$a") + ", " + Copy(symbol.ContainingType.TypeArguments[0], "$b") + "))($notNull({0}, \"comparison\"))");
+                        break;
+                    case "System.Collections.Generic.Queue<T>.Contains(T)":
+                    case "System.Collections.Generic.Stack<T>.Contains(T)":
+                        if (ByValue(symbol.Parameters[0].Type) is { } uncompared) return Error(inv, uncompared);
+                        template = "$qContains({this}, {0}, " + (EqualityKey(symbol.Parameters[0].Type) ?? "undefined") + ")";
                         break;
                     case "System.Collections.Generic.List<T>.Remove(T)":
                     case "System.Collections.Generic.List<T>.Contains(T)":
@@ -1937,6 +1954,8 @@ namespace Blazor.AutoGen.Generator
                         return Call("$q" + name, Arg(0), Arg(1));
                     case "SelectMany":
                         return Call("$qSelectMany", Arg(0), Arg(1), Arg(2));
+                    case "TakeLast": case "SkipLast":
+                        return Call("$qFromEnd", Arg(0), Arg(1), Flag(name == "SkipLast"));
                     case "Take": case "Skip":
                         if (ps[1].Type.SpecialType != SpecialType.System_Int32) return Error(inv, $"{name}(Range) isn't supported; use {name}(count)");
                         return Call("$q" + name, Arg(0), Arg(1));
@@ -2055,7 +2074,7 @@ namespace Blazor.AutoGen.Generator
                     case "Chunk":
                         return Call("$qChunk", Arg(0), Arg(1));
                     default:
-                        return Error(inv, $"'Enumerable.{name}' isn't supported. The LINQ methods translated are Where, Select, SelectMany, Take, Skip, TakeWhile, SkipWhile, Concat, Append, Prepend, Distinct, DistinctBy, Reverse, DefaultIfEmpty, OrderBy, OrderByDescending, ThenBy, ThenByDescending, Order, OrderDescending, Zip, GroupBy, Join, GroupJoin, LeftJoin, RightJoin, Union, Intersect, Except (and By), Chunk, Cast and OfType (to the items' own type), ToList, ToArray, ToDictionary, ToLookup, ToHashSet, Count, CountBy, AggregateBy, Any, All, Contains, SequenceEqual, First, Last, Single (and their OrDefault), ElementAt, ElementAtOrDefault, Sum, Average, Min, Max, MinBy, MaxBy, Aggregate, Range, Repeat and Empty");
+                        return Error(inv, $"'Enumerable.{name}' isn't supported. The LINQ methods translated are Where, Select, SelectMany, Take, Skip, TakeWhile, SkipWhile, TakeLast, SkipLast, Concat, Append, Prepend, Distinct, DistinctBy, Reverse, DefaultIfEmpty, OrderBy, OrderByDescending, ThenBy, ThenByDescending, Order, OrderDescending, Zip, GroupBy, Join, GroupJoin, LeftJoin, RightJoin, Union, Intersect, Except (and By), Chunk, Cast and OfType (to the items' own type), ToList, ToArray, ToDictionary, ToLookup, ToHashSet, Count, CountBy, AggregateBy, Any, All, Contains, SequenceEqual, First, Last, Single (and their OrDefault), ElementAt, ElementAtOrDefault, Sum, Average, Min, Max, MinBy, MaxBy, Aggregate, Range, Repeat and Empty");
                 }
             }
         }
@@ -2253,7 +2272,7 @@ namespace Blazor.AutoGen.Generator
                 if (a.ArgumentKind == ArgumentKind.Explicit)
                 {
                     var syntax = Written(a);
-                    if (a.Syntax is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } refArg) Error(refArg, "ref and out arguments don't exist in JavaScript");
+                    if (ByRef(p)) { result.Add(RefArgument(syntax, a.Syntax)); continue; }
                     var value = syntax is null ? Error(a.Syntax, "unsupported argument")
                         : p.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.Constructor } made && IsDto(made.ContainingType) ? DataValue(p.Type, syntax) : Value(syntax);
                     // JavaScript gives a parameter its default for undefined too (a ?. that stopped, a missing JSON
@@ -2553,9 +2572,16 @@ namespace Blazor.AutoGen.Generator
         private string Step(ExpressionSyntax node, ExpressionSyntax operand, bool increment, bool postfix)
         {
             var type = _model.GetTypeInfo(operand, _ct).Type;
-            if (IsChar(type)) return Error(node, "++ and -- on a char aren't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
             if (UserOperator(node, _model.GetSymbolInfo(node, _ct).Symbol) is { } refused) return refused;
             var target = Target(operand);
+            if (IsChar(type))
+            {
+                // A char is a one-letter string: the letter of the next code.
+                if (IsNullable(type)) return Error(node, "++ and -- on a char? aren't supported; write c = (char)(c + 1)");
+                string Next(string x) => "String.fromCharCode(" + x + ".charCodeAt(0) " + (increment ? "+" : "-") + " 1 & 65535)";
+                return ReadWrite(operand, target, null, node, (t, read) => postfix ? "(($o) => (" + t + " = " + Next("$o") + ", $o))(" + read + ")" : "(" + t + " = " + Next(read) + ")")
+                       ?? Error(node, "assign it to a local first: ++ and -- read it twice");
+            }
             var op = increment ? "++" : "--";
             if (IntRange(type) is null && !IsFloat(type) && !IsNullable(type) && !IsWide(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
             var kind = increment ? SyntaxKind.AddExpression : SyntaxKind.SubtractExpression;
@@ -2637,7 +2663,12 @@ namespace Blazor.AutoGen.Generator
                        ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x & y");
             }
             if (a.Kind() is not (SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression) && IsChar(leftType))
-                return Error(a, "compound assignment on a char isn't supported: a char is a one-letter string in JavaScript; write c = (char)(c + 1)");
+            {
+                if (IsNullable(leftType) || !Compound.TryGetValue(a.Kind(), out var lettered)) return Error(a, "this compound assignment on a char isn't supported; write c = (char)(c + 1)");
+                var codes = Expr(a.Right);
+                return ReadWrite(a.Left, Target(a.Left), a.Right, a, (t, r) => t + " = String.fromCharCode(" + Arithmetic(lettered, _compilation.GetSpecialType(SpecialType.System_Int32), r + ".charCodeAt(0)", codes) + " & 65535)")
+                       ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write c = (char)(c + 1)");
+            }
             if (UnwrapParens(a.Left) is MemberAccessExpressionSyntax member && StructMayBeReplaced(member.Expression, a.Right)) return ReplacedStruct(a, member, leftType);
             // (An array's element too, where the value runs code: .NET checks the index, and the array, after the value.)
             // A list's element is written through $ref, whose setter checks the index and moves the version (which a foreach
@@ -3270,6 +3301,14 @@ namespace Blazor.AutoGen.Generator
                 }
                 return Typed(MetadataName(type), "new Error(" + ExceptionMessage(type, ctor, args, values, oc, 0) + ")");
             }
+            if (type.SpecialType == SpecialType.System_Object && args.Count == 0) return "{ }"; // (to lock, or to be told from another)
+            if (IsBuilder(type))
+            {
+                if (args.Count == 0) return "new $Sb(\"\")";
+                if (args.Count == 1 && ctor?.Parameters[0].Type.SpecialType is SpecialType.System_String) return "new $Sb(" + Wrap(args[0]) + " ?? \"\")";
+                return args.Count == 1 && ctor?.Parameters[0].Type.SpecialType is SpecialType.System_Int32 ? "($cap(" + args[0] + "), new $Sb(\"\"))" : Error(oc, "this constructor of StringBuilder isn't supported; use one with a text or a capacity");
+            }
+            if (IsDeque(type)) return NewDeque(type, ctor, args, oc);
             if (IsList(type))
             {
                 var items = new List<string>();
@@ -3309,7 +3348,7 @@ namespace Blazor.AutoGen.Generator
         // constructors only pass their parameters on (: base(message), : this(...)); anything else in them is .NET code.
         // values: the arguments' types before they are boxed, for the actual value's text.
         // An error that says which .NET exception it is, for a catch by type.
-        private static string Typed(string type, string error) => type == "System.Exception" ? error : "$ex(" + Str(type) + ", " + error + ")";
+        private static string Typed(string type, string error) => type == "System.Exception" ? error : "$ex(" + Str(ShortName(type)) + ", " + error + ")";
 
         private string ExceptionMessage(INamedTypeSymbol created, IMethodSymbol ctor, IReadOnlyList<string> args, IReadOnlyList<ITypeSymbol?> values, SyntaxNode node, int depth)
         {
@@ -4422,6 +4461,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Globalization.CultureInfo.CurrentCulture"] = "false",
             ["System.Globalization.CultureInfo.CurrentUICulture"] = "false",
             ["System.Globalization.NumberFormatInfo.CurrentInfo"] = "false",
+            ["System.Environment.NewLine"] = "\"\\n\"",
             ["char.IsBetween(char, char, char)"] = "(($c, $a, $b) => $c >= $a && $c <= $b)({0}, {1}, {2})",
             ["char.ToUpper(char)"] = "$case({0}, true)",
             ["char.ToLower(char)"] = "$case({0}, false)",

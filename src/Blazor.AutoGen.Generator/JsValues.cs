@@ -206,6 +206,7 @@ namespace Blazor.AutoGen.Generator
                     return Written(n.Name + " { ", printed.Select(p => (p.Name + " = ", p.Type, IsData(p) || Getter(p) ? Access(p) : "\u0003" + Computed(p, p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault() ?? _model.SyntaxTree.GetRoot(_ct)))), printed.Count > 0 ? " }" : "}", out why);
                 }
             }
+            if (IsBuilder(t)) return "($v => $v?.s ?? \"\")";
             // Any other class or struct writes its type's name; a query, one of .NET's internal types.
             if (t is IArrayTypeSymbol || IsList(t) || IsHash(t) || t is INamedTypeSymbol m2 && IsAppCode(m2)) return "($v => $v == null ? \"\" : " + Str(ClrTypeName(t)) + ")";
             why = $"'{type.ToDisplayString()}' has no text form in JavaScript";

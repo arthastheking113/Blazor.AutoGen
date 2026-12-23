@@ -12,14 +12,14 @@ namespace Blazor.AutoGen.Generator
             const $virtual = (methods, o, ...a) => methods[o[$ty]](o, ...a);
             // An exception made here says its type; one the runtime (or the browser) throws is told by its message.
             const $ex = (type, e) => { e.$t = type; return e; };
-            const $xt = e => e?.$t ?? (m => /^Object reference not set/.test(m) ? "System.NullReferenceException" : /^Value cannot be null/.test(m) ? "System.ArgumentNullException" : /^Attempted to divide by zero/.test(m) ? "System.DivideByZeroException"
-              : /^Index was outside the bounds of the array/.test(m) ? "System.IndexOutOfRangeException" : /^The given key '[^]*' was not present in the dictionary/.test(m) ? "System.Collections.Generic.KeyNotFoundException"
-              : /^(The input string '[^]*' was not in a correct format|Input string was not in a correct format|String '[^]*' was not recognized as a valid|The DateTime represented by the string)/.test(m) ? "System.FormatException"
-              : /^(Value was either too large or too small|Arithmetic operation resulted in an overflow|Negating the minimum value|TimeSpan overflowed|The duration cannot be returned)/.test(m) ? "System.OverflowException"
-              : /^(The JSON value could not be converted|JSON deserialization for type)/.test(m) || e instanceof SyntaxError ? "System.Text.Json.JsonException" : /^(Sequence contains|Collection was modified|Nullable object must have a value|Queue empty|Stack empty|Unable to sort|Each parameter in the deserialization)/.test(m) ? "System.InvalidOperationException"
+            const $xt = e => e?.$t ?? (m => /^Object reference not set/.test(m) ? "NullReferenceException" : /^Value cannot be null/.test(m) ? "ArgumentNullException" : /^Attempted to divide by zero/.test(m) ? "DivideByZeroException"
+              : /^Index was outside the bounds of the array/.test(m) ? "IndexOutOfRangeException" : /^The given key '[^]*' was not present in the dictionary/.test(m) ? "System.Collections.Generic.KeyNotFoundException"
+              : /^(The input string '[^]*' was not in a correct format|Input string was not in a correct format|String '[^]*' was not recognized as a valid|The DateTime represented by the string)/.test(m) ? "FormatException"
+              : /^(Value was either too large or too small|Arithmetic operation resulted in an overflow|Negating the minimum value|TimeSpan overflowed|The duration cannot be returned)/.test(m) ? "OverflowException"
+              : /^(The JSON value could not be converted|JSON deserialization for type)/.test(m) || e instanceof SyntaxError ? "System.Text.Json.JsonException" : /^(Sequence contains|Collection was modified|Nullable object must have a value|Queue empty|Stack empty|Unable to sort|Each parameter in the deserialization)/.test(m) ? "InvalidOperationException"
               : /^Non-exhaustive switch expression/.test(m) ? "System.Runtime.CompilerServices.SwitchExpressionException" : /^(HTTP \d+$|Failed to fetch|NetworkError|Load failed)/.test(m) ? "System.Net.Http.HttpRequestException"
-              : /^(An item with the same key|Offset and length were out of bounds|'[^]*' cannot be greater than|\.NET number values|TimeSpan does not accept|The string being searched|String cannot be of zero length|Value of flags)/.test(m) || /\(Parameter '(options|oldValue|offset)'\)$/.test(m) ? "System.ArgumentException"
-              : /\(Parameter '\w*'\)/.test(m) || /un-representable DateTime/.test(m) ? "System.ArgumentOutOfRangeException" : "System.Exception")($message(e) ?? "");
+              : /^(An item with the same key|Offset and length were out of bounds|'[^]*' cannot be greater than|\.NET number values|TimeSpan does not accept|The string being searched|String cannot be of zero length|Value of flags)/.test(m) || /\(Parameter '(options|oldValue|offset)'\)$/.test(m) ? "ArgumentException"
+              : /\(Parameter '\w*'\)/.test(m) || /un-representable DateTime/.test(m) ? "ArgumentOutOfRangeException" : "Exception")($message(e) ?? "");
             const $isx = (e, types) => types.includes($xt(e));
             // ---- text by a culture's rules, which are ICU's in .NET and in Intl. how: 0 the browser's language, 1 ignoring case, 2 and 3 the invariant
             // culture's (the root order, which English has).
@@ -251,6 +251,31 @@ namespace Blazor.AutoGen.Generator
               }
               return neg && part === 0 && scale === 0 && out ? c.m + out : out;
             };
+            // ---- StringBuilder, Queue and Stack (st)
+            const $nonNeg = (n, p) => { if (n < 0) throw new Error(p + " ('" + $numI(n) + "') must be a non-negative value. (Parameter '" + p + "')\nActual value was " + $numI(n) + "."); return n; };
+            const $Sb = class {
+              constructor(s) { this.s = s; }
+              add(t) { this.s += t; return this; }
+              set(t) { this.s = t; return this; }
+              get length() { return this.s.length; }
+              set length(n) { if (n < 0) throw new Error("value ('" + $numI(n) + "') must be a non-negative value. (Parameter 'value')\nActual value was " + $numI(n) + "."); this.s = this.s.slice(0, n).padEnd(n, "\0"); }
+              insert(i, t) { if (i < 0 || i > this.s.length) throw new Error("Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')"); this.s = this.s.slice(0, i) + t + this.s.slice(i); return this; }
+              remove(i, n) { $nonNeg(n, "length"); $nonNeg(i, "startIndex"); if (n > this.s.length - i) throw new Error("Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'length')"); this.s = this.s.slice(0, i) + this.s.slice(i + n); return this; }
+              sub(i, n) { return $sub(this.s, i, n); }
+              $js() { return this.s; }
+            };
+            const $Deque = class {
+              constructor(st, items) { this.st = st; this.a = items ? [...items] : []; this.h = 0; this[$ver] = 0; }
+              get length() { return this.a.length - this.h; }
+              add(x) { this.a.push(x); this[$ver]++; }
+              peek() { if (!this.length) throw new Error((this.st ? "Stack" : "Queue") + " empty."); return this.st ? this.a[this.a.length - 1] : this.a[this.h]; }
+              take() { const x = this.peek(); this[$ver]++; if (this.st) this.a.pop(); else { this.a[this.h++] = undefined; if (this.h > 32 && this.h * 2 > this.a.length) { this.a = this.a.slice(this.h); this.h = 0; } } return x; }
+              tryTake(keep, set, d) { const ok = this.length > 0, x = ok ? keep ? this.peek() : this.take() : d; if (set) set(x); return ok; }
+              clear() { this.a = []; this.h = 0; this[$ver]++; }
+              $js() { return [...this]; }
+              [Symbol.iterator]() { const v = this[$ver]; let i = 0; return { next: () => { if (this[$ver] !== v) throw new Error("Collection was modified after the enumerator was instantiated."); return i < this.length ? { value: this.st ? this.a[this.a.length - 1 - i++] : this.a[this.h + i++], done: false } : { value: undefined, done: true }; } }; }
+            };
+            const $qFromEnd = (s, n, skip) => { s = $qSrc(s); n = Math.max(n, 0); return $qLazy(() => { const a = [...$each(s)], k = Math.max(a.length - n, 0); return (skip ? a.slice(0, k) : a.slice(k))[Symbol.iterator](); }); };
             // ---- LINQ's sums, and the order of decimals
             const $wsum = (s, f, dec, nullable, avg) => {
               s = $qSrc(s); if (f !== undefined) $notNull(f, "selector");

@@ -1073,4 +1073,55 @@ public sealed class ClientOnlyMoreTests
             """);
         SameAsDotnet(js, output, "M.Mem");
     }
+
+    [Fact]
+    public void Everyday_dotnet_runs_as_in_dotnet()
+    {
+        var (js, output) = Run("""
+            using System.Text;
+            namespace M
+            {
+                [ClientOnly]
+                public static partial class Day
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static bool TryHalf(int n, out int half) { half = n / 2; return n % 2 == 0; }
+                    private static void Swap(ref int a, ref int b) { (a, b) = (b, a); }
+                    private static void Bump(ref int x, int by = 1) { x += by; x++; Again(ref x); }
+                    private static void Again(ref int x) => x *= 2;
+                    private static IEnumerable<int> Count(int from, int to) { while (from <= to) { if (from == 13) yield break; yield return from++; } }
+                    private static IEnumerable<string> Words(string s) { foreach (var w in s.Split(' ')) if (w.Length > 0) yield return w.ToUpperInvariant(); yield return "."; }
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        if (TryHalf(10, out var h)) r.Add("half " + h); r.Add(TryHalf(3, out _) + "," + TryHalf(7, out h) + h);
+                        int a = 1, b = 2; Swap(ref a, ref b); Bump(ref a, 3); var arr = new[] { 5, 6 }; Swap(ref arr[0], ref arr[1]); Bump(ref arr[1]); r.Add(a + "," + b + "," + string.Join(",", arr));
+                        char c = 'a'; c++; var old = c++; c += (char)2; --c; c -= (char)1; char z = '\uffff'; z++; r.Add(c + "" + old + (int)z); var cs = new[] { 'x' }; cs[0]++; for (var k = 'a'; k <= 'e'; k++) r.Add(k + ""); r.Add(cs[0] + "");
+                        r.Add(string.Format("{0} of {1}: {2:N2} {{x}} {3,5}|{0,-4}|", 1, "two", 3.456m, 'c') + string.Format("{0}", (object?)null) + string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.0}", 1.25) + string.Format("{1}{0}", a, b) + string.Format("{0} {1} {2} {3}", 1, 2, 3, true));
+                        var sb = new StringBuilder("ab"); sb.Append('c').Append(1).Append(2.5).Append(true).Append((string?)null).Append(1.10m).Append('x', 3).Append($"{a:D3}").Append(5L).Append("hello", 1, 2);
+                        r.Add(sb.ToString() + "|" + sb.Length + "|" + sb); sb.Insert(0, "<").Replace("x", "").Remove(1, 2).Replace('h', 'H'); sb.Length -= 1; r.Add(sb + "|" + sb.ToString(1, 3)); sb.Clear(); r.Add(sb.Length + "[" + sb + "]"); sb.AppendLine("q"); r.Add(sb.ToString().TrimEnd());
+                        r.Add(M(() => new StringBuilder("ab").Insert(5, "x").ToString()) + M(() => new StringBuilder("ab").Remove(1, 5).ToString()) + M(() => new StringBuilder().Append('x', -1).ToString()));
+                        var q = new Queue<int>(new[] { 1, 2, 3 }); q.Enqueue(4); r.Add(q.Dequeue() + "," + q.Peek() + "," + q.Count + "," + string.Join(";", q) + "," + q.Sum() + "," + q.Contains(3) + "," + (q.TryDequeue(out var d) ? d : -1) + "," + string.Join("", q.ToArray())); for (var i = 0; i < 100; i++) { q.Enqueue(i); q.Dequeue(); } r.Add(string.Join(",", q)); q.Clear(); r.Add(M(() => q.Dequeue().ToString()) + q.TryPeek(out var pk) + pk);
+                        var st = new Stack<string>(); st.Push("a"); st.Push("b"); st.Push("c"); r.Add(st.Pop() + st.Peek() + st.Count + string.Join("", st) + string.Join("", new Stack<int>(new[] { 1, 2, 3 })) + (st.TryPop(out var top) ? top : "") + st.First()); r.Add(M(() => { foreach (var x in st) st.Push("z"); return ""; }) + M(() => new Stack<int>().Pop().ToString()));
+                        var it = Count(10, 20); r.Add(string.Join(",", it) + "|" + it.Count() + "|" + it.Take(2).Sum() + "|" + string.Join(" ", Words("the  quick fox")) + "|" + it.First()); var n = 0; foreach (var x in Count(1, 1000)) { n += x; if (x > 5) break; } r.Add(n + "");
+                        IEnumerable<int> Evens(int m) { for (var i = 0; ; i += 2) { if (i > m) yield break; yield return i; } } r.Add(string.Join(",", Evens(7).Select(x => x * 10)));
+                        r.Add(string.Join(",", arr.TakeLast(1)) + string.Join(",", new[] { 1, 2, 3 }.SkipLast(2)) + string.Join(",", new[] { 1, 2 }.TakeLast(-1)) + string.Join(",", new[] { 1, 2 }.SkipLast(9)));
+                        var gate = new object(); lock (gate) { r.Add("locked"); }
+                        var s = "a" + a + "b" + b + "c" + a + "d" + b + "e" + a + "f" + b + "g" + a + "h" + b + "i" + a + "j" + b + "k" + a + "l" + b + "m" + a + "n" + b + "o" + a + "p" + b + "q" + a + "r" + b + "s" + a + "t" + b + "u" + a + "v" + b; r.Add(s);
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Day", jint: false);
+    }
+
+    // The time a translation takes grows with the code, not with how deeply it nests.
+    [Fact]
+    public void A_long_expression_is_translated_once()
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Run("[ClientOnly] public static partial class Ui { private static double M(double a, long b, decimal c) => " + string.Join(" + ", Enumerable.Repeat("a", 60)) + " + (double)(" + string.Join(" * ", Enumerable.Repeat("b", 60)) + ") + (double)(" + string.Join(" - ", Enumerable.Repeat("(-c)", 60)) + "); }");
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), watch.Elapsed.ToString());
+    }
 }

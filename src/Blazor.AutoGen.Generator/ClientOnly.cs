@@ -92,6 +92,7 @@ namespace Blazor.AutoGen.Generator
                 IParameterSymbol? unsupported = null;
                 foreach (var p in m.Parameters)
                 {
+                    if (p.RefKind != RefKind.None) { unsupported = p; break; }
                     var special = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) switch // Element? too
                     {
                         "global::Blazor.AutoGen.Browser.Element" => "this",
@@ -1212,7 +1213,7 @@ namespace Blazor.AutoGen.Generator
               return i + c.g + r;
             };
             // {x,w}: padded with spaces to w, on the left (or the right, for a negative w).
-            const $align = (s, w) => w < 0 ? s.padEnd(-w) : s.padStart(w);
+            const $align = (s, w) => w < 0 ? String(s).padEnd(-w) : String(s).padStart(w);
             const $numI = (x, inv) => x == null ? "" : x < 0 ? $culture(inv).m + String(x).slice(1) : String(x); // not -x: an engine may keep -2147483648 as an int32, whose negation overflows
             // A positive float's fewest digits that read back as it (0.1, not 0.100000001). Halfway between two (3333333.25),
             // .NET takes the even digit and toPrecision the larger one.
