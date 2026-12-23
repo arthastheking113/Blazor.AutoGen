@@ -164,7 +164,8 @@ namespace Blazor.AutoGen.Generator
         private List<ILocalSymbol> Outs(SyntaxNode? code) =>
             code is null ? new List<ILocalSymbol>()
                 : code.DescendantNodesAndSelf(n => n is not (AnonymousFunctionExpressionSyntax or StatementSyntax)).OfType<SingleVariableDesignationSyntax>()
-                    .Where(d => d.Parent is DeclarationExpressionSyntax).Select(d => _model.GetDeclaredSymbol(d, _ct)).OfType<ILocalSymbol>().ToList();
+                    .Where(d => d.Parent is DeclarationExpressionSyntax or DeclarationPatternSyntax or RecursivePatternSyntax or VarPatternSyntax)
+                    .Select(d => _model.GetDeclaredSymbol(d, _ct)).OfType<ILocalSymbol>().ToList();
 
         private HashSet<ILocalSymbol> _outs = new(SymbolEqualityComparer.Default); // those declared in the JavaScript
 
@@ -480,15 +481,29 @@ namespace Blazor.AutoGen.Generator
                     ExpressionStatementSyntax y => y.Expression, LocalDeclarationStatementSyntax y => y.Declaration, IfStatementSyntax y => y.Condition,
                     ReturnStatementSyntax y => y.Expression, ThrowStatementSyntax y => y.Expression, _ => null,
                 })).Where(o => _outs.Add(o)).Select(o => { OutName(o, apart: false); return o; })).ToList();
-            if (locals.Count > 0)
+            // Cases with patterns or 'when': switch (true), each case the test of the subject, held once. Their variables are
+            // each section's own in C#: declared before the switch, by names of their own.
+            var patterned = sw.Sections.SelectMany(x => x.Labels).Any(l => l is CasePatternSwitchLabelSyntax c && !(c.Pattern is ConstantPatternSyntax && c.WhenClause is null));
+            if (patterned)
+                locals.AddRange(sw.Sections.SelectMany(x => x.Labels).OfType<CasePatternSwitchLabelSyntax>()
+                    .SelectMany(l => l.Pattern.DescendantNodesAndSelf().OfType<SingleVariableDesignationSyntax>())
+                    .Select(d => _model.GetDeclaredSymbol(d, _ct)).OfType<ILocalSymbol>().Where(o => _outs.Add(o)).Select(o => { OutName(o, apart: true); return o; }));
+            string? subject = null;
+            if (locals.Count > 0 || patterned)
             {
                 w.Line("{");
                 w.Indent++;
-                w.Line("let " + string.Join(", ", locals.Select(LocalName)) + ";");
+                if (locals.Count > 0) w.Line("let " + string.Join(", ", locals.Select(LocalName)) + ";");
                 foreach (var l in locals) _hoisted.Add(l);
+                if (patterned)
+                {
+                    subject = "$q" + _temp++;
+                    w.Line("const " + subject + " = " + governing + ";");
+                }
             }
+            var nullableSubject = IsNullable(_model.GetTypeInfo(sw.Expression, _ct).Type);
             if (Untyped(_model.GetTypeInfo(sw.Expression, _ct).Type)) Error(sw.Expression, UntypedReason);
-            w.Line("switch (" + governing + ") {");
+            w.Line("switch (" + (subject is null ? governing : "true") + ") {");
             w.Indent++;
             foreach (var section in sw.Sections)
             {
@@ -496,6 +511,12 @@ namespace Blazor.AutoGen.Generator
                 {
                     switch (label)
                     {
+                        case CaseSwitchLabelSyntax c when subject is not null:
+                            w.Line("case " + (IsNullLiteral(c.Value) ? subject + " == null" : IsNaN(c.Value) ? "Number.isNaN(" + subject + ")" : subject + " === " + Wrap(Expr(c.Value))) + ":");
+                            break;
+                        case CasePatternSwitchLabelSyntax p when subject is not null:
+                            w.Line("case " + Test(subject, p.Pattern, nullableSubject) + (p.WhenClause is null ? "" : " && " + Wrap(Expr(p.WhenClause.Condition))) + ":");
+                            break;
                         case CaseSwitchLabelSyntax c when IsNaN(c.Value):
                         case CasePatternSwitchLabelSyntax { Pattern: ConstantPatternSyntax nan } when IsNaN(nan.Expression):
                             Error(label, "case NaN never matches in JavaScript's switch, which compares with ===; test double.IsNaN in an if");
@@ -520,7 +541,7 @@ namespace Blazor.AutoGen.Generator
             }
             w.Indent--;
             w.Line("}");
-            if (locals.Count > 0)
+            if (locals.Count > 0 || patterned)
             {
                 w.Indent--;
                 w.Line("}");
@@ -2555,7 +2576,8 @@ namespace Blazor.AutoGen.Generator
                 .Any(n => n is MemberAccessExpressionSyntax or MemberBindingExpressionSyntax or IdentifierNameSyntax
                           && _model.GetSymbolInfo(n, _ct).Symbol is IPropertySymbol p && Dispatched(p) && !IsBrowserType(p.ContainingType));
 
-        private static bool Repeats(PatternSyntax p) => p is BinaryPatternSyntax || p is ParenthesizedPatternSyntax pp && Repeats(pp.Pattern) || p is UnaryPatternSyntax u && Repeats(u.Pattern);
+        private static bool Repeats(PatternSyntax p) => p is BinaryPatternSyntax or RecursivePatternSyntax or ListPatternSyntax or DeclarationPatternSyntax or VarPatternSyntax
+            || p is ParenthesizedPatternSyntax pp && Repeats(pp.Pattern) || p is UnaryPatternSyntax u && Repeats(u.Pattern);
 
         private static bool Relational(PatternSyntax p) => p.DescendantNodesAndSelf().OfType<RelationalPatternSyntax>().Any();
 
@@ -2584,9 +2606,103 @@ namespace Blazor.AutoGen.Generator
                     return "(" + Test(subject, p.Pattern, nullable) + ")";
                 case DiscardPatternSyntax:
                     return "true";
+                case VarPatternSyntax { Designation: DiscardDesignationSyntax }:
+                    return "true";
+                case VarPatternSyntax { Designation: SingleVariableDesignationSyntax v }:
+                    return "(" + Bind(v, subject) + ", true)";
+                case VarPatternSyntax:
+                    return Error(pattern, "deconstruction isn't supported");
+                // int n of an int?, string s of a string: a test for null. Of another type, a type test.
+                case DeclarationPatternSyntax d:
+                    if (NotNullOnly(pattern) is { } declaredType) return Error(d.Type, declaredType);
+                    return d.Designation is SingleVariableDesignationSyntax one ? "(" + Bind(one, subject) + ") != null" : subject + " != null";
+                case TypePatternSyntax t:
+                    if (NotNullOnly(pattern) is { } typeTest) return Error(t.Type, typeTest);
+                    return subject + " != null";
+                case RecursivePatternSyntax r:
+                {
+                    if (r.Type is not null && NotNullOnly(pattern) is { } recursiveType) return Error(r.Type, recursiveType);
+                    if (r.PositionalPatternClause is not null) return Error(r.PositionalPatternClause, "positional patterns (deconstruction) aren't supported; name the properties: { X: 1, Y: 2 }");
+                    var parts = new List<string> { r.Designation is SingleVariableDesignationSyntax named ? "(" + Bind(named, subject) + ") != null" : subject + " != null" };
+                    foreach (var sub in r.PropertyPatternClause?.Subpatterns ?? default)
+                        parts.Add(Subpattern(subject, sub.ExpressionColon?.Expression ?? sub.NameColon?.Name, sub.Pattern));
+                    return "(" + string.Join(" && ", parts) + ")";
+                }
+                case ListPatternSyntax l:
+                {
+                    var listType = _model.GetOperation(pattern, _ct) is IPatternOperation { InputType: var lt } ? Underlying(lt) : null;
+                    if (listType is null || !(IsString(listType) || listType is IArrayTypeSymbol || IsList(listType)))
+                        return Error(pattern, "list patterns work on strings, arrays and lists");
+                    if (l.Designation is not null) return Error(l.Designation, "a list pattern's variable isn't supported; declare it before");
+                    var slice = l.Patterns.Select((x, i) => (x, i)).FirstOrDefault(x => x.x is SlicePatternSyntax);
+                    var sliced = l.Patterns.Any(x => x is SlicePatternSyntax);
+                    if (sliced && ((SlicePatternSyntax)slice.x).Pattern is not null) return Error(slice.x, "a slice's pattern isn't supported; match .. alone");
+                    var n = l.Patterns.Count - (sliced ? 1 : 0);
+                    var parts = new List<string> { subject + " != null", subject + ".length " + (sliced ? ">= " : "=== ") + n.ToString(CultureInfo.InvariantCulture) };
+                    for (var i = 0; i < l.Patterns.Count; i++)
+                    {
+                        if (l.Patterns[i] is SlicePatternSyntax) continue;
+                        var at = sliced && i > slice.i ? subject + "[" + subject + ".length - " + (l.Patterns.Count - i).ToString(CultureInfo.InvariantCulture) + "]" : subject + "[" + i.ToString(CultureInfo.InvariantCulture) + "]";
+                        if (l.Patterns[i] is not DiscardPatternSyntax) parts.Add(Held(at, l.Patterns[i], IsNullable(ElementType(listType))));
+                    }
+                    return "(" + string.Join(" && ", parts) + ")";
+                }
                 default:
-                    return Error(pattern, "only null, constant and relational patterns are supported");
+                    return Error(pattern, "this pattern isn't supported");
             }
+        }
+
+        // { X: p } and { A.B: p }: the property read once (in order, after the null test), its pattern on it.
+        private string Subpattern(string subject, ExpressionSyntax? member, PatternSyntax pattern)
+        {
+            if (member is null) return Error(pattern, "name the property: { X: ... }");
+            if (member is MemberAccessExpressionSyntax chain)
+            {
+                // A.B: p is A: { B: p }.
+                var held = "$q" + _temp++;
+                return "((" + held + ") => " + held + " != null && " + Subpattern(held, chain.Name, pattern) + ")(" + Read(subject, chain.Expression) + ")";
+            }
+            if (_model.GetSymbolInfo(member, _ct).Symbol is not IPropertySymbol p) return Error(member, "only properties can be matched");
+            return Held(Member(member, null, write: false, receiverCode: subject), pattern, IsNullable(p.Type));
+
+            string Read(string from, ExpressionSyntax e) => e is MemberAccessExpressionSyntax inner
+                ? Member(inner.Name, null, write: false, receiverCode: "(" + Read(from, inner.Expression) + ")")
+                : Member(e, null, write: false, receiverCode: from);
+        }
+
+        // A pattern on a value read once: held by a parameter when the pattern reads it more than once.
+        private string Held(string code, PatternSyntax pattern, bool nullable)
+        {
+            if (!Repeats(pattern) && !(nullable && Relational(pattern))) return Test(Wrap(code), pattern, nullable);
+            var held = "$q" + _temp++;
+            return "((" + held + ") => " + Test(held, pattern, nullable) + ")(" + code + ")";
+        }
+
+        // n = value (a struct copied, as C# copies it into the variable), for a pattern's variable.
+        private string Bind(SingleVariableDesignationSyntax d, string value)
+        {
+            if (_model.GetDeclaredSymbol(d, _ct) is not ILocalSymbol local) return Error(d, "the variable can't be resolved");
+            if (!_outs.Contains(local)) return Error(d, "a pattern's variable can't be declared here; match in a statement");
+            return LocalName(local) + " = " + (IsStructDto(local.Type) ? Copy(local.Type, value) : value);
+        }
+
+        // A declaration or type pattern that only tests for null (int of an int?, string of a string?, the subject's own
+        // type); null when that's all it does, else why it's refused.
+        private string? NotNullOnly(PatternSyntax pattern)
+        {
+            if (_model.GetOperation(pattern, _ct) is not IPatternOperation op) return "the pattern can't be resolved";
+            var narrowed = op switch
+            {
+                IDeclarationPatternOperation d => d.MatchedType,
+                ITypePatternOperation t => t.MatchedType,
+                IRecursivePatternOperation r => r.MatchedType,
+                _ => null,
+            };
+            if (narrowed is null) return null;
+            var input = op.InputType;
+            var same = SymbolEqualityComparer.Default.Equals(narrowed.WithNullableAnnotation(NullableAnnotation.NotAnnotated), input.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
+                       || SymbolEqualityComparer.Default.Equals(narrowed, Underlying(input));
+            return same ? null : "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types";
         }
 
         private string SwitchExpression(SwitchExpressionSyntax se)
@@ -2610,10 +2726,10 @@ namespace Blazor.AutoGen.Generator
             var fallback = "$throw($noMatch(" + subject + ", " + shown + "))";
             foreach (var arm in se.Arms)
             {
-                if (arm.WhenClause is not null) { Error(arm.WhenClause, "'when' isn't supported in a switch expression"); continue; }
+                var when = arm.WhenClause is null ? "" : " && " + Wrap(Expr(arm.WhenClause.Condition));
                 var value = Wrap(Expr(arm.Expression));
-                if (arm.Pattern is DiscardPatternSyntax) { fallback = value; break; }
-                arms.Add((Test(subject, arm.Pattern, nullable), value));
+                if (arm.Pattern is DiscardPatternSyntax && arm.WhenClause is null) { fallback = value; break; }
+                arms.Add((when.Length == 0 ? Test(subject, arm.Pattern, nullable) : "(" + Test(subject, arm.Pattern, nullable) + when + ")", value));
             }
             // .NET names a [Flags] value by its flags ("A, C") and picks among members of one value its own way: the message
             // couldn't be the same, so such a switch needs an arm for everything else.

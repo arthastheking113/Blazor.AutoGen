@@ -195,4 +195,94 @@ public sealed class ClientOnlyMoreTests
             """);
         SameAsDotnet(js, output, "M.Bools");
     }
+    [Fact]
+    public void Patterns_match_as_in_dotnet()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                public class Box { public int X { get; set; } public string? Name { get; set; } public Box? Inner { get; set; } public int? N { get; set; } public List<int> Items { get; set; } = new(); }
+                public struct Pt { public int X { get; set; } public int Y { get; set; } }
+                public enum Kind { A, B, C }
+                [ClientOnly]
+                public static partial class Pats
+                {
+                    private static string Of(Box? b) => b switch
+                    {
+                        null => "null",
+                        { X: > 10, Name: "big" } => "big10",
+                        { Inner.X: 3 } => "inner3",
+                        { Inner: { Name: { Length: > 2 } n } } => "inner-name:" + n,
+                        { N: null } when b.X < 0 => "negative-no-n",
+                        { N: > 5 and < 9 } => "n6to8",
+                        { Items: [1, .., 9] } => "1to9",
+                        { Items: [_, 2] } => "x2",
+                        { Items: [] } x when x.X == 7 => "empty7",
+                        _ when b.Name is null => "no-name",
+                        _ => "other",
+                    };
+                    private static string Num(int? v)
+                    {
+                        if (v is int n && n > 2) return "big " + n;
+                        if (v is not { } m) return "none";
+                        return "small " + m;
+                    }
+                    private static string Sw(object? o, int k)
+                    {
+                        switch (k)
+                        {
+                            case 0:
+                                return "zero";
+                            case > 100 and < 200:
+                                return "hundreds";
+                            case var n when n % 2 == 0:
+                                return "even " + n;
+                            case 3 or 5:
+                                return "3or5";
+                            default:
+                                return "odd";
+                        }
+                    }
+                    private static string St(string? s)
+                    {
+                        switch (s)
+                        {
+                            case null: return "null";
+                            case { Length: 0 }: return "empty";
+                            case ['a', ..]: return "starts a";
+                            case [.., 'z']: return "ends z";
+                            case var t when t.Length > 3: return "long";
+                            case "xy": return "xy";
+                            default: return "short";
+                        }
+                    }
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        var boxes = new List<Box?>
+                        {
+                            null, new Box { X = 11, Name = "big" }, new Box { X = 11, Name = "small" }, new Box { Inner = new Box { X = 3 } }, new Box { Inner = new Box { Name = "abc" } },
+                            new Box { Inner = new Box { Name = "ab" }, X = -1 }, new Box { N = 6 }, new Box { N = 9, Name = "q" }, new Box { N = 1, Items = [1, 4, 9] },
+                            new Box { N = 1, Items = [7, 2] }, new Box { N = 1, X = 7, Name = "e" }, new Box { N = 1, X = 8 }, new Box { N = 1, X = 8, Name = "z", Items = [1, 9] },
+                        };
+                        foreach (var b in boxes) r.Add(Of(b));
+                        r.Add(Num(5) + "," + Num(1) + "," + Num(null));
+                        foreach (var k in new[] { 0, 150, 4, 3, 5, 7 }) r.Add(Sw(null, k));
+                        foreach (var s in new[] { null, "", "abc", "xyz", "longer", "xy", "q" }) r.Add(St(s));
+                        var p = new Pt { X = 1, Y = 2 };
+                        if (p is { X: 1 } q) { q.X = 50; }
+                        r.Add(p.X + "," + (p is { Y: 2, X: < 5 }) + "," + (p is var w && w.Y == 2));
+                        int[] arr = [1, 2, 3];
+                        r.Add((arr is [1, _, 3]) + "," + (arr is [.., 3]) + "," + (arr is [2, ..]) + "," + (arr is [_, _]) + "," + ("hi" is ['h', 'i']));
+                        Kind kd = Kind.B;
+                        r.Add(kd switch { Kind.A => "a", var other when other == Kind.B => "b!", _ => "c" });
+                        string? text = "x";
+                        r.Add((text is string t2 ? t2 + "!" : "none") + "," + (text is { } t3 && t3.Length == 1));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Pats");
+    }
 }
