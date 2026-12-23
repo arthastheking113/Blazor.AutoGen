@@ -1500,8 +1500,10 @@ namespace Blazor.AutoGen.Generator
                     case "System.Collections.Generic.List<T>.Sort()":
                         var sorted = symbol.ContainingType.TypeArguments[0];
                         if (IsString(sorted)) return Error(inv, "Sort() orders text by the current culture's rules (ICU's), which JavaScript doesn't have; pass string.CompareOrdinal, or (a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase)");
+                        if (IsWide(Underlying(sorted))) return Error(inv, WideSort(sorted));
                         if (!IsNumeric(sorted) && !IsBool(sorted) && !IsChar(sorted) && Underlying(sorted)?.TypeKind != TypeKind.Enum)
                             return Error(inv, $"Sort() orders '{sorted.ToDisplayString()}' by its own .NET code; pass a comparison: (a, b) => a.X.CompareTo(b.X)");
+                        if (IsFloatingPoint(sorted)) template = "$sort({this}, $compare, undefined, false, true)";
                         break;
                     case "System.Collections.Generic.List<T>.Sort(System.Comparison<T>)":
                         // (The message for a comparison that contradicts itself names its type.)
@@ -1646,8 +1648,9 @@ namespace Blazor.AutoGen.Generator
                     if (ps.Length > 1 && Invoke(ps[1].Type) is not null)
                         return "$sort(" + Arg(0) + ", $notNull(" + Arg(1) + ", \"comparison\"), " + Str(ClrTypeName(sorted)) + ", true)";
                     if (comparer is null && ps.Length > 1) return Error(inv, "only StringComparer.Ordinal and StringComparer.OrdinalIgnoreCase can be passed here: another comparer is .NET code");
+                    if (IsWide(Underlying(sorted))) return Error(inv, WideSort(sorted));
                     if (Ordered(sorted, comparer is not null) is { } why) return Error(inv, why + "; or pass a comparison: (a, b) => ...");
-                    return "$sort(" + Arg(0) + ", " + (comparer is null ? "$compare" : Order()) + ", undefined, true)";
+                    return "$sort(" + Arg(0) + ", " + (comparer is null ? "$compare" : Order()) + ", undefined, true" + (comparer is null && IsFloatingPoint(sorted) ? ", true)" : ")");
                 }
                 if (Equality() is { } byValue) return Error(inv, byValue);
                 var how = name switch { "IndexOf" => "0", "LastIndexOf" => "1", "StartsWith" => "2", _ => "3" };
@@ -1728,6 +1731,8 @@ namespace Blazor.AutoGen.Generator
                 }
             }
         }
+
+        private static string WideSort(ITypeSymbol t) => $"Sort() of '{t.ToDisplayString()}' isn't supported: JavaScript numbers can't hold long or decimal exactly; use int or double";
 
         // Why values of this type can't be ordered here as .NET orders them (Comparer<T>.Default, or the comparer passed);
         // null when they can.
@@ -4248,6 +4253,9 @@ namespace Blazor.AutoGen.Generator
                 or "System.Threading.Tasks.ValueTask" or "System.Threading.Tasks.ValueTask<TResult>";
 
         private static bool IsString(ITypeSymbol? t) => t?.SpecialType == SpecialType.System_String;
+
+        // double or float itself (not double?, which .NET sorts by its comparer, without moving NaNs first).
+        private static bool IsFloatingPoint(ITypeSymbol? t) => t?.SpecialType is SpecialType.System_Double or SpecialType.System_Single;
 
         private static bool IsFloat(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Single;
 

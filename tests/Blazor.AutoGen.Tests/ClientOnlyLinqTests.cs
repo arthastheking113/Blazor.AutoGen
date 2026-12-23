@@ -255,6 +255,41 @@ public sealed class ClientOnlyLinqTests
             """.Replace("\r\n", "\n"), SameAsDotnet(js, output, "L.Spans"));
     }
 
+    // .NET's Sort() of double and float first moves the NaNs to the front, swapping, then sorts the rest: 0 and -0, which
+    // compare equal, end up in its order. double? is sorted by its comparer, without that pass.
+    [Fact]
+    public void Doubles_sort_as_in_dotnet_with_their_NaNs_moved_first()
+    {
+        var (js, output) = Run("""
+            namespace L
+            {
+                [ClientOnly]
+                public static partial class Nans
+                {
+                    private static string Z(double x) => double.IsNaN(x) ? "N" : x == 0 ? (1 / x < 0 ? "-0" : "0") : x.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        foreach (var n in new[] { 3, 7, 16, 17, 40 })
+                        {
+                            var l = new List<double>(); var f = new List<float>(); var o = new List<double?>();
+                            for (var i = 0; i < n; i++)
+                            {
+                                var v = (i * 7) % 5 == 0 ? double.NaN : (i * 3) % 4 == 0 ? -0.0 : (i * 5) % 3 == 0 ? 0.0 : (i * 11) % 6;
+                                l.Add(v); f.Add((float)v); o.Add(i % 9 == 4 ? null : v);
+                            }
+                            var a = l.ToArray();
+                            l.Sort(); f.Sort(); o.Sort(); MemoryExtensions.Sort<double>(a);
+                            r.Add(string.Join(",", l.Select(Z)) + "|" + string.Join(",", f.Select(x => Z(x))) + "|" + string.Join(",", o.Select(x => x == null ? "null" : Z(x.Value))) + "|" + string.Join(",", a.Select(Z)));
+                        }
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        Assert.Contains("N,N,-0,", SameAsDotnet(js, output, "L.Nans"));
+    }
+
     // Split and Trim by chars: each char a separator, or trimmed; none (null or empty) is .NET's white space.
     [Fact]
     public void Split_and_trim_by_chars_give_what_dotnet_gives()
@@ -358,6 +393,8 @@ public sealed class ClientOnlyLinqTests
     [InlineData("order by a number the server sends", "public class Ev { public DateTime When { get; set; } } private static IEnumerable<Ev> M(List<Ev> es) => es.OrderBy(e => e.When);")]
     [InlineData("select it, then pass StringComparer.Ordinal", "public class It { public string Name { get; set; } = \"\"; } private static string? M(List<It> i) => i.Max(x => x.Name);")]
     [InlineData("current culture's rules", "public static void M(string[] a) => MemoryExtensions.Sort<string>(a);")]
+    [InlineData("can't hold long or decimal exactly", "public static void M(long[] a) => MemoryExtensions.Sort<long>(a);")]
+    [InlineData("can't hold long or decimal exactly", "public static void M(List<long> a) => a.Sort();")]
     [InlineData("sorting keys and items together", "public static void M(int[] k, string[] v) => MemoryExtensions.Sort<int, string>(k, v);")]
     [InlineData("found by value", "public record R(int X); private static int M(R[] a, R r) => MemoryExtensions.IndexOf<R>(a, r);")]
     [InlineData("query syntax isn't supported", "public static int M(int[] a) => (from x in a where x > 1 select x).Count();")]

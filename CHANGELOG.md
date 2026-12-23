@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format follows
   `StartsWith`, `EndsWith` and `a.Sort()` (which C# 14 binds to `MemoryExtensions`) run as .NET runs them, a null array
   as an empty span. `s.Split(',', ';')`, `s.Trim('x')`, `TrimStart` and `TrimEnd` of chars translate, with .NET's white
   space when no chars are passed.
+- **Fixed: `List<double>.Sort()` and `List<float>.Sort()` ordered `0` and `-0` differently from .NET**, which moves
+  the NaNs to the front before sorting the rest. `Sort()` of `long` is now refused as `long` (JavaScript can't hold it
+  exactly) instead of as a type that orders itself by .NET code.
 
 ## [1.2.0] - 2026-12-21
 

@@ -592,7 +592,9 @@ namespace Blazor.AutoGen.Generator
             "};\n" +
             // List.Sort, step by step as .NET's: it isn't stable, and items that compare equal must end up in the same order.
             // (ArraySortHelper<T>: insertion sort up to 16, else quicksort by a median of three, else heapsort.)
-            "const $sort = (l, compare, type, array) => {\n" +
+            // (double and float without a comparer: .NET first moves the NaNs to the front, swapping, then sorts the rest,
+            // which orders 0 and -0 its own way.)
+            "const $sort = (l, compare, type, array, nans) => {\n" +
             "  const wrong = () => new Error(\"Unable to sort because the IComparer.Compare() method returns inconsistent results. Either a value does not compare equal to itself, or one value repeatedly compared to another value yields different results. IComparer: 'System.Comparison`1[\" + type + \"]'.\");\n" +
             "  const c = (a, b) => { try { return compare(a, b); } catch (e) { throw e?.message === \"Index was outside the bounds of the array.\" ? wrong() : new Error(\"Failed to compare two elements in the array.\"); } };\n" +
             "  const swap = (i, j) => { const t = l[i]; l[i] = l[j]; l[j] = t; }, order = (i, j) => { if (c(l[i], l[j]) > 0) swap(i, j); };\n" +
@@ -626,7 +628,9 @@ namespace Blazor.AutoGen.Generator
             "      n = a - o;\n" +
             "    }\n" +
             "  };\n" +
-            "  intro(0, l.length, 2 * (32 - Math.clz32(l.length)));\n" +
+            "  let o = 0;\n" +
+            "  if (nans && l.length > 1) for (let i = 0; i < l.length; i++) if (l[i] !== l[i]) swap(o++, i);\n" +
+            "  intro(o, l.length - o, 2 * (32 - Math.clz32(l.length - o)));\n" +
             "  if (!array) $bump(l); // (an array has no version: a foreach over it carries on)\n" +
             "};\n" +
             "const $insert = (l, i, x) => { if (!(i <= l.length && i >= 0)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
