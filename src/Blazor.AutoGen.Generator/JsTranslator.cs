@@ -575,6 +575,7 @@ namespace Blazor.AutoGen.Generator
                 return Error(e, "an array used as an array of a base type (covariance) isn't supported: .NET checks the type of what's written to it");
             // A char used as a number (int code = s[0]; c >= 48; counts[c]) is its UTF-16 code, as C# converts it (for a data
             // type's long or decimal property too).
+            if (TimeOf(info.Type) == Time.DateTime && TimeOf(info.ConvertedType) == Time.Offset) return Converted(ExprCore(e, statement), info.Type, info.ConvertedType);
             if (IsWide(Underlying(info.ConvertedType)) || IsWide(Underlying(info.Type)))
             {
                 // A constant is its converted value's literal; anything else is converted as Converted does it.
@@ -816,7 +817,7 @@ namespace Blazor.AutoGen.Generator
         {
             var t = Underlying(type);
             if (t is null || IsString(t) || IsBrowserType(t) || IsDelegate(t) || !seen.Add(t)) return false;
-            if (IsWide(t) || IsHash(t) || IsDictionary(t)) return true;
+            if (IsWide(t) || IsTime(t) || IsHash(t) || IsDictionary(t)) return true;
             if (IsTuple(t)) return Elements(t).Any(f => HoldsOwn(f.Type, seen));
             if (ElementType(t) is { } item) return HoldsOwn(item, seen);
             return t is INamedTypeSymbol n && (n.IsAnonymousType || IsDto(n)) && Members(n).Any(p => HoldsOwn(p.Type, seen));
@@ -957,6 +958,8 @@ namespace Blazor.AutoGen.Generator
                     return Member(id, null, write: false);
                 case IFieldSymbol f when IsStringEmpty(f):
                     return "\"\"";
+                case IFieldSymbol { IsStatic: true } f when Constants.TryGetValue(f.ContainingType.ToDisplayString() + "." + f.Name, out var constant):
+                    return constant;
                 case IFieldSymbol f:
                     return Error(id, $"field '{f.Name}': only constants can be used, a [ClientOnly] class keeps no state");
                 default:
@@ -1002,7 +1005,9 @@ namespace Blazor.AutoGen.Generator
         // An operator or conversion a type defines in C# (operator +, implicit operator...) is a .NET method: JavaScript's
         // operator would do something else. Null (go on) for a built-in operator.
         private string? UserOperator(SyntaxNode node, ISymbol? symbol) =>
-            symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m
+            // (A time's own operators are translated, see TimeOperator; two Guids are equal as their texts are.)
+            symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m && !IsTime(m.ContainingType)
+            && !(m.ContainingType.ToDisplayString() == "System.Guid" && m.Name is "op_Equality" or "op_Inequality")
                 ? Error(node, $"'{m.ContainingType.ToDisplayString()}' defines this {(m.MethodKind == MethodKind.Conversion ? "conversion" : "operator")} in .NET code, which isn't in the browser; write what it does in this method")
                 : null;
 
@@ -1059,6 +1064,8 @@ namespace Blazor.AutoGen.Generator
                     return MethodGroup(m, node);
                 case IFieldSymbol f when IsStringEmpty(f):
                     return "\"\"";
+                case IFieldSymbol { IsStatic: true } f when Constants.TryGetValue(f.ContainingType.ToDisplayString() + "." + f.Name, out var constant):
+                    return constant;
                 case IFieldSymbol f when IsTuple(f.ContainingType):
                 {
                     var tuple = node is MemberBindingExpressionSyntax ? Binding + _binding : receiverCode ?? (receiver is null ? null : Wrap(Expr(receiver)));
@@ -1154,7 +1161,7 @@ namespace Blazor.AutoGen.Generator
                 // $rd(check, kind, type, null allowed, inner, min, max), trailing defaults left out.
                 var args = new List<string>
                 {
-                    kind is null ? "0" : IsWide(Underlying(type)) ? kind == "m" ? "$jvDec" : "$jvBig" : kind is "i" or "u" or "e" ? "$jvInt" : kind is "d" or "f" or "m" ? "$jvReal" : kind is "g" ? "$jvGuid" : "$jv",
+                    kind is null ? "0" : IsTime(type) ? TimeOf(type) switch { Time.DateTime => "$jvDt", Time.Offset => "$jvDo", Time.Day => "$jvDay", _ => "$jvTs" } : IsWide(Underlying(type)) ? kind == "m" ? "$jvDec" : "$jvBig" : kind is "i" or "u" or "e" ? "$jvInt" : kind is "d" or "f" or "m" ? "$jvReal" : kind is "g" ? "$jvGuid" : "$jv",
                     kind is null ? "0" : "\"" + kind + "\"", Str(name), nullable ? "1" : "0", inner ?? "0",
                 };
                 if (IsWide(Underlying(type))) _wide = true;
@@ -1310,6 +1317,7 @@ namespace Blazor.AutoGen.Generator
                 { SpecialType: SpecialType.System_Decimal } => ("m", null),
                 IArrayTypeSymbol => ("l", null),
                 INamedTypeSymbol n when IsListLike(n) || n.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T => ("l", null),
+                INamedTypeSymbol n when IsTime(n) => (TimeOf(n) == Time.Clock ? "time" : "date", null),
                 INamedTypeSymbol n when n.ToDisplayString() == "System.Guid" => ("g", null),
                 INamedTypeSymbol n when ClrTypeName(n) == "System.Uri" || TextDefault(n) is not null => ("s", null),
                 INamedTypeSymbol n when IsDictionary(n) => ("o", null),
@@ -1322,10 +1330,6 @@ namespace Blazor.AutoGen.Generator
         private static string? TextDefault(ITypeSymbol t) => t.ToDisplayString() switch
         {
             "System.Guid" => "00000000-0000-0000-0000-000000000000",
-            "System.DateTime" => "0001-01-01T00:00:00",
-            "System.DateTimeOffset" => "0001-01-01T00:00:00+00:00",
-            "System.DateOnly" => "0001-01-01",
-            "System.TimeOnly" or "System.TimeSpan" => "00:00:00",
             _ => null,
         };
 
@@ -1382,6 +1386,7 @@ namespace Blazor.AutoGen.Generator
                 if (IsTuple(t)) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: .NET's JSON leaves out a tuple's items (they are fields); use a class or a record"); return null; }
                 if ((JsonEnum(t) ?? JsonCollection(t)) is { } issue) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: {issue}"); return null; }
                 if (t.SpecialType == SpecialType.System_Double) return "$fin";
+                if (IsTime(t)) return TimeOf(t) switch { Time.DateTime => "$dtJson", Time.Offset => "$doJson", Time.Day => "$dayJson", Time.Clock => "$timeJson", _ => "(($x) => $x == null ? $x : $tsText($x))" };
                 if (IsWide(t)) { _wide = true; return t.SpecialType == SpecialType.System_Decimal ? "$wdec" : "$wbig"; }
                 if (t.SpecialType == SpecialType.System_Single) return "$f32";
                 if (t.SpecialType is SpecialType.System_String or SpecialType.System_Char) return "$wstr";
@@ -1416,7 +1421,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     // Numbers, bools and enums are written as they are, a Guid and a Uri as the text they were read as.
                     if (IntRange(t) is null && !IsBool(t) && t.TypeKind != TypeKind.Enum && ClrTypeName(t) is not ("System.Guid" or "System.Uri"))
-                        Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: a JavaScript value doesn't keep it as .NET writes it (a date's format); leave it out of what you send, or send it as a string");
+                        Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: a JavaScript value doesn't keep it as .NET writes it; leave it out of what you send, or send it as a string");
                     return null;
                 }
                 if (types.TryGetValue(dto, out var known)) return known;
@@ -1454,6 +1459,7 @@ namespace Blazor.AutoGen.Generator
                 if (type.IsReferenceType || IsNullable(type)) return value + " == null";
                 if (IsBool(type)) return value + " === false";
                 if (IsChar(type)) return value + " === \"\\0\"";
+                if (IsTime(type)) return OwnKey(type) is { } timeKey ? timeKey + "(" + value + ") === 0n" : value + " === " + TimeZero(TimeOf(type));
                 if (TextDefault(type) is { } text) return value + " === " + Str(text);
                 if (Underlying(type) is INamedTypeSymbol s && IsStructDto(s))
                     return Properties(s).Where(IsData).Select(p => "(" + IsDefault(p.Type, value + Access(p)) + ")")
@@ -1580,6 +1586,7 @@ namespace Blazor.AutoGen.Generator
             if (symbol.MethodKind == MethodKind.LocalFunction)
                 return symbol.IsGenericMethod ? Error(inv, "generic local functions aren't supported") : Name(symbol.Name) + "(" + string.Join(", ", Arguments(operation, inv)) + ")";
 
+            if (TimeCall(symbol, operation, inv) is { } timed) return timed;
             if (Culture(symbol, operation, inv) is { } cultured) return cultured;
             // d.TryGetValue(k, out var v): v is the value, or TValue's default.
             if (symbol.Name == "TryGetValue" && symbol.Parameters.Length == 2 && symbol.Parameters[1].RefKind == RefKind.Out && symbol.ContainingType is { TypeArguments.Length: 2 } held
@@ -1712,9 +1719,9 @@ namespace Blazor.AutoGen.Generator
                     case "System.Collections.Generic.List<T>.Sort()":
                         var sorted = symbol.ContainingType.TypeArguments[0];
                         if (IsString(sorted)) return Error(inv, "Sort() orders text by the current culture's rules (ICU's), which JavaScript doesn't have; pass string.CompareOrdinal, or (a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase)");
-                        if (IsWide(Underlying(sorted)))
+                        if (IsWide(Underlying(sorted)) || IsTime(sorted))
                         {
-                            if (IsDecimalType(sorted)) template = "$sort({this}, $dcmp)";
+                            if (OwnOrder(sorted) is { } own) template = "$sort({this}, " + own + ")";
                             break;
                         }
                         if (!IsNumeric(sorted) && !IsBool(sorted) && !IsChar(sorted) && Underlying(sorted)?.TypeKind != TypeKind.Enum)
@@ -1868,7 +1875,7 @@ namespace Blazor.AutoGen.Generator
             string OrDefault() => name.EndsWith("OrDefault", StringComparison.Ordinal) ? "[" + (value is { } v ? Arg(v) : Default(source, inv)) + "]" : "undefined";
             string Flag(bool b) => b ? "true" : "false";
             ITypeSymbol? ordered = null; // what the operator orders by: decimals have an order of their own
-            string Order() => comparer switch { "" => "$ordinal", "ci" => "($a, $b) => $ordinal($a, $b, true)", _ => IsDecimalType(ordered) ? "$dcmp" : "undefined" };
+            string Order() => comparer switch { "" => "$ordinal", "ci" => "($a, $b) => $ordinal($a, $b, true)", _ => OwnOrder(ordered) ?? "undefined" };
             string? Equality() => source is null ? null : ByValue(source);
             string Key() => KeyOf(source);
             string KeyOf(ITypeSymbol? type) => comparer == "ci" ? "$ci" : EqualityKey(type) ?? "undefined"; // (what two equal values share)
@@ -1887,7 +1894,7 @@ namespace Blazor.AutoGen.Generator
                         return "$sort(" + Arg(0) + ", $notNull(" + Arg(1) + ", \"comparison\"), " + Str(ClrTypeName(sorted)) + ", true)";
                     if (comparer is null && ps.Length > 1) return Error(inv, "only StringComparer.Ordinal and StringComparer.OrdinalIgnoreCase can be passed here: another comparer is .NET code");
                     if (Ordered(sorted, comparer is not null) is { } why) return Error(inv, why + "; or pass a comparison: (a, b) => ...");
-                    return "$sort(" + Arg(0) + ", " + (comparer is null ? IsDecimalType(sorted) ? "$dcmp" : "$compare" : Order()) + ", undefined, true" + (comparer is null && IsFloatingPoint(sorted) ? ", true)" : ")");
+                    return "$sort(" + Arg(0) + ", " + (comparer is null ? (OwnOrder(sorted) ?? "$compare") : Order()) + ", undefined, true" + (comparer is null && IsFloatingPoint(sorted) ? ", true)" : ")");
                 }
                 if (Equality() is { } byValue) return Error(inv, byValue);
                 var how = name switch { "IndexOf" => "0", "LastIndexOf" => "1", "StartsWith" => "2", _ => "3" };
@@ -2038,8 +2045,7 @@ namespace Blazor.AutoGen.Generator
             if (IsString(t)) return comparer ? null : "text is ordered by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase";
             if (IsNumeric(t) || IsBool(t) || IsChar(t) || Underlying(t)?.TypeKind == TypeKind.Enum) return null;
             if (IsWide(Underlying(t))) return null;
-            if (Underlying(t)?.ToDisplayString() is "System.DateTime" or "System.DateTimeOffset" or "System.DateOnly" or "System.TimeOnly" or "System.TimeSpan")
-                return $"'{Underlying(t)!.Name}' values are JSON text in the browser, which doesn't order as .NET orders them; order by a number the server sends with it (such as Unix milliseconds)";
+            if (IsTime(t)) return null;
             return $"'{t.ToDisplayString()}' is ordered by its own .NET code (IComparable), which isn't in the browser; order by one of its properties";
         }
 
@@ -2128,6 +2134,7 @@ namespace Blazor.AutoGen.Generator
         {
             var type = _model.GetTypeInfo(value, _ct).Type;
             var wide = IsWide(Underlying(type));
+            if (IsTime(type)) return TimeText(TimeOf(type), Expr(value), Str(spec), inv);
             if (Underlying(type) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e)
                 return spec switch
                 {
@@ -2386,6 +2393,9 @@ namespace Blazor.AutoGen.Generator
             // x == null is a null test whatever == the type defines.
             var nullTest = kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && (IsNullLiteral(b.Left) || IsNullLiteral(b.Right));
             if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && ValueEquality(b) is { } equality) return equality;
+            if (!nullTest && (IsTime(_model.GetTypeInfo(b.Left, _ct).Type) || IsTime(_model.GetTypeInfo(b.Right, _ct).Type)) && kind is not (SyntaxKind.CoalesceExpression or SyntaxKind.AddExpression)
+                || kind == SyntaxKind.AddExpression && IsTime(_model.GetTypeInfo(b.Left, _ct).Type) && IsTime(_model.GetTypeInfo(b.Right, _ct).Type))
+                return TimeOperator(kind, _model.GetTypeInfo(b.Left, _ct).Type, _model.GetTypeInfo(b.Right, _ct).Type, Expr(b.Left), Expr(b.Right), b) ?? Error(b, "this operator isn't supported");
             if (!nullTest && UserOperator(b, _model.GetSymbolInfo(b, _ct).Symbol) is { } refused) return refused;
             if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression
                 && (Untyped(_model.GetTypeInfo(b.Left, _ct).Type) || Untyped(_model.GetTypeInfo(b.Right, _ct).Type)))
@@ -2615,6 +2625,12 @@ namespace Blazor.AutoGen.Generator
                 if (!MayBeNull(a.Left)) return target + " += " + text;
                 return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = (" + r + " ?? \"\") + " + text) ?? target + " += " + text;
             }
+            if (IsTime(leftType) && Compound.TryGetValue(a.Kind(), out var timed))
+            {
+                var by = Expr(a.Right);
+                return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = " + (TimeOperator(timed, leftType, _model.GetTypeInfo(a.Right, _ct).Type, r, by, a) ?? "undefined"))
+                       ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
+            }
             var value = leftType is not null && a.IsKind(SyntaxKind.CoalesceAssignmentExpression) ? DataValue(leftType, a.Right) : Value(a.Right);
             // a[i] = v checks the array and the index once v has run, or thrown.
             if (a.IsKind(SyntaxKind.SimpleAssignmentExpression) && !Regex.IsMatch(value, @"^[A-Za-z_$][\w$]*$") && !IsLiteralCode(value) && UnwrapParens(a.Left) is ElementAccessExpressionSyntax
@@ -2728,6 +2744,8 @@ namespace Blazor.AutoGen.Generator
                 case SyntaxKind.UnaryPlusExpression:
                 case SyntaxKind.BitwiseNotExpression:
                 {
+                    if (TimeOf(_model.GetTypeInfo(u.Operand, _ct).Type) == Time.Span)
+                        return "(($a) => $a == null ? null : " + (u.IsKind(SyntaxKind.UnaryMinusExpression) ? "$tsNeg($a)" : "$a") + ")(" + Expr(u.Operand) + ")";
                     if (UserOperator(u, _model.GetSymbolInfo(u, _ct).Symbol) is { } refused) return refused;
                     var type = _model.GetTypeInfo(u, _ct).Type;
                     // -int.MinValue and ~ on a uint wrap; a null operand gives null (JavaScript has -null === -0, !null === true).
@@ -3162,6 +3180,7 @@ namespace Blazor.AutoGen.Generator
             if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool } constant)
                 return (IsNumeric(type) || IsWide(Underlying(type))) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
             if (IsNumeric(type) || IsWide(Underlying(type))) return number;
+            if (IsTime(type)) return TimeText(TimeOf(type), code, "\"\"", invariant ? "true" : "false");
             if (IsBool(type)) return IsNullable(type) ? "$text(" + code + ")" : Wrap(code) + " ? \"True\" : \"False\""; // a null bool? is ""
             if (IsString(type) || IsChar(type) || IsNumeric(type)) return MayBeNull(e) ? Wrap(code) + " ?? \"\"" : code;
             return TextOf(type) is { Write: { } write } ? write + "(" + code + ")" : Error(e, TextOf(type).Why!);
@@ -3197,6 +3216,7 @@ namespace Blazor.AutoGen.Generator
             if (type is not null && IsHash(type)) return NewHash(type, ctor, operation, oc);
             var args = operation is null ? new List<string>() : Arguments(operation.Arguments, oc.ArgumentList);
             if (type is null) return Error(oc, "the type can't be resolved");
+            if (NewTime(type, ctor, args, oc) is { } time) return time;
             if (ctor is not null && Attribute(ctor, TemplateAttributeName) is { } template) return Substitute(template, null, args, oc);
             if (IsException(type))
             {
@@ -4060,6 +4080,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (from is null || to is null) return code;
             if (WideConversion(code, from, to) is { } wide) return wide;
+            if (TimeOf(from) == Time.DateTime && TimeOf(to) == Time.Offset) return IsNullable(from) ? "(($a) => $a == null ? $a : $doOf($a))(" + code + ")" : "$doOf(" + code + ")";
             if (IsChar(from) && !IsChar(to) && IsNumeric(to))
                 return IsNullable(from) ? "$code(" + code + ")" : Wrap(code) + ".charCodeAt(0)";
             if (IsFloat(to) && !IsFloat(from) && IsNumeric(from))
@@ -4154,7 +4175,7 @@ namespace Blazor.AutoGen.Generator
             if (p.Name == "Message" && IsException(p.ContainingType)) return "$message({this})"; // a library may throw a string, which has no .message
             if (p.Name is "Length" && (type.SpecialType == SpecialType.System_String || type.SpecialType == SpecialType.System_Array)) return "{this}.length";
             if (p.Name == "Count" && IsListLike(p.ContainingType)) return "{this}.length";
-            return Builtins.TryGetValue(TypeKey(type) + "." + p.Name, out var builtin) ? builtin : null;
+            return Template(TypeKey(type) + "." + p.Name, out var builtin) ? builtin : null;
         }
 
         private static string? MethodTemplate(IMethodSymbol m, SyntaxNode node)
@@ -4163,7 +4184,7 @@ namespace Blazor.AutoGen.Generator
                 if (x is not null && Attribute(x, TemplateAttributeName) is { } t) return t;
             var d = (m.ReducedFrom ?? m).OriginalDefinition;
             var containing = d.ContainingType.OriginalDefinition;
-            if (Builtins.TryGetValue(Key(d), out var builtin)) return builtin;
+            if (Template(Key(d), out var builtin)) return builtin;
             if (containing.ToDisplayString() == "System.Math")
             {
                 // Where .NET throws, or gives another value: Abs(int.MinValue) overflows, Sign(NaN) throws, Sign(-0.0) is 0,
@@ -4771,7 +4792,6 @@ namespace Blazor.AutoGen.Generator
             {
                 ("System.Guid", "Empty") or ("System.TimeSpan", "Zero") or (_, "MinValue") when owner != "System.TimeSpan" || symbol.Name == "Zero" => Str(TextDefault(symbol.ContainingType)!),
                 ("System.Guid", "NewGuid") when symbol is IMethodSymbol { Parameters.Length: 0 } => "$newGuid()",
-                ("System.DateTime" or "System.DateTimeOffset", "UtcNow" or "Now") => "$now()",
                 _ => null,
             };
         }
@@ -4917,6 +4937,7 @@ namespace Blazor.AutoGen.Generator
             // A property's, which the methods can't use but JSON (and a JsObject) shows.
             if (TextDefault(t) is { } text) return Str(text);
             if (IsWide(t)) return Zero(t);
+            if (IsTime(t)) return TimeZero(TimeOf(t));
             // (Any JSON: a method can't use it, only hold it.)
             if (t.ToDisplayString() == "System.Text.Json.JsonElement") return "null";
             return node is null ? "null" : Error(node, $"'{t.ToDisplayString()}' has no default in JavaScript");

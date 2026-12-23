@@ -548,7 +548,6 @@ namespace Blazor.AutoGen.Generator
             "const $set = (a, i, k, x) => { $range(i, a.length, k); if ($versioned(a, k)) $bump(a); return a[i] = x; };\n" +
             // A data type's = Guid.NewGuid() and = DateTime.UtcNow. (crypto.randomUUID needs HTTPS, getRandomValues doesn't.)
             "const $newGuid = () => \"10000000-1000-4000-8000-100000000000\".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));\n" +
-            "const $now = () => new Date().toISOString();\n" +
             // The element of an array, read when called: a[i].X = F() writes what a[i] is once F has run.
             "const $slot = (a, i) => { $range(i, a.length); return () => a[i]; };\n" +
             "const $newList = a => { if (!($ver in a)) a[$ver] = 0; return a; };\n" +
@@ -1117,7 +1116,7 @@ namespace Blazor.AutoGen.Generator
             "      .then(() => { if (--left === 0) first >= 0 ? fail(failure) : ok(out); }));\n" +
             "  }));\n" +
             "};\n" +
-            Numbers + "\n" + ClientWide.Script;
+            Numbers + "\n" + ClientWide.Script + "\n" + ClientDates.Script;
 
         // The simple case mappings (one code point for one) of .NET 10 in the browser, which cases through the ICU it bundles,
         // ICU 68 (Unicode 13.0): written from .NET 10 on Windows (ICU 64, Unicode 12.1) and the three pairs Unicode 13 added

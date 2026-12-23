@@ -37,7 +37,7 @@ public sealed class ClientOnlyAuditTests
     [Theory]
     [InlineData("parameter order", "private static string Lg(List<string> l, string s) { l.Add(s); return s; } private static string Two(string a, string b) => a + b; public static string M(List<string> l) => Two(b: Lg(l, \"b\")!, a: Lg(l, \"a\")!);")]
     [InlineData("its branches have none in common", "public class A1 { public int X { get; set; } } public class B1 { public int Y { get; set; } } public static Task M(bool b) => Http.PostJson(\"u\", b ? new A1() : new B1());")]
-    [InlineData("can't be sent", "public class A1 { public DateTime X { get; set; } } public static Task M(A1? a) => Http.PostJson(\"u\", a!);")]
+    [InlineData("can't be sent", "public class A1 { public Version? X { get; set; } } public static Task M(A1? a) => Http.PostJson(\"u\", a!);")]
     [InlineData("an arm awaits", "private static async Task<int> F() { await Task.Delay(1); return 1; } public static async Task<int> M(int n) => (n % 2) switch { 0 => await F(), _ => 2 };")]
     [InlineData("current culture's rules", "public static void M(List<string> l) => l.Sort();")]
     [InlineData("current culture's rules", "public static int M(string a, string b) => a.CompareTo(b);")]
@@ -902,7 +902,7 @@ public sealed class ClientOnlyAuditTests
     public void A_class_with_errors_doesnt_break_the_script_tag()
     {
         const string app = "public static class App { public static string Tag => BlazorAutoGenScripts.Src; } ";
-        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app + "[ClientOnly] public static partial class Ui { public static string M() => System.DateTime.Now.ToString(); }", ProjectKind.Server), out var output, out var diagnostics);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app + "[ClientOnly] public static partial class Ui { public static string M() => System.Environment.MachineName; }", ProjectKind.Server), out var output, out var diagnostics);
         Assert.Contains(diagnostics, d => d.Id == "BAG032");
         Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
         // (An app without such classes gets no such type.)

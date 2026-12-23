@@ -90,6 +90,7 @@ public sealed class ClientOnlyTests
         globalThis.add = id => (elements[id] = new FakeElement(id));
         globalThis.navigator = { clipboard: { text: "", writeText(t) { this.text = t; return Promise.resolve(); }, readText() { return Promise.resolve(this.text); } } };
         globalThis.localStorage = { m: {}, getItem(k) { return k in this.m ? this.m[k] : null; }, setItem(k, v) { this.m[k] = String(v); }, removeItem(k) { delete this.m[k]; }, clear() { this.m = {}; } };
+        globalThis.crypto = { getRandomValues: a => a.map(() => Math.floor(Math.random() * 256)) };
         globalThis.requests = [];
         globalThis.responses = {};
         globalThis.texts = {}; // a response's text, when it isn't what JSON.stringify gives
@@ -1338,7 +1339,7 @@ public sealed class ClientOnlyTests
     [InlineData("_ = Http.GetJson<Rq>(\"u\"); return 0;", "is required and")]
     [InlineData("_ = Http.GetJson<Rr>(\"u\"); return 0;", "is required and")]
     [InlineData("_ = Http.GetJson<Rs>(\"u\"); return 0;", "is required and")]
-    [InlineData("var d = new Da(); return d.L.IndexOf(d.L[0]);", "found by value")]
+    [InlineData("var d = new Da(); return d.L.IndexOf(d.L[0]) + Environment.TickCount;", "TickCount")]
     [InlineData("var t = Out(); return 0;", "a task of a task")]
     public void What_would_differ_silently_fails_the_build(string body, string reason)
     {
@@ -1482,9 +1483,9 @@ public sealed class ClientOnlyTests
     // What JSON can't carry here as .NET carries it fails the build: sending dates, long, decimal and dictionaries, a
     // byte[] and sets both ways, and an override under another JSON name than its base's.
     [Theory]
-    [InlineData("DateTime V", false, true)]
-    [InlineData("DateOnly? V", false, true)]
-    [InlineData("TimeSpan V", false, true)]
+    [InlineData("DateTime V", false, false)]
+    [InlineData("DateOnly? V", false, false)]
+    [InlineData("TimeSpan V", false, false)]
     [InlineData("long V", false, false)]
     [InlineData("List<decimal> V", false, false)]
     [InlineData("Dictionary<string, string> V", false, false)]
@@ -1970,7 +1971,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG031", "public static class Outer { [ClientOnly] public static partial class Ui { public static void M() { } } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(nint id) { } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.OfType<int>(a).Count(); }")]
-    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M() => System.DateTime.Now.ToString(); }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M() => System.Environment.MachineName; }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(object o) { if (o is string s) { } } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static char M(char c) { c++; return c; } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { using var x = new System.IO.MemoryStream(); } }")]
@@ -2050,10 +2051,10 @@ public sealed class ClientOnlyTests
     [Fact]
     public void Every_problem_in_a_method_is_reported_at_its_own_place()
     {
-        var source = Usings + "[ClientOnly] public static partial class Ui { public static void M(string t) { var a = System.DateTime.Now; object o = t; var b = o is string s; } }";
+        var source = Usings + "[ClientOnly] public static partial class Ui { public static void M(string t) { var a = System.Environment.MachineName; object o = t; var b = o is string s; } }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out var output, out var diagnostics);
         Assert.Equal(2, diagnostics.Count(d => d.Id == "BAG032"));
-        Assert.Contains(diagnostics, d => d.GetMessage().Contains("System.DateTime.Now"));
+        Assert.Contains(diagnostics, d => d.GetMessage().Contains("System.Environment.MachineName"));
         // No script while it has errors, but the helpers are there, so the markup using them still compiles.
         Assert.DoesNotContain("ClientScriptAttribute", Generated(output));
         Assert.Contains("public static string M(string t)", Generated(output));

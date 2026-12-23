@@ -873,4 +873,104 @@ public sealed class ClientOnlyMoreTests
         js.Execute("globalThis.lib = { show: (...a) => JSON.stringify(a), echo: x => x, price: 0.5, later: r => Promise.resolve(r) };");
         Assert.Equal("""[5,1.25,{"id":7,"price":1.5,"map":{"a":1}},{"k":2.5},[1,2],[1,2]]|6|1.0|8|True""", Call(js, "BlazorAutoGen['Lib'].Go()").AsString());
     }
+
+    [Fact]
+    public void Dates_and_times_give_what_dotnet_gives()
+    {
+        var (js, output) = Run("""
+            using System.Globalization;
+            namespace M
+            {
+                public class Ev { public DateTime At { get; set; } public TimeSpan For { get; set; } = TimeSpan.FromMinutes(5); public DateOnly Day { get; set; } public TimeOnly From { get; set; } public DateTimeOffset? Off { get; set; } public Guid Id { get; set; } }
+                public record When(DateTime At, TimeSpan For);
+                [ClientOnly]
+                public static partial class Dates
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static string I(DateTime d) => d.ToString("O", CultureInfo.InvariantCulture);
+                    private static string Season(DateTime d) => d switch { { Month: 12 or 1 or 2 } => "winter", { DayOfWeek: DayOfWeek.Sunday } => "sunday", { Year: > 2024 } => "later", _ => "other" };
+                    public static string Run()
+                    {
+                        var r = new List<string>(); var c = CultureInfo.InvariantCulture;
+                        var d = new DateTime(2024, 2, 29, 13, 5, 9, 87); var u = new DateTime(2024, 12, 31, 23, 59, 59, DateTimeKind.Utc); var z = default(DateTime);
+                        r.Add(I(d) + "|" + I(u) + "|" + I(z) + "|" + I(DateTime.MaxValue) + "|" + I(new DateTime(638000000000000000)) + "|" + I(new DateTime(1900, 3, 1)) + "|" + I(DateTime.UnixEpoch));
+                        r.Add(d.Year + "," + d.Month + "," + d.Day + "," + d.Hour + "," + d.Minute + "," + d.Second + "," + d.Millisecond + "," + d.Ticks + "," + d.DayOfYear + "," + d.DayOfWeek + "," + (int)u.DayOfWeek + "," + u.Kind + "," + d.TimeOfDay + "," + I(d.Date) + "," + u.DayOfYear);
+                        foreach (var n in new[] { 0, 1, -1, 12, -13, 25, 1000 }) r.Add(I(d.AddMonths(n)) + I(d.AddDays(n)) + I(d.AddYears(n)) + I(d.AddHours(n * 1.5)) + I(d.AddMinutes(-n)) + I(d.AddSeconds(n / 3.0)) + I(d.AddMilliseconds(n + 0.12345)) + I(d.AddDays(n * 0.1)) + I(d.AddTicks(n)));
+                        r.Add(M(() => I(DateTime.MaxValue.AddDays(1))) + M(() => I(z.AddTicks(-1))) + M(() => I(d.AddDays(1e9))) + M(() => I(d.AddMonths(200000))) + M(() => I(d.AddYears(9000))) + M(() => I(new DateTime(2023, 2, 29))) + M(() => I(new DateTime(2023, 1, 1, 24, 0, 0))) + M(() => DateTime.DaysInMonth(2023, 13).ToString()) + M(() => I(new DateTime(-1))) + M(() => DateTime.IsLeapYear(0).ToString()));
+                        var span = u - d; r.Add(span + "," + span.TotalDays.ToString("F6", c) + "," + span.Days + "," + span.Hours + "," + span.Milliseconds + "," + (d < u) + (d > u) + (d == new DateTime(2024, 2, 29, 13, 5, 9, 87)) + (d != u) + (d <= d) + "," + I(d + span) + "," + I(u - TimeSpan.FromHours(1)) + "," + d.CompareTo(u) + d.Equals(d) + "," + DateTime.DaysInMonth(2024, 2) + DateTime.IsLeapYear(1900));
+                        DateTime? none = null; DateTime? some = d; r.Add((none < d) + "," + (none == null) + "," + (some == d) + "," + ((some - d) == TimeSpan.Zero) + "," + (none - d is null) + "," + none + "|" + (some?.Year ?? 0) + "," + (none?.Year ?? -1) + "," + (some > z));
+                        d += TimeSpan.FromDays(1); d -= new TimeSpan(1, 2, 3); r.Add(I(d));
+                        foreach (var f in new[] { "d", "D", "t", "T", "f", "F", "g", "G", "M", "Y", "O", "s", "u", "R", "yyyy-MM-dd", "dd/MM/yyyy HH:mm", "ddd, d MMM yy h:mm:ss tt", "dddd dd MMMM", "H:m:s.fff", "HH:mm:ss.FFFF", "yyyyMMdd'T'HHmmss\\Z", "%d", "%M", "%h", "%t", "h 'o''clock'", "MMMM yyyy", "yyy y", "gg K", "\"at\" HH" })
+                            r.Add(f + "=" + M(() => d.ToString(f, c)) + "|" + M(() => u.ToString(f, c)) + "|" + M(() => z.ToString(f, c)));
+                        r.Add(M(() => d.ToString("Q", c)) + "|" + d.ToString(c) + "|" + FormattableString.Invariant($"{d:yyyy}|{d}|{d,25:s}|{span:hh\\:mm}|{span}") + "|" + none?.ToString("d", c) + "|");
+                        // TimeSpan.
+                        TimeSpan[] ts = [TimeSpan.Zero, new(1, 2, 3), new(1, 2, 3, 4, 5), new(-1, -30, 0), TimeSpan.FromTicks(1), TimeSpan.MaxValue, TimeSpan.MinValue, TimeSpan.FromSeconds(90), TimeSpan.FromMinutes(1.5), TimeSpan.FromHours(-25.25), TimeSpan.FromMilliseconds(1.5), TimeSpan.FromDays(2)];
+                        foreach (var t in ts) r.Add(t + "|" + t.ToString("c") + "|" + t.ToString("g", c) + "|" + t.ToString("G", c) + "|" + t.ToString(@"d\.hh\:mm\:ss\.fff") + "|" + t.ToString("%h") + "|" + t.ToString("mm'm'") + "|" + t.TotalHours.ToString("R", c) + "|" + t.TotalSeconds.ToString("R", c) + "|" + t.Days + "," + t.Hours + "," + t.Minutes + "," + t.Seconds + "," + t.Milliseconds + "|" + M(() => t.Negate().ToString()) + M(() => t.Duration().ToString()) + "|" + M(() => (t * 1.5).ToString()) + M(() => (t / 3).ToString()) + "|" + t.CompareTo(TimeSpan.FromMinutes(1)));
+                        r.Add(M(() => (TimeSpan.MaxValue + TimeSpan.FromTicks(1)).ToString()) + M(() => TimeSpan.FromDays(1e20).ToString()) + M(() => TimeSpan.FromSeconds(double.NaN).ToString()) + (ts[1] + ts[2]) + (ts[1] - ts[2]) + -ts[1] + (ts[2] / ts[1]).ToString("R", c) + (2 * ts[1]) + (ts[1] > ts[0]) + (ts[1] == new TimeSpan(1, 2, 3)));
+                        // DateOnly, TimeOnly.
+                        var day = new DateOnly(2024, 2, 29); var at = new TimeOnly(23, 30); r.Add(day.ToString("O", c) + "|" + day.ToString("d", c) + "|" + day.ToString("dddd d MMMM", c) + "|" + day.AddDays(1).ToString("yyyy-MM-dd", c) + "|" + day.AddMonths(12).ToString("O") + "|" + day.AddYears(1).DayNumber + "|" + day.DayOfWeek + "|" + (day < DateOnly.FromDateTime(u)) + (day == new DateOnly(2024, 2, 29)) + "|" + I(day.ToDateTime(at)) + "|" + day.Year + day.Month + day.Day + "|" + M(() => day.ToString("HH", c)) + M(() => new DateOnly(2023, 2, 30).ToString()));
+                        r.Add(at.ToString("O", c) + "|" + at.ToString("t", c) + "|" + at.AddHours(1).ToString("HH:mm:ss", c) + "|" + (at - new TimeOnly(1, 0)) + "|" + (new TimeOnly(1, 0) - at) + "|" + at.IsBetween(new TimeOnly(22, 0), new TimeOnly(2, 0)) + (at > new TimeOnly(1, 2, 3)) + "|" + at.Hour + at.Minute + at.Second + "|" + TimeOnly.FromDateTime(d).ToString("HH:mm:ss.fff", c) + "|" + at.Add(TimeSpan.FromMinutes(45)).ToString("h:mm tt", c) + M(() => new TimeOnly(24, 0).ToString()));
+                        // DateTimeOffset.
+                        var o = new DateTimeOffset(2024, 3, 5, 14, 7, 9, TimeSpan.FromHours(-5)); var o2 = o.ToOffset(TimeSpan.FromHours(5.5)); r.Add(o.ToString("O", c) + "|" + o2.ToString("O", c) + "|" + o.ToString(c) + "|" + (o == o2) + o.EqualsExact(o2) + "|" + o.ToString("R", c) + "|" + o.ToString("u", c) + "|" + o.ToUnixTimeSeconds() + "|" + o.ToUnixTimeMilliseconds() + "|" + DateTimeOffset.FromUnixTimeSeconds(-1).ToString("s", c) + "|" + o.Hour + o2.Hour + o.Offset + "|" + (o2 - o.AddDays(-1)) + "|" + I(o.UtcDateTime) + "|" + I(o.DateTime) + "|" + o.AddMonths(11).ToString("yyyy-MM-dd zzz z", c) + "|" + M(() => new DateTimeOffset(d, TimeSpan.FromHours(15)).ToString()) + "|" + new DateTimeOffset(u).ToString("o", c));
+                        // The time zone of the machine, both ways.
+                        foreach (var m in new[] { 1, 4, 7, 10 }) { var l = new DateTime(2024, m, 15, 12, 0, 0, DateTimeKind.Local); var w = new DateTime(2024, m, 15, 12, 0, 0); r.Add(I(l) + I(l.ToUniversalTime()) + I(w.ToLocalTime()) + I(w.ToUniversalTime()) + I(u.AddMonths(m).ToLocalTime()) + l.ToString("zzz", c) + new DateTimeOffset(w).ToString("O", c)); }
+                        // ParseExact.
+                        r.Add(I(DateTime.ParseExact("2024-02-29", "yyyy-MM-dd", c)) + I(DateTime.ParseExact("05/03/24 2:07 PM", "dd/MM/yy h:mm tt", c)) + I(DateTime.ParseExact("5 mar 2024", "d MMM yyyy", c)) + I(DateTime.ParseExact("2024-03-05T14:07:09.1234567", "O", c)) + I(DateTime.ParseExact("12:00 AM 2024", "hh:mm tt yyyy", c)) + "|" + DateOnly.ParseExact("20240229", "yyyyMMdd", c).DayNumber + "|" + TimeOnly.ParseExact("07:05", "HH:mm", c).Ticks + "|" + DateTimeOffset.ParseExact("2024-03-05 +02:00", "yyyy-MM-dd zzz", c).ToString("O", c));
+                        foreach (var s in new[] { "2024-13-01", "2024-1-01", "2024-02-30", "", "2024-01-01 ", "x", "2024-01-01" }) r.Add(s + M(() => I(DateTime.ParseExact(s, "yyyy-MM-dd", c))) + (DateTime.TryParseExact(s, "yyyy-MM-dd", c, DateTimeStyles.None, out var p) ? I(p) : "no" + I(p)) + (DateOnly.TryParseExact(s, "yyyy-MM-dd", c, DateTimeStyles.None, out var q) ? q.DayNumber : -1) + M(() => DateOnly.ParseExact(s, "yyyy-MM-dd", c).ToString("O")) + M(() => TimeOnly.ParseExact(s, "HH:mm", c).ToString("O")));
+                        r.Add(M(() => I(DateTime.ParseExact("Mon, 05 Mar 2024 00:00:00 GMT", "R", c))) + M(() => I(DateTime.ParseExact("25:00", "HH:mm", c))) + M(() => TimeOnly.ParseExact("25:00", "HH:mm", c).ToString("O")) + M(() => (-TimeSpan.MinValue).ToString()));
+                        // In lists, dictionaries, records, patterns.
+                        var es = new List<Ev> { new Ev { At = u, Day = day }, new Ev { At = d, For = TimeSpan.FromHours(1), Off = o }, new Ev() };
+                        r.Add(string.Join(";", es.OrderBy(e => e.At).Select(e => e.At.Year)) + "|" + I(es.Max(e => e.At)) + "|" + es.Max(e => e.For) + "|" + es.GroupBy(e => e.At.Date).Count() + "|" + new List<DateTime> { u, d, u }.Distinct().Count() + "|" + new Dictionary<DateTime, int> { [u] = 1 }[new DateTime(2024, 12, 31, 23, 59, 59)] + "|" + new List<DateTime> { u, d }.IndexOf(d) + "|" + string.Join(";", new[] { u, d, z }.Order().Select(I)) + "|" + new Dictionary<DateOnly, int> { [day] = 3 }[new DateOnly(2024, 2, 29)] + "|" + (new When(d, ts[1]) == new When(d, ts[1])) + "|" + es.MinBy(e => e.At)!.At.Year + "|" + es.Count(e => e.At > z && e.Off == null));
+                        r.Add(Season(u) + Season(d) + Season(new DateTime(2024, 3, 3)) + Season(new DateTime(2025, 3, 3)) + "|" + ((d, 1) == (d, 1)) + "|" + default(TimeSpan) + default(DateOnly).ToString("O") + "|" + Guid.Empty + new Ev().Id + (Guid.NewGuid() == Guid.NewGuid()) + Guid.NewGuid().ToString().Length + "|" + new Ev().For);
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Dates");
+    }
+
+    [Fact]
+    public void Dates_and_times_are_read_from_and_written_to_json_as_dotnet_does()
+    {
+        var (js, output) = Run("""
+            using System.Text.Json;
+            namespace M
+            {
+                public class Ev { public DateTime At { get; set; } = new DateTime(2020, 1, 2); public DateTimeOffset Off { get; set; } public TimeSpan For { get; set; } = TimeSpan.FromMinutes(5); public DateOnly Day { get; set; } public TimeOnly From { get; set; } public DateTime? Until { get; set; } public Guid Id { get; set; } }
+                [ClientOnly]
+                public static partial class Js2
+                {
+                    public static string Show(Ev? e) => e is null ? "null" : FormattableString.Invariant($"{e.At:O}|{(int)e.At.Kind}|{e.Off:O}|{e.For}|{e.Day:O}|{e.From:O}|{e.Until:O}|{e.Id}");
+                    public static async Task<string> Read(string url) { try { return Show(await Http.GetJson<Ev>(url)); } catch (Exception e) { return "!" + e.Message; } }
+                    public static async Task Send(string url) { var e = await Http.GetJson<Ev>(url); await Http.PostJson("post", e!); }
+                }
+                public static class Net
+                {
+                    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web) { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+                    public static string Read(string json) { try { return Js2.Show(JsonSerializer.Deserialize<Ev>(json, Web)); } catch (Exception e) { var i = e.Message.IndexOf(" | LineNumber"); return "!" + (i < 0 ? e.Message : e.Message[..i] + "."); } }
+                    public static string Send(string json) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Ev>(json, Web), Web);
+                }
+            }
+            """);
+        js.Execute("""globalThis.bodies = []; globalThis.fetch = (url, init) => { if (url === "post") bodies.push(init.body); return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(url)), text: () => Promise.resolve(url) }); };""");
+        using var stream = new System.IO.MemoryStream();
+        Assert.True(output.Emit(stream).Success);
+        var net = System.Reflection.Assembly.Load(stream.ToArray()).GetType("M.Net")!;
+        foreach (var json in new[]
+        {
+            "{}", """{"at":"2024-03-05T14:07:09","off":"2024-03-05T14:07:09+02:00","for":"1.02:03:04.5","day":"2024-02-29","from":"14:07:09.123","until":"2024-03-05"}""",
+            """{"at":"2024-03-05T14:07:09Z","off":"2024-03-05T14:07:09Z","for":"-00:00:01","until":null}""", """{"at":"2024-07-05T14:07:09.1234567890-05:00","off":"2024-07-05T14:07","from":"23:59:59.9999999"}""", """{"at":"2024-03-05T14:07"}""", """{"at":"2024-03-05T14"}""",
+            """{"at":"2024-3-5"}""", """{"at":"2024-02-30"}""", """{"at":5}""", """{"at":"2024-03-05 14:07:09"}""", """{"at":"2024-03-05T14:07:09+15:00"}""", """{"at":"2024-03-05T24:00:00"}""", """{"at":null}""", """{"at":"0001-01-01T00:00:00"}""", """{"at":"2024-03-05T14:07:09.1"}""",
+            """{"for":"25:00:00"}""", """{"for":"10:20"}""", """{"for":"1:00:00"}""", """{"for":"x"}""", """{"for":"5"}""", """{"for":"-1"}""", """{"for":"1.5"}""", """{"for":"5.1:2:3"}""", """{"for":"1:60"}""", """{"for":"1:2:3."}""", """{"from":"1:5:3"}""", """{"from":"5"}""", """{"for":"10675199.02:48:05.4775807"}""", """{"day":"2024-02-30"}""", """{"day":"2024-02-29T00:00:00"}""", """{"from":"10:20"}""", """{"from":"24:00:00"}""", """{"from":"-01:00:00"}""", """{"id":"3F2504E0-4F89-11D3-9A0C-0305E82C3301"}""", """{"id":"x"}""",
+        })
+        {
+            var expected = (string)net.GetMethod("Read")!.Invoke(null, new object[] { json })!;
+            Assert.Equal(json + "\n" + expected, json + "\n" + Call(js, "BlazorAutoGen['M.Js2'].Read(" + System.Text.Json.JsonSerializer.Serialize(json) + ")").AsString());
+            if (expected[0] == '!') continue;
+            js.Execute("bodies.length = 0");
+            Call(js, "BlazorAutoGen['M.Js2'].Send(" + System.Text.Json.JsonSerializer.Serialize(json) + ")");
+            Assert.Equal((string)net.GetMethod("Send")!.Invoke(null, new object[] { json })!, js.Evaluate("bodies.join()").AsString());
+        }
+    }
 }

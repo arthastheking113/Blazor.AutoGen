@@ -34,7 +34,7 @@ namespace Blazor.AutoGen.Generator
         private (string? Key, string? Why) Equality(ITypeSymbol type)
         {
             if (Unkeyed(type) is { } why) return (null, why);
-            if (IsDecimalType(type)) return ("$dkey", null);
+            if (OwnKey(type) is { } own) return (own, null);
             if (!ByMembers(type)) return (null, null);
             var code = KeyCode(type, new Dictionary<string, string>(StringComparer.Ordinal), out var inner);
             return inner is not null ? (null, inner) : ("$keyed(" + Str(TypeId(type)) + ", () => " + code + ")", null);
@@ -54,8 +54,8 @@ namespace Blazor.AutoGen.Generator
                 return $"records of types deriving from '{record.Name}' may be among these, and records of two types aren't equal in .NET: a JavaScript object doesn't carry its type; compare their properties";
             if (HasOwnEquals(Underlying(item)!) && !(Underlying(item)!.IsRecord && !OwnRecordEquals(Underlying(item)!)) || EqualsBelow(item))
                 return $"'{item.ToDisplayString()}' (or a type deriving from it) defines Equals: .NET finds it by value with that code, which isn't in the browser; compare its properties";
-            if (item.IsValueType && !IsStructDto(item) && !IsNumeric(item) && !IsWide(Underlying(item)) && !IsBool(item) && !IsChar(item) && Underlying(item) is { TypeKind: not TypeKind.Enum } framework
-                && framework.ToDisplayString() is not ("System.Guid" or "System.DateOnly"))
+            if (item.IsValueType && !IsStructDto(item) && !IsNumeric(item) && !IsWide(Underlying(item)) && !IsTime(item) && !IsBool(item) && !IsChar(item) && Underlying(item) is { TypeKind: not TypeKind.Enum } framework
+                && framework.ToDisplayString() is not "System.Guid")
                 return $"'{item.ToDisplayString()}' items are found by value in .NET, and here they are JSON's text or objects, which one value may have several of";
             return null;
         }
@@ -92,7 +92,7 @@ namespace Blazor.AutoGen.Generator
                     parts.Add(KeyCode(memberType, making, out why) + "($v" + access + ")");
                     if (why is not null) return "0";
                 }
-                else if (IsDecimalType(memberType)) parts.Add("$dkey($v" + access + ")");
+                else if (OwnKey(memberType) is { } own) parts.Add(own + "($v" + access + ")");
                 else parts.Add(memberType.IsValueType || IsString(memberType) ? "$v" + access : "$id($v" + access + ")");
             }
             making.Remove(id);
@@ -126,11 +126,11 @@ namespace Blazor.AutoGen.Generator
                 if (IsChar(x.Type) != IsChar(y.Type)) return Error(node, "a char and a number aren't compared inside tuples; compare the elements");
                 var (key, why) = Equality(x.Type);
                 if (IsWide(Underlying(x.Type)) != IsWide(Underlying(y.Type))) why = "tuples of these types can't be compared here; compare the elements";
-                if (IsDecimalType(x.Type) && why is null) key = null;
+                if (OwnKey(x.Type) is not null && why is null) key = null;
                 if (why is null && key is not null && (Underlying(x.Type) is not { IsRecord: true } || !SymbolEqualityComparer.Default.Equals(Underlying(x.Type), Underlying(y.Type))))
                     why = "tuples of these types can't be compared here; compare the elements";
                 if (why is not null) return Error(node, why);
-                if (IsDecimalType(x.Type)) { parts.Add("$deq(" + p + ", " + q + ")"); continue; }
+                if (OwnKey(x.Type) is { } own) { parts.Add(own + "(" + p + ") === " + own + "(" + q + ")"); continue; }
                 parts.Add(key is not null ? key + "(" + p + ") === " + key + "(" + q + ")" : "(" + p + " ?? null) === (" + q + " ?? null)");
             }
             return "(" + string.Join(" && ", parts) + ")";
@@ -160,6 +160,8 @@ namespace Blazor.AutoGen.Generator
                 return "0";
             }
             if (IsNumeric(t) || IsWide(t)) return NumberText(t);
+            if (IsTime(t)) return "($v => " + TimeText(TimeOf(t), "$v", "\"\"", "false") + ")";
+            if (t.ToDisplayString() == "System.Guid") return "$text";
             if (TextDefault(t) is not null || Untyped(t) || IsDelegate(t) || IsBrowserType(t) || IsTask(t))
             {
                 why = $"'{type.ToDisplayString()}' has no text form in JavaScript";
