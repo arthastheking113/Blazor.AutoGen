@@ -1405,7 +1405,13 @@ printing, remembering a setting in `localStorage`, calling an API with the brows
 In Blazor that usually means a `.js` file, a `<script>` tag and `IJSRuntime`, and in Interactive
 Server every click still travels over SignalR to the circuit before anything happens.
 
-Write it in C# instead, in a `static partial class` marked `[ClientOnly]`:
+Write it in C# instead. Getting started takes four steps; none needs a `[Remote]` interface or
+`AddRemoteServices()`.
+
+**1. Add the package** to the project the class goes in (`.Client`, or the server project) and to the server
+project, as in the [Quick start](#quick-start): `dotnet add package Blazor.AutoGen`.
+
+**2. Write a `static partial class` marked `[ClientOnly]`:**
 
 ```csharp
 using Blazor.AutoGen;
@@ -1437,8 +1443,29 @@ public static partial class Ui
 unless you set a [route](#routes) (the example's interface has the route `api/products`), with the parameters in the query string for a
 GET and as the body's properties for a POST, `Http.PostJson(url, new { filter })`; see [Calling the endpoints](#calling-the-endpoints-from-other-clients).
 
-The generator translates each method to JavaScript and adds a nested `Ui.Js` class whose methods
-return the JavaScript that calls them, for an HTML event attribute:
+The generator translates each method to JavaScript when you build. What it can't translate as .NET would run it
+is a build error at that line (BAG032), with the reason (see **What you can write** below).
+
+**3. Serve the script.** `MapRemoteServices()` serves the script of every `[ClientOnly]` class the server project
+can see (its own and its referenced projects'). If the app uses `[Remote]` interfaces it's already there;
+otherwise add it to the server's `Program.cs`:
+
+```csharp
+using Blazor.AutoGen;
+...
+app.MapStaticAssets();
+app.MapRemoteServices();
+```
+
+Then load the script in `App.razor`, once, after `blazor.web.js`:
+
+```razor
+<script src="@Assets["_framework/blazor.web.js"]"></script>
+<script src="@BlazorAutoGenScripts.Src"></script>
+```
+
+**4. Call the methods from markup.** The generator adds a nested `Ui.Js` class whose methods return the
+JavaScript that calls them, for an HTML event attribute:
 
 ```razor
 <button onclick="@(Ui.Js.ToggleMenu("menu"))">Menu</button>
@@ -1446,13 +1473,8 @@ return the JavaScript that calls them, for an HTML event attribute:
 ```
 
 Note `onclick`, not `@onclick`: it's a plain HTML attribute, so the browser runs it by itself, in
-every render mode, static server rendering included. `MapRemoteServices()` serves the script of
-every `[ClientOnly]` class the server project can see (its own and its referenced projects'); add
-it to `App.razor` once, after `blazor.web.js`:
-
-```razor
-<script src="@BlazorAutoGenScripts.Src"></script>
-```
+every render mode, static server rendering included. Forgetting step 3 is warning BAG034; a missing
+script tag is an error in the browser's console naming the tag to add.
 
 `Src` carries a hash of the script, so browsers cache each version for good and fetch the new one
 when it changes. The endpoint allows anonymous access even when the remote endpoints require a
