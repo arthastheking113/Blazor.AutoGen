@@ -58,8 +58,9 @@ namespace Blazor.AutoGen.Generator
             const $tsFrom = (x, unit) => $tsDbl(x * Number($tk[unit]));
             const $tsOf = (n, unit) => $ts64(n * $tk[unit]);
             const $tsTotal = (t, unit) => $bn(t) / Number($tk[unit]);
-            const $tsMul = (t, x) => { if (x !== x) throw new Error("TimeSpan does not accept floating point Not-a-Number values. (Parameter 'factor')"); return $tsDbl($round($bn(t) * x)); };
-            const $tsDiv = (t, x) => { if (x !== x) throw new Error("TimeSpan does not accept floating point Not-a-Number values. (Parameter 'divisor')"); return $tsDbl($round($bn(t) / x)); };
+            const $tsBig = x => { if (x !== x) throw $tsLong(); return $tsDbl(x); };
+            const $tsMul = (t, x) => { if (x !== x) throw new Error("TimeSpan does not accept floating point Not-a-Number values. (Parameter 'factor')"); return $tsBig($round($bn(t) * x)); };
+            const $tsDiv = (t, x) => { if (x !== x) throw new Error("TimeSpan does not accept floating point Not-a-Number values. (Parameter 'divisor')"); return $tsBig($round($bn(t) / x)); };
             const $tsNeg = t => { if (t === -(BigInt(1) << BigInt(63))) throw new Error("Negating the minimum value of a twos complement number is invalid."); return -t; };
             const $tsAbs = t => { if (t === -(BigInt(1) << BigInt(63))) throw new Error("The duration cannot be returned for TimeSpan.MinValue because the absolute value of TimeSpan.MinValue exceeds the value of TimeSpan.MaxValue."); return t < 0 ? -t : t; };
             const $pad2 = (n, w = 2) => String(n).padStart(w, "0");
@@ -75,7 +76,7 @@ namespace Blazor.AutoGen.Generator
               for (let i = 0; i < f.length;) {
                 const c = f[i];
                 if (c === "\\") { if (i + 1 >= f.length) throw bad(); out += f[i + 1]; i += 2; continue; }
-                if (c === "'" || c === "\"") { const e = f.indexOf(c, i + 1); if (e < 0) throw bad(); out += f.slice(i + 1, e); i = e + 1; continue; }
+                if (c === "'" || c === "\"") { const e = f.indexOf(c, i + 1); if (e < 0) throw $quote(c); out += f.slice(i + 1, e); i = e + 1; continue; }
                 if (c === "%") { if (i + 1 >= f.length || f[i + 1] === "%") throw bad(); i++; continue; }
                 let n = 1; while (f[i + n] === c) n++;
                 if (/[hms]/.test(c) && n <= 2) out += $pad2(p[c], n); else if (c === "d" && n <= 8) out += $pad2(p.d, n); else if (c === "f" && n <= 7) out += p.f.slice(0, n); else if (c === "F" && n <= 7) out += p.f.slice(0, n).replace(/0+$/, ""); else throw bad();
@@ -135,7 +136,7 @@ namespace Blazor.AutoGen.Generator
                   case "K": n = 1; out += x.o !== undefined ? $offText(x.o, 3) : x.k === 1 ? "Z" : x.k === 2 ? $offText($zoneOf(x.t, x.a), 3) : ""; break;
                   case ":": n = 1; out += c.ts; break;
                   case "/": n = 1; out += c.ds; break;
-                  case "'": case "\"": { let j = i + 1; for (; j < f.length && f[j] !== l; j++) { if (f[j] === "\\") { j++; if (j >= f.length) throw bad(); } out += f[j]; } if (j >= f.length) throw bad(); n = j - i + 1; break; }
+                  case "'": case "\"": { let j = i + 1; for (; j < f.length && f[j] !== l; j++) { if (f[j] === "\\") { j++; if (j >= f.length) throw bad(); } out += f[j]; } if (j >= f.length) throw $quote(l); n = j - i + 1; break; }
                   case "%": if (i + 1 >= f.length || f[i + 1] === "%") throw bad(); n = 1; break;
                   case "\\": if (i + 1 >= f.length) throw bad(); out += f[i + 1]; n = 2; break;
                   default: n = 1; out += l;
@@ -166,11 +167,12 @@ namespace Blazor.AutoGen.Generator
               return $dtCustom({ t: time ? n : BigInt(n) * $tk.d }, f, c, time ? 2 : 1);
             };
             // ---- ParseExact: the text against a format, letter by letter. type: "DateTime", "DateOnly" or "TimeOnly".
+            const $quote = q => new Error("Cannot find a matching quote character for the character '" + q + "'.");
             const $exact = (s, f, inv, type) => {
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
               let c = $dates(inv); const whole = f, no = () => new Error("String '" + s + "' was not recognized as a valid " + type + "."), out = () => type !== "DateTime" ? no() : new Error("The DateTime represented by the string '" + s + "' is not supported in calendar 'System.Globalization.GregorianCalendar'.");
               if (f.length === 1) { const std = { O: "yyyy-MM-ddTHH:mm:ss.fffffffK", s: "yyyy-MM-ddTHH:mm:ss", u: "yyyy-MM-dd HH:mm:ss'Z'", R: "ddd, dd MMM yyyy HH:mm:ss 'GMT'", g: c.d + " " + c.t, G: c.d + " " + c.T, f: c.D + " " + c.t, F: c.D + " " + c.T, M: c.M, Y: c.Y, d: c.d, D: c.D, t: c.t, T: c.T }; const k = /[ormy]/.test(f) ? f.toUpperCase() : f; if (/[OsuR]/.test(k)) c = $dfi; f = type === "DateOnly" && k === "O" ? "yyyy-MM-dd" : type === "TimeOnly" && k === "O" ? "HH:mm:ss.fffffff" : type !== "DateTime" && k === "R" ? type === "TimeOnly" ? "HH:mm:ss" : "ddd, dd MMM yyyy" : std[k]; if (!f) throw no(); }
-              let at = 0, y, mo, d, h, h12, m, sec, frac = 0, pm, week, off, z = false;
+              let at = 0, y, mo, d, h, h12, m, sec, frac = 0, pm, week, off, z = false, named = false;
               const num = (a, b) => { let n = 0; while (n < b && /\d/.test(s[at + n] ?? "")) n++; if (n < a) throw no(); at += n; return Number(s.slice(at - n, at)); };
               const lit = t => { if (s.substr(at, t.length) !== t) throw no(); at += t.length; };
               const word = (...lists) => { let best = -1, len = 0; for (const l of lists) l.forEach((w, i) => { if (w.length > len && s.substr(at, w.length).toLowerCase() === w.toLowerCase()) { best = i; len = w.length; } }); if (best < 0) throw no(); at += len; return best; };
@@ -179,21 +181,21 @@ namespace Blazor.AutoGen.Generator
                 const l = f[i]; let n = 1; while (f[i + n] === l) n++;
                 switch (l) {
                   case "d": if (n < 3) d = set(d, num(n, 2)); else week = set(week, word(n === 3 ? c.day3 : c.days)); break;
-                  case "M": mo = set(mo, n < 3 ? num(n, 2) : word(...(n === 3 ? [c.mon, c.mgen] : [c.months, c.gen])) + 1); break;
+                  case "M": named ||= n > 2; mo = set(mo, n < 3 ? num(n, 2) : word(...(n === 3 ? [c.mon, c.mgen] : [c.months, c.gen])) + 1); break;
                   case "y": if (n < 3) { const v = num(n, 2); y = set(y, v + (v < 50 ? 2000 : 1900)); } else y = set(y, num(n, n)); break;
                   case "h": h12 = set(h12, num(Math.min(n, 2), 2)); if (h12 > 12) throw no(); break;
                   case "H": h = set(h, num(Math.min(n, 2), 2)); break;
                   case "m": m = set(m, num(Math.min(n, 2), 2)); break;
                   case "s": sec = set(sec, num(Math.min(n, 2), 2)); break;
                   case "f": case "F": { const from = at; let k = 0; while (k < n && /\d/.test(s[at + k] ?? "")) k++; if (l === "f" && k < n) throw no(); at += k; frac = Number(s.slice(from, at).padEnd(7, "0").slice(0, 7)); if (l === "F" && !k && f[i - 1] === "." && s[at - 1] !== ".") { } break; }
-                  case "t": { const a = n === 1 ? [c.am.slice(0, 1), c.pm.slice(0, 1)] : [c.am, c.pm]; pm = set(pm, word(a)); break; }
+                  case "t": { if (n === 1) { const a = [c.am[0], c.pm[0]].indexOf(s[at]); if (a < 0) throw no(); at++; pm = set(pm, a); break; } pm = set(pm, word([c.am, c.pm])); break; }
                   case "z": case "K": {
                     if (l === "K") { n = 1; if (s[at] === "Z") { at++; z = true; off = 0; break; } if (!/[+-]/.test(s[at] ?? "")) break; }
                     const g = s[at++]; if (g !== "+" && g !== "-") throw no(); const hh = num(l === "K" || n > 1 ? 2 : 1, 2); let mm = 0; if (l === "K" || n > 2) { lit(":"); mm = num(2, 2); } if (hh > 14 || mm > 59) throw no(); off = (hh * 60 + mm) * (g === "-" ? -1 : 1); break;
                   }
                   case ":": n = 1; lit(c.ts); break;
                   case "/": n = 1; lit(c.ds); break;
-                  case "'": case "\"": { const e = f.indexOf(l, i + 1); if (e < 0) throw no(); lit(f.slice(i + 1, e)); n = e - i + 1; break; }
+                  case "'": case "\"": { const e = f.indexOf(l, i + 1); if (e < 0) throw $quote(l); lit(f.slice(i + 1, e)); n = e - i + 1; break; }
                   case "%": n = 1; break;
                   case "\\": lit(f[i + 1]); n = 2; break;
                   case ".": n = 1; if (f[i + 1] === "F" && s[at] !== ".") break; lit("."); break;
@@ -204,8 +206,8 @@ namespace Blazor.AutoGen.Generator
               if (at !== s.length) throw no(); if (h > 23 || m > 59 || sec > 59) throw out(); if (h !== undefined && h12 !== undefined && h % 12 !== h12 % 12) throw no();
               if (h12 !== undefined && h === undefined) h = h12 % 12 + (pm ? 12 : 0); else if (pm !== undefined && h !== undefined && (h >= 12 ? 1 : 0) !== pm) throw no();
               const time = BigInt((h ?? 0) * 3600 + (m ?? 0) * 60 + (sec ?? 0)) * $tk.s + BigInt(frac);
-              // (A DateOnly's format may have a time, and a TimeOnly's a date, which .NET reads and leaves, but no offset.)
-              if (type !== "DateTime" && (off !== undefined || whole === "u")) throw new Error("String '" + s + "' contains parts which are not specific to the " + type + ".");
+              // (A DateOnly's format may have a time, and a TimeOnly's a date, which .NET reads and leaves, but no offset, nor a TimeOnly's a month's name.)
+              if (type !== "DateTime" && (off !== undefined || named && type === "TimeOnly")) throw new Error("String '" + s + "' contains parts which are not specific to the " + type + ".");
               const today = y === undefined ? mo === undefined && d === undefined ? $ymd($dtDays($dtNow().t)) : [$ymd($dtDays($dtNow().t))[0], 1, 1] : [y, 1, 1];
               let n; try { n = $days(y ?? today[0], mo ?? today[1], d ?? today[2]); } catch (e) { throw out(); }
               if (week !== undefined && $dow(n) !== week) throw type !== "DateTime" ? no() : new Error("String '" + s + "' was not recognized as a valid " + type + " because the day of week was incorrect.");
@@ -213,7 +215,7 @@ namespace Blazor.AutoGen.Generator
             };
             // A text with an offset is made local; "Z" too, but for the O format, which keeps each kind.
             const $dtExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"); if (r.off === undefined) return new $Dt(r.t, 0); const u = new $Dt(r.t - BigInt(r.off) * $tk.m, 1); return $toLocal(u); };
-            const $doExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"), o = r.off ?? (r.u ? 0 : $zoneOf(r.t)); return new $Do(r.t - BigInt(o) * $tk.m, o); };
+            const $doExact = (s, f, inv) => { if (f === "U" && s != null) throw new Error("Format specifier 'U' was invalid."); const r = $exact(s, f, inv, "DateTime"), o = r.off ?? (r.u ? 0 : $zoneOf(r.t)), u = r.t - BigInt(o) * $tk.m; if (u < 0 || u > $dtMax) throw new Error("The UTC representation of the date '" + s + "' falls outside the year range 1-9999."); return new $Do(u, o); };
             const $tryExact = (parse, zero, set) => { let v = zero, ok = true; try { v = parse(); } catch (e) { ok = false; } if (set) set(v); return ok; };
             // ---- DateTimeOffset
             const $doMin = o => { if (o % $tk.m || $babs(o) > BigInt(14) * $tk.h) throw new Error(o % $tk.m ? "Offset must be specified in whole minutes. (Parameter 'offset')" : "Offset must be within plus or minus 14 hours. (Parameter 'offset')"); return Number(o / $tk.m); };
@@ -231,6 +233,7 @@ namespace Blazor.AutoGen.Generator
             const $time = (h, m, s = 0, ms = 0, us = 0) => { if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) throw new Error("Hour, Minute, and Second parameters describe an un-representable DateTime."); return $hms(h, m, s) + BigInt($sub1(ms, "millisecond")) * $tk.ms + BigInt($sub1(us, "microsecond") * 10); };
             const $timeOf = (t, name = "ticks") => { if (t < 0 || t >= $tk.d) throw new Error("Ticks must be between 0 and and TimeOnly.MaxValue.Ticks. (Parameter '" + name + "')"); return t; };
             const $timeAdd = (t, n) => { const d = $tk.d; return ((t + n) % d + d) % d; };
+            const $dayOf = n => { if (n < 0 || n > 3652058) throw new Error("Day number must be between 0 and DateOnly.MaxValue.DayNumber. (Parameter 'dayNumber')\nActual value was " + n + "."); return n; };
             const $dayAdd = (n, k) => { const r = n + k; if (r < 0 || r > 3652058) throw new Error("Value to add was out of range. (Parameter 'value')"); return r; };
             // ---- JSON, as System.Text.Json reads and writes them
             const $jdate = (v, type, path) => {
@@ -247,8 +250,8 @@ namespace Blazor.AutoGen.Generator
               if (!m || +m[3] > 23 || +m[4] > 59 || +(m[5] ?? 0) > 59 || time && (m[1] || m[2])) throw $jsonNull(type, path);
               const t = BigInt(m[2] ?? 0) * $tk.d + BigInt(m[3] * 3600 + m[4] * 60 + +(m[5] ?? 0)) * $tk.s + BigInt((m[6] ?? "").padEnd(7, "0")), r = m[1] ? -t : t; if (r !== BigInt.asIntN(64, r)) throw $jsonNull(type, path); return r;
             };
-            const $iso = (t, k, o) => $dtCustom({ t, k, o }, "yyyy-MM-ddTHH:mm:ss.FFFFFFFK", $dfi);
-            const $dtJson = d => d == null ? d : $iso(d.t, d.k);
+            const $iso = (t, k, o, a) => $dtCustom({ t, k, o, a }, "yyyy-MM-ddTHH:mm:ss.FFFFFFFK", $dfi);
+            const $dtJson = d => d == null ? d : $iso(d.t, d.k, undefined, d.a);
             const $doJson = d => d == null ? d : $iso(d.u + BigInt(d.o) * $tk.m, 0, d.o);
             const $timeJson = t => t == null ? t : $tsText(t);
             const $dayJson = n => n == null ? n : $onlyFormat(n, "O", true);

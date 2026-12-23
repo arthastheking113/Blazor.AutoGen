@@ -14,11 +14,11 @@ namespace Blazor.AutoGen.Generator
             const $ex = (type, e) => { e.$t = type; return e; };
             const $xt = e => e?.$t ?? (m => /^Object reference not set/.test(m) ? "NullReferenceException" : /^Value cannot be null/.test(m) ? "ArgumentNullException" : /^Attempted to divide by zero/.test(m) ? "DivideByZeroException"
               : /^Index was outside the bounds of the array/.test(m) ? "IndexOutOfRangeException" : /^The given key '[^]*' was not present in the dictionary/.test(m) ? "System.Collections.Generic.KeyNotFoundException"
-              : /^(The input string '[^]*' was not in a correct format|Input string was not in a correct format|String '[^]*' was not recognized as a valid|The DateTime represented by the string)/.test(m) ? "FormatException"
+              : /^(The input string '[^]*' was not in a correct format|Input string was not in a correct format|String '[^]*' (was not recognized as a valid|contains parts which)|Format specifier '|Cannot find a matching quote|The UTC representation|The DateTime represented by the string)/.test(m) ? "FormatException"
               : /^(Value was either too large or too small|Arithmetic operation resulted in an overflow|Negating the minimum value|TimeSpan overflowed|The duration cannot be returned)/.test(m) ? "OverflowException"
               : /^(The JSON value could not be converted|JSON deserialization for type)/.test(m) || e instanceof SyntaxError ? "System.Text.Json.JsonException" : /^(Sequence contains|Collection was modified|Nullable object must have a value|Queue empty|Stack empty|Unable to sort|Each parameter in the deserialization)/.test(m) ? "InvalidOperationException"
               : /^Non-exhaustive switch expression/.test(m) ? "System.Runtime.CompilerServices.SwitchExpressionException" : /^(HTTP \d+$|Failed to fetch|NetworkError|Load failed)/.test(m) ? "System.Net.Http.HttpRequestException"
-              : /^(An item with the same key|Offset and length were out of bounds|'[^]*' cannot be greater than|\.NET number values|TimeSpan does not accept|The string being searched|String cannot be of zero length|Value of flags)/.test(m) || /\(Parameter '(options|oldValue|offset)'\)$/.test(m) && !/^(Offset must be within|The UTC time)/.test(m) ? "ArgumentException"
+              : /^(An item with the same key|Offset and length were out of bounds|'[^]*' cannot be greater than|\.NET number values|TimeSpan does not accept|The string being searched|String cannot be of zero length|Must specify valid information|Delegate to an instance method|Requested value '|The value cannot be an empty string|Value of flags)/.test(m) || /\(Parameter '(options|oldValue|offset)'\)$/.test(m) && !/^(Offset must be within|The UTC time)/.test(m) ? "ArgumentException"
               : /\(Parameter '\w*'\)/.test(m) || /un-representable DateTime/.test(m) ? "ArgumentOutOfRangeException" : "Exception")($message(e) ?? "");
             const $isx = (e, types) => types.includes($xt(e));
             // ---- text by a culture's rules, which are ICU's in .NET and in Intl. how: 0 the browser's language, 1 ignoring case, 2 and 3 the invariant
@@ -266,6 +266,36 @@ namespace Blazor.AutoGen.Generator
               }
               return neg && part === 0 && scale === 0 && out ? c.m + out : out;
             };
+            // ---- everyday members
+            const $strInsert = (s, i, t) => { $notNull(t, "value"); if (i < 0 || i > s.length) throw $past("startIndex", i >>> 0, s.length); return s.slice(0, i) + t + s.slice(i); };
+            const $past = (p, v, max) => new Error(p + " ('" + $numI(v) + "') must be less than or equal to '" + $numI(max) + "'. (Parameter '" + p + "')\nActual value was " + $numI(v) + ".");
+            const $target = o => { if (o == null) throw new Error("Delegate to an instance method cannot have null 'this'."); return o; };
+            const $strRemove = (s, i, n) => {
+              if (n === undefined) { if (i < 0 || i > s.length) throw new Error((i < 0 ? "StartIndex cannot be less than zero" : "startIndex cannot be larger than length of string") + ". (Parameter 'startIndex')"); return s.slice(0, i); }
+              $nonNeg(n, "count"); $nonNeg(i, "startIndex"); if (n > s.length - i) throw $past("count", n, s.length - i); return s.slice(0, i) + s.slice(i + n);
+            };
+            const $repeat = (c, n) => c.repeat($nonNeg(n, "count"));
+            const $reverse = (l, i, n) => { $rangeArgs(l, i, n); $bump(l).splice(i, n, ...l.slice(i, i + n).reverse()); };
+            const $boolOf = s => { const t = String(s).replace(/^[\0\s]+|[\0\s]+$/g, "").toLowerCase(); return t === "true" ? true : t === "false" ? false : null; };
+            const $parseBool = s => { const b = $boolOf($notNull(s, "value")); if (b === null) throw new Error("String '" + s + "' was not recognized as a valid Boolean."); return b; };
+            const $tryBool = (s, set) => { const b = s == null ? null : $boolOf(s); if (set) set(b === true); return b !== null; };
+            const $nonBlank = (s, p) => { if ($notNull(s, p) === "" || $blank(s)) throw new Error("The value cannot be an empty string or composed entirely of whitespace. (Parameter '" + p + "')"); return s; };
+            const $throwIf = (how, v, o, p) => {
+              if (typeof o === "string" || p === undefined) { p = o; o = undefined; }
+              const [bad, text] = { Zero: [v === 0, "a non-zero value"], Negative: [v < 0, "a non-negative value"], NegativeOrZero: [v <= 0, "a non-negative and non-zero value"], Equal: [v === o, "not be equal to"], NotEqual: [v !== o, "equal to"],
+                GreaterThan: [v > o, "less than or equal to"], GreaterThanOrEqual: [v >= o, "less than"], LessThan: [v < o, "greater than or equal to"], LessThanOrEqual: [v <= o, "greater than"] }[how];
+              if (bad) throw new Error(p + " ('" + $numI(v) + "') must " + (how === "Equal" ? "" : "be ") + text + (o === undefined ? "" : " '" + $numI(o) + "'") + ". (Parameter '" + p + "')\nActual value was " + $numI(v) + ".");
+            };
+            // An enum's members by name, its type's range and name: a name, several with commas, or a number. (undefined: neither.)
+            const $enumOf = ([names, min, max, type], s, ci) => {
+              const t = s.trim(); if (!t) throw new Error("Must specify valid information for parsing in the string. (Parameter 'value')");
+              if (/^[+-]?\d+$/.test(t)) { const n = Number(t); if (n < min || n > max) throw $tooBig(type); return n + 0; }
+              let v = 0;
+              for (const part of t.split(",")) { const p = part.trim(), k = Object.keys(names).find(k => k === p || ci && $ci(k) === $ci(p)); if (k === undefined) return; v |= names[k]; }
+              return v;
+            };
+            const $parseEnum = (e, s, ci) => { const v = $enumOf(e, $notNull(s, "value"), ci); if (v === undefined) throw new Error("Requested value '" + s + "' was not found."); return v; };
+            const $tryEnum = (e, s, ci, set) => { let v; try { v = s == null ? undefined : $enumOf(e, s, ci); } catch { } if (set) set(v ?? 0); return v !== undefined; };
             // ---- StringBuilder, Queue and Stack (st)
             const $nonNeg = (n, p) => { if (n < 0) throw new Error(p + " ('" + $numI(n) + "') must be a non-negative value. (Parameter '" + p + "')\nActual value was " + $numI(n) + "."); return n; };
             const $Sb = class {

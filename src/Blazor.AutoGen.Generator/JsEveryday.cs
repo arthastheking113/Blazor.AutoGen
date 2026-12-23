@@ -1,0 +1,237 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Blazor.AutoGen.Generator
+{
+    // Small members of .NET that everyday code calls: argument checks, enums' helpers, a nullable's own members, parsing
+    // by a NumberStyles, and .NET's methods passed around (texts.Where(string.IsNullOrEmpty)).
+    internal sealed partial class JsTranslator
+    {
+        private static readonly Dictionary<string, string> Simple = new(StringComparer.Ordinal)
+        {
+            ["string.Insert(int, string)"] = "$strInsert({this}, {0}, {1})",
+            ["string.Remove(int)"] = "$strRemove({this}, {0})",
+            ["string.Remove(int, int)"] = "$strRemove({this}, {0}, {1})",
+            ["string.ToCharArray()"] = "$self({this}).split(\"\")",
+            ["string.Concat(string, string)"] = "[{0}, {1}].join(\"\")", // (a null is empty, as join has it)
+            ["string.Concat(string, string, string)"] = "[{0}, {1}, {2}].join(\"\")",
+            ["string.Concat(string, string, string, string)"] = "[{0}, {1}, {2}, {3}].join(\"\")",
+            ["string.Concat(string[])"] = "$notNull({0}, \"values\").join(\"\")",
+            ["string.Concat(System.ReadOnlySpan<string>)"] = "({0} ?? []).join(\"\")",
+            ["string.Concat(System.Collections.Generic.IEnumerable<T>)"] = "[...$notNull({0}, \"values\")].join(\"\")", // (of chars: see Everyday)
+            ["string.Concat(System.Collections.Generic.IEnumerable<string>)"] = "[...$notNull({0}, \"values\")].join(\"\")",
+            ["System.Collections.Generic.List<T>.Reverse(int, int)"] = "$reverse({this}, {0}, {1})",
+            ["bool.Parse(string)"] = "$parseBool({0})",
+            ["System.Convert.ToInt32(string)"] = "(($s) => $s == null ? 0 : $parseInt($s))({0})",
+            ["System.Convert.ToInt32(bool)"] = "({0} ? 1 : 0)",
+            ["System.Convert.ToDouble(string)"] = "(($s) => $s == null ? 0 : $parseDouble($s))({0})",
+            ["System.Convert.ToDouble(int)"] = "{0}",
+            ["System.Convert.ToBoolean(int)"] = "({0} !== 0)",
+            ["System.ArgumentNullException.ThrowIfNull(object, string)"] = "$notNull({0}, {1})",
+            ["System.ArgumentException.ThrowIfNullOrEmpty(string, string)"] = "$nonEmpty({0}, {1})",
+            ["System.ArgumentException.ThrowIfNullOrWhiteSpace(string, string)"] = "$nonBlank({0}, {1})",
+        };
+
+        // Null when it's another member.
+        private string? Everyday(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            var d = (m.ReducedFrom ?? m).OriginalDefinition;
+            var key = Key(d);
+            var bound = inv.Expression is MemberBindingExpressionSyntax;
+            string Receiver() => bound ? _binding! : Wrap(Expr(((MemberAccessExpressionSyntax)inv.Expression).Expression));
+            string Arg(int i) => ArgumentSyntaxFor(operation, i) is { } e ? Expr(e) : Error(inv, "unsupported argument");
+
+            // n.GetValueOrDefault(), n.GetValueOrDefault(5), n.Equals(5) of a nullable.
+            if (d.ContainingType.SpecialType == SpecialType.System_Nullable_T && inv.Expression is MemberAccessExpressionSyntax)
+            {
+                var type = ((INamedTypeSymbol)m.ContainingType).TypeArguments[0];
+                if (d.Name == "GetValueOrDefault")
+                {
+                    var got = d.Parameters.Length == 0 ? "(" + Receiver() + " ?? " + Default(type, inv) + ")" : "(($v, $d) => $v ?? $d)(" + Receiver() + ", " + (ArgumentSyntaxFor(operation, 0) is { } other ? Value(other) : "null") + ")";
+                    return IsStructDto(type) ? Copy(type, got) : got;
+                }
+                if (d.Name == "Equals" && ArgumentSyntaxFor(operation, 0) is { } to)
+                {
+                    if (IsNullLiteral(to)) return "(" + Receiver() + " == null)";
+                    if (_model.GetTypeInfo(to, _ct).Type is not { } given || !SymbolEqualityComparer.Default.Equals(Underlying(given), type)) return Error(to, "Equals with a value of another type isn't supported; convert it first");
+                    var (by, why) = Equality(type);
+                    if (why is not null) return Error(inv, why);
+                    return "(($a, $b) => $a == null || $b == null ? $a == $b : " + (by is null ? "$qSame($a, $b)" : "(($k) => $k($a) === $k($b))(" + by + ")") + ")(" + Receiver() + ", " + Expr(to) + ")";
+                }
+            }
+
+            if (d.ContainingType.ToDisplayString() == "System.ArgumentOutOfRangeException" && d.Name.StartsWith("ThrowIf", StringComparison.Ordinal))
+            {
+                var type = m.Parameters[0].Type;
+                if (IntRange(type) is null || type.TypeKind == TypeKind.Enum) return Error(inv, $"{d.Name} checks int and the smaller integers here; write the if and the throw");
+                return "$throwIf(\"" + d.Name.Substring(7) + "\", " + string.Join(", ", Arguments(operation, inv)) + ")";
+            }
+
+            if (d.ContainingType.SpecialType == SpecialType.System_Enum && (d.IsStatic || d.Name == "HasFlag")) return EnumCall(m, d, operation, inv);
+
+            if (d.Name is "Parse" or "TryParse" && d.Parameters.Length >= 2 && d.Parameters[1].Type.ToDisplayString() == "System.Globalization.NumberStyles") return ParseStyled(m, operation, inv);
+
+            if (key == "string.Concat(System.Collections.Generic.IEnumerable<T>)" && !IsChar(m.TypeArguments[0]) && !IsString(m.TypeArguments[0])) return Error(inv, "write each item as text first: string.Concat(items.Select(x => x.ToString()))");
+            // string.Concat("a", 1, 'c'): each as + writes it.
+            if (d.Name == "Concat" && d.ContainingType.SpecialType == SpecialType.System_String && (d.Parameters.All(p => p.Type.SpecialType == SpecialType.System_Object)
+                || inv.ArgumentList.Arguments.Count > 3 && (ElementType(d.Parameters[0].Type) ?? (d.Parameters[0].Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault())?.SpecialType == SpecialType.System_Object))
+                return "[" + string.Join(", ", inv.ArgumentList.Arguments.Select(a => Text(a.Expression))) + "].join(\"\")";
+            switch (key)
+            {
+                case "bool.TryParse(string, bool)":
+                    return "$tryBool(" + Arg(0) + OutTarget(ArgumentSyntaxFor(operation, 1), inv) + ")";
+                // Its key's value too, out of the dictionary: d.Remove(k, out var v).
+                case "System.Collections.Generic.Dictionary<TKey, TValue>.Remove(TKey, TValue)" when !bound:
+                    return "(($m, $k) => { const $ok = $m.tryGet($k" + (OutTarget(ArgumentSyntaxFor(operation, 1), inv) is { Length: > 0 } outTo
+                        ? outTo + ", " + Default(((INamedTypeSymbol)m.ContainingType).TypeArguments[1], inv) : "") + "); $m.del($k); return $ok; })(" + Receiver() + ", " + Arg(0) + ")";
+                case "System.Text.StringBuilder.AppendJoin(string, string[])": case "System.Text.StringBuilder.AppendJoin(char, string[])":
+                case "System.Text.StringBuilder.AppendJoin(string, System.ReadOnlySpan<string>)": case "System.Text.StringBuilder.AppendJoin(char, System.ReadOnlySpan<string>)":
+                case "System.Text.StringBuilder.AppendJoin(string, System.Collections.Generic.IEnumerable<T>)": case "System.Text.StringBuilder.AppendJoin(char, System.Collections.Generic.IEnumerable<T>)":
+                {
+                    if (bound) return Error(inv, "'?.AppendJoin' isn't supported; test it for null first");
+                    var item = ElementType(m.Parameters[1].Type) ?? m.Parameters[1].Type;
+                    if (TextOf(item) is not { Write: { } write }) return Error(inv, TextOf(item).Why!);
+                    var receiver = Receiver();
+                    var args = Arguments(operation, inv);
+                    return receiver + ".add([...$notNull(" + args[1] + ", \"values\")]" + (IsString(item) ? "" : ".map($v => " + write + "($v))") + ".join(" + Wrap(args[0]) + " ?? \"\"))";
+                }
+            }
+            return null;
+        }
+
+        // Enum.GetValues<T>(), GetNames<T>(), IsDefined(v), Parse<T>(s), TryParse<T>(s, out v), value.HasFlag(f).
+        private string EnumCall(IMethodSymbol m, IMethodSymbol d, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            if (d.Name == "HasFlag" && inv.Expression is MemberAccessExpressionSyntax { Expression: var value } && ArgumentSyntaxFor(operation, 0) is { } flag)
+            {
+                var type = _model.GetTypeInfo(value, _ct).Type;
+                if (IntRange(type) is null || !SymbolEqualityComparer.Default.Equals(type, _model.GetTypeInfo(flag, _ct).Type)) return Error(inv, "HasFlag works on an enum of int or smaller here, with a flag of the same enum");
+                return "(($v, $f) => ($v & $f) === ($f | 0))(" + Expr(value) + ", " + Expr(flag) + ")";
+            }
+            if (d.IsGenericMethod && m.TypeArguments[0] is INamedTypeSymbol { TypeKind: TypeKind.Enum } e && IntRange(e) is not null)
+            {
+                // In .NET's order: by value, as unsigned; members of one value in no order that's promised.
+                var members = e.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
+                    .Select(f => (f.Name, Value: Convert.ToInt64(f.ConstantValue, CultureInfo.InvariantCulture))).OrderBy(f => unchecked((ulong)f.Value)).ToList();
+                if (members.Select(f => f.Value).Distinct().Count() != members.Count && d.Name != "IsDefined") return Error(inv, $"'{e.Name}' has members of one value, whose order .NET doesn't promise; list them");
+                string Number(long v) => v.ToString(CultureInfo.InvariantCulture);
+                switch (d.Name, d.Parameters.Length)
+                {
+                    case ("GetValues", 0): return "[" + string.Join(", ", members.Select(f => Number(f.Value))) + "]";
+                    case ("GetNames", 0): return "[" + string.Join(", ", members.Select(f => Str(f.Name))) + "]";
+                    case ("IsDefined", 1): return "[" + string.Join(", ", members.Select(f => Number(f.Value)).Distinct()) + "].includes(" + string.Join(", ", Arguments(operation, inv)) + ")";
+                    case ("Parse", 1 or 2) when IsString(d.Parameters[0].Type) && Case(1, out var ci):
+                        return "$parseEnum(" + Table() + ", " + Given(0) + ", " + ci + ")";
+                    case ("TryParse", 2 or 3) when IsString(d.Parameters[0].Type) && Case(d.Parameters.Length == 3 ? 1 : 9, out var ci):
+                        return "$tryEnum(" + Table() + ", " + Given(0) + ", " + ci + OutTarget(ArgumentSyntaxFor(operation, d.Parameters.Length - 1), inv) + ")";
+                }
+                string Given(int i) => ArgumentSyntaxFor(operation, i) is { } x ? Expr(x) : Error(inv, "unsupported argument");
+                bool Case(int at, out string how)
+                {
+                    how = "false";
+                    if (at >= d.Parameters.Length || ArgumentSyntaxFor(operation, at) is not { } x) return true;
+                    if (_model.GetConstantValue(x, _ct) is { HasValue: true, Value: bool constant }) { how = constant ? "true" : "false"; return true; }
+                    return false;
+                }
+                string Table() => "[{ " + string.Join(", ", members.Select(f => Str(f.Name) + ": " + Number(f.Value))) + " }, " + Number(IntRange(e)!.Value.Item1) + ", " + Number(IntRange(e)!.Value.Item2)
+                    + ", " + Str(e.EnumUnderlyingType!.Name) + "]";
+            }
+            return Error(inv, $"'Enum.{d.Name}' with these arguments isn't supported; the generic forms are, for an enum of int or smaller: Enum.GetValues<T>(), GetNames<T>(), IsDefined(value), Parse<T>(text), TryParse<T>(text, out var value)");
+        }
+
+        // int.Parse(s, NumberStyles.Integer, culture), double.TryParse(s, NumberStyles.Any, culture, out var d): the styles that
+        // mean what the type's own Parse does; the others read what it doesn't, or refuse what it reads.
+        private string ParseStyled(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            var type = m.ContainingType;
+            var own = type.SpecialType switch { SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_UInt64 => 7, SpecialType.System_Double => 231, SpecialType.System_Decimal => 111, _ => -1 };
+            if (own < 0 || !IsString(m.Parameters[0].Type)) return Error(inv, NotInBrowser(m));
+            if (ArgumentSyntaxFor(operation, 1) is not { } styles || _model.GetConstantValue(styles, _ct) is not { HasValue: true, Value: int style } || style != own && !(style == 167 && own == 231))
+                return Error(inv, $"'{type.Name}.{m.Name}' reads the style its own {m.Name} without one does here: NumberStyles.{(own == 7 ? "Integer" : own == 111 ? "Number" : "Float | NumberStyles.AllowThousands (or Float alone)")}");
+            var last = m.Parameters.Length - 1;
+            var provider = m.Parameters.FirstOrDefault(p => p.Name == "provider") is { } given && ArgumentSyntaxFor(operation, given.Ordinal) is { } culture && !IsNullLiteral(culture) ? Provider(culture) : "false";
+            var parse = Parser(type) is var parser && parser == "$parseULong" ? "(($s, $i) => $parseLong($s, $i, true))" : parser;
+            // (NumberStyles.Float: no group separators, a typed space among them.)
+            if (style == 167) parse = "(($s, $i) => { if ($s != null && ($s.includes($culture($i).g) || /\\d\\s+\\d/.test($s))) throw $bad($s); return $parseDouble($s, $i); })";
+            var text = ArgumentSyntaxFor(operation, 0) is { } input ? Expr(input) : Error(inv, "unsupported argument");
+            if (m.Name == "Parse") return parse + "(" + text + ", " + provider + ")";
+            var set = OutTarget(ArgumentSyntaxFor(operation, last), inv);
+            if (IsWide(type) && set.Length > 0) set = ", $x => (" + set.Substring(2) + ")($x === 0 ? " + Default(type, inv) + " : $x)";
+            return "$tryParse(" + parse + ", " + text + ", " + provider + set + ")";
+        }
+
+        // x.GetType().Name, typeof(T).Name: the name of the type an object says it is, or of the only one it can be. Null for another member.
+        private string? TypeName(IPropertySymbol p, ExpressionSyntax? receiver, SyntaxNode node)
+        {
+            if (p.Name != "Name" || p.ContainingType.ToDisplayString() is not ("System.Reflection.MemberInfo" or "System.Type") || receiver is null) return null;
+            receiver = UnwrapParens(receiver);
+            if (receiver is TypeOfExpressionSyntax of && _model.GetTypeInfo(of.Type, _ct).Type is { } written) return Closed(written) is INamedTypeSymbol n ? Str(n.MetadataName) : Error(node, "only a class's, a struct's or an enum's name can be asked for");
+            if (receiver is not InvocationExpressionSyntax asked || _model.GetSymbolInfo(asked, _ct).Symbol is not IMethodSymbol { Name: "GetType", Parameters.Length: 0, IsStatic: false } get || !(get.ContainingType.SpecialType == SpecialType.System_Object || IsException(get.ContainingType))) return null;
+            var value = (asked.Expression as MemberAccessExpressionSyntax)?.Expression; // (null: this object's own)
+            if ((value is null ? asked.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } here ? _model.GetDeclaredSymbol(here, _ct) : null : _model.GetTypeInfo(value, _ct).Type) is not ITypeSymbol given || IsNullable(given) || value is null && _self is null) return null;
+            var type = Closed(given);
+            string Object() => value is null ? _self! : Expr(value);
+            if (IsException(type)) return "$xt($self(" + Object() + ")).split(\".\").pop()";
+            if (type is INamedTypeSymbol app && IsAppCode(app) && (IsDto(app) || app.TypeKind == TypeKind.Interface))
+            {
+                var types = Tagged(app).Where(t => !t.IsAbstract).ToList();
+                if (app.TypeKind != TypeKind.Interface && !IsTagged(app)) return "($self(" + Object() + "), " + Str(app.MetadataName) + ")";
+                if (types.Count > 0 && types.All(IsTagged)) return "({ " + string.Join(", ", types.Select(t => Str(Tag(t)) + ": " + Str(t.MetadataName))) + " })[$self(" + Object() + ")[$ty]]";
+            }
+            else if (type is INamedTypeSymbol { IsValueType: true, IsTupleType: false } v) return "(" + Object() + ", " + Str(v.MetadataName) + ")";
+            return Error(node, $"a JavaScript value doesn't say which .NET type it is, and '{type.ToDisplayString()}' can be of several");
+        }
+
+        // The order a type of the app's gives itself (IComparable<T>), as .NET's default comparer asks for it; null when it has none.
+        private string? OwnCompare(ITypeSymbol? type)
+        {
+            if (!CanOwn || type is null || Underlying(Closed(type)) is not INamedTypeSymbol t || !IsAppCode(t) || !IsDto(t)) return null;
+            if (t.AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.ToDisplayString() == "System.IComparable<T>" && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], t)) is not { } comparable
+                || t.FindImplementationForInterfaceMember(comparable.GetMembers("CompareTo")[0]) is not IMethodSymbol { IsVirtual: false, IsAbstract: false, IsOverride: false } compare || Source(compare).Length == 0) return null;
+            if (OwnMethod(compare, compare.DeclaringSyntaxReferences[0].GetSyntax(_ct)) is not { } own) return "$compare"; // (reported)
+            string Given(string x) => IsStructDto(t) ? Copy(t, x) : x;
+            return "(($a, $b) => $a == null ? ($b == null ? 0 : -1) : $b == null ? 1 : " + own + "(" + Given("$a") + ", " + Given("$b") + "))";
+        }
+
+        // new string('-', 20), new string(chars), new string(chars, 1, 2). Null for another type.
+        private string? NewString(INamedTypeSymbol type, IMethodSymbol? ctor, List<string> args, SyntaxNode node)
+        {
+            if (!IsString(type)) return null;
+            return string.Join(",", ctor?.Parameters.Select(p => p.Type.ToDisplayString()) ?? Enumerable.Empty<string>()) switch
+            {
+                "char,int" or "char, int" => "$repeat(" + args[0] + ", " + args[1] + ")",
+                "char[]" or "char[]?" or "System.ReadOnlySpan<char>" => "(" + args[0] + " ?? []).join(\"\")",
+                _ => Error(node, "this constructor of string isn't supported; use new string(c, count) or new string(chars)"),
+            };
+        }
+
+        // .NET's own method given as a delegate: a function that calls it as a call here does. The receiver is read once, when
+        // the delegate is made.
+        private string? FrameworkGroup(IMethodSymbol m, SyntaxNode node)
+        {
+            if (m.MethodKind != MethodKind.Ordinary || m.Parameters.Any(p => p.RefKind != RefKind.None || IsStructDto(p.Type)) || !IsFramework(m.ContainingType.ContainingNamespace?.ToDisplayString()) || IsStructDto(m.ReturnType)) return null;
+            if (m.ReducedFrom is not null || m.IsStatic && Linqs(m)) return null;
+            var names = m.Parameters.Select((_, i) => "$a" + i).ToList();
+            var key = Key(m.OriginalDefinition);
+            var template = key switch
+            {
+                "long.Parse(string)" or "ulong.Parse(string)" or "decimal.Parse(string)" => Parser(m.ContainingType) is var parser && parser == "$parseULong" ? "$parseLong({0}, false, true)" : parser + "({0})",
+                _ when MustBeDefault(m).Any() => null,
+                _ => MethodTemplate(m, node),
+            };
+            if (template is null || template.Contains("default}") || template.Contains("{cop")) return null;
+            if (m.IsStatic) return "((" + string.Join(", ", names) + ") => " + Body(Substitute(template, null, names, node)) + ")";
+            if (node is not MemberAccessExpressionSyntax { Expression: var receiver } || m.ContainingType.IsValueType) return null;
+            return "(($o) => (" + string.Join(", ", names) + ") => " + Body(Substitute(template, "$o", names, node)) + ")($target(" + Expr(receiver) + "))";
+
+            static bool Linqs(IMethodSymbol x) => x.ContainingType.ToDisplayString() is "System.Linq.Enumerable" or "System.MemoryExtensions";
+            static string Body(string code) => code.StartsWith("{", StringComparison.Ordinal) ? "(" + code + ")" : code;
+        }
+    }
+}

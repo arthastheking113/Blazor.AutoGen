@@ -381,7 +381,6 @@ public sealed class ClientOnlyLinqTests
     [Theory]
     [InlineData("its own .NET code", "public class K { } private static IEnumerable<K> M(K[] a) => a.OrderBy(x => x);")]
     [InlineData("finds it by value", "public class R { public override bool Equals(object? o) => true; public override int GetHashCode() => 0; } private static int M(R[] a) => a.Distinct().Count();")]
-    [InlineData("is a field", "public struct S { public int X; } private static bool M(S[] a, S s) => a.Contains(s);")]
     [InlineData("only Ordinal and OrdinalIgnoreCase", "public static int M(string[] a) => a.Distinct(StringComparer.CurrentCulture).Count();")]
     [InlineData("tests each item's .NET type", "public static int M(object[] a) => a.OfType<string>().Count();")]
     [InlineData("Zip of three", "public static int M(int[] a, int[] b) => a.Zip(b, a).Count();")]

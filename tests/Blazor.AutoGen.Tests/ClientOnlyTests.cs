@@ -784,7 +784,7 @@ public sealed class ClientOnlyTests
     [Fact]
     public void A_computed_property_of_a_type_compiled_elsewhere_is_computed_here()
     {
-        const string types = "namespace T { public class C { private readonly int _f = 3; public int A { get; set; } = 2; public int X => A * 10; public int Y { get { return X + 1; } } public int Bad => _f; } }";
+        const string types = "namespace T { public class C { private readonly int _f = 3; public int A { get; set; } = 2; public int X => A * 10; public int Y { get { return X + 1; } } public int Kept => _f; public int Bad => System.Environment.TickCount; } }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
         using var image = new MemoryStream();
         Assert.True(compiled.Emit(image).Success);
@@ -797,6 +797,14 @@ public sealed class ClientOnlyTests
         js.Execute(Bundle(output));
         js.Execute("responses.c = { a: 7 };");
         Assert.Equal("20,70,71", Call(js, "BlazorAutoGen['Ui'].R()").AsString());
+        // (A private field, which the app doesn't see: what the type's project recorded sets and reads it.)
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app.Replace("c.Y", "c.Kept"), ProjectKind.Server, extra: library), out output, out diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        js = new Engine();
+        js.Execute(FakeBrowser);
+        js.Execute(Bundle(output));
+        js.Execute("responses.c = { a: 7 };");
+        Assert.Equal("20,70,3", Call(js, "BlazorAutoGen['Ui'].R()").AsString());
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app.Replace("c.Y", "c.Bad"), ProjectKind.Server, extra: library), out _, out diagnostics);
         Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("'C.Bad' is computed by code that can't be translated"));
     }
@@ -1038,7 +1046,8 @@ public sealed class ClientOnlyTests
     {
         using var image = new MemoryStream();
         Assert.True(output.Emit(image).Success);
-        var expected = (string)System.Reflection.Assembly.Load(image.ToArray()).GetType(type, throwOnError: true)!.GetMethod("Run")!.Invoke(null, null)!;
+        var result = System.Reflection.Assembly.Load(image.ToArray()).GetType(type, throwOnError: true)!.GetMethod("Run")!.Invoke(null, null)!;
+        var expected = result is Task<string> running ? running.GetAwaiter().GetResult() : (string)result;
         expected = expected.Replace("\r\n", "\n"); // Environment.NewLine, "\n" in the browser
         if (jint) Assert.Equal(expected, Call(js, "BlazorAutoGen['" + type + "'].Run()").AsString());
         // Jint is .NET itself where it formats a number, matches a category or orders text, so it can agree by accident: the
@@ -1054,7 +1063,7 @@ public sealed class ClientOnlyTests
         var file = Path.Combine(Path.GetTempPath(), "bag-same-" + Guid.NewGuid().ToString("N") + ".js");
         var culture = CultureInfo.CurrentCulture.Name is { Length: > 0 } name ? JsLiteral.String(name) : "'en'";
         File.WriteAllText(file, "globalThis.window = globalThis; { const C = Intl.Collator; Object.defineProperty(globalThis, 'Intl', { value: { Collator: function (l, o) { return new C(l ?? " + culture + ", o); } } }); }\n"
-            + "(0, eval)(" + JsLiteral.String(bundle) + ");\n{ const r = BlazorAutoGen[" + JsLiteral.String(type) + "].Run(); let t = ''; for (let i = 0; i < r.length; i++) t += r.charCodeAt(i).toString(16).padStart(4, '0'); console.log(t); }"); // (as UTF-16: half a surrogate pair has no other form)
+            + "(0, eval)(" + JsLiteral.String(bundle) + ");\n(async () => { const r = await BlazorAutoGen[" + JsLiteral.String(type) + "].Run(); let t = ''; for (let i = 0; i < r.length; i++) t += r.charCodeAt(i).toString(16).padStart(4, '0'); console.log(t); })();"); // (as UTF-16: half a surrogate pair has no other form)
         try
         {
             System.Diagnostics.Process? node;
@@ -1364,8 +1373,6 @@ public sealed class ClientOnlyTests
 
     // What the script would get wrong without a word fails the build.
     [Theory]
-    [InlineData("return new G1(1).V;", "a parameter of the primary constructor")]
-    [InlineData("return new G2(1).V;", "a parameter of the primary constructor")]
     [InlineData("throw new Over();", "overrides Message")]
     [InlineData("throw new Under();", "overrides Message")]
     [InlineData("object o = 1; throw new ArgumentOutOfRangeException(\"p\", o, \"m\");", "whose text")]
@@ -2035,11 +2042,11 @@ public sealed class ClientOnlyTests
     [InlineData("isn't plain data", "[Remote] public interface IProducts { Task<int> CountAsync(); } public class Products : IProducts { public Task<int> CountAsync() => Task.FromResult(1); } [ClientOnly] public static partial class Ui { private static void M() { var p = new Products(); } }")]
     [InlineData("is .NET code", "public static class Helpers { public static string Format(int x) => x.ToString(); } [ClientOnly] public static partial class Ui { private static string M() => Helpers.Format(1); }")]
     [InlineData("is .NET code", "public static class Ext { public static string Twice(this string s) => s + s; } [ClientOnly] public static partial class Ui { private static string M(string s) => s.Twice(); }")]
-    [InlineData("only constants can be used", "public class P { private int n; public int Twice { get { return n * 2; } } } [ClientOnly] public static partial class Ui { private static int M(P p) => p.Twice; }")]
+    [InlineData("a field that can be set", "[ClientOnly] public static partial class Ui { private static int M(P p) => p.Twice; } public class P { public static int N; public int Twice => N * 2; }")]
     [InlineData("is .NET code", "public static class Server { public static void Save() { } } [ClientOnly] public static partial class Ui { private static void M() => Window.SetTimeout(() => Server.Save(), 10); }")]
-    [InlineData("can only be called, not passed around", "public static class Server { public static void Save() { } } [ClientOnly] public static partial class Ui { private static void M() => Window.SetTimeout(Server.Save, 10); }")]
+    [InlineData("can only be called here, not passed around", "public static class Server { public static void Save() { } } [ClientOnly] public static partial class Ui { private static void M() => Window.SetTimeout(Server.Save, 10); }")]
     [InlineData("has no JavaScript equivalent", "public static class Config { public static string Url { get; set; } = \"\"; } [ClientOnly] public static partial class Ui { private static string M() => Config.Url; }")]
-    [InlineData("only constants and properties", "public static class Config { public static string Url = \"\"; } [ClientOnly] public static partial class Ui { private static string M() => Config.Url; }")]
+    [InlineData("a field that can be set", "public static class Config { public static string Url = \"\"; } [ClientOnly] public static partial class Ui { private static string M() => Config.Url; }")]
     [InlineData("one for the whole app", "public class Db { public static Db Instance { get; } = new(); public List<string> Items { get; } = new(); } [ClientOnly] public static partial class Ui { private static int M() => Db.Instance.Items.Count; }")]
     [InlineData("has no JavaScript equivalent", "[ClientOnly] public static partial class Ui { private static Task<string> M(System.Net.Http.HttpClient h) => h.GetStringAsync(\"x\"); }")]
     [InlineData("has no JavaScript equivalent", "[ClientOnly] public static partial class Ui { private static ValueTask<object> M(Microsoft.JSInterop.IJSRuntime js) => js.InvokeAsync<object>(\"alert\", new object[0]); }")]
@@ -2394,8 +2401,6 @@ public sealed class ClientOnlyTests
     }
 
     [Theory]
-    [InlineData("aren't equal in .NET", "public record R(int X); public record D(int X) : R(X); [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a == b; }")]
-    [InlineData("is a field", "public record struct R(int X) { public int F = 1; } [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a != b; }")]
     [InlineData("MachineName", "public record R(int X) { public override string ToString() => Environment.MachineName; } [ClientOnly] public static partial class Ui { private static string M(R a) => $\"{a}\"; }")]
     [InlineData("members of one value", "public enum E { A, B = 0 } [ClientOnly] public static partial class Ui { private static string M(E[] e) => string.Join(\",\", e); }")]
     public void Values_javascript_cant_show_as_dotnet_does_fail_the_build(string reason, string source)
@@ -3092,7 +3097,6 @@ public sealed class ClientOnlyTests
 
     [Theory]
     [InlineData("public class D { public D() { X = System.Environment.ProcessorCount; } public int X { get; set; } }", "has no JavaScript equivalent")]
-    [InlineData("public class D { public D() { if (X == 0) return; } public int X { get; set; } }", "'return' in a data type's constructor")]
     [InlineData("public class D { public D() { Next = new D(); } public D? Next { get; set; } }", "endlessly")]
     [InlineData("public class A0 { public virtual int V { get; set; } = 1; } public class D : A0 { public override int V { get => base.V * 10; set => base.V = value; } }", "with a setter of code")]
     [InlineData("public class A0 { public virtual int V { get; set; } = 1; } public class D : A0 { public override int V => base.V * 10; }", "'base.V' is the base's own value")]
@@ -3345,9 +3349,7 @@ public sealed class ClientOnlyTests
     }
 
     [Theory]
-    [InlineData("public struct P { public int X; } [ClientOnly] public static partial class Ui { private static bool M(List<P> l, P p) => l.Contains(p); }")]
-    [InlineData("public record R(int X); public record D(int X) : R(X); [ClientOnly] public static partial class Ui { private static int M(List<R> l, R r) => l.IndexOf(r); }")]
-    [InlineData("public class Money { public int Cents { get; set; } private int x; public static Money operator +(Money a, Money b) => new Money { Cents = a.x + b.x }; } [ClientOnly] public static partial class Ui { private static Money M(Money a, Money b) => a + b; }")]
+    [InlineData("public class Money { public int Cents { get; set; } private int x; public static Money operator +(Money a, Money b) => new Money { Cents = a.x + Environment.TickCount }; } [ClientOnly] public static partial class Ui { private static Money M(Money a, Money b) => a + b; }")]
     [InlineData("[ClientOnly] public static partial class Ui { private static void M(Action a, Action b) { a += b; } }")]
     public void Dotnet_operators_fail_the_build(string source)
     {

@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,389 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,745 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1504,7 +1504,7 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   comparisons, `AddMonths`, `Kind`, `ToLocalTime` and `ToUniversalTime` in the browser's time zone, every standard and custom
   format, `ParseExact` and `TryParseExact`, and JSON. `DateTime.Now` is precise to the millisecond.
 * **Values compared by value.** Records, structs, tuples and anonymous types are equal, and are keys and found in lists, by their
-  members, and write themselves as .NET writes them (`Point { X = 1, Y = 2 }`, `(1, a)`), enums by their names.
+  members (two records only when they are of one type, `Circle` and `Square` told apart), and write themselves as .NET writes them (`Point { X = 1, Y = 2 }`, `(1, a)`), enums by their names.
 * **Text** is ordered, compared and searched by the culture's rules where .NET does it (`OrderBy(x => x.Name)`, `Sort`,
   `CompareTo`, `StartsWith(string)`), in the browser's language: both use ICU. `StringComparison` and `StringComparer` choose
   others.
@@ -1612,6 +1612,7 @@ Where that can't reach:
   throws keeps its own message); one that reaches
   `BlazorAutoGen.onError` or the console is the browser's own `TypeError`.
 * **An exception filter (`when`) around an inner `finally`.** .NET runs the filter first; here the `finally` has run by then.
+* **An `in` parameter whose variable changes during the call.** Here it keeps the value it was given, where .NET's `in` sees the change.
 * **The last digit of `Math` functions.** `Math.Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`,
   `Exp`, `Log`, `Log10`, `Log2`, `Pow` and `Cbrt` are the browser's, which may round the last bit of a
   result another way than .NET (as .NET itself does from one OS to another): `Math.Cbrt(-0.002513314158429072)`
@@ -1621,6 +1622,9 @@ Where that can't reach:
   browser's version of CLDR, which may be newer or older than .NET's (`Mar.` or `Mar`), as .NET's own is from one machine to
   another. In 36 cultures compared, 9 lines in 10 are the same. A search by the culture's rules can differ around characters it
   ignores (a soft hyphen, a joiner) or on an accent by itself.
+* **Time zones of the past.** The browser knows each zone's whole history; .NET on Windows has less of it, so a local time of
+  before the zone's current rules (Chicago in February 1974, or any place in 1880) can have another offset there. .NET on Linux
+  has the same history as the browser.
 * **The end of the messages.** They stop at the path, without the line and byte position
   System.Text.Json adds, which a parsed object no longer has.
 
@@ -1650,14 +1654,18 @@ writes it as JSON, or reads the property).
 
 Of .NET's own members, these work:
 
-* **`string`:** its indexer, `Length`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `IndexOfAny`, `LastIndexOfAny`,
-  `Substring`, `Replace`, `Split` (every separator, count and option), `Trim`, `PadLeft`, `PadRight`, `ToUpper`, `ToLower`,
+* **`string`:** `new string('-', 20)` and `new string(chars)`, its indexer, `Length`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `IndexOfAny`, `LastIndexOfAny`,
+  `Substring`, `Insert`, `Remove`, `Concat`, `ToCharArray`, `Replace`, `Split` (every separator, count and option), `Trim`, `PadLeft`, `PadRight`, `ToUpper`, `ToLower`,
   `Equals`, `CompareTo`, `string.Compare`, `CompareOrdinal`, `Join`, `Format` (with a constant format), `IsNullOrEmpty`,
   `IsNullOrWhiteSpace`, `Empty`; and `StringBuilder`.
 * **`char`:** the categories (`IsDigit`, `IsLetter`, `IsWhiteSpace`...), the `IsAscii` ones, `IsBetween`, `ToUpper`, `ToLower`, `c++`.
   (The categories are the browser's Unicode tables, whose version may be newer than .NET's.)
 * **Numbers:** `Parse` and `TryParse` of `int`, `long`, `ulong`, `double` and `decimal`, `CompareTo`, `Equals`, `ToString`, `Math`, and
-  `decimal`'s own functions.
+  `decimal`'s own functions; `bool.Parse` and `TryParse`, `Convert.ToInt32`, `ToDouble` and `ToBoolean` of the usual types. With a
+  `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`, `Float | AllowThousands`), and `Float`.
+* **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()`, `GetNames<T>()`, `IsDefined`,
+  `Parse<T>` and `TryParse<T>`; `ArgumentNullException.ThrowIfNull`, `ArgumentException.ThrowIfNullOrEmpty`,
+  `ArgumentOutOfRangeException.ThrowIfNegative` and the like, with .NET's messages.
 * **Lists and arrays:** all of `List<T>`'s everyday methods, and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find` and the like. In
   C# 14, an array's span methods too (`IndexOf`, `StartsWith`, `Sort`...).
 * **`Dictionary<TKey, TValue>`, `HashSet<T>`, `Queue<T>` and `Stack<T>`**, in .NET's order: a removed key's place is taken by the
@@ -1671,10 +1679,17 @@ Of .NET's own members, these work:
 * **Tasks:** `Task.Delay`, `WhenAll`, `FromResult`, `CompletedTask`, `ConfigureAwait`.
 * **`Uri.EscapeDataString`**, `Guid.NewGuid`, `Environment.NewLine` (`\n`, as in the browser's .NET).
 
-**Your data types** bring what they do along: computed properties (`Total => Qty * Price`), methods, operators and conversions,
-virtual and interface calls (properties and default methods too), `ToString`. An object of a class that derives from another, or that another derives from, knows its
-type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:` and overrides work. A computed property of a type in another
+**Your data types** bring what they do along: fields and a primary constructor's parameters (kept in the object, private ones too,
+and never in its JSON), computed properties (`Total => Qty * Price`), methods, operators and conversions, virtual and interface calls
+(properties and default methods too), `ToString`, `Deconstruct`, and the order of an `IComparable<T>`. Generic ones (`Cache<T>`,
+`Result<T>.Map<U>(...)`) are written out for each set of types they're used with; a struct of yours or a tuple as their `T` is a build error where
+a method of theirs is called. An object of a class that derives from another, or that another derives from, knows its
+type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfType<Circle>()`, `shape.GetType().Name` and overrides work. A computed property of a type in another
 project works too (that project records it); a method of one doesn't: put it in a `[ClientOnly]` class there.
+
+A `static readonly` field, of the `[ClientOnly]` class or of a data type, is made when it's first read, once for the page; a static
+computed property (`static string Title => ...`) and types nested in the class work too. A method of .NET's can be passed as it is where
+it's simple enough (`words.Where(string.IsNullOrEmpty)`, `texts.Select(int.Parse)`, `items.ForEach(list.Add)`); else write the lambda.
 
 Your own browser APIs can be added with `[BrowserType]` and `[JsTemplate("...")]`, the way the types above are written.
 
@@ -1693,13 +1708,12 @@ compiles runs:
   its endpoint with `Http.GetJson` or `Http.PostJson`), static classes not marked `[ClientOnly]` (mark them too), `HttpClient`,
   `IJSRuntime`, files, reflection, `Regex`, `JsonSerializer`, `SortedDictionary`, `LinkedList` or other framework types not
   listed above.
-* **State.** Fields and properties on the class itself: nothing it kept would be shared between the browser and .NET. Fields of a
-  data type: they aren't in its JSON; make them properties.
+* **State.** Static fields and properties that can be set: nothing they kept would be shared between the browser and .NET.
 * **What a value held as `object`, or as an interface of .NET's, is.** `o is string`, unboxing, `==` between them: a boxed `5` isn't
   `5.0` in .NET, and here both are numbers. Type tests work between your own classes, and on exceptions.
 * **Your own collections.** A class with its own `GetEnumerator` isn't enumerated; give it a method that returns an `IEnumerable<T>`.
-* **Your own `Equals`** for keys and searches, comparers other than `StringComparer`'s, and `==` between delegates.
-* **Parsing without a format:** `DateTime.Parse` takes texts in many forms; `ParseExact` says which.
+* **Your own `Equals`** for keys and searches, comparers other than `StringComparer`'s and `EqualityComparer<T>.Default`, and `==` between delegates.
+* **Parsing without a format:** `DateTime.Parse` takes texts in many forms; `ParseExact` says which (with `DateTimeStyles.None`).
 * **A currency:** a browser's language doesn't say its currency, so `C` is for the invariant culture; write `$"${price:N2}"`.
 * **Statements and types:** `goto`, `using`, `checked` (and a project with `<CheckForOverflowUnderflow>`: write `unchecked(...)`), `await
   foreach`, `yield` in a `try` with a `finally`, generic local functions, generic methods of another project or called with an

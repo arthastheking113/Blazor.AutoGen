@@ -74,10 +74,13 @@ namespace Blazor.AutoGen.Generator
                         break; // accessors: their property is reported
                     case IFieldSymbol { IsConst: true }:
                     case IFieldSymbol { IsImplicitlyDeclared: true }:
+                    case IFieldSymbol { IsStatic: true, IsReadOnly: true }: // (a table: see StaticField)
+                    case IPropertySymbol { IsStatic: true, SetMethod: null, IsIndexer: false } computed when JsTranslator.RunsCode(computed, ct):
+                    case INamedTypeSymbol { IsStatic: false }: // a type of its own, nested here
                         break;
                     default:
                         if (!member.IsImplicitlyDeclared)
-                            Problem(member, $"'{name}.{member.Name}': a [ClientOnly] class holds only methods and constants, since nothing it keeps would be shared between the browser and .NET.");
+                            Problem(member, $"'{name}.{member.Name}': a [ClientOnly] class holds only methods, constants, readonly fields and computed properties, since nothing it keeps would be shared between the browser and .NET.");
                         break;
                 }
                 if (member.Name == "Js" && !member.IsImplicitlyDeclared)
@@ -221,7 +224,7 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         public static IEnumerable<ClientDefaultModel> ReadDefault(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
         {
-            if (syntax is TypeDeclarationSyntax { ParameterList: null, BaseList: null } and not (RecordDeclarationSyntax or StructDeclarationSyntax)) return Array.Empty<ClientDefaultModel>(); // (only shows that the project has data types)
+            if (syntax is TypeDeclarationSyntax { ParameterList: null, BaseList: null } plain and not (RecordDeclarationSyntax or StructDeclarationSyntax) && !plain.Members.Any(m => m is FieldDeclarationSyntax)) return Array.Empty<ClientDefaultModel>(); // (only shows that the project has data types)
             try { return ReadValues(syntax, model, ct).Concat(ReadHiddenJson(syntax, model, ct)).ToList(); }
             catch (Exception e) when (e is not OperationCanceledException) { return new[] { NotRecorded }; } // (see Read)
         }
@@ -264,6 +267,10 @@ namespace Blazor.AutoGen.Generator
                 if (ctor is null && syntax is TypeDeclarationSyntax { ParameterList: null, BaseList: not null } && model.GetDeclaredSymbol(syntax, ct) is INamedTypeSymbol { TypeKind: TypeKind.Class } derived
                     && IsRecordedType(derived) && JsTranslator.IsRecordedData(derived) && JsTranslator.HasUnseenBase(derived))
                     return ReadImplicit(derived, syntax, model, ct);
+                // (And for one with fields, whose values other projects don't see. A private property records it too, below.)
+                if (ctor is null && syntax is TypeDeclarationSyntax { ParameterList: null } && model.GetDeclaredSymbol(syntax, ct) is INamedTypeSymbol { TypeKind: TypeKind.Class } holder
+                    && holder.GetMembers().Any(m => m is IFieldSymbol { IsStatic: false, IsImplicitlyDeclared: false }) && IsRecordedType(holder) && JsTranslator.IsRecordedData(holder))
+                    return ReadImplicit(holder, syntax, model, ct);
                 if (ctor is null || ctor.IsStatic || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsRecordedData(ctor.ContainingType)) return none;
                 // A non-public one only when System.Text.Json reads the type with it ([JsonConstructor]): other projects
                 // can't see it in metadata, so its parameters are recorded too (".json").

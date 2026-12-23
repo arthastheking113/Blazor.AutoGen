@@ -15,8 +15,12 @@ All notable changes to this project are documented here. The format follows
   - **`Dictionary`, `HashSet`, `Queue`, `Stack`, `StringBuilder`**, in .NET's order; dictionaries also in JSON, read and sent.
   - **Text by the culture's rules**: `OrderBy(x => x.Name)`, `Sort`, `CompareTo`, `StartsWith(string)`, in the browser's language.
   - **Records, structs, tuples and anonymous types** compared by value, as keys and as text; deconstruction; enums' names.
-  - **Your data types' own code**: computed properties, methods, operators, overrides, `ToString`; type tests and casts between classes
-    that derive from one another.
+  - **Your data types' own code**: fields, private ones too, primary constructors' parameters, computed properties, methods, generic types'
+    and generic methods too, operators, overrides, `ToString`, `Deconstruct`, `IComparable<T>`; type tests and casts between classes that
+    derive from one another, `OfType<T>`, `GetType().Name`.
+  - **`static readonly` fields**, static computed properties and nested types in a `[ClientOnly]` class.
+  - **Everyday members**: the `ThrowIfNull` family, `Enum.GetValues<T>()`, `TryParse<T>` and `HasFlag`, `GetValueOrDefault`, `string.Insert`,
+    `Remove` and `Concat`, .NET's own methods as delegates (`words.Where(string.IsNullOrEmpty)`).
   - **Overloads, generic and extension methods, `out` and `ref`, iterators**, every pattern, `when`, `catch` by type and with filters.
   - **Format strings**, standard and custom, alignment, `string.Format`; ranges and `^`; `Split` with every option; the `Find` family;
     the `char` categories; `Uri.EscapeDataString`.

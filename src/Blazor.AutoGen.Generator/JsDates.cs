@@ -23,7 +23,7 @@ namespace Blazor.AutoGen.Generator
         // The function that gives equal values of a type one key, and the one that orders them, for the types whose values are
         // objects of the script's own; null for those JavaScript compares as they are.
         private static string? OwnKey(ITypeSymbol? t) => IsDecimalType(t) ? "$dkey" : TimeOf(t) switch { Time.DateTime => "$dtKey", Time.Offset => "$doKey", _ => null };
-        private static string? OwnOrder(ITypeSymbol? t) => IsString(t) ? "$collate" : IsDecimalType(t) ? "$dcmp" : TimeOf(t) switch { Time.DateTime => "$dtCmp", Time.Offset => "$doCmp", _ => null };
+        private string? OwnOrder(ITypeSymbol? t) => OwnCompare(t) is { } own ? own : IsString(t) ? "$collate" : IsDecimalType(t) ? "$dcmp" : TimeOf(t) switch { Time.DateTime => "$dtCmp", Time.Offset => "$doCmp", _ => null };
 
         // A value written in a format ("" or null for ToString()'s); inv: "true" for the invariant culture.
         private static string TimeText(Time t, string value, string format, string inv) => t switch
@@ -120,7 +120,7 @@ namespace Blazor.AutoGen.Generator
                 return Error(inv, $"{name}.{m.Name} takes a text in many forms, which JavaScript can't read as .NET does; say its format: {name}.{m.Name}Exact(s, \"yyyy-MM-dd\", CultureInfo.InvariantCulture{(m.Name == "TryParse" ? ", DateTimeStyles.None, out var d" : "")})");
             if (m.Name is not ("ParseExact" or "TryParseExact")) return null;
             if (t == Time.Span) return Error(inv, "TimeSpan.ParseExact isn't supported; read its numbers, and make it with new TimeSpan(...)");
-            if (Argument("style") is { } style && _model.GetConstantValue(style, _ct) is not { HasValue: true, Value: 0 }) return Error(style, "only DateTimeStyles.None is supported here");
+            if ((Argument("style") ?? Argument("styles")) is { } style && _model.GetConstantValue(style, _ct) is not { HasValue: true, Value: 0 }) return Error(style, "only DateTimeStyles.None is supported here");
             var input = t == Time.Offset ? "input" : "s";
             if (Argument(input) is not { } text || Argument("format") is not { } format || m.Parameters.Any(p => (p.Name == input || p.Name == "format") && !IsString(p.Type))) return Error(inv, "only the overloads with one format, a string, are supported");
             var provider = t == Time.Offset ? "formatProvider" : "provider";
@@ -133,7 +133,7 @@ namespace Blazor.AutoGen.Generator
             string Bound() { _guard = true; return _binding!; }
         }
 
-        private static bool Template(string key, out string? template) => Builtins.TryGetValue(key, out template) || Times.TryGetValue(key, out template) || Collections.TryGetValue(key, out template);
+        private static bool Template(string key, out string? template) => Builtins.TryGetValue(key, out template) || Times.TryGetValue(key, out template) || Collections.TryGetValue(key, out template) || Simple.TryGetValue(key, out template);
 
         // Static fields of the framework's that have a value here.
         private static readonly Dictionary<string, string> Constants = new(StringComparer.Ordinal)
@@ -184,7 +184,7 @@ namespace Blazor.AutoGen.Generator
                 ("Divide(System.TimeSpan)", "($bn({this}) / $bn({0}))"), ("CompareTo(System.TimeSpan)", "$compare({this}, {0})"), ("Compare(System.TimeSpan, System.TimeSpan)", "$compare({0}, {1})"), ("Equals(System.TimeSpan)", "({this} === {0})"));
             Of("DateOnly",
                 ("MinValue", "0"), ("MaxValue", "3652058"), ("Year", "$ymd({this})[0]"), ("Month", "$ymd({this})[1]"), ("Day", "$ymd({this})[2]"), ("DayOfYear", "$ymd({this})[3]"), ("DayNumber", "{this}"), ("DayOfWeek", "$dow({this})"),
-                ("FromDateTime(System.DateTime)", "$dtDays({0}.t)"), ("FromDayNumber(int)", "$dayAdd({0}, 0)"), ("AddDays(int)", "$dayAdd({this}, {0})"), ("AddMonths(int)", "$dtDays($months(BigInt({this}) * $tk.d, {0}))"),
+                ("FromDateTime(System.DateTime)", "$dtDays({0}.t)"), ("FromDayNumber(int)", "$dayOf({0})"), ("AddDays(int)", "$dayAdd({this}, {0})"), ("AddMonths(int)", "$dtDays($months(BigInt({this}) * $tk.d, {0}))"),
                 ("AddYears(int)", "$dtDays($dtYears(new $Dt(BigInt({this}) * $tk.d, 0), {0}).t)"), ("ToDateTime(System.TimeOnly)", "$dtOf(BigInt({this}) * $tk.d + {0}, 0)"), ("ToDateTime(System.TimeOnly, System.DateTimeKind)", "$dtOf(BigInt({this}) * $tk.d + {0}, {1})"),
                 ("CompareTo(System.DateOnly)", "$compare({this}, {0})"), ("Equals(System.DateOnly)", "({this} === {0})"));
             Of("TimeOnly",

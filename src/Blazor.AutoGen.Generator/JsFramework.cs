@@ -27,13 +27,18 @@ namespace Blazor.AutoGen.Generator
             e = e is null ? null : UnwrapParens(e);
             if (e is DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax } || e is not null && _model.GetSymbolInfo(e, _ct).Symbol is IDiscardSymbol) return "{ v: null }";
             if (e is ElementAccessExpressionSyntax element && ElementAccess(element, write: true, byRef: true) is { } written && written.EndsWith(").v", StringComparison.Ordinal))
-                return written.Substring(0, written.Length - 2);
+                // (.NET takes an array element's address, and so checks the index, before the call.)
+                return written.StartsWith("$ref(", StringComparison.Ordinal) ? "($r => ($r.v, $r))(" + written.Substring(0, written.Length - 2) + ")" : written.Substring(0, written.Length - 2);
             var symbol = e switch
             {
                 DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax declared } => _model.GetDeclaredSymbol(declared, _ct),
                 IdentifierNameSyntax id => _model.GetSymbolInfo(id, _ct).Symbol,
                 _ => null,
             };
+            // An object's field: the object held, as C# takes the field's address once.
+            if (e is IdentifierNameSyntax or MemberAccessExpressionSyntax && _model.GetSymbolInfo(e, _ct).Symbol is IFieldSymbol field && IsOwnField(field))
+                return "(($h) => (" + Accessors("$h" + SlotAccess(field)) + "))(" + (e is MemberAccessExpressionSyntax through ? "$self(" + Expr(through.Expression) + ")" : _self ?? "$this") + ")";
+            if (symbol is IParameterSymbol kept && CapturedAccess(kept) is { } keptAccess) return "(($h) => (" + Accessors("$h" + keptAccess.Substring(_self!.Length)) + "))(" + _self + ")";
             if (symbol is IParameterSymbol p) return ByRef(p) ? Name(p.Name) : Accessors(Name(p.Name));
             if (symbol is not ILocalSymbol local) return Error(e ?? node, "an out or ref argument is a variable, a parameter or an element");
             if (e is DeclarationExpressionSyntax && !_outs.Contains(local)) return Error(e, "an out variable can't be declared here; declare it in a statement");
@@ -103,7 +108,13 @@ namespace Blazor.AutoGen.Generator
         {
             if (!IsBuilder(m.ContainingType) || m.Parameters.Length == 0 || m.Parameters[m.Parameters.Length - 1].Type.Name != "AppendInterpolatedStringHandler" || inv.Expression is not MemberAccessExpressionSyntax ma) return null;
             if (m.Parameters.Length != 1 || inv.ArgumentList.Arguments.Count != 1) return Error(inv, "append the text with its culture: sb.Append(string.Create(CultureInfo.InvariantCulture, $\"...\"))");
-            return Wrap(Expr(ma.Expression)) + ".add(" + Expr(inv.ArgumentList.Arguments[0].Expression) + (m.Name == "AppendLine" ? " + \"\\n\"" : "") + ")";
+            var given = inv.ArgumentList.Arguments[0].Expression;
+            var line = m.Name == "AppendLine" ? " + \"\\n\"" : "";
+            // Piece by piece, as .NET's handler appends them: what's before a hole that throws, or reads the builder, is in it.
+            if (UnwrapParens(given) is InterpolatedStringExpressionSyntax text && text.Contents.OfType<InterpolationSyntax>().Any(h => h.Expression is not (IdentifierNameSyntax or LiteralExpressionSyntax))
+                && !text.DescendantNodes().Any(n => n is AwaitExpressionSyntax)) // (with an await in it, C# makes the whole text first)
+                return Wrap(Expr(ma.Expression)) + string.Concat(text.Contents.Select(c => ".add(" + Interpolated(text, c) + ")")) + (line.Length > 0 ? ".add(\"\\n\")" : "");
+            return Wrap(Expr(ma.Expression)) + ".add(" + Expr(given) + line + ")";
         }
 
         // A StringBuilder's methods: what's appended is written as .NET writes it, by its type. Null for another type's.

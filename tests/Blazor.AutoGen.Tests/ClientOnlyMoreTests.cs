@@ -562,7 +562,7 @@ public sealed class ClientOnlyMoreTests
     [Theory]
     [InlineData("anonymous type", "private static T Id<T>(T x) => x; public static void M() { var a = Id(new { X = 1 }); }")]
     [InlineData("ever more types", "private static int F<T>(List<T> x, int n) => n == 0 ? 0 : F(new List<List<T>>(), n - 1); public static int M() => F(new List<int>(), 3);")]
-    [InlineData("(with T = int)", "private static string F<T>(T x) => typeof(T).Name; public static string M() => F(1);")]
+    [InlineData("(with T = int)", "private static string F<T>(T x) => typeof(T).FullName!; public static string M() => F(1);")]
     [InlineData("the overload chosen for a type parameter", "private static string S(object? o) => \"o\"; private static string S(int o) => \"i\"; private static string F<T>(T x) => S(x); public static string M() => F(1);")]
     public void Generic_calls_that_cant_be_written_out_are_refused(string reason, string members) => new ClientOnlyAuditTests().Refused(reason, members);
 

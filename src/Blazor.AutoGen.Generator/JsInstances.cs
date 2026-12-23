@@ -53,7 +53,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         private Dictionary<string, Instance> _instances = new(StringComparer.Ordinal);
-        private bool _generic; // a call to a generic [ClientOnly] method was met: Translate makes the instances, then starts over
+        private readonly Dictionary<string, IMethodSymbol> _wanted = new(StringComparer.Ordinal); // generic [ClientOnly] methods called that aren't written out yet: Translate does, then starts over
 
         private static string InstanceKey(IMethodSymbol m)
         {
@@ -68,13 +68,16 @@ namespace Blazor.AutoGen.Generator
 
         // The generic methods the class's methods call, each with the types it's called with, as methods written out in a
         // compilation of their own; and those they call in turn.
-        private static (Compilation, Dictionary<string, Instance>) Instantiate(IReadOnlyList<SyntaxNode> bodies, Compilation compilation, CancellationToken ct)
+        private static (Compilation, Dictionary<string, Instance>) Instantiate(IReadOnlyList<SyntaxNode> bodies, IEnumerable<IMethodSymbol> wanted, Compilation compilation, CancellationToken ct)
         {
             var found = new Dictionary<string, Instance>(StringComparer.Ordinal);
             var pending = bodies.ToList();
-            while (pending.Count > 0)
+            var asked = wanted.ToList(); // (by the data types' own members)
+            while (pending.Count > 0 || asked.Count > 0)
             {
                 var added = new List<Instance>();
+                foreach (var m in asked) Add(m);
+                asked.Clear();
                 foreach (var body in pending)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -82,26 +85,33 @@ namespace Blazor.AutoGen.Generator
                     foreach (var name in body.DescendantNodes().OfType<SimpleNameSyntax>())
                     {
                         if (model.GetSymbolInfo(name, ct).Symbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ReducedExtension, IsGenericMethod: true } m || !IsClientOnly(m.ContainingType)) continue;
-                        m = m.ReducedFrom is null ? m : m.GetConstructedReducedFrom() ?? m;
-                        var key = InstanceKey(m);
-                        if (found.Count >= MaxInstances || found.ContainsKey(key) || m.TypeArguments.Any(HasNoName) || m.TypeArguments.Any(t => Depth(t) > 10)) continue;
-                        if (m.OriginalDefinition.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<MethodDeclarationSyntax>()
-                            .FirstOrDefault(d => d.Body is not null || d.ExpressionBody is not null) is not { } declaration) continue;
-                        var made = new Instance
-                        {
-                            Key = key, Name = m.Name + "__bag" + found.Count, Js = m.Name + "$" + (found.Count + 1), Origin = declaration.SyntaxTree, Definition = m.OriginalDefinition,
-                            With = string.Join(", ", m.OriginalDefinition.TypeParameters.Select((p, i) => p.Name + " = " + m.TypeArguments[i].ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat))),
-                        };
-                        made.Tree = Written(declaration, made.Name, m, compilation.GetSemanticModel(declaration.SyntaxTree), ct);
-                        found[key] = made;
-                        added.Add(made);
+                        Add(m);
                     }
+                }
+                void Add(IMethodSymbol m)
+                {
+                    m = m.ReducedFrom is null ? m : m.GetConstructedReducedFrom() ?? m;
+                    var key = InstanceKey(m);
+                    if (found.Count >= MaxInstances || found.ContainsKey(key) || m.TypeArguments.Any(HasNoName) || m.TypeArguments.Any(t => Depth(t) > 10)) return;
+                    if (Written(m) is not { } declaration) return;
+                    var made = new Instance
+                    {
+                        Key = key, Name = m.Name + "__bag" + found.Count, Js = m.Name + "$" + (found.Count + 1), Origin = declaration.SyntaxTree, Definition = m.OriginalDefinition,
+                        With = string.Join(", ", m.OriginalDefinition.TypeParameters.Select((p, i) => p.Name + " = " + m.TypeArguments[i].ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat))),
+                    };
+                    made.Tree = JsTranslator.Written(declaration, made.Name, m, compilation.GetSemanticModel(declaration.SyntaxTree), ct);
+                    found[key] = made;
+                    added.Add(made);
                 }
                 if (added.Count == 0) break;
                 compilation = compilation.AddSyntaxTrees(added.Select(a => a.Tree));
                 pending = added.Select(a => (SyntaxNode)a.Tree.GetRoot(ct)).ToList();
             }
             return (compilation, found);
+
+            // (A partial method's code is in its other part.)
+            MethodDeclarationSyntax? Written(IMethodSymbol m) => (m.OriginalDefinition.PartialImplementationPart ?? m.OriginalDefinition).DeclaringSyntaxReferences
+                .Select(r => r.GetSyntax(ct)).OfType<MethodDeclarationSyntax>().FirstOrDefault(d => d.Body is not null || d.ExpressionBody is not null);
         }
 
         // How deep types are in types: a method that calls itself with a List<T> of its T has no last one.

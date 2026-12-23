@@ -33,6 +33,7 @@ namespace Blazor.AutoGen.Generator
         // are (null: the value is its own key), or why there's none.
         private (string? Key, string? Why) Equality(ITypeSymbol type)
         {
+            type = Closed(type);
             if (Unkeyed(type) is { } why) return (null, why);
             if (OwnKey(type) is { } own) return (own, null);
             if (!ByMembers(type)) return (null, null);
@@ -65,7 +66,8 @@ namespace Blazor.AutoGen.Generator
             if (!(type.IsRecord || type.TypeKind == TypeKind.Struct)) return null;
             if (!Bases(type).SelectMany(b => b.GetMembers()).Any(m => !m.IsStatic && !m.IsImplicitlyDeclared
                     && m.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal)
-                    && (m is IFieldSymbol || m is IPropertySymbol { IsIndexer: false } p && p.Name != "EqualityContract" && p.ExplicitInterfaceImplementations.Length == 0))) return null;
+                    && (m is IFieldSymbol || m is IPropertySymbol { IsIndexer: false } p && p.Name != "EqualityContract" && p.ExplicitInterfaceImplementations.Length == 0))
+                && !type.InstanceConstructors.Any(c => c.Parameters.Length > 0 && c.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct) is TypeDeclarationSyntax) && !type.IsRecord)) return null;
             if (type.IsGenericType) return $"!'{type.Name}' is generic and compares something that isn't public, which its project doesn't record";
             var t = new JsTranslator(compilation, ct) { _recording = true };
             t.Use(at);
@@ -79,8 +81,8 @@ namespace Blazor.AutoGen.Generator
             if (IsDelegate(item)) return DelegateEquality;
             if (Untyped(item)) return UntypedReason;
             if (IsTuple(item)) return null;
-            // (A record equals only one of its own type, which the object doesn't carry.)
-            if (item is INamedTypeSymbol { IsRecord: true } record && Below(record, _ => true))
+            // (A record equals only one of its own type, which the objects of a family say: see KeyCode.)
+            if (!CanOwn && item is INamedTypeSymbol { IsRecord: true } record && Below(record, _ => true))
                 return $"records of types deriving from '{record.Name}' may be among these, and records of two types aren't equal in .NET: a JavaScript object doesn't carry its type; compare their properties";
             if (HasOwnEquals(Underlying(item)!) && !(RecordType(Underlying(item)) && !OwnRecordEquals(Underlying(item)!)) || EqualsBelow(item))
                 return $"'{item.ToDisplayString()}' (or a type deriving from it) defines Equals: .NET finds it by value with that code, which isn't in the browser; compare its properties";
@@ -94,29 +96,38 @@ namespace Blazor.AutoGen.Generator
         private bool OwnRecordEquals(ITypeSymbol t) => Bases(t).Any(b => b.GetMembers("Equals").OfType<IMethodSymbol>().Any(Handwritten));
 
         // ($v) => its members' keys as one text. making: the types being written, for one that holds itself (a tree of records).
-        private string KeyCode(ITypeSymbol type, Dictionary<string, string> making, out string? why)
+        private string KeyCode(ITypeSymbol type, Dictionary<string, string> making, out string? why, bool exact = false)
         {
             why = null;
             var id = TypeId(Underlying(type)!);
-            if (making.TryGetValue(id, out var known)) return known;
+            if (!exact && making.TryGetValue(id, out var known)) return known;
             if (making.Count > 30) { why = $"'{type.ToDisplayString().Split('<')[0]}' holds types of itself without end"; return "0"; }
+            // A record others derive from: its own type's name, and what that type compares.
+            if (!exact && type is INamedTypeSymbol { IsRecord: true, TypeKind: TypeKind.Class } family && Below(family, _ => true))
+            {
+                var each = making[id] = "$k" + making.Count;
+                var table = new List<string>();
+                foreach (var one in Tagged(family).Where(x => !x.IsAbstract))
+                {
+                    table.Add(Str(Tag(one)) + ": " + KeyCode(one, making, out why, exact: true));
+                    if (why is not null) return "0";
+                }
+                making.Remove(id);
+                return "(function " + each + "($v) { return $v == null ? null : $vk($v[$ty], $virtual({ " + string.Join(", ", table) + " }, $v)); })";
+            }
             if (!IsTuple(type) && Underlying(type) is INamedTypeSymbol { IsAnonymousType: false } named && RecordedScript(named, EqualityRecordKey) is { } recorded)
             {
                 if (recorded.StartsWith("!", StringComparison.Ordinal)) { why = recorded.Substring(1); return "0"; }
                 return "(" + recorded + ")";
             }
-            var name = making[id] = "$k" + making.Count;
+            var name = "$k" + making.Count;
+            if (!exact) making[id] = name;
             List<(ITypeSymbol Type, string Access)> members;
             if (IsTuple(type)) members = Elements(type).Select(f => (f.Type, "." + ItemName(f))).ToList();
             else
             {
                 var t = (INamedTypeSymbol)Underlying(type)!;
-                if (Bases(t).SelectMany(b => b.GetMembers().OfType<IFieldSymbol>()).FirstOrDefault(f => !f.IsStatic && !f.IsImplicitlyDeclared && !f.Name.EndsWith(">k__BackingField", StringComparison.Ordinal)) is { } field)
-                {
-                    why = $"'{field.ContainingType.Name}.{field.Name}' is a field, which takes part in .NET's equality and isn't in the JavaScript object; make it a property";
-                    return "0";
-                }
-                members = Members(t).Where(IsData).Select(p => (p.Type, Access(p))).ToList();
+                members = Members(t).Where(IsData).Select(p => (p.Type, Access(p))).Concat(Slots(t).Select(s => (s.Type, s.Access))).ToList();
             }
             var parts = new List<string>();
             foreach (var (memberType, access) in members)
@@ -130,7 +141,7 @@ namespace Blazor.AutoGen.Generator
                 else if (OwnKey(memberType) is { } own) parts.Add(own + "($v" + access + ")");
                 else parts.Add(memberType.IsValueType || IsString(memberType) ? "$v" + access : "$id($v" + access + ")");
             }
-            making.Remove(id);
+            if (!exact) making.Remove(id);
             return "(function " + name + "($v) { return $v == null ? null : $vk(" + string.Join(", ", parts) + "); })";
         }
 
@@ -144,7 +155,13 @@ namespace Blazor.AutoGen.Generator
                 return IsNullable(left) || IsNullable(right) ? Error(b, "== of tuples that may be null isn't supported; test them for null first")
                     : (not ? "!" : "") + "(($a, $b) => " + Pairwise(left, right, "$a", "$b", b) + ")(" + Expr(b.Left) + ", " + Expr(b.Right) + ")";
             if (!RecordType(Underlying(left)) && !RecordType(Underlying(right))) return null;
-            if (!_compilation.ClassifyConversion(Underlying(left)!, Underlying(right)!).IsIdentity) return Error(b, "records of two types are compared by their .NET types too, which JavaScript objects don't carry; compare their properties");
+            // (circle == shape: as two shapes.)
+            if (!_compilation.ClassifyConversion(Underlying(left)!, Underlying(right)!).IsIdentity)
+            {
+                var both = left.IsReferenceType && right.IsReferenceType ? _compilation.ClassifyConversion(left, right).IsImplicit ? right : _compilation.ClassifyConversion(right, left).IsImplicit ? left : null : null;
+                if (both is null || !RecordType(both)) return Error(b, "records of two types are compared by their .NET types too, which JavaScript objects don't carry; compare their properties");
+                left = both;
+            }
             var (key, why) = Equality(left);
             if (why is not null) return Error(b, why);
             return "(($k, $a, $b) => $k($a) " + (not ? "!==" : "===") + " $k($b))(" + key + ", " + Expr(b.Left) + ", " + Expr(b.Right) + ")";
@@ -175,6 +192,7 @@ namespace Blazor.AutoGen.Generator
         // The function that writes a value of this type as its ToString() does (null as ""), or why there's none.
         private (string? Write, string? Why) TextOf(ITypeSymbol type)
         {
+            type = Closed(type);
             var code = TextCode(type, new Dictionary<string, string>(StringComparer.Ordinal), out var why);
             return why is null ? (code, null) : (null, why);
         }
@@ -228,7 +246,7 @@ namespace Blazor.AutoGen.Generator
                         && (RecordType(b) ? Handwritten(m) : m.Name == "ToString" && m.Parameters.Length == 0))) is { } own)
                 {
                     var written = own.GetMembers("ToString").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.Length == 0 && Source(m).Length > 0);
-                    if (CanOwn && written is not null && !own.IsGenericType && OwnMethod(written, written.DeclaringSyntaxReferences[0].GetSyntax(_ct)) is { } mine) return "($v => $v == null ? \"\" : " + mine + "($v))";
+                    if (CanOwn && written is not null && OwnMethod(written, written.DeclaringSyntaxReferences[0].GetSyntax(_ct)) is { } mine) return "($v => $v == null ? \"\" : " + mine + "($v))";
                     why = $"'{own.Name}' writes itself with .NET code (ToString), which isn't in the browser; write its properties";
                     return "0";
                 }
@@ -239,13 +257,14 @@ namespace Blazor.AutoGen.Generator
                 }
                 if (RecordType(n))
                 {
-                    if (Bases(n).SelectMany(b => b.GetMembers()).Any(m => m is IFieldSymbol { IsStatic: false, IsImplicitlyDeclared: false, DeclaredAccessibility: Accessibility.Public } or IPropertySymbol { IsOverride: true, Name: not "EqualityContract" }))
+                    if (Bases(n).SelectMany(b => b.GetMembers()).Any(m => m is IPropertySymbol { IsOverride: true, Name: not "EqualityContract" }))
                     {
-                        why = $"'{n.Name}' has public fields or overridden properties, which its text shows in .NET's own order; write its properties";
+                        why = $"'{n.Name}' has overridden properties, which its text shows in .NET's own order; write its properties";
                         return "0";
                     }
-                    var printed = Bases(n).Reverse().SelectMany(b => b.GetMembers().OfType<IPropertySymbol>())
-                        .Where(p => !p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod is not null).ToList();
+                    var shown = Bases(n).Reverse().SelectMany(b => b.GetMembers()).Where(m => m.DeclaredAccessibility == Accessibility.Public
+                        && (m is IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } || IsOwnField(m))).ToList();
+                    var printed = shown.OfType<IPropertySymbol>().ToList();
                     // (A computed one is written too, by its getter.)
                     foreach (var p in printed)
                         if (!IsData(p) && !Getter(p) && (!CanOwn || Source(p).Length == 0 && RecordedScript(p.ContainingType, ComputedKey(p)) is not { } known2 || Source(p).Length == 0 && RecordedScript(p.ContainingType, ComputedKey(p))!.StartsWith("!", StringComparison.Ordinal)))
@@ -253,7 +272,7 @@ namespace Blazor.AutoGen.Generator
                             why = $"'{n.Name}.{p.Name}' is computed by .NET code, and the record's text shows it; write the properties";
                             return "0";
                         }
-                    return Written(n.Name + " { ", printed.Select(p => (p.Name + " = ", p.Type, IsData(p) || Getter(p) ? Access(p) : "\u0003" + Computed(p, p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault() ?? _model.SyntaxTree.GetRoot(_ct)))), printed.Count > 0 ? " }" : "}", out why);
+                    return Written(n.Name + " { ", shown.Select(m => m is IFieldSymbol f ? (f.Name + " = ", f.Type, SlotAccess(f)) : m is not IPropertySymbol p ? default : (p.Name + " = ", p.Type, IsData(p) || Getter(p) ? Access(p) : "\u0003" + Computed(p, p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault() ?? _model.SyntaxTree.GetRoot(_ct)))), shown.Count > 0 ? " }" : "}", out why);
                 }
             }
             if (IsBuilder(t)) return "($v => $v?.s ?? \"\")";
@@ -297,6 +316,8 @@ namespace Blazor.AutoGen.Generator
             if (IsTuple(t)) return Elements(t).Select(f => (f.Type, ItemName(f))).ToList() is { } items && items.Count == count ? items : null;
             if (t.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>")
                 return count == 2 ? new List<(ITypeSymbol, string)> { (t.TypeArguments[0], "key"), (t.TypeArguments[1], "value") } : null;
+            // Your own Deconstruct: what it gives, as a tuple's items (see PartsCopied).
+            if (OwnDeconstruct(t, count) is { } mine) return mine.Parameters.Select((p, i) => (p.Type, "Item" + (i + 1).ToString(CultureInfo.InvariantCulture))).ToList();
             if (!t.IsRecord) return null;
             var deconstruct = t.GetMembers("Deconstruct").OfType<IMethodSymbol>().Where(m => m.Parameters.Length == count).ToList();
             if (deconstruct.Count != 1 || deconstruct[0].DeclaringSyntaxReferences.Any(r => r.GetSyntax(_ct) is MethodDeclarationSyntax)) return null;
@@ -308,6 +329,10 @@ namespace Blazor.AutoGen.Generator
             }
             return parts;
         }
+
+        private IMethodSymbol? OwnDeconstruct(INamedTypeSymbol t, int count) => !CanOwn || !IsAppCode(t) || !IsDto(t) ? null
+            : Bases(t).SelectMany(b => b.GetMembers("Deconstruct").OfType<IMethodSymbol>()).FirstOrDefault(m => !m.IsStatic && !m.IsVirtual && !m.IsOverride && !m.IsAbstract && !m.IsGenericMethod
+                && m.Parameters.Length == count && m.Parameters.All(p => p.RefKind == RefKind.Out) && Source(m).Any(r => r.GetSyntax(_ct) is MethodDeclarationSyntax));
 
         private static string Dot(string owner, string name) => owner + (name[0] == '[' ? name : name[0] == '"' ? "[" + name + "]" : "." + name);
 
@@ -334,6 +359,7 @@ namespace Blazor.AutoGen.Generator
                 var target = targets[i];
                 if (target is DiscardDesignationSyntax or DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax }
                     || target is IdentifierNameSyntax && _model.GetSymbolInfo(target, _ct).Symbol is IDiscardSymbol) continue;
+                if (TargetsOf(target) is { } inner && Underlying(from) is INamedTypeSymbol within && !IsTuple(within) && OwnDeconstruct(within, inner.Count) is not null) { Error(target, "a Deconstruct of yours inside another isn't supported; take that part apart by itself"); continue; }
                 if (TargetsOf(target) is { } nested) { written.Add(name + ": " + Targets(nested, from, whole)); continue; }
                 if (target is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax single }) target = single;
                 ITypeSymbol? to;
@@ -359,7 +385,7 @@ namespace Blazor.AutoGen.Generator
             var type = info.Type ?? info.ConvertedType;
             var targets = TargetsOf(a.Left)!;
             if (!HoldTargets(a, targets, out var holders)) return "undefined";
-            var assigned = "(" + Targets(targets, type, a) + " = " + PartsCopied(type, targets.Count, Value(a.Right)) + ")";
+            var assigned = "(" + Targets(targets, type, a) + " = " + PartsCopied(type, targets.Count, Value(a.Right), a) + ")";
             return holders.Count == 0 ? assigned
                 : "((" + string.Join(", ", holders.Select(h => h.Name)) + ") => " + assigned + ")(" + string.Join(", ", holders.Select(h => h.Code)) + ")";
         }
@@ -392,7 +418,7 @@ namespace Blazor.AutoGen.Generator
                 };
                 // (A local no other target sets, an index that's a constant: read later, they are the same.)
                 bool Moves(SyntaxNode x) => x is InvocationExpressionSyntax or ElementAccessExpressionSyntax or AssignmentExpressionSyntax or PostfixUnaryExpressionSyntax
-                    || x is SimpleNameSyntax && _model.GetSymbolInfo(x, _ct).Symbol is { } s && (set.Contains(s) || s is IPropertySymbol { IsStatic: false } && all.Count > 1);
+                    || x is SimpleNameSyntax && _model.GetSymbolInfo(x, _ct).Symbol is { } s && (set.Contains(s) || IsMemberValue(s) && all.Count > 1);
                 if (where.Length == 0 || !runs && !where.SelectMany(x => x.DescendantNodesAndSelf()).Any(Moves)) continue;
                 if (a.Right.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
                 {
@@ -400,7 +426,7 @@ namespace Blazor.AutoGen.Generator
                     return false;
                 }
                 var name = "$h" + _temp++;
-                if (e is MemberAccessExpressionSyntax m && _model.GetSymbolInfo(m, _ct).Symbol is IPropertySymbol { IsStatic: false })
+                if (e is MemberAccessExpressionSyntax m && IsMemberValue(_model.GetSymbolInfo(m, _ct).Symbol))
                 {
                     holders.Add((name, Wrap(Expr(m.Expression))));
                     _heldTargets[e] = Member(m, m.Expression, write: true, receiverCode: name);
@@ -420,8 +446,11 @@ namespace Blazor.AutoGen.Generator
         }
 
         // A record's or a pair's structs are copied into the variables; a tuple is copied whole.
-        private string PartsCopied(ITypeSymbol? type, int count, string value) =>
-            !IsTuple(type) && Parts(type, count) is { } parts && parts.Any(p => IsStructDto(p.Type))
+        private string PartsCopied(ITypeSymbol? type, int count, string value, SyntaxNode node) =>
+            Underlying(type) is INamedTypeSymbol own && !IsTuple(own) && OwnDeconstruct(own, count) is { } mine ? OwnMethod(mine, node) is { } takes
+                ? "(($o, $a) => (" + takes + "($self($o), ...$a), { " + string.Join(", ", mine.Parameters.Select((_, i) => "Item" + (i + 1).ToString(CultureInfo.InvariantCulture) + ": $a[" + i.ToString(CultureInfo.InvariantCulture) + "].v")) + " }))(" + value
+                  + ", [" + string.Join(", ", mine.Parameters.Select(_ => "{ v: undefined }")) + "])" : "undefined"
+            : !IsTuple(type) && Parts(type, count) is { } parts && parts.Any(p => IsStructDto(p.Type))
                 ? "(($v) => ({ " + string.Join(", ", parts.Select(p => p.Name + ": " + (IsStructDto(p.Type) ? Copy(p.Type, Dot("$v", p.Name)) : Dot("$v", p.Name)))) + " }))(" + value + ")"
                 : value;
 
@@ -439,7 +468,7 @@ namespace Blazor.AutoGen.Generator
             w.Indent++;
             if (DeclareOuts(Outs(fe.Variable)) is { Length: > 0 } declared) w.Line(declared);
             var targets = TargetsOf(fe.Variable) ?? new List<SyntaxNode>();
-            w.Line("(" + Targets(targets, item, fe) + " = " + (IsTuple(item) ? Copy(item!, each) : PartsCopied(item, targets.Count, each)) + ");");
+            w.Line("(" + Targets(targets, item, fe) + " = " + (IsTuple(item) ? Copy(item!, each) : PartsCopied(item, targets.Count, each, fe)) + ");");
             w.Indent--;
             Embedded(fe.Statement, w);
             w.Line("}");
@@ -460,13 +489,25 @@ namespace Blazor.AutoGen.Generator
 
         // (1, > 2) and Point(1, _): each part's pattern, on the member it's taken apart into. Null: see Parts.
         private List<string>? Positional(string subject, ITypeSymbol input, PositionalPatternClauseSyntax clause) =>
-            Parts(input, clause.Subpatterns.Count) is not { } parts ? null
+            Underlying(input) is INamedTypeSymbol own && !IsTuple(own) && OwnDeconstruct(own, clause.Subpatterns.Count) is not null || Parts(input, clause.Subpatterns.Count) is not { } parts ? null
                 : clause.Subpatterns.Select((p, i) => p.Pattern is DiscardPatternSyntax ? null : Held(Dot(subject, parts[i].Name), p.Pattern, IsNullable(parts[i].Type))).OfType<string>().ToList();
+
+        // The type whose member this code is in.
+        private INamedTypeSymbol? SelfType(SyntaxNode node) => node.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } t ? _model.GetDeclaredSymbol(t, _ct) : null;
 
         // x.ToString() and x.Equals(y) of the types above; null for others.
         private string? ByType(IMethodSymbol symbol, IInvocationOperationView call)
         {
             if (symbol.IsStatic || (call.Type ?? (call.Receiver is { } receiver ? _model.GetTypeInfo(receiver, _ct).Type : null)) is not { } type) return null;
+            // value.ToString() of a T: as what it stands for writes itself.
+            if (type is ITypeParameterSymbol && symbol.Name == "ToString" && symbol.Parameters.Length == 0 && Closed(type) is not ITypeParameterSymbol and var known)
+                return TextOf(known) is { Write: { } shown } ? shown + "($self(" + call.Self + "))" : Error(call.Node, TextOf(known).Why!);
+            // base.ToString(): the base's own, whatever the object is.
+            if (symbol.Name == "ToString" && symbol.Parameters.Length == 0 && call.Node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } } && SelfType(call.Node) is { } at && IsDto(at))
+                return IsAppCode(symbol.ContainingType)
+                    ? Handwritten(symbol) ? OwnMethod(symbol, call.Node) is { } above ? above + "(" + _self + ")" : "undefined"
+                        : Error(call.Node, $"'{symbol.ContainingType.Name}' writes itself with the properties of the types deriving from it too; write them out")
+                    : IsTagged(at) || at.IsGenericType ? Error(call.Node, "object's ToString writes the name of the object's own type; write it out") : Str(ClrTypeName(at));
             string Self() => type.IsValueType ? call.Self : "$self(" + call.Self + ")"; // null.ToString() throws
             if (symbol.Name == "ToString" && symbol.Parameters.Length == 0 && !IsException(type)
                 && (ByMembers(type) || Underlying(type)!.TypeKind == TypeKind.Enum || type is INamedTypeSymbol { TypeKind: TypeKind.Class } app && IsAppCode(app) && IsDto(app)))
@@ -478,7 +519,10 @@ namespace Blazor.AutoGen.Generator
                 || !(ByMembers(type) || IsNumeric(type) || IsWide(type) || IsBool(type) || IsChar(type) || type.TypeKind == TypeKind.Enum)) return null;
             if (IsNullLiteral(other)) return "((" + Self() + "), false)";
             // (An identity conversion: a tuple's names don't matter.)
-            if (_model.GetTypeInfo(other, _ct).Type is not { } given || !_compilation.ClassifyConversion(given, type).IsIdentity) return Error(other, "Equals with a value of another type isn't supported; convert it first");
+            // (A record of a type deriving from it, or the other way round: as two of the base.)
+            if (_model.GetTypeInfo(other, _ct).Type is not { } given) return Error(other, "Equals with a value of another type isn't supported; convert it first");
+            if (RecordType(type) && type.IsReferenceType && RecordType(given) && _compilation.ClassifyConversion(type, given) is { IsImplicit: true, IsReference: true }) type = given;
+            else if (!(_compilation.ClassifyConversion(given, type) is var same && (same.IsIdentity || RecordType(type) && same is { IsImplicit: true, IsReference: true }))) return Error(other, "Equals with a value of another type isn't supported; convert it first");
             var (key, unequal) = Equality(type);
             if (unequal is not null) return Error(call.Node, unequal);
             return key is null ? "$qSame(" + Self() + ", " + Expr(other) + ")" : "(($k, $a, $b) => $k($a) === $k($b))(" + key + ", " + Self() + ", " + Expr(other) + ")";

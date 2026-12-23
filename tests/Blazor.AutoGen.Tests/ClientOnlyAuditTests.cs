@@ -883,11 +883,11 @@ public sealed class ClientOnlyAuditTests
     // What a user tries first gives the errors it should, and no others: a static field (whose constructor the compiler
     // writes), and forms of a supported member that aren't.
     [Theory]
-    [InlineData("private static readonly string[] Names = [\"a\"]; public static void X() { }", "holds only methods and constants")]
+    [InlineData("private static string[] Names = [\"a\"]; public static void X() { }", "holds only methods, constants, readonly fields")]
     [InlineData("static Ui() { } public static void X() { }", "can't have a static constructor")]
     [InlineData("public static string X(double d) => d.ToString(\"D\");", "is for integers")]
     [InlineData("public static string X(int d) => d.ToString(\"C\");", "doesn't say its currency")]
-    [InlineData("public static bool X(string s) => double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d);", "'double.TryParse' has no JavaScript equivalent with these parameters")]
+    [InlineData("public static bool X(string s) => double.TryParse(s, System.Globalization.NumberStyles.AllowExponent, System.Globalization.CultureInfo.InvariantCulture, out var d);", "reads the style its own TryParse")]
     [InlineData("public static bool X(string s) => byte.TryParse(s, out var d);", "'byte.TryParse' has no JavaScript equivalent")]
     public void An_unsupported_member_is_one_clear_error(string code, string message)
     {

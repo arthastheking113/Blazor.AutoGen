@@ -10,11 +10,11 @@ namespace Blazor.AutoGen.Tests;
 /// C# snippets run by .NET and as the script made of them, whose texts must be the same: what audits found to differ, each case
 /// with what's next to it. L writes a line, M one of a function's result or its exception's message.
 /// </summary>
-public sealed class ClientOnlySameTests
+public sealed partial class ClientOnlySameTests
 {
     private const string Head = "using System.Linq; using System.Text; using System.Globalization;\n";
 
-    private static string Class(string body) => body.Contains("static string Run()") ? "[ClientOnly] public static partial class C {\n" + body + "\n}" : """
+    private static string Class(string body) => body.Contains("static string Run()") || body.Contains("static async Task<string> Run()") ? "[ClientOnly] public static partial class C {\n" + body + "\n}" : """
         [ClientOnly]
         public static partial class C
         {
@@ -42,6 +42,7 @@ public sealed class ClientOnlySameTests
 
     // Data types' own code, conversions, structs, equality and collections.
     private const string Data_and_collectionsTypes = """
+        public struct P { public int X { get; set; } public int Next() => ++X; }
         public class Counter { private int Count { get; set; } = 3; public int Next() => ++Count; public int Peek() => Count; }
         public class Acc { private decimal Balance { get; set; } = 100m; public void Deposit(decimal d) => Balance += d; public decimal Get() => Balance; }
         public record Rr(string N) { private int Hid { get; set; } = 3; public Rr Bump() { var c = this with { }; c.Hid++; return c; } }
@@ -122,6 +123,15 @@ public sealed class ClientOnlySameTests
         """)]
     [InlineData("17c-static", """
         L("" + (Zm.Zero.V + 1)); L("" + (Zm.Of(3).V));
+        """)]
+    [InlineData("loopvar", """
+        var l = new List<P> { new P { X = 1 } }; foreach (var q in l) L("" + q.Next() + q.Next() + q.X); L("" + l[0].X);
+        foreach (var q in new[] { new P() }) { var c = q; L("" + q.Next() + c.X); Func<int> f = () => q.Next(); L("" + f() + f() + q.X); }
+        foreach (var (k, v) in new Dictionary<int, P> { [1] = new P() }) L("" + v.Next() + v.Next() + k);
+        foreach (var kv in new Dictionary<int, P> { [1] = new P() }) L("" + kv.Value.Next() + kv.Value.Next());
+        foreach (var (a, b) in new List<(P, int)> { (new P(), 2) }) L("" + a.Next() + a.Next() + b);
+        foreach (var q in l.Where(x => x.X > 0)) L("" + q.Next() + q.Next()); L("" + l[0].X);
+        foreach (var g in l.GroupBy(x => x.X)) foreach (var q in g) L("" + q.Next() + q.Next()); L("" + l[0].X);
         """)]
     public void Data_and_collections_run_as_in_dotnet(string name, string body) => Same(name, Data_and_collectionsTypes, body);
 
@@ -213,6 +223,16 @@ public sealed class ClientOnlySameTests
     [InlineData("D-text3", """
         Rb r = new Rd(1, "y") { N = new Re(2, "z", 3) { N = new Rb(4) } }; L("" + r); Rd d = new Re(5, "q", 6); L("" + d); L("" + new Rb(1)); L(r.ToString()); L(r?.ToString() ?? "n"); L("" + (r with { N = null })); L("" + new { A = r, B = (r, 1) });
         """)]
+    [InlineData("datemsg", """
+        string T(Func<string> f) { try { return f(); } catch (FormatException e) { return "F:" + e.Message; } catch (ArgumentOutOfRangeException e) { return "R:" + e.Message; } catch (OverflowException e) { return "O:" + e.Message; } }
+        var i = CultureInfo.InvariantCulture; var n = -1; var z = 0.0;
+        L(T(() => TimeOnly.ParseExact("MAR 5", "MMM d", i).ToString("o"))); L(T(() => TimeOnly.ParseExact("05/03/2024 13:04", "dd/MM/yyyy HH:mm", i).ToString("o"))); L(T(() => DateOnly.ParseExact("MAR 5", "MMM d", i).ToString("MM-dd", i)));
+        L("" + TimeOnly.TryParseExact("MAR 5", "MMM d", i, DateTimeStyles.None, out var t) + t.Ticks);
+        L(T(() => DateTimeOffset.ParseExact("x", "U", i).ToString("o"))); L(T(() => DateTimeOffset.ParseExact("9999-12-31T23:59:59-05:00", "yyyy-MM-ddTHH:mm:sszzz", i).ToString("o")));
+        L(T(() => DateOnly.FromDayNumber(n).ToString("o"))); L(T(() => DateOnly.FromDayNumber(3652059).ToString("o"))); L(T(() => DateOnly.FromDayNumber(5).ToString("o")));
+        L(T(() => (TimeSpan.Zero / z).ToString())); L(T(() => (TimeSpan.Zero * double.PositiveInfinity).ToString())); L(T(() => (TimeSpan.FromHours(3) / 2.0).ToString())); L(T(() => (TimeSpan.FromHours(3) * z).ToString()));
+        L(T(() => new DateTime(2024, 1, 2).ToString("'open", i))); L(T(() => new DateTime(2024, 1, 2).ToString("\"open", i))); L(T(() => TimeSpan.FromHours(3).ToString("hh'open", i))); L(T(() => DateTime.ParseExact("open", "'open", i).ToString("o")));
+        """)]
     public void Language_numbers_and_dates_run_as_in_dotnet(string name, string body) => Same(name, Language_numbers_and_datesTypes, body);
 
     // The class's own methods: overloads, partial and generic ones, defaults.
@@ -256,6 +276,20 @@ public sealed class ClientOnlySameTests
         Assert.Equal(expected, Call(Elsewhere(Head + Data_and_collectionsTypes, Head + Class(body)), "BlazorAutoGen['C'].Run()").AsString());
     }
 
+    // Fields and captured parameters of another project's types, which this one can't see: its project recorded them.
+    [Fact]
+    public void Fields_of_another_project_are_set_and_compared()
+    {
+        const string types = """
+            public class Kept(int n) { private readonly int _twice = n * 2; public int Open = 3; public int Sum => _twice + n + Open; }
+            public record Rk(int A) { private int _h = 7; public int H => _h + A; }
+            """;
+        const string body = "var k = new Kept(5) { Open = 4 }; L(\"\" + k.Sum + new Kept(1).Open + new Rk(2).H + (new Rk(2) == new Rk(2)) + (new Rk(2) == new Rk(3)));";
+        var (js, output) = Run(Head + types + "\n" + Class(body));
+        var expected = SameAsDotnet(js, output, "C", jint: false);
+        Assert.Equal(expected, Call(Elsewhere(Head + types, Head + Class(body)), "BlazorAutoGen['C'].Run()").AsString());
+    }
+
     // The hour that comes twice when daylight saving ends: a local time made from a UTC one keeps which of the two it is.
     [Fact]
     public void A_repeated_hour_keeps_its_offset()
@@ -265,10 +299,11 @@ public sealed class ClientOnlySameTests
             L(local.ToString("HH:mm zzz", CultureInfo.InvariantCulture) + "|" + local.ToUniversalTime().ToString("HH:mm", CultureInfo.InvariantCulture) + "|" + new DateTimeOffset(local).Offset.TotalHours);
             L(local.AddMinutes(5).ToUniversalTime().ToString("HH:mm", CultureInfo.InvariantCulture) + "|" + local.AddHours(5).ToUniversalTime().ToString("HH:mm", CultureInfo.InvariantCulture));
             L(utc.AddHours(1).ToLocalTime().ToString("HH:mm zzz", CultureInfo.InvariantCulture) + "|" + new DateTime(2024, 11, 3, 1, 30, 0, DateTimeKind.Local).ToUniversalTime().ToString("HH:mm", CultureInfo.InvariantCulture));
+            L(JsObject.Global("JSON").Call<string>("stringify", local) + JsObject.Global("JSON").Call<string>("stringify", utc.AddHours(1).ToLocalTime()));
             """));
         // (What .NET gives in this time zone, whichever one the tests run in.)
         if (InNode(Bundle(output), "C", "America/Chicago") is { } text)
-            Assert.Equal("01:30 -05:00|06:30|-5\n06:35|12:30\n01:30 -06:00|07:30\n", text);
+            Assert.Equal("01:30 -05:00|06:30|-5\n06:35|12:30\n01:30 -06:00|07:30\n\"2024-11-03T01:30:00-05:00\"\"2024-11-03T01:30:00-06:00\"\n", text);
     }
 
     // A JSON body is written by its type, whatever collections it can hold.
@@ -322,7 +357,12 @@ public sealed class ClientOnlySameTests
     [InlineData("implements IJsonOnSerializing", "public class Cb : System.Text.Json.Serialization.IJsonOnSerializing { public int V { get; set; } public void OnSerializing() => V = 7; }", "public static Task M() => Http.PostJson(\"u\", new Cb());")]
     [InlineData("holds types of itself without end", "public record G<T>(T V, G<List<T>>? N);", "public static bool M() => new G<int>(1, null) == new G<int>(1, null);")]
     [InlineData("holds types of itself without end", "public record G<T>(T V, G<List<T>>? N);", "public static string M() => \"\" + new G<int>(1, null);")]
-    [InlineData("write x = x + 1", "public record Eur(decimal A) { public static implicit operator Eur(decimal d) => new(d); public static implicit operator decimal(Eur e) => e.A; }", "public static decimal M() { Eur e = 2.5m; e++; return e.A; }")]
+    [InlineData("write x = x + 1", "public record Eur(decimal A) { public static implicit operator Eur(decimal d) => new(d); public static implicit operator decimal(Eur e) => e.A; public static implicit operator int(Eur e) => 1; }", "public static void M() { Eur e = 2.5m; e++; }")]
+    [InlineData("only DateTimeStyles.None", "", "public static DateTimeOffset M(string s) => DateTimeOffset.ParseExact(s, \"yyyy-MM-dd\", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);")]
+    [InlineData("is a struct, which .NET copies", "public struct Sv { public int X { get; set; } } public class Hd<T> { public T V { get; set; } = default!; public T Get() => V; }", "public static int M() => new Hd<Sv>().Get().X;")]
+    [InlineData("a field that can be set", "public class Db { public static int N; public int Get() => N; }", "public static int M() => new Db().Get();")]
+    [InlineData("the types deriving from it too", "public record Ra(int X); public record Rb(int X, int Y) : Ra(X) { public override string ToString() => \"b\" + base.ToString(); }", "public static string M() => \"\" + new Rb(1, 2);")]
+    [InlineData("the name of the object's own type", "public class Ka { public override string ToString() => \"a\" + base.ToString(); } public class Kb : Ka;", "public static string M() => \"\" + new Kb();")]
     [InlineData("hides it with its own", "public class Bs { public string W() => \"base\"; } public class Hd : Bs { public new string W() => \"new\"; }", "private static string W<T>(T t) where T : Bs => t.W(); public static string M() => W(new Hd());")]
     [InlineData("references to 'string' values can't be compared", "", "private static bool Same<T>(T a, T b) where T : class => a == b; public static bool M(string a) => Same(a, \"b\");")]
     [InlineData("writes two exponents", "", "public static string M(double d) => d.ToString(\"0e0 e00\");")]

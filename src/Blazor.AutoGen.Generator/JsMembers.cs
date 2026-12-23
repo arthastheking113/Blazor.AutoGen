@@ -73,10 +73,11 @@ namespace Blazor.AutoGen.Generator
                 }
                 return script;
             }
-            if (!CanOwn) return Get() is { } inline ? "(" + inline + ")" : null;
-            return OwnName("get " + p.OriginalDefinition.ToDisplayString() + " of " + p.ContainingType.ToDisplayString(), (name, sb) =>
+            var closed = (INamedTypeSymbol)Closed(p.ContainingType);
+            if (!CanOwn) return Closing(closed, null, Get) is { } inline ? "(" + inline + ")" : null;
+            return OwnName("get " + p.OriginalDefinition.ToDisplayString() + " of " + closed.ToDisplayString(), (name, sb) =>
             {
-                if (Get() is { } get) sb.Append("  ").Append(name).Append(": ").Append(get).Append(",\n");
+                if (Closing(closed, null, Get) is { } get) sb.Append("  ").Append(name).Append(": ").Append(get).Append(",\n");
             });
         }
 
@@ -102,13 +103,16 @@ namespace Blazor.AutoGen.Generator
             m = m.PartialImplementationPart ?? m;
             var declaration = Source(m).Select(r => r.GetSyntax(_ct)).OfType<BaseMethodDeclarationSyntax>().FirstOrDefault(d => d.Body is not null || d.ExpressionBody is not null);
             if (!CanOwn) { Error(node, NotInBrowser(m)); return null; }
-            if (declaration is null || m.IsGenericMethod || m.ContainingType.IsGenericType)
+            if (declaration is null)
             {
-                Error(node, m.IsGenericMethod || m.ContainingType.IsGenericType ? $"'{m.ContainingType.Name}.{m.Name}' is generic, which isn't supported for a data type's method; put it in a [ClientOnly] class"
-                    : $"'{m.ContainingType.Name}.{m.Name}' is compiled in another project, which doesn't record its data types' methods; put it in a [ClientOnly] class there");
+                Error(node, $"'{m.ContainingType.Name}.{m.Name}' is compiled in another project, which doesn't record its data types' methods; put it in a [ClientOnly] class there");
                 return null;
             }
-            return OwnName(m.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), (name, sb) => Apart(m.IsStatic ? null : "$this", () =>
+            var closed = Closed(m);
+            if (CantClose(closed) is { } open) { Error(node, open); return null; }
+            m = m.OriginalDefinition;
+            // (Where it's asked for, T may stand for something: it's written later, from its own types.)
+            return OwnName(closed.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + (closed.IsGenericMethod ? "<" + string.Join(",", closed.TypeArguments.Select(TypeText)) : ""), (name, sb) => Closing(closed.ContainingType, closed, () => Apart(m.IsStatic ? null : "$this", () =>
             {
                 Use(declaration.SyntaxTree);
                 foreach (var p in m.Parameters) CheckType(p.Type, declaration.ParameterList.Parameters[p.Ordinal], $"parameter '{p.Name}'");
@@ -121,7 +125,7 @@ namespace Blazor.AutoGen.Generator
                 w.Line("},");
                 sb.Append(w);
                 return true;
-            }));
+            })));
         }
 
         // obj.Method(args) of a data type (or through an interface it implements): the method the object's own type has. Null when
@@ -143,7 +147,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         // Whether a struct's method that may change it is called on a copy: of what a property or an indexer gives, not on a variable
-        // or an array's element. (What a call gives is a copy already.)
+        // (a foreach's own too: it can't be assigned, but its methods change it) or an array's element. (What a call gives is a copy already.)
         private bool OnCopy(SyntaxNode call, IMethodSymbol m)
         {
             if (m.IsReadOnly || m.ContainingType.IsReadOnly) return false;
@@ -163,7 +167,8 @@ namespace Blazor.AutoGen.Generator
                 if (e is ElementAccessExpressionSyntax ea && _model.GetTypeInfo(ea.Expression, _ct).Type is IArrayTypeSymbol) return true;
                 return _model.GetSymbolInfo(e, _ct).Symbol switch
                 {
-                    ILocalSymbol { IsForEach: false, IsUsing: false } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
+                    ILocalSymbol { IsUsing: false } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
+                    IFieldSymbol { IsReadOnly: true } fixedField when !(e.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is { } made && SymbolEqualityComparer.Default.Equals(_model.GetDeclaredSymbol(made, _ct)?.ContainingType, fixedField.ContainingType)) => false,
                     IFieldSymbol f => e is not MemberAccessExpressionSyntax ma || f.ContainingType.IsReferenceType || IsVariable(ma.Expression),
                     _ => false,
                 };
@@ -174,11 +179,14 @@ namespace Blazor.AutoGen.Generator
         // one; "" when reported.
         private string? Overriding(IMethodSymbol m, SyntaxNode node)
         {
+            m = Closed(m);
             var open = m.ContainingType.TypeKind == TypeKind.Interface;
             if (!open && !(m.IsVirtual || m.IsAbstract || m.IsOverride)) return null;
             var types = Tagged(m.ContainingType).Where(t => !t.IsAbstract).ToList();
-            var methods = types.Select(t => (Type: t, Method: open ? t.FindImplementationForInterfaceMember(m) is IMethodSymbol found ? Override(t, found) ?? found : null : Override(t, m))).ToList();
-            if (!open && !m.IsAbstract && methods.All(x => SymbolEqualityComparer.Default.Equals(x.Method, m))) return null;
+            var methods = types.Select(t => (Type: t, Method: open ? t.FindImplementationForInterfaceMember(m.ConstructedFrom) is IMethodSymbol found ? Override(t, found) ?? found : null : Override(t, m.ConstructedFrom))).ToList();
+            if (!open && !m.IsAbstract && methods.All(x => SymbolEqualityComparer.Default.Equals(x.Method, m.ConstructedFrom))) return null;
+            // (A generic method's, for the same types.)
+            if (m.IsGenericMethod) methods = methods.Select(x => (x.Type, x.Method?.ConstructedFrom.Construct(m.TypeArguments.ToArray()))).ToList();
             if (methods.Count == 0) { Error(node, $"no type here has '{m.ContainingType.Name}.{m.Name}'"); return ""; }
             var entries = new List<string>();
             foreach (var (t, method) in methods)
@@ -195,6 +203,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (write) return Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set through the interface here; set it on the object's own type");
             var types = Tagged(p.ContainingType).Where(t => !t.IsAbstract).ToList();
+            p = (IPropertySymbol)AsClosed(p);
             if (types.Count == 0) return Error(node, $"no type here implements '{p.ContainingType.Name}'");
             if (self[0] == Binding) { _guard = true; self = self.Substring(1); }
             var reads = new List<(string Tag, string Read)>();
@@ -218,7 +227,7 @@ namespace Blazor.AutoGen.Generator
             for (INamedTypeSymbol? t = type; t is not null; t = t.BaseType)
                 foreach (var x in t.GetMembers(m.Name).OfType<IMethodSymbol>())
                     for (IMethodSymbol? o = x; o is not null; o = o.OverriddenMethod)
-                        if (SymbolEqualityComparer.Default.Equals(o, root)) return x;
+                        if (SymbolEqualityComparer.Default.Equals(o.ConstructedFrom, root.ConstructedFrom)) return x;
             return null;
         }
 
@@ -228,6 +237,24 @@ namespace Blazor.AutoGen.Generator
         // A user-defined operator or conversion: the function of its operands. Null when it isn't a data type's.
         private string? OwnOperator(ISymbol? symbol, SyntaxNode node, params string[] operands) =>
             IsOwnOperator(symbol) && symbol is IMethodSymbol m ? OwnMethod(m, node) is { } own ? own + "(" + string.Join(", ", operands) + ")" : "undefined" : null;
+
+        // An operator of a data type's called with these: lifted where C# lifts it (operands that may be null, given to an operator
+        // of values): null when one is, or for a comparison false.
+        private string OperatorCall(IMethodSymbol m, SyntaxNode node, string[] operands, ITypeSymbol?[] types)
+        {
+            var lifted = m.Parameters.Any(p => p.Type.IsValueType && !IsNullable(p.Type)) && types.Any(IsNullable) && m.Parameters.All(p => p.Type.IsValueType && !IsNullable(p.Type));
+            if (!lifted) return OwnOperator(m, node, operands) ?? "undefined";
+            var names = operands.Select((_, i) => i == 0 ? "$a" : "$b").ToArray();
+            var call = OwnOperator(m, node, names) ?? "undefined";
+            var none = string.Join(" || ", names.Select(n => n + " == null"));
+            return "((" + string.Join(", ", names) + ") => " + none + " ? " + m.Name switch
+            {
+                "op_Equality" => "$a == $b",
+                "op_Inequality" => "$a != $b",
+                "op_LessThan" or "op_GreaterThan" or "op_LessThanOrEqual" or "op_GreaterThanOrEqual" => "false",
+                _ => "null",
+            } + " : " + call + ")(" + string.Join(", ", operands) + ")";
+        }
 
         // A value converted by an operator the app defines: to what the operator takes first, and from what it gives to what's asked
         // for (long x = money, whose operator gives an int). A null of a nullable type stays null.
@@ -269,10 +296,31 @@ namespace Blazor.AutoGen.Generator
         // The types an object seen as t can be: t and those deriving from it, or that implement it.
         private List<INamedTypeSymbol> Tagged(INamedTypeSymbol t)
         {
+            if (t.IsGenericType && Closed(t) is INamedTypeSymbol closed)
+                return (t.TypeKind == TypeKind.Interface ? Enumerable.Empty<INamedTypeSymbol>() : new[] { closed })
+                    .Concat(AppTypes().Select(x => As(x, closed)).OfType<INamedTypeSymbol>().Where(x => !SymbolEqualityComparer.Default.Equals(x, closed))).ToList();
             if (t.TypeKind == TypeKind.Interface)
                 return AppTypes().Where(x => x.AllInterfaces.Contains(t, SymbolEqualityComparer.Default)).ToList();
             Below(t, _ => false); // (fills _derived)
             return new[] { t }.Concat(_derived.TryGetValue(t, out var below) ? below : Enumerable.Empty<INamedTypeSymbol>()).ToList();
+        }
+
+        // A type that derives from (or implements) a closed generic one, itself closed: Repo<T> : IRepo<T> as an IRepo<int> is
+        // Repo<int>. Null when it doesn't.
+        private static INamedTypeSymbol? As(INamedTypeSymbol x, INamedTypeSymbol closed)
+        {
+            foreach (var b in Bases(x).Skip(1).Concat(x.AllInterfaces).Where(b => SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, closed.OriginalDefinition)))
+            {
+                var made = x;
+                if (x.Arity > 0)
+                {
+                    var given = x.TypeParameters.Select(p => Enumerable.Range(0, b.Arity).Where(i => SymbolEqualityComparer.Default.Equals(b.TypeArguments[i], p)).Select(i => closed.TypeArguments[i]).FirstOrDefault()).ToArray();
+                    if (given.Any(g => g is null)) continue;
+                    made = x.Construct(given!);
+                }
+                if (Bases(made).Concat(made.AllInterfaces).Any(i => SymbolEqualityComparer.Default.Equals(i, closed))) return made;
+            }
+            return null;
         }
 
         // The types that derive from another or implement an interface, in this compilation and what it references (but .NET). A
