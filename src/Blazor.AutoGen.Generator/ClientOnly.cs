@@ -58,8 +58,7 @@ namespace Blazor.AutoGen.Generator
                 switch (member)
                 {
                     case IMethodSymbol { MethodKind: MethodKind.Ordinary } m:
-                        if (m.IsGenericMethod) Problem(m, $"[ClientOnly] method '{name}.{m.Name}' can't be generic: JavaScript has no type arguments.");
-                        else if (m.IsExtensionMethod) Problem(m, $"[ClientOnly] method '{name}.{m.Name}' can't be an extension method.");
+                        if (m.IsGenericMethod) { } // written out where it's called, for the types it's called with
                         else if (m.IsPartialDefinition && m.PartialImplementationPart is null) Problem(m, $"[ClientOnly] method '{name}.{m.Name}' needs a body to translate.");
                         else methods.Add(m);
                         break;
@@ -79,10 +78,6 @@ namespace Blazor.AutoGen.Generator
                 if (member.Name == "Js" && !member.IsImplicitlyDeclared)
                     Problem(member, $"'{name}.Js' clashes with the generated Js class; rename it.");
             }
-            foreach (var group in methods.GroupBy(m => m.Name).Where(g => g.Count() > 1))
-                foreach (var m in group)
-                    Problem(m, $"[ClientOnly] method '{name}.{m.Name}' is overloaded: a JavaScript object has one member per name. Rename one.");
-
             // Source order, so the script reads like the class.
             methods = methods.OrderBy(m => m.Locations.FirstOrDefault()?.SourceTree?.FilePath, System.StringComparer.Ordinal)
                 .ThenBy(m => m.Locations.FirstOrDefault()?.SourceSpan.Start ?? 0).ToList();
@@ -90,6 +85,7 @@ namespace Blazor.AutoGen.Generator
             diagnostics.AddRange(translation);
 
             var helpers = new List<HelperModel>();
+            var signatures = new HashSet<string>(System.StringComparer.Ordinal);
             foreach (var m in methods.Where(m => m.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal))
             {
                 var parameters = new List<HelperParameter>();
@@ -112,7 +108,14 @@ namespace Blazor.AutoGen.Generator
                         new EquatableArray<string>(new[] { $"{type.Name}.{m.Name}", type.Name, unsupported.Name })));
                     continue;
                 }
-                helpers.Add(new HelperModel(m.Name, new EquatableArray<HelperParameter>(parameters), m.DeclaredAccessibility == Accessibility.Internal));
+                // (Element and Event parameters aren't on the helper: F(Element) and F() would both be Js.F().)
+                var signature = m.Name + "(" + string.Join(", ", m.Parameters.Where((_, i) => parameters[i].Special is null).Select(p => p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+                if (!signatures.Add(signature))
+                {
+                    Problem(m, $"[ClientOnly] method '{name}.{m.Name}' has an overload with the same helper, {type.Name}.Js.{m.Name}: Element and Event parameters aren't on it. Rename one.");
+                    continue;
+                }
+                helpers.Add(new HelperModel(m.Name, JsTranslator.JsName(m), new EquatableArray<HelperParameter>(parameters), m.DeclaredAccessibility == Accessibility.Internal));
             }
 
             var hasErrors = diagnostics.Any(d => d.Id != Diagnostics.NoClientOnlyHelper.Id && d.Id != Diagnostics.UnknownInitializers.Id);
@@ -190,10 +193,10 @@ namespace Blazor.AutoGen.Generator
                 {
                     var parameters = string.Join(", ", h.Parameters.Where(p => p.Special is null)
                         .Select(p => p.Type + " " + p.Name + (p.Default is null ? "" : " = " + p.Default)));
-                    var call = SymbolDisplay.FormatLiteral(Entry(m.ScriptName, h.Name), quote: true);
+                    var call = SymbolDisplay.FormatLiteral(Entry(m.ScriptName, h.Script), quote: true);
                     var args = h.Parameters.Select(p => p.Special is not null ? SymbolDisplay.FormatLiteral(p.Special, quote: true) : p.Encoder!.Replace("{v}", p.Name)).ToList();
                     var body = args.Count == 0
-                        ? SymbolDisplay.FormatLiteral(Entry(m.ScriptName, h.Name) + ")", quote: true)
+                        ? SymbolDisplay.FormatLiteral(Entry(m.ScriptName, h.Script) + ")", quote: true)
                         : call + " + \",\" + " + string.Join(" + \",\" + ", args) + " + \")\"";
                     // An internal method's helper is internal: its parameter types may be.
                     sb.Append(indent).Append(h.Internal ? "        internal static string " : "        public static string ").Append(Identifier(h.Name)).Append('(').Append(parameters).Append(") => ").Append(body).Append(";\n");

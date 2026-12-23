@@ -22,7 +22,7 @@ namespace Blazor.AutoGen.Generator
     /// <c>($B => { ... })(globalThis.BlazorAutoGen ??= {})</c>. Names the translator introduces start with '$', which C#
     /// identifiers can't, so they never collide with the method's own.
     /// </remarks>
-    internal sealed class JsTranslator
+    internal sealed partial class JsTranslator
     {
         internal const string ClientOnlyAttributeName = "Blazor.AutoGen.ClientOnlyAttribute";
         private const string TemplateAttributeName = "Blazor.AutoGen.Browser.JsTemplateAttribute";
@@ -60,10 +60,28 @@ namespace Blazor.AutoGen.Generator
             Compilation compilation, CancellationToken ct)
         {
             var t = new JsTranslator(compilation, ct) { _class = type };
+            var all = methods.ToList();
             var body = new StringBuilder();
-            foreach (var m in methods)
-                try { t.Method(m, body); }
-                catch (InsufficientExecutionStackException) { t.Error(m.DeclaringSyntaxReferences[0].GetSyntax(ct), TooDeep); }
+            void Each()
+            {
+                foreach (var m in all)
+                    try { t.Method(m, body); }
+                    catch (InsufficientExecutionStackException) { t.Error(m.DeclaringSyntaxReferences[0].GetSyntax(ct), TooDeep); }
+            }
+            Each();
+            if (t._generic)
+            {
+                // It calls generic methods: again, with those written out for the types they're called with (see Instantiate).
+                var bodies = all.SelectMany(m => m.DeclaringSyntaxReferences).Select(r => r.GetSyntax(ct)).ToList();
+                var (written, instances) = Instantiate(bodies, compilation, ct);
+                all = bodies.Select(b => written.GetSemanticModel(b.SyntaxTree).GetDeclaredSymbol(b, ct)).OfType<IMethodSymbol>()
+                    .Where(m => m.PartialImplementationPart is null).ToList();
+                t = new JsTranslator(written, ct) { _class = all.FirstOrDefault()?.ContainingType ?? type, _instances = instances };
+                body.Clear();
+                Each();
+                try { t.Instances(body); }
+                catch (InsufficientExecutionStackException) { t.Error(bodies[0], TooDeep); }
+            }
             // When its methods call each other, $C names the class's object, in a block of its own.
             var calls = t._callsOwn;
             var sb = new StringBuilder(calls ? "{\nconst $C = " : "");
@@ -98,7 +116,7 @@ namespace Blazor.AutoGen.Generator
 
         // ---------------------------------------------------------------- methods and statements
 
-        private void Method(IMethodSymbol m, StringBuilder sb)
+        private void Method(IMethodSymbol m, StringBuilder sb, string? name = null)
         {
             var syntax = m.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).OfType<MethodDeclarationSyntax>()
                 .FirstOrDefault(d => d.Body is not null || d.ExpressionBody is not null);
@@ -108,7 +126,7 @@ namespace Blazor.AutoGen.Generator
             if (!m.ReturnsVoid && !IsTask(m.ReturnType)) CheckType(m.ReturnType, syntax.ReturnType, "the return type");
 
             var w = new Writer(1);
-            w.Line($"{(m.IsAsync ? "async " : "")}{m.Name}({Parameters(m.Parameters, syntax.ParameterList)}) {{");
+            w.Line($"{(m.IsAsync ? "async " : "")}{name ?? JsName(m)}({Parameters(m.Parameters, syntax.ParameterList)}) {{");
             w.Indent++;
             Body(m, syntax.Body, syntax.ExpressionBody?.Expression, w);
             w.Indent--;
@@ -972,7 +990,7 @@ namespace Blazor.AutoGen.Generator
             method.MethodKind == MethodKind.LocalFunction ? Name(method.Name)
             : Key(method.OriginalDefinition) == "string.CompareOrdinal(string, string)" ? "$ordinal" // names.Sort(string.CompareOrdinal)
             : IsClientOnly(method.ContainingType) && method.IsStatic
-                ? NoScript(method, node) ?? Ref(method)
+                ? method.ReducedFrom is not null ? Error(node, "an extension method of a value can't be passed around; write a lambda: x => value.Method(x)") : NoScript(method, node) ?? Ref(method, node)
                 : Error(node, $"'{method.Name}' can only be called, not passed around: only [ClientOnly] methods can be");
 
         // A [ClientOnly] class compiled in another project without its script (the generator didn't run there): the call
@@ -990,11 +1008,22 @@ namespace Blazor.AutoGen.Generator
 
         private readonly Dictionary<IAssemblySymbol, HashSet<string>> _scripts = new(SymbolEqualityComparer.Default);
 
-        private string Ref(IMethodSymbol method)
+        private string Ref(IMethodSymbol method, SyntaxNode node)
         {
-            if (!SymbolEqualityComparer.Default.Equals(method.ContainingType, _class)) return "$B[" + Str(ScriptName(method.ContainingType)) + "]." + method.Name;
+            if (method.ReducedFrom is not null) method = method.GetConstructedReducedFrom() ?? method.ReducedFrom;
+            if (method.IsGenericMethod)
+            {
+                _generic = true;
+                _callsOwn = true;
+                if (_instances.TryGetValue(InstanceKey(method), out var instance)) return "$C." + instance.Js;
+                if (_instances.Count == 0 && method.DeclaringSyntaxReferences.Length > 0 && !method.TypeArguments.Any(HasNoName)) return "undefined"; // (translated again: see Translate)
+                return Error(node, _instances.Count >= MaxInstances ? "this generic method calls itself with ever more types; JavaScript would need one of each"
+                    : method.TypeArguments.Any(HasNoName) ? "a generic method can't be called with an anonymous type: it's written out for each type it's called with, by the type's name; use a class or a record"
+                    : "a generic method of another project can't be called: it's written out for each type it's called with, from its source; put it in this project");
+            }
+            if (!SymbolEqualityComparer.Default.Equals(method.ContainingType, _class)) return "$B[" + Str(ScriptName(method.ContainingType)) + "]." + JsName(method);
             _callsOwn = true;
-            return "$C." + method.Name;
+            return "$C." + JsName(method);
         }
 
         // A property: obj.Prop, Prop, or .Prop after ?. (receiver null: the member is reached through _binding).
@@ -1517,7 +1546,14 @@ namespace Blazor.AutoGen.Generator
             if (symbol.Parameters.Any(p => p.RefKind is RefKind.Out or RefKind.Ref) && IsFramework(symbol.ContainingType.ContainingNamespace?.ToDisplayString())) return Error(inv, NotInBrowser(symbol));
 
             if (Linq(symbol, operation, inv) is { } linq) return linq;
-            var args = Arguments(operation, inv);
+            // x.Ext(y) is Ext(x, y); in x?.Ext(y), x is the receiver bound, tested for null first.
+            var boundExtension = symbol.ReducedFrom is not null && inv.Expression is MemberBindingExpressionSyntax && operation is not null;
+            var args = boundExtension ? Arguments(operation!.Arguments.Where(a => a.Parameter?.Ordinal != 0), inv.ArgumentList) : Arguments(operation, inv);
+            if (boundExtension)
+            {
+                args.Insert(0, _binding!);
+                _guard = true;
+            }
             string? self = null;
             if (!symbol.IsStatic || symbol.ReducedFrom is not null)
                 self = inv.Expression switch
@@ -1660,11 +1696,10 @@ namespace Blazor.AutoGen.Generator
                 // JSON read as T (see JsonShape).
                 return JsonRead(symbol) is { } read && JsonShape(read, inv) is { } shape ? "$json(" + call + ", " + shape + ")" : call;
             }
-            if (symbol.IsStatic && IsClientOnly(symbol.ContainingType))
+            if ((symbol.IsStatic || symbol.ReducedFrom is not null) && IsClientOnly(symbol.ContainingType))
             {
-                if (symbol.IsGenericMethod) return Error(inv, "generic methods aren't supported");
                 if (NoScript(symbol, inv) is { } missing) return missing;
-                return Ref(symbol) + "(" + string.Join(", ", args) + ")";
+                return Ref(symbol, inv) + "(" + string.Join(", ", args) + ")";
             }
             if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
                 return CallTemplate("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv);
@@ -4817,6 +4852,7 @@ namespace Blazor.AutoGen.Generator
             var text = node.ToString().Replace("\r", "").Replace("\n", " ");
             if (text.Length > 60) text = text.Substring(0, 57) + "...";
             var location = node.GetLocation();
+            if (InstanceOf(node.SyntaxTree) is { } instance) reason += " (with " + instance.With + ")";
             // Some code is translated twice (as a value, then as text): its problems are reported once.
             if (!_reported.Add((node.SyntaxTree.FilePath, location.SourceSpan, reason))) return "undefined";
             _diagnostics.Add(new DiagnosticInfo(Diagnostics.NotTranslatable.Id,
@@ -4825,8 +4861,9 @@ namespace Blazor.AutoGen.Generator
             return "undefined";
         }
 
-        private static LocationInfo At(SyntaxNode node)
+        private LocationInfo At(SyntaxNode node)
         {
+            if (InstanceOf(node.SyntaxTree) is { } instance && Origin(node, instance) is { } origin) return origin;
             var location = node.GetLocation();
             return new LocationInfo(node.SyntaxTree.FilePath, location.SourceSpan, location.GetLineSpan().Span);
         }

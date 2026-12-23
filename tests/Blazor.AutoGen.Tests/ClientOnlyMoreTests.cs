@@ -499,4 +499,70 @@ public sealed class ClientOnlyMoreTests
             """);
         SameAsDotnet(js, output, "M.Round2");
     }
+    // Overloads (each a name of its own in the script), extension methods, and generic methods, written out for each set of
+    // types they're called with: a float, an enum or a struct is what it is there, as in .NET.
+    [Fact]
+    public void Overloads_extensions_and_generic_methods_run_as_in_dotnet()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                public struct Pt { public int X { get; set; } }
+                public class Item { public string Name { get; set; } = ""; public int Id { get; set; } }
+                [ClientOnly]
+                public static partial class Other
+                {
+                    public static T Pick<T>(bool first, T a, T b) => first ? a : b;
+                    public static string Tag(this int n) => "int" + n;
+                    public static string Tag(this string? s) => "str" + (s ?? "null");
+                }
+                [ClientOnly]
+                public static partial class Gen
+                {
+                    private static string Show(int x) => "i" + x;
+                    private static string Show(double x) => "d" + x;
+                    private static string Show(string? x, int n = 2) => "s" + x + n;
+                    private static string Show(int[] x) => "a" + x.Length;
+                    private static string Show() => "none";
+                    private static string J<T>(IEnumerable<T> s) => string.Join(",", s);
+                    private static T? First<T>(List<T> l, Func<T, bool> f) { foreach (var x in l) if (f(x)) return x; return default; }
+                    private static T? FirstOrNull<T>(List<T> l) where T : struct => l.Count == 0 ? null : l[0];
+                    private static Dictionary<K, List<V>> Index<K, V>(IEnumerable<V> items, Func<V, K> key) where K : notnull
+                    {
+                        var d = new Dictionary<K, List<V>>();
+                        foreach (var i in items) { var k = key(i); if (!d.TryGetValue(k, out var l)) d[k] = l = new List<V>(); l.Add(i); }
+                        return d;
+                    }
+                    private static List<T> Twice<T>(List<T> l) { var r = Map(l, x => x); r.AddRange(Map(l, x => x)); return r; }
+                    private static List<R> Map<T, R>(List<T> l, Func<T, R> f) { var r = new List<R>(); foreach (var x in l) r.Add(f(x)); return r; }
+                    private static int Depth<T>(T x, int n) => n == 0 ? 0 : 1 + Depth(x, n - 1);
+                    private static bool Has<T>(this List<T> l, T x) => l.Contains(x);
+                    private static T Swap<T>(T[] a, int i, int j) { var t = a[i]; a[i] = a[j]; a[j] = t; return a[i]; }
+                    private static async System.Threading.Tasks.Task<T> Later<T>(T x) { await System.Threading.Tasks.Task.CompletedTask; return x; }
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        r.Add(Show(1) + Show(1.5) + Show("x") + Show("y", 3) + Show(null, 4) + Show(new[] { 1, 2 }) + Show());
+                        Func<int, string> f = Show; r.Add(f(7));
+                        r.Add(J(new[] { 1, 2 }) + J(new[] { 0.1f, 1.1f }) + J(new[] { "a", null }) + J(new[] { true }) + J("xyz") + J(new double?[] { 1.5, null }));
+                        r.Add(First(new List<int> { 1, 5 }, x => x > 9) + "," + (First(new List<string> { "a" }, x => x == "b") ?? "null") + "," + First(new List<Pt> { new Pt { X = 3 } }, p => p.X == 3).X + "," + (FirstOrNull(new List<int>()) is null) + "," + FirstOrNull(new List<double> { 2.5 }));
+                        var by = Index(new[] { "one", "two", "three" }, s => s.Length); r.Add(string.Join(";", by.Select(p => p.Key + "=" + J(p.Value))));
+                        r.Add(J(Twice(new List<int> { 1, 2 })) + "|" + J(Map(new List<int> { 1, 2 }, x => x + 0.5)) + "|" + Depth("a", 5) + "|" + new List<int> { 1 }.Has(1) + new List<double> { double.NaN }.Has(double.NaN));
+                        var pts = new[] { new Pt { X = 1 }, new Pt { X = 2 } }; var got = Swap(pts, 0, 1); got.X = 9; r.Add(pts[0].X + "," + pts[1].X + "," + got.X);
+                        r.Add(Other.Pick(true, 1, 2) + Other.Pick<string>(false, "a", "b") + 5.Tag() + "z".Tag() + Other.Tag((string?)null));
+                        string? none = null; int? some = 4; r.Add((none?.Tag() ?? "skipped") + (some?.Tag() ?? "skipped"));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Gen");
+    }
+
+    [Theory]
+    [InlineData("anonymous type", "private static T Id<T>(T x) => x; public static void M() { var a = Id(new { X = 1 }); }")]
+    [InlineData("ever more types", "private static int F<T>(List<T> x, int n) => n == 0 ? 0 : F(new List<List<T>>(), n - 1); public static int M() => F(new List<int>(), 3);")]
+    [InlineData("(with T = int)", "private static string F<T>(T x) => typeof(T).Name; public static string M() => F(1);")]
+    [InlineData("the overload chosen for a type parameter", "private static string S(object? o) => \"o\"; private static string S(int o) => \"i\"; private static string F<T>(T x) => S(x); public static string M() => F(1);")]
+    public void Generic_calls_that_cant_be_written_out_are_refused(string reason, string members) => new ClientOnlyAuditTests().Refused(reason, members);
 }
