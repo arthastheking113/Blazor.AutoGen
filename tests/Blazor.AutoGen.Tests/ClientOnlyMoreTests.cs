@@ -14,6 +14,23 @@ public sealed class ClientOnlyMoreTests
 {
     private static (Engine Engine, Compilation Output) Run(string source) => ClientOnlyTests.Run("using System.Linq;\n" + source);
 
+    // Number.prototype.toFixed as the spec (and V8) has it: the exact value, halfway rounded up ("let n be the larger").
+    private const string SpecToFixed = """
+        Number.prototype.toFixed = function (f) {
+          let x = Number(this);
+          if (!Number.isFinite(x) || Math.abs(x) >= 1e21) return String(x);
+          const sign = x < 0 ? "-" : ""; if (x < 0) x = -x;
+          const v = new DataView(new ArrayBuffer(8)); v.setFloat64(0, x);
+          const hi = v.getUint32(0), ex = hi >>> 20 & 0x7ff;
+          const m = BigInt(hi & 0xfffff | (ex ? 0x100000 : 0)) << BigInt(32) | BigInt(v.getUint32(4)), e = (ex || 1) - 1075;
+          let k;
+          if (e >= 0) k = (m << BigInt(e)) * BigInt(10) ** BigInt(f);
+          else { const num = m * BigInt(10) ** BigInt(f), den = BigInt(2) ** BigInt(-e); k = num / den; if (BigInt(2) * (num % den) >= den) k += BigInt(1); }
+          const t = k.toString().padStart(f + 1, "0");
+          return sign + (f ? t.slice(0, -f) + "." + t.slice(-f) : t);
+        };
+        """;
+
     [Fact]
     public void Chars_and_strings_give_what_dotnet_gives()
     {
@@ -315,6 +332,8 @@ public sealed class ClientOnlyMoreTests
                 }
             }
             """);
+        // Jint's toFixed is .NET's formatting, which rounds a tie to even: a browser's takes the larger (the spec's), as here.
+        js.Execute(SpecToFixed);
         SameAsDotnet(js, output, "M.Fmt");
     }
     [Fact]

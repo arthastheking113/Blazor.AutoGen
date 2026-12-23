@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,337 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,384 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1489,12 +1489,21 @@ reports `ENC0011` in a generated file and asks; answer `a` (always), or set `DOT
 Under a prefix, `app.MapGroup("/api").MapRemoteServices()`, the script is there too: write
 `<script src="@("api/" + BlazorAutoGenScripts.Src)"></script>`.
 
-**What you can write.** Locals, `if`, `switch` on constants, `for`, `foreach`, `while`, `try`/`catch
-(Exception)`/`finally`, `throw`, `async`/`await`, lambdas, local functions, string interpolation,
-`?.`, `??`, `is null`, constant and relational patterns, switch expressions, `int.TryParse(s, out var n)`, calls between `[ClientOnly]`
-methods (also across classes), constants and enums. It behaves as .NET 10 does, and where JavaScript
+**What you can write.** Locals, `if`, `switch`, `for`, `foreach`, `while`, `try`/`catch
+(Exception)`/`finally`, `throw`, `async`/`await`, lambdas, local functions, string interpolation (with format strings and
+alignment: `{price:F2}`, `{name,-10}`), `?.`, `??`, `&`, `|` and `^` on bools, patterns (`is null`, constants, relational,
+`and`/`or`/`not`, property patterns `{ Total: > 100, Customer.Name: "x" }`, list patterns `[1, .., 9]`, `is { } x`,
+`is int n` of an `int?`, `var`, and `when` in switch expressions and switch statements), `s[1..^1]` and `a[^1]`,
+`int.TryParse(s, out var n)`, `d.TryGetValue(k, out var v)`, calls between `[ClientOnly]` methods (also across classes),
+constants and enums. It behaves as .NET 10 does, and where JavaScript
 would differ the generated code does what .NET does:
 
+* **Format strings.** `F`, `N`, `D` and `X` (`{x:F2}`, `x.ToString("N0")`, with up to 99 digits), and `G`, `R` or none,
+  in the current culture or the invariant one, as .NET writes them: the number's exact value rounded to the nearest
+  (`1.005` is `1.00`: the double is 1.00499...), and to the even digit when it's exactly halfway (`0.125` is `0.12`, `2.5`
+  is `2`), `-0.00` for a negative number that rounds to zero, the culture's digit groups
+  (India's `12,34,567`), a negative integer's two's complement in hex. `F` and `N` without digits write two decimals,
+  as most cultures' .NET does.
 * **Numbers.** Integers and enums wrap as in unchecked C# (by their own size), division truncates,
   `/` or `%` by zero throws; casts from `double` saturate to `int` (a `double` of 1e10 cast to `int` is `int.MaxValue`,
   NaN is 0) and wrap below it, as .NET 10 does; `float` math rounds to single precision; a null
@@ -1544,7 +1553,7 @@ would differ the generated code does what .NET does:
   * An explicit `null` stays `null`.
   * Lists are lists (a change during their `foreach` throws) and arrays are arrays.
   * A DTO may have properties the methods can't use: `long`, `ulong`, `decimal`, `Guid`, `Uri`, dates and
-    times, dictionaries. They are read, a value of the wrong kind throws, and a missing one gets .NET's default
+    times, dictionaries of keys other than strings (one of string keys is a dictionary the methods use). They are read, a value of the wrong kind throws, and a missing one gets .NET's default
     or its initializer: a constant, `Guid.Empty`, `Guid.NewGuid()`, `DateTime.MinValue`, `DateTime.UtcNow` or `Now`,
     `TimeSpan.Zero`, `new()` and an empty dictionary are known, in a constructor and where a method sets such a
     property (`order.Id = Guid.NewGuid();`, `new Order { ... }`) too. Another object's property (`a.Total = b.Total`) and,
@@ -1580,8 +1589,11 @@ Where that can't reach:
 * **The JSON text itself.** `JSON.parse` keeps one value for a name written twice: the last, but in
   the first one's place. So the first isn't checked, and `{"A":1,"a":2,"A":3}` reads 2 where .NET
   reads 3. A `-0` double or float is sent as `0`.
-* **What a date's text or a dictionary holds, when read.** `"nonsense"` for a `DateTime` and `{"a":"x"}` for a
-  `Dictionary<string, int>` are read, where System.Text.Json throws. The methods can't use either. An invalid
+* **What a date's text holds, and a dictionary's keys, when read.** `"nonsense"` for a `DateTime` is read, where
+  System.Text.Json throws, and so are the keys of a dictionary of keys other than strings (`{"a":1}` for a
+  `Dictionary<int, int>`). The methods can't use either. A dictionary of string keys is read with its values checked, its
+  keys in the order the browser's `JSON.parse` keeps them, which puts keys that are numbers (`"2"`, `"10"`) first, in
+  ascending order. An invalid
   `Uri` (`"http://"`) is read too, and so is the number one past a `long`'s, `ulong`'s or `decimal`'s largest.
 * **JSON nested deeper than 64.** System.Text.Json refuses it, reading and writing, and an object that holds
   itself; the browser reads and sends the deep one, and for the other throws its own stack overflow message.
@@ -1633,26 +1645,47 @@ writes it as JSON, or reads the property).
 
 Of .NET's own members, these work:
 
-* **`string`:** `Length`, `[i]`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `Substring`, `Replace`,
-  `Split` (by one char, a string or several chars), `Trim`, `TrimStart`, `TrimEnd` (of white space or the chars passed), `PadLeft`, `PadRight`, `ToUpper`, `ToLower` (and `Invariant`), `Equals`,
-  `ToString`, `string.Join`, `IsNullOrEmpty`, `IsNullOrWhiteSpace`, `Empty`, `string.CompareOrdinal`, and `string.Compare` with
-  `StringComparison.Ordinal` or `OrdinalIgnoreCase`.
-* **Lists and arrays:** `Count`, `Length`, `[i]`, `foreach`, `Add`, `AddRange`, `Insert`, `Remove`, `RemoveAt`, `Clear`,
-  `Contains`, `IndexOf`, `Reverse`, `Sort` (of numbers, chars, bools and enums, or with a comparison:
-  `items.Sort((a, b) => a.Price.CompareTo(b.Price))`, `names.Sort(string.CompareOrdinal)`), `ToArray`, `Array.IndexOf`, `Array.Empty`, collection expressions and spreads.
+* **`string`:** `Length`, `[i]`, `[^i]`, `[i..j]`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf` and `LastIndexOf` (of a char,
+  from a start and for a count too; of a string, from a start with `StringComparison.Ordinal` or `OrdinalIgnoreCase`),
+  `IndexOfAny`, `LastIndexOfAny`, `Substring`, `Replace`, `Split` (by one char, a string, several chars or several strings,
+  with a count and `RemoveEmptyEntries`/`TrimEntries`), `Trim`, `TrimStart`, `TrimEnd` (of white space or the chars passed),
+  `PadLeft`, `PadRight`, `ToUpper`, `ToLower` (and `Invariant`), `Equals`, `ToString`, `string.Join`, `IsNullOrEmpty`,
+  `IsNullOrWhiteSpace`, `Empty`, `string.CompareOrdinal`, and `string.Compare` with `StringComparison.Ordinal` or `OrdinalIgnoreCase`.
+* **`char`:** `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsUpper`, `IsLower`, `IsNumber`, `IsPunctuation`, `IsSymbol`,
+  `IsSeparator`, `IsControl`, `IsWhiteSpace`, the surrogate tests (of a char or of a string's char at an index), the `IsAscii`
+  ones, `IsBetween`, `ToUpper`, `ToLower` (and `Invariant`). The categories are the browser's Unicode tables, which a newer
+  .NET or browser may have a newer version of (a letter added since).
+* **`Uri.EscapeDataString`**, as .NET escapes (all but `A-Z a-z 0-9 - _ . ~`, as UTF-8).
+* **Lists and arrays:** `Count`, `Length`, `[i]`, `[^i]`, `[i..j]`, `foreach`, `Add`, `AddRange`, `Insert`, `InsertRange`, `Remove`,
+  `RemoveAt`, `RemoveRange`, `RemoveAll`, `Clear`, `Contains`, `IndexOf`, `LastIndexOf`, `Find`, `FindLast`, `FindIndex`,
+  `FindLastIndex`, `FindAll`, `Exists`, `TrueForAll`, `ConvertAll`, `ForEach`, `GetRange`, `Reverse`, `Sort` (of numbers,
+  chars, bools and enums, or with a comparison: `items.Sort((a, b) => a.Price.CompareTo(b.Price))`, `names.Sort(string.CompareOrdinal)`),
+  `ToArray`, and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `LastIndexOf`, `Find` and the others above, `Empty`,
+  collection expressions and spreads.
   In C# 14, which lets an array call `MemoryExtensions`' span methods, also an array's `IndexOf`, `LastIndexOf`,
   `StartsWith` and `EndsWith` (of an item or of a run of items, with `StringComparer.Ordinal` or `OrdinalIgnoreCase` or
   without), and `Sort` in place (as `List.Sort` sorts, or with one of those comparers). A null array is an empty span there, as in .NET.
+* **Dictionaries and sets:** `Dictionary<TKey, TValue>` (and `IDictionary`, `IReadOnlyDictionary`) and `HashSet<T>`, made with
+  `StringComparer.Ordinal`, `OrdinalIgnoreCase` or no comparer, from another collection, or with initializers (`{ ["a"] = 1 }`,
+  `{ { "a", 1 } }`, `{ 1, 2 }`): `[k]` (read, written, `d[k]++`), `Add`, `TryAdd`, `Remove`, `ContainsKey`, `ContainsValue`,
+  `TryGetValue`, `GetValueOrDefault`, `Keys`, `Values`, `Count`, `Clear`, `foreach` over pairs (`p.Key`, `p.Value`) and LINQ;
+  a set's `Add`, `Remove`, `Contains`, `UnionWith`, `IntersectWith`, `ExceptWith`, `Overlaps`, `SetEquals`, `IsSubsetOf`,
+  `IsSupersetOf` and `RemoveWhere`. They keep .NET's order: the order of adding, a removed key's place taken by the next
+  one added. A change that adds a key during a `foreach` over them throws, and removing doesn't, as in .NET. Keys are
+  strings, numbers, chars, bools, enums, or classes found by reference; a data type's dictionary read from JSON needs
+  string keys.
 * **LINQ:** `Where`, `Select`, `SelectMany`, `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Concat`, `Append`, `Prepend`,
-  `Distinct`, `Reverse`, `DefaultIfEmpty`, `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Order`, `Zip` (with
-  a result selector), `ToList`, `ToArray`, `Count`, `Any`, `All`, `Contains`, `SequenceEqual`, `First`, `Last`, `Single` and
-  their `OrDefault`, `ElementAt`, `Sum`, `Average`, `Min`, `Max`, `Aggregate`, `Enumerable.Range`, `Repeat` and `Empty`. As in
+  `Distinct`, `DistinctBy`, `Reverse`, `DefaultIfEmpty`, `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Order`, `Zip` (with
+  a result selector), `GroupBy` (`g.Key`, its overloads with element and result selectors), `Union`, `Intersect`, `Except`
+  (and their `By`), `Chunk`, `Cast` and `OfType` to the items' own type or a base of it, `ToList`, `ToArray`, `ToDictionary`,
+  `ToHashSet`, `Count`, `Any`, `All`, `Contains`, `SequenceEqual`, `First`, `Last`, `Single` and
+  their `OrDefault`, `ElementAt`, `Sum`, `Average`, `Min`, `Max`, `MinBy`, `MaxBy`, `Aggregate`, `Enumerable.Range`, `Repeat` and `Empty`. As in
   .NET, a query is lazy: it runs when it's enumerated, again each time, on the list as it is then, and a list changed while
   a query reads it throws (`Skip` and `Take` of a list read it as it is, as .NET's do). A query given to `JsObject` is an
   array, wherever it is in the value (an argument, an object's property, an array's item). Ordering text, and `Min` or `Max` of text, need `StringComparer.Ordinal` or `OrdinalIgnoreCase`
   (.NET's default order is the culture's); `Distinct` and `Contains` take those too (`Contains` and `SequenceEqual` on an array also in C# 14, which calls
-  `MemoryExtensions`' span overloads). Not `GroupBy`, `Join`, `ToDictionary`,
-  `Cast`, `OfType`, the `By` operators (`DistinctBy`, `MinBy`...) or query syntax (`from x in ...`).
+  `MemoryExtensions`' span overloads). Not `Join`, `GroupJoin`, `ToLookup`, `CountBy`, `AggregateBy`, a `Cast` or
+  `OfType` that tests types, or query syntax (`from x in ...`).
   Two of .NET's internal shortcuts, which change between its versions, aren't copied: a selector with side effects can run
   for items .NET skips (`list.Select(f).Skip(3)` calls `f` for the three skipped), and `ElementAt` out of range on some
   queries over an array or a list throws `ArgumentOutOfRangeException` with Enumerable's message where .NET uses the list's.
@@ -1661,8 +1694,9 @@ Of .NET's own members, these work:
   `Floor`, `Ceiling`, `Truncate`, `Sqrt`, `Cbrt`, `Pow`, `Exp`, the logarithms and the trigonometric ones.
 * **Tasks:** `Task.Delay`, `WhenAll`, `FromResult`, `CompletedTask`, `ConfigureAwait`.
 
-In these forms: `IndexOf` and `LastIndexOf` without a start, `Split` without a count or options, `Math.Log(x)` with one argument. Among those that don't work yet: `List.Find` and `RemoveAll`, `Array.Sort`, `char.IsDigit`, `s[1..]`, ordering text by the culture (`a.CompareTo(b)`),
-`is { } x` and `Uri.EscapeDataString` (for a URL, `JsObject.Global("globalThis").Call<string>("encodeURIComponent", text)`). Your own browser APIs can be added with `[BrowserType]` and
+In these forms: `Math.Log(x)` with one argument, a string's `LastIndexOf(string)` without a start. Among those that don't work
+yet: ordering text by the culture (`a.CompareTo(b)`), custom format strings (`"0.00"`, `"#,##0"`) and `C`, `E`, `P`,
+`string.Format`, `Uri.UnescapeDataString`. Your own browser APIs can be added with `[BrowserType]` and
 `[JsTemplate("...")]`, the way the types above are written.
 
 **Event listeners.** `element.AddEventListener("keydown", Ui.OnKey)` adds one from code, and `RemoveEventListener` with the same
@@ -1673,14 +1707,15 @@ error in one goes to the console, not to `BlazorAutoGen.onError`: give them thei
 **Prices and other `decimal`s.** The methods can hold and pass on a DTO's `decimal` or `long`, not calculate with it, compare
 or show it. Give the DTO a `double`, or the text to show, for what the browser works with.
 
-**What you can't.** Anything else in .NET: `DateTime`, dictionaries, reflection, `long` and
+**What you can't.** Anything else in .NET: `DateTime`, `SortedDictionary` and the other collections, reflection, `long` and
 `decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), and what needs a
 value's .NET type when it's held as `object`, an interface or a type parameter (`==` between them,
 constant patterns and `switch` on them, `Contains`/`IndexOf` among them, unboxing `(int)o` and casts to a
 derived type: a boxed `5` isn't `5.0` in .NET, and two equal strings are two objects), an array used as
 an array, `IList<T>` or `ICollection<T>` of its base type (`object[] a = strings`; passing one to a
 `JsObject` call is fine), a `switch` expression with no `_` arm over a
-`[Flags]` enum or one with members of one value, fields and
+`[Flags]` enum or one with members of one value, a type test in a pattern (`is string s` of an `object`), positional
+patterns (`is (1, 2)`), Index and Range values held in variables (`var r = 1..3;`), fields and
 properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
 generic methods, operators and conversions your types define (`operator +`, `implicit operator`),
 combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, aren't JavaScript's `JSON`),
@@ -1703,7 +1738,7 @@ a virtual computed property that reads a primary constructor's parameter (keep i
 that overrides `Message`, an exception's actual value that isn't a number, a bool, a string or an enum with one name
 per value, `Contains`/`IndexOf` on dates, times and other framework structs (`Guid` and `DateOnly` are fine), a task of a task, an anonymous type with two members of
 one camelCase name (`X` and `x`) or one named `__proto__`, a `switch` expression on
-something other than a name whose arms `await` (assign it to a local first), `&`, `|` and `^` on bools (`&&`, `||`, `!=` do it), `when` and property patterns, a `switch` expression over objects with no `_` arm
+something other than a name whose arms `await` (assign it to a local first), a `switch` expression over objects with no `_` arm
 (but `null` and `not null` together are enough), `with` on a record through a base type that
 a derived record computes a property of, `Half`, `Int128`, `UInt128`, `BigInteger` and `Complex`, a data type of
 another project with an initializer its project couldn't translate, a `foreach` whose

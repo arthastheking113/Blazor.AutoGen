@@ -16,6 +16,16 @@ All notable changes to this project are documented here. The format follows
   `StartsWith`, `EndsWith` and `a.Sort()` (which C# 14 binds to `MemoryExtensions`) run as .NET runs them, a null array
   as an empty span. `s.Split(',', ';')`, `s.Trim('x')`, `TrimStart` and `TrimEnd` of chars translate, with .NET's white
   space when no chars are passed.
+- **Added: dictionaries and sets in `[ClientOnly]` methods.** `Dictionary<TKey, TValue>` and `HashSet<T>` with their
+  indexer, `Add`, `TryGetValue`, `Remove`, `Keys`, `Values`, set operations and `foreach`, in .NET's order (a removed
+  key's place goes to the next one added), and LINQ's `GroupBy`, `ToDictionary`, `ToHashSet`, `DistinctBy`, `MinBy`,
+  `MaxBy`, `Union`, `Intersect`, `Except` (and `By`), `Chunk`, and `Cast`/`OfType` to the items' own type. A data type's
+  dictionary of string keys is read from JSON with its values checked.
+- **Added: patterns, format strings and more members in `[ClientOnly]` methods.** Property, list, `var` and declaration
+  patterns, `is { } x`, `when` (in switch expressions and switch statements, whose cases may now be patterns); `{x:F2}`,
+  `x.ToString("N0")`, `D`, `X` and alignment (`{name,-10}`); `&`, `|`, `^` (and `&=`...) on bools; `s[1..^1]`, `a[^1]`;
+  `char.IsDigit` and the other categories; `Uri.EscapeDataString`; `IndexOf` from a start; `Split` with a count and options;
+  `List`'s `Find`, `FindAll`, `RemoveAll`, `ForEach`, `GetRange`, `InsertRange` and the rest, and `Array.Sort` and `Array.Find`.
 - **Fixed: `List<double>.Sort()` and `List<float>.Sort()` ordered `0` and `-0` differently from .NET**, which moves
   the NaNs to the front before sorting the rest. `Sort()` of `long` is now refused as `long` (JavaScript can't hold it
   exactly) instead of as a type that orders itself by .NET code.

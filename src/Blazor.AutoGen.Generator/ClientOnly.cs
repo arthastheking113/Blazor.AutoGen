@@ -1116,7 +1116,8 @@ namespace Blazor.AutoGen.Generator
             };
             const $num = (x, inv) => $fmt(x, inv, 1e17);
             // Standard formats: F and N (grouped) with n decimals, D (n digits at least), X and x (hex, a negative one as its
-            // two's complement in h hex digits: its type's), as .NET writes them: the exact value rounded, half away from zero.
+            // two's complement in h hex digits: its type's), as .NET writes them: the exact value rounded to the nearest, and
+            // a value exactly halfway to the even digit (0.125 is 0.12), as .NET does since .NET Core 2.1.
             const $format = (x, f, n, inv, h) => {
               if (x == null) return "";
               const c = $culture(inv);
@@ -1125,14 +1126,28 @@ namespace Blazor.AutoGen.Generator
               if (Number.isNaN(x)) return c.nan;
               const neg = x < 0 || !h && Object.is(x, -0), a = Math.abs(x);
               if (a === Infinity) return (neg ? c.m : "") + c.inf;
-              const [i, d] = (a < 1e21 ? a.toFixed(n) : $whole(a) + (n ? "." + "0".repeat(n) : "")).split(".");
+              const [i, d] = (a < 1e21 ? $tie(a, n) ?? a.toFixed(n) : $whole(a) + (n ? "." + "0".repeat(n) : "")).split(".");
               return (neg ? c.m : "") + (f === "N" ? $group(i, c) : i) + (d ? c.d + d : "");
             };
-            // A double of 1e21 or more (a whole number), all its digits: its significand shifted by its exponent.
-            const $whole = a => {
+            // A positive double as m * 2^e, exactly: m a BigInt.
+            const $bits = a => {
               const v = new DataView(new ArrayBuffer(8)); v.setFloat64(0, a);
-              const hi = v.getUint32(0);
-              return ((BigInt(hi & 0xfffff | 0x100000) << BigInt(32) | BigInt(v.getUint32(4))) << BigInt((hi >>> 20 & 0x7ff) - 1075)).toString();
+              const hi = v.getUint32(0), x = hi >>> 20 & 0x7ff;
+              return [BigInt(hi & 0xfffff | (x ? 0x100000 : 0)) << BigInt(32) | BigInt(v.getUint32(4)), (x || 1) - 1075];
+            };
+            // A double of 1e21 or more (a whole number), all its digits.
+            const $whole = a => { const [m, e] = $bits(a); return (m << BigInt(e)).toString(); };
+            // a with n decimals when it's exactly halfway between two (toFixed takes the larger): the even one; else null.
+            const $tie = (a, n) => {
+              const [m, e] = $bits(a), ten = BigInt(10);
+              if (e >= 0) return null;
+              const q = m * ten ** BigInt(n + 1), d = BigInt(2) ** BigInt(-e);
+              if (q % d) return null;
+              let k = q / d;
+              if (k % ten !== BigInt(5)) return null;
+              k /= ten; if (k % BigInt(2)) k += BigInt(1);
+              const t = k.toString().padStart(n + 1, "0");
+              return n ? t.slice(0, -n) + "." + t.slice(-n) : t;
             };
             // (The sizes of the digit groups, from the right, read when first needed: India's 3 then 2.)
             const $group = (i, c) => {
