@@ -821,26 +821,35 @@ namespace Blazor.AutoGen.Generator
             "const $flags = (v, ns, vs) => { let i = vs.indexOf(v); if (i >= 0) return ns[i]; let r = v; const out = []; for (i = vs.length - 1; i >= 0 && r; i--) if (vs[i] && (r & vs[i]) === vs[i]) { r -= vs[i]; out.unshift(ns[i]); } return r || !out.length ? $numI(v) : out.join(\", \"); };\n" +
             // .NET's sizes for a set's slots (HashHelpers.GetPrime), which decide when copying a set keeps its gaps.
             "const $prime = n => { for (const p of [3,7,11,17,23,29,37,47,59,71,89,107,131,163,197,239,293,353,431,521,631,761,919,1103,1327,1597,1931,2333,2801,3371,4049,4861,5839,7013,8419,10103,12143,14591,17519,21023,25229,30293,36353,43627,52361,62851,75431,90523,108631,130363,156437,187751,225307,270371,324449,389357,467237,560689,672827,807403,968897,1162687,1395263,1674319,2009191,2411033,2893249,3471899,4166287,4999559,5999471,7199369]) if (p >= n) return p; for (let i = n | 1; ; i += 2) if ((i - 1) % 101) { let ok = true; for (let j = 3; j * j <= i; j += 2) if (i % j === 0) { ok = false; break; } if (ok) return i; } };\n" +
+            // Values .NET compares by their members (records, structs, tuples, anonymous types): $keyed's function, made once for
+            // a type, gives equal ones the same text ($vk); an object inside, compared by reference, is numbered ($id).
+            "const $kf = {};\n" +
+            "const $keyed = (type, make) => $kf[type] ??= make();\n" +
+            "const $ids = new WeakMap(); let $lastId = 0;\n" +
+            "const $id = o => { if (o == null) return null; let n = $ids.get(o); if (!n) $ids.set(o, n = ++$lastId); return n; };\n" +
+            "const $vk = (...p) => \"(\" + p.map(x => x == null ? \"~\" : typeof x === \"string\" ? JSON.stringify(x) : typeof x === \"boolean\" ? x ? \"T\" : \"F\" : String(x === 0 ? 0 : x)).join() + \")\";\n" +
+            "const $vIndex = (a, x, key, last) => { const k = key(x); for (let i = last ? a.length - 1 : 0; last ? i >= 0 : i < a.length; last ? i-- : i++) if (key(a[i]) === k) return i; return -1; };\n" +
+            "const $vRemove = (l, x, key) => { const i = $vIndex(l, x, key); if (i >= 0) $bump(l).splice(i, 1); return i >= 0; };\n" +
             // Dictionary<TKey, TValue> and HashSet<T> (s) as .NET keeps them: entries in slots, a removed one's slot taken again
-            // by the next add (the latest removed first), which is the order foreach gives. ci: keys equal ignoring case
-            // (OrdinalIgnoreCase). Adding a key moves the version, which a foreach checks; removing and clearing don't. A pair is
+            // by the next add (the latest removed first), which is the order foreach gives. ci: what gives equal keys
+            // one value ($ci: OrdinalIgnoreCase; $keyed's: by members). Adding a key moves the version, which a foreach checks; removing and clearing don't. A pair is
             // { key, value }, as .NET's JSON (web defaults) writes a KeyValuePair.
             "const $Hash = class {\n" +
             "  constructor(ci, s, t, c) { this.ci = ci; this.s = s; this.t = t; this.c = c ? $prime(c) : 0; this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m = new Map(); this[$ver] = 0; }\n" +
-            "  at(k) { if (!this.s) $notNull(k, \"key\"); return this.m.get(this.ci && k != null ? $ci(k) : k); }\n" +
+            "  at(k) { if (!this.s) $notNull(k, \"key\"); return this.m.get(this.ci && k != null ? this.ci(k) : k); }\n" +
             "  get length() { return this.n - this.f.length; }\n" +
             "  put(k, x, how) {\n" +
             "    const i = this.at(k);\n" +
             "    if (i !== undefined) { if (how === 1) throw new Error(\"An item with the same key has already been added. Key: \" + (this.t ?? $text)(k)); if (!how) this.v[i] = x; return false; }\n" +
             "    if (!this.f.length && this.n === this.c) this.c = this.c ? $prime(2 * this.n) : 3; const j = this.f.length ? this.f.pop() : this.n++;\n" +
-            "    this.k[j] = k; this.v[j] = x; this.u[j] = 1; this.m.set(this.ci && k != null ? $ci(k) : k, j); this[$ver]++; return true;\n" +
+            "    this.k[j] = k; this.v[j] = x; this.u[j] = 1; this.m.set(this.ci && k != null ? this.ci(k) : k, j); this[$ver]++; return true;\n" +
             "  }\n" +
             "  get(k) { const i = this.at(k); if (i === undefined) throw new Error(\"The given key '\" + (this.t ?? $text)(k) + \"' was not present in the dictionary.\"); return this.v[i]; }\n" +
             "  has(k) { return this.at(k) !== undefined; }\n" +
-            "  hasValue(x) { for (let i = 0; i < this.n; i++) if (this.u[i] && $qSame(this.v[i], x)) return true; return false; }\n" +
+            "  hasValue(x, key) { for (let i = 0; i < this.n; i++) if (this.u[i] && (key ? key(this.v[i]) === key(x) : $qSame(this.v[i], x))) return true; return false; }\n" +
             "  tryGet(k, set, d) { const i = this.at(k); if (set) set(i === undefined ? d : this.v[i]); return i !== undefined; }\n" +
             "  getOr(k, d) { const i = this.at(k); return i === undefined ? d : this.v[i]; }\n" +
-            "  del(k) { const i = this.at(k); if (i === undefined) return false; this.m.delete(this.ci && k != null ? $ci(k) : k); this.u[i] = 0; this.k[i] = this.v[i] = undefined; this.f.push(i); return true; }\n" +
+            "  del(k) { const i = this.at(k); if (i === undefined) return false; this.m.delete(this.ci && k != null ? this.ci(k) : k); this.u[i] = 0; this.k[i] = this.v[i] = undefined; this.f.push(i); return true; }\n" +
             "  clear() { if (this.n) { this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m.clear(); } }\n" +
             "  walk(f) { const v = this[$ver]; let i = 0; return { next: () => { if (this[$ver] !== v) throw new Error(\"Collection was modified; enumeration operation may not execute.\"); while (i < this.n && !this.u[i]) i++; return i < this.n ? { value: f(i++), done: false } : { value: undefined, done: true }; }, [Symbol.iterator]() { return this; } }; }\n" +
             "  [Symbol.iterator]() { return this.s ? this.walk(i => this.k[i]) : this.walk(i => ({ key: this.k[i], value: this.v[i] })); }\n" +
@@ -854,7 +863,7 @@ namespace Blazor.AutoGen.Generator
             "  if (!d.s) { for (const x of src) d.put(x.key, x.value, 1); return d; }\n" +
             "  // (From a set of the same comparer, .NET takes its slots as they are, when its capacity is enough; then from a\n" +
             "  // collection with a count, makes room for it first, and trims what's far too much.)\n" +
-            "  if (src instanceof $Hash && src.s && src.ci === d.ci) {\n" +
+            "  if (src instanceof $Hash && src.s && (src.ci || 0) === (d.ci || 0)) {\n" +
             "    if (!src.length) return d;\n" +
             "    if ($prime(2 * (src.length + 1)) >= src.c) { d.k = [...src.k]; d.v = [...src.v]; d.u = [...src.u]; d.f = [...src.f]; d.n = src.n; d.c = src.c; d.m = new Map(src.m); return d; }\n" +
             "    d.c = $prime(src.length);\n" +
@@ -892,11 +901,11 @@ namespace Blazor.AutoGen.Generator
             "  s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); if (r !== undefined) $notNull(r, \"resultSelector\");\n" +
             "  return $qLazy(() => {\n" +
             "    const m = new Map(), gs = [];\n" +
-            "    for (const x of $each(s)) { const key = k(x), id = ci && key != null ? $ci(key) : key; let g = m.get(id); if (!g) { g = []; g.Key = key; m.set(id, g); gs.push(g); } g.push(e === undefined ? x : e(x)); }\n" +
+            "    for (const x of $each(s)) { const key = k(x), id = ci && key != null ? ci(key) : key; let g = m.get(id); if (!g) { g = []; g.Key = key; m.set(id, g); gs.push(g); } g.push(e === undefined ? x : e(x)); }\n" +
             "    return (r === undefined ? gs : gs.map(g => r(g.Key, g)))[Symbol.iterator]();\n" +
             "  });\n" +
             "};\n" +
-            "const $qDistinctBy = (s, k, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); return $qPipe(s, it => { const seen = new Set(); return () => { for (let r; !(r = it.next()).done;) { const key = $qKey(k(r.value), ci ? $ci : undefined); if (!seen.has(key)) { seen.add(key); return r; } } return $qEnd; }; }); };\n" +
+            "const $qDistinctBy = (s, k, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); return $qPipe(s, it => { const seen = new Set(); return () => { for (let r; !(r = it.next()).done;) { const key = $qKey(k(r.value), ci); if (!seen.has(key)) { seen.add(key); return r; } } return $qEnd; }; }); };\n" +
             "const $qMinBy = (s, k, max, nullItem, nullKey, c = $compare) => {\n" +
             "  s = $qSrc(s); $notNull(k, \"keySelector\");\n" +
             "  const it = $qIter(s); let r = it.next();\n" +
@@ -909,15 +918,15 @@ namespace Blazor.AutoGen.Generator
             // how: 0 Union, 1 Intersect, 2 Except; k: the By's key selector.
             "const $qSetOp = (s, t, how, k, ci) => {\n" +
             "  s = $qSrc(s, \"first\"); $notNull(t, \"second\"); if (k !== undefined) $notNull(k, \"keySelector\");\n" +
-            "  const id = x => $qKey(x, ci ? $ci : undefined);\n" +
-            "  const key = x => $qKey(k === undefined ? x : k(x), ci ? $ci : undefined);\n" +
+            "  const id = x => $qKey(x, ci);\n" +
+            "  const key = x => $qKey(k === undefined ? x : k(x), ci);\n" +
             "  if (how === 0) return $qPipe($qConcat(s, $qSrc(t, \"second\")), it => { const seen = new Set(); return () => { for (let r; !(r = it.next()).done;) { const v = key(r.value); if (!seen.has(v)) { seen.add(v); return r; } } return $qEnd; }; });\n" +
             "  return $qLazy(() => { const set = new Set(); for (const x of $each($chars(t))) set.add(id(x)); const it = $qIter(s); return { next: () => { for (let r; !(r = it.next()).done;) { const v = key(r.value); if (how === 1 ? set.delete(v) : !set.has(v) && set.add(v)) return r; } return $qEnd; } }; });\n" +
             "};\n" +
             "const $qChunk = (s, n) => { s = $qSrc(s); if (n < 1) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'size')\"); return $qPipe(s, it => () => { const c = []; for (let r; c.length < n && !(r = it.next()).done;) c.push(r.value); return c.length ? { value: c, done: false } : $qEnd; }); };\n" +
             // Join (a key's inner items kept in order, null keys never matching), LeftJoin and RightJoin (none: [the default of the side
             // that may be missing], and 1 for RightJoin, which goes through the inner items), and GroupJoin: the lookup is made when the first outer item is read.
-            "const $qLookup = (s, k, ci, e) => { const m = new Map(), gs = []; for (const x of $each(s)) { const key = k(x), id = ci && key != null ? $ci(key) : key ?? null; let g = m.get(id); if (!g) { g = []; g.Key = key; m.set(id, g); gs.push(g); } g.push(e ? e(x) : x); } return { m, gs, of: key => key == null ? undefined : m.get(ci ? $ci(key) : key) }; };\n" +
+            "const $qLookup = (s, k, ci, e) => { const m = new Map(), gs = []; for (const x of $each(s)) { const key = k(x), id = ci && key != null ? ci(key) : key ?? null; let g = m.get(id); if (!g) { g = []; g.Key = key; m.set(id, g); gs.push(g); } g.push(e ? e(x) : x); } return { m, gs, of: key => key == null ? undefined : m.get(ci ? ci(key) : key) }; };\n" +
             "const $qJoin = (o, i, ok, ik, f, ci, none) => {\n" +
             "  o = $qSrc(o, \"outer\"); i = $qSrc(i, \"inner\"); $notNull(ok, \"outerKeySelector\"); $notNull(ik, \"innerKeySelector\"); $notNull(f, \"resultSelector\");\n" +
             "  const right = none && none.length > 1, a = right ? i : o, b = right ? o : i, ak = right ? ik : ok, bk = right ? ok : ik;\n" +
@@ -931,7 +940,7 @@ namespace Blazor.AutoGen.Generator
             "  o = $qSrc(o, \"outer\"); i = $qSrc(i, \"inner\"); $notNull(ok, \"outerKeySelector\"); $notNull(ik, \"innerKeySelector\"); $notNull(f, \"resultSelector\");\n" +
             "  return $qPipe(o, it => { let l; return () => { const r = it.next(); if (r.done) return $qEnd; l ??= $qLookup(i, ik, ci); return { value: f(r.value, l.of(ok(r.value)) ?? []), done: false }; }; });\n" +
             "};\n" +
-            "const $qToLookup = (s, k, e, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); const l = $qLookup(s, k, ci, e), at = key => l.m.get(ci && key != null ? $ci(key) : key ?? null); return { get length() { return l.gs.length; }, has: key => !!at(key), get: key => at(key) ?? [], [Symbol.iterator]: () => l.gs[Symbol.iterator](), [$qIs]: 1 }; };\n" +
+            "const $qToLookup = (s, k, e, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); const l = $qLookup(s, k, ci, e), at = key => l.m.get(ci && key != null ? ci(key) : key ?? null); return { get length() { return l.gs.length; }, has: key => !!at(key), get: key => at(key) ?? [], [Symbol.iterator]: () => l.gs[Symbol.iterator](), [$qIs]: 1 }; };\n" +
             // CountBy and AggregateBy: pairs in the order of their keys' first items.
             "const $qAggregateBy = (s, k, seed, f, ci, made) => { s = $qSrc(s); $notNull(k, \"keySelector\"); $notNull(f, \"func\"); return $qLazy(() => { const d = new $Hash(ci); for (const x of $each(s)) { const key = k(x), i = d.at(key); d.put(key, f(i === undefined ? made ? seed(key) : seed : d.v[i], x), 0); } return d[Symbol.iterator](); }); };\n" +
             "const $qAggregate = (s, f) => { s = $qSrc(s); $notNull(f, \"func\"); const it = $qIter(s); let r = it.next(); if (r.done) throw new Error(\"Sequence contains no elements\"); let a = r.value; while (!(r = it.next()).done) a = f(a, r.value); return a; };\n" +

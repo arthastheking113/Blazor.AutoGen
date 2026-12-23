@@ -382,12 +382,12 @@ public sealed class ClientOnlyLinqTests
     [InlineData("current culture's rules", "public static string M(string[] a) => string.Join(\",\", a.OrderBy(x => x));")]
     [InlineData("current culture's rules", "public static string? M(string[] a) => a.Max();")]
     [InlineData("its own .NET code", "public class K { } private static IEnumerable<K> M(K[] a) => a.OrderBy(x => x);")]
-    [InlineData("found by value", "public record R(int X); private static int M(R[] a) => a.Distinct().Count();")]
-    [InlineData("found by value", "public struct S { public int X { get; set; } } private static bool M(S[] a, S s) => a.Contains(s);")]
+    [InlineData("finds it by value", "public class R { public override bool Equals(object? o) => true; public override int GetHashCode() => 0; } private static int M(R[] a) => a.Distinct().Count();")]
+    [InlineData("is a field", "public struct S { public int X; } private static bool M(S[] a, S s) => a.Contains(s);")]
     [InlineData("only StringComparer.Ordinal", "public static int M(string[] a) => a.Distinct(StringComparer.CurrentCulture).Count();")]
     [InlineData("tests each item's .NET type", "public static int M(object[] a) => a.OfType<string>().Count();")]
-    [InlineData("makes tuples", "public static int M(int[] a, int[] b) => a.Zip(b).Count();")]
-    [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.ToLookup(x => x).Count;")]
+    [InlineData("Zip of three", "public static int M(int[] a, int[] b) => a.Zip(b, a).Count();")]
+    [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.UnionBy(a, x => x).TakeLast(2).Count();")]
     [InlineData("long or decimal", "public static long M(long[] a) => a.Sum();")]
     [InlineData("only Dictionary<TKey, TValue>", "public static int M(SortedDictionary<string, int> d) => d.Count();")]
     [InlineData("members of one value", "public enum Dup { A = 1, B = 1 } public static int M() => new Dictionary<Dup, int>().Count;")]
@@ -397,8 +397,9 @@ public sealed class ClientOnlyLinqTests
     [InlineData("can't hold long or decimal exactly", "public static void M(long[] a) => MemoryExtensions.Sort<long>(a);")]
     [InlineData("can't hold long or decimal exactly", "public static void M(List<long> a) => a.Sort();")]
     [InlineData("sorting keys and items together", "public static void M(int[] k, string[] v) => MemoryExtensions.Sort<int, string>(k, v);")]
-    [InlineData("found by value", "public record R(int X); private static int M(R[] a, R r) => MemoryExtensions.IndexOf<R>(a, r);")]
-    [InlineData("query syntax isn't supported", "public static int M(int[] a) => (from x in a where x > 1 select x).Count();")]
+    [InlineData("finds it by value", "public class R : IEquatable<R> { public bool Equals(R? o) => true; } private static int M(R[] a, R r) => MemoryExtensions.IndexOf<R>(a, r);")]
+    [InlineData("another type than the items", "public static int M(object[] a) => (from string x in a select x).Count();")]
+    [InlineData("write the method, which takes a comparer", "public static int M(string[] a) => (from x in a orderby x select x).Count();")]
     public void Refused(string reason, string members)
     {
         var at = members.IndexOf(members.Contains("private static") ? "private static" : "public static", StringComparison.Ordinal);

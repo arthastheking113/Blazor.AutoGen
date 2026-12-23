@@ -86,7 +86,7 @@ namespace Blazor.AutoGen.Generator
                         var left = Function(names, Expr(j.LeftExpression));
                         var right = Function(new List<string> { added }, Expr(j.RightExpression));
                         if (j.Into is { } into) added = Name(into.Identifier.ValueText);
-                        source = (j.Into is null ? "$qJoin(" : "$qGroupJoin(") + source + ", " + inner + ", " + left + ", " + right + ", " + Pair(names, added) + ")";
+                        source = (j.Into is null ? "$qJoin(" : "$qGroupJoin(") + source + ", " + inner + ", " + left + ", " + right + ", " + Pair(names, added) + (EqualityKey(_model.GetTypeInfo(j.LeftExpression, _ct).ConvertedType) is { } joinKey ? ", " + joinKey : "") + ")";
                         names.Add(added);
                         break;
                     }
@@ -114,7 +114,7 @@ namespace Blazor.AutoGen.Generator
                 case GroupClauseSyntax g:
                     if (_model.GetSymbolInfo(g, _ct).Symbol is IMethodSymbol group && Refused(group, g) is { } refusedGroup) return refusedGroup;
                     if (_model.GetTypeInfo(g.ByExpression, _ct).Type is { } by && ByValue(by) is { } groupedByValue) return Error(g.ByExpression, groupedByValue);
-                    source = "$qGroupBy(" + source + ", " + Function(names, Expr(g.ByExpression)) + ", " + Function(names, Value(g.GroupExpression)) + ")";
+                    source = "$qGroupBy(" + source + ", " + Function(names, Expr(g.ByExpression)) + ", " + Function(names, Value(g.GroupExpression)) + (EqualityKey(_model.GetTypeInfo(g.ByExpression, _ct).Type) is { } groupKey ? ", undefined, " + groupKey : "") + ")";
                     break;
             }
             return body.Continuation is { } next ? QueryBody(next.Body, source, new List<string> { Name(next.Identifier.ValueText) }) : source;

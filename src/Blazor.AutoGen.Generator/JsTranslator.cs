@@ -182,7 +182,7 @@ namespace Blazor.AutoGen.Generator
         private List<ILocalSymbol> Outs(SyntaxNode? code) =>
             code is null ? new List<ILocalSymbol>()
                 : code.DescendantNodesAndSelf(n => n is not (AnonymousFunctionExpressionSyntax or StatementSyntax)).OfType<SingleVariableDesignationSyntax>()
-                    .Where(d => d.Parent is DeclarationExpressionSyntax or DeclarationPatternSyntax or RecursivePatternSyntax or VarPatternSyntax)
+                    .Where(d => d.Parent is DeclarationExpressionSyntax or DeclarationPatternSyntax or RecursivePatternSyntax or VarPatternSyntax or ParenthesizedVariableDesignationSyntax)
                     .Select(d => _model.GetDeclaredSymbol(d, _ct)).OfType<ILocalSymbol>().ToList();
 
         private HashSet<ILocalSymbol> _outs = new(SymbolEqualityComparer.Default); // those declared in the JavaScript
@@ -370,6 +370,9 @@ namespace Blazor.AutoGen.Generator
                     w.Line("}");
                     break;
                 }
+                case ForEachVariableStatementSyntax parts:
+                    ForEachParts(parts, w);
+                    break;
                 case ReturnStatementSyntax r:
                     w.Line(r.Expression is null ? "return;" : "return " + Value(r.Expression) + ";");
                     break;
@@ -420,7 +423,6 @@ namespace Blazor.AutoGen.Generator
             GotoStatementSyntax or LabeledStatementSyntax => "'goto'",
             CheckedStatementSyntax => "'checked'",
             UnsafeStatementSyntax or FixedStatementSyntax => "unsafe code",
-            ForEachVariableStatementSyntax => "deconstruction in foreach",
             _ => "this statement",
         };
 
@@ -772,8 +774,8 @@ namespace Blazor.AutoGen.Generator
                     return Error(e, "'checked' isn't supported: integers wrap, as in unchecked C#");
                 case ThisExpressionSyntax or BaseExpressionSyntax:
                     return _self ?? Error(e, "'this' and 'base' don't exist in a static class");
-                case TupleExpressionSyntax:
-                    return Error(e, "tuples aren't supported");
+                case TupleExpressionSyntax tuple:
+                    return Tuple(tuple);
                 case AnonymousMethodExpressionSyntax:
                     return Error(e, "anonymous methods ('delegate') aren't supported; use a lambda");
                 case TypeOfExpressionSyntax:
@@ -824,16 +826,22 @@ namespace Blazor.AutoGen.Generator
         {
             while (e is ParenthesizedExpressionSyntax p) e = p.Expression;
             return e is BaseObjectCreationExpressionSyntax or DefaultExpressionSyntax or WithExpressionSyntax or InvocationExpressionSyntax
-                or LiteralExpressionSyntax;
+                or LiteralExpressionSyntax or TupleExpressionSyntax;
         }
 
         private static bool IsStringEmpty(IFieldSymbol f) => f is { Name: "Empty", ContainingType.SpecialType: SpecialType.System_String };
 
-        private bool IsStructDto(ITypeSymbol? t) => Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && IsDto(n);
+        private bool IsStructDto(ITypeSymbol? t) => IsTuple(t) || Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && IsDto(n);
 
         // A copy of a data object, null as it is: its properties, and copies of the structs among them.
         private string Copy(ITypeSymbol type, string code)
         {
+            if (IsTuple(type))
+            {
+                var structs = Elements(type).Where(f => IsStructDto(f.Type)).ToList();
+                return structs.Count == 0 ? "$copy(" + code + ")"
+                    : "(($s) => $s == null ? $s : { ...$s, " + string.Join(", ", structs.Select(f => ItemName(f) + ": " + Copy(f.Type, "$s." + ItemName(f)))) + " })(" + code + ")";
+            }
             var nested = Underlying(type) is INamedTypeSymbol t ? Members(t).Where(p => IsData(p) && IsStructDto(p.Type)).ToList() : new List<IPropertySymbol>();
             if (nested.Count == 0) return "$copy(" + code + ")";
             return "(($s) => $s == null ? $s : { ...$s, " + string.Join(", ", nested.Select(p => PropertyKey(p) + ": " + Copy(p.Type, "$s" + Access(p)))) + " })(" + code + ")";
@@ -847,8 +855,7 @@ namespace Blazor.AutoGen.Generator
             var key = type.TypeArguments[0];
             if (ByValue(key) is { } byValue) return Error(oc, byValue);
             if (!set && KeyEnum(key) is { } keyEnum) return Error(oc, keyEnum);
-            if (!set && ByValue(type.TypeArguments[1]) is null) { } // (values are compared by ContainsValue only: checked there)
-            var ci = "false";
+            var ci = EqualityKey(key) ?? "false";
             string? source = null, capacity = null;
             foreach (var a in operation?.Arguments ?? ImmutableArray<IArgumentOperation>.Empty)
             {
@@ -857,7 +864,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     if (IsNullLiteral(e)) continue;
                     var property = _model.GetSymbolInfo(e, _ct).Symbol is IPropertySymbol prop ? prop.ContainingType.ToDisplayString() + "." + prop.Name : null;
-                    if (property == "System.StringComparer.OrdinalIgnoreCase") ci = "true";
+                    if (property == "System.StringComparer.OrdinalIgnoreCase") ci = "$ci";
                     else if (property != "System.StringComparer.Ordinal") return Error(e, "only StringComparer.Ordinal and StringComparer.OrdinalIgnoreCase can be passed here: another comparer is .NET code");
                 }
                 else if (p.Type.SpecialType == SpecialType.System_Int32) capacity = Expr(e);
@@ -875,12 +882,8 @@ namespace Blazor.AutoGen.Generator
             return adds.Count == 0 ? made : "(($h) => (" + string.Join(", ", adds) + ", $h))(" + made + ")";
         }
 
-        // How a dictionary's messages write a key, when not as $text does: a float's own digits, an enum's name, a class's
-        // type name (its ToString).
-        private static string? KeyText(ITypeSymbol k) =>
-            IsFloat(k) ? "$numF"
-            : Underlying(k) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e ? (OneNameEach(e) ? "($v => " + EnumNames(e) + "[$v] ?? $numI($v))" : FlagsText(e))
-            : k.IsReferenceType && !IsString(k) ? "(() => " + Str(ClrTypeName(k)) + ")" : null;
+        // How a dictionary's messages write a key, when not as $text does.
+        private string? KeyText(ITypeSymbol k) => IsString(k) || IsBool(k) || IsChar(k) || Underlying(k)?.SpecialType == SpecialType.System_Double ? null : TextOf(k).Write;
 
         // A [Flags] enum's value as .NET writes it ("A, B"), from its members' names and values, largest first (see $flags);
         // null for one with two members of one value, whose name .NET picks its own way.
@@ -890,14 +893,11 @@ namespace Blazor.AutoGen.Generator
                 .Select(f => (f.Name, Value: Convert.ToInt64(f.ConstantValue, CultureInfo.InvariantCulture))).OrderBy(m => m.Value).ToList();
             if (!e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute") || members.GroupBy(m => m.Value).Any(g => g.Count() > 1)
                 || members.Any(m => m.Value < 0 || m.Value > int.MaxValue)) return null;
-            return "($v => $flags($v, [" + string.Join(", ", members.Select(m => Str(m.Name))) + "], [" + string.Join(", ", members.Select(m => m.Value.ToString(CultureInfo.InvariantCulture))) + "]))";
+            return "($v => $v == null ? \"\" : $flags($v, [" + string.Join(", ", members.Select(m => Str(m.Name))) + "], [" + string.Join(", ", members.Select(m => m.Value.ToString(CultureInfo.InvariantCulture))) + "]))";
         }
 
-        // Why a dictionary's keys of this enum type can't be written in its messages as .NET writes them; null when they can.
-        private static string? KeyEnum(ITypeSymbol k) =>
-            Underlying(k) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e && !OneNameEach(e) && FlagsText(e) is null
-                ? $"'{e.Name}' has members of one value (or negative flags), which .NET's messages name in a way JavaScript can't; key by its number: (int)value"
-                : null;
+        // Why a dictionary's keys of this type can't be written in its messages as .NET writes them; null when they can.
+        private string? KeyEnum(ITypeSymbol k) => TextOf(k).Why is { } why ? why + " (a dictionary's messages show its keys)" : null;
 
         // A list's or array's items, each copied when they are structs: what C# copies when it copies a collection.
         private string Items(ITypeSymbol? collection, string code)
@@ -1034,6 +1034,11 @@ namespace Blazor.AutoGen.Generator
                     return MethodGroup(m, node);
                 case IFieldSymbol f when IsStringEmpty(f):
                     return "\"\"";
+                case IFieldSymbol f when IsTuple(f.ContainingType):
+                {
+                    var tuple = node is MemberBindingExpressionSyntax ? Binding + _binding : receiverCode ?? (receiver is null ? null : Wrap(Expr(receiver)));
+                    return tuple is null ? Error(node, "the tuple can't be resolved") : Substitute("{this}." + ItemName(f), tuple, new List<string>(), node);
+                }
                 case IFieldSymbol f:
                     return Error(node, $"field '{f.Name}': only constants and properties can be used");
                 case IEventSymbol:
@@ -1111,6 +1116,7 @@ namespace Blazor.AutoGen.Generator
             // is. owner: the object whose constructor takes the value, which .NET's message names for a simple one.
             string? Read(ITypeSymbol type, INamedTypeSymbol? owner = null)
             {
+                if (IsTuple(type)) return Error(node, $"'{type.ToDisplayString()}' can't be read in the browser: .NET's JSON leaves out a tuple's items (they are fields); use a class or a record");
                 if ((JsonEnum(type) ?? JsonCollection(type)) is { } issue) return Error(node, $"'{type.ToDisplayString()}' can't be read in the browser: {issue}");
                 if (IsDelegate(Underlying(type)) || ClrTypeName(Underlying(type)!) is "System.Type" or "System.Half" or "System.Int128" or "System.UInt128")
                     return Error(node, $"'{type.ToDisplayString()}' can't be read in the browser: .NET's JSON doesn't read it, or as a number JavaScript doesn't have; ignore the property ([JsonIgnore])");
@@ -1341,6 +1347,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var t = Underlying(type);
                 if (t is null) return null;
+                if (IsTuple(t)) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: .NET's JSON leaves out a tuple's items (they are fields); use a class or a record"); return null; }
                 if ((JsonEnum(t) ?? JsonCollection(t)) is { } issue) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: {issue}"); return null; }
                 if (t.SpecialType == SpecialType.System_Double) return "$fin";
                 if (t.SpecialType == SpecialType.System_Single) return "$f32";
@@ -1576,6 +1583,8 @@ namespace Blazor.AutoGen.Generator
                 return CallTemplate(ignoreCase.Value ? forms.IgnoreCase : forms.Ordinal, self, args, inv);
             }
 
+            if (self is not null && inv.Expression is MemberAccessExpressionSyntax { Expression: var receiver }
+                && ByType(symbol, new IInvocationOperationView(inv, receiver, self, inv.ArgumentList.Arguments.FirstOrDefault()?.Expression)) is { } typed) return typed;
             if (MethodTemplate(symbol, inv) is { } template)
             {
                 foreach (var index in MustBeDefault(symbol))
@@ -1598,6 +1607,7 @@ namespace Blazor.AutoGen.Generator
                     // .NET finds values with their default equality.
                     case "System.Collections.Generic.Dictionary<TKey, TValue>.ContainsValue(TValue)":
                         if (ByValue(symbol.ContainingType.TypeArguments[1]) is { } valued) return Error(inv, valued);
+                        if (EqualityKey(symbol.ContainingType.TypeArguments[1]) is { } valueKey) template = "{this}.hasValue({0}, " + valueKey + ")";
                         break;
                 }
                 if (template.Contains("{copy}") || template.Contains("{default}") || template.Contains("{copies}"))
@@ -1647,9 +1657,11 @@ namespace Blazor.AutoGen.Generator
                             break;
                         }
                         if (!IsNumeric(joined) && !IsBool(joined) && joined.SpecialType != SpecialType.System_Object)
-                            return Error(inv, Underlying(joined)?.TypeKind == TypeKind.Enum
-                                ? "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch"
-                                : $"'{joined.ToDisplayString()}' has no text form in JavaScript");
+                        {
+                            if (TextOf(joined) is not { Write: { } writeItem }) return Error(inv, TextOf(joined).Why!);
+                            template = "$join({0}, {1}, " + Str(symbol.Parameters[1].Name) + ", " + writeItem + ")";
+                            break;
+                        }
                         // object items held elsewhere: a boxed float or enum is only a number here, so it couldn't be written as
                         // .NET writes it (1.1f as "1.1", Color.Red as "Red").
                         if (joined.SpecialType == SpecialType.System_Object)
@@ -1679,6 +1691,17 @@ namespace Blazor.AutoGen.Generator
                     case "System.Array.IndexOf(T[], T)":
                     case "System.Array.LastIndexOf(T[], T)":
                         if (ByValue(symbol.Parameters[symbol.Parameters.Length - 1].Type) is { } byValue) return Error(inv, byValue);
+                        if (EqualityKey(symbol.Parameters[symbol.Parameters.Length - 1].Type) is { } itemKey)
+                        {
+                            var found = (symbol.IsStatic ? "$notNull({0}, \"array\"), {1}, " : "{this}, {0}, ") + itemKey;
+                            template = symbol.Name switch
+                            {
+                                "Remove" => "$vRemove(" + found + ")",
+                                "Contains" => "($vIndex(" + found + ") >= 0)",
+                                "LastIndexOf" => "$vIndex(" + found + ", true)",
+                                _ => "$vIndex(" + found + ")",
+                            };
+                        }
                         break;
                 }
                 // A JSON body is what .NET writes of it (see JsonWrite).
@@ -1799,7 +1822,8 @@ namespace Blazor.AutoGen.Generator
             string Flag(bool b) => b ? "true" : "false";
             string Order() => comparer switch { "" => "$ordinal", "ci" => "($a, $b) => $ordinal($a, $b, true)", _ => "undefined" };
             string? Equality() => source is null ? null : ByValue(source);
-            string Key() => comparer == "ci" ? "$ci" : "undefined";
+            string Key() => KeyOf(source);
+            string KeyOf(ITypeSymbol? type) => comparer == "ci" ? "$ci" : EqualityKey(type) ?? "undefined"; // (what two equal values share)
 
             var result = span && name is not ("Contains" or "SequenceEqual") ? SpanOp() : Op();
             return returnsItem ? Copy(m.ReturnType, result) : result;
@@ -1837,10 +1861,13 @@ namespace Blazor.AutoGen.Generator
                     case "Take": case "Skip":
                         if (ps[1].Type.SpecialType != SpecialType.System_Int32) return Error(inv, $"{name}(Range) isn't supported; use {name}(count)");
                         return Call("$q" + name, Arg(0), Arg(1));
-                    case "Concat": case "Zip" when ps.Length == 3:
+                    case "Concat": case "Zip" when ps.Length == 3 && Invoke(ps[2].Type) is not null:
                         return Call("$q" + name, Arg(0), Arg(1), Arg(2));
                     case "Zip":
-                        return Error(inv, "Zip without a result selector makes tuples, which aren't supported; pass one: a.Zip(b, (x, y) => ...)");
+                        if (IsSequence(ps[ps.Length - 1].Type) && ps.Length == 3) return Error(inv, "Zip of three sequences isn't supported; zip two, then the third");
+                        return Call("$qZip", Arg(0), Arg(1), "($a, $b) => ({ Item1: $a, Item2: $b })");
+                    case "Index":
+                        return Call("$qSelect", Arg(0), "($v, $i) => ({ Item1: $i, Item2: $v })", "1");
                     case "Append": case "Prepend":
                         return Call("$qAppend", Arg(0), Arg(1), Flag(name == "Prepend"));
                     case "Reverse":
@@ -1909,7 +1936,7 @@ namespace Blazor.AutoGen.Generator
                         var keyType = dps.Any(x => x.Name == "keySelector") ? Returned(dps.Select((x, i) => (x, i)).First(x => x.x.Name == "keySelector").i) : source;
                         if (keyType is not null && ByValue(keyType) is { } byKey) return Error(inv, byKey);
                         if (name == "ToDictionary" && keyType is not null && KeyEnum(keyType) is { } keyEnum) return Error(inv, keyEnum);
-                        var ci = Flag(comparer == "ci");
+                        var ci = KeyOf(keyType);
                         return name switch
                         {
                             "ToDictionary" => Call("$qToDictionary", Arg(0), Named("keySelector")!, Named("elementSelector") ?? "undefined", ci, keyType is null ? "undefined" : KeyText(keyType) ?? "undefined"),
@@ -1929,20 +1956,20 @@ namespace Blazor.AutoGen.Generator
                     case "Join": case "GroupJoin": case "LeftJoin": case "RightJoin":
                     {
                         if (Returned(2) is { } joined && ByValue(joined) is { } byKey) return Error(inv, byKey);
-                        return Call(name == "GroupJoin" ? "$qGroupJoin" : "$qJoin", Arg(0), Arg(1), Arg(2), Arg(3), Arg(4), comparer == "ci" ? "true" : "undefined",
+                        return Call(name == "GroupJoin" ? "$qGroupJoin" : "$qJoin", Arg(0), Arg(1), Arg(2), Arg(3), Arg(4), KeyOf(Returned(2)),
                             name == "LeftJoin" ? "[" + Default(ItemType(ps[1].Type), inv) + "]" : name == "RightJoin" ? "[" + Default(source, inv) + ", 1]" : "undefined");
                     }
                     case "ToLookup":
                     {
                         if (Returned(1) is { } looked && ByValue(looked) is { } byKey) return Error(inv, byKey);
-                        return Call("$qToLookup", Arg(0), Arg(1), dps.Length > 2 && dps[2].Name == "elementSelector" ? Arg(2) : "undefined", Flag(comparer == "ci"));
+                        return Call("$qToLookup", Arg(0), Arg(1), dps.Length > 2 && dps[2].Name == "elementSelector" ? Arg(2) : "undefined", KeyOf(Returned(1)));
                     }
                     case "CountBy": case "AggregateBy":
                     {
                         if (Returned(1) is { } counted && ByValue(counted) is { } byKey) return Error(inv, byKey);
                         // (AggregateBy's seed: a value, or a function of the key.)
-                        return name == "CountBy" ? Call("$qAggregateBy", Arg(0), Arg(1), "0", "($n) => $n + 1", Flag(comparer == "ci"), "false")
-                            : Call("$qAggregateBy", Arg(0), Arg(1), Arg(2), Arg(3), Flag(comparer == "ci"), Flag(Invoke(dps[2].Type) is not null));
+                        return name == "CountBy" ? Call("$qAggregateBy", Arg(0), Arg(1), "0", "($n) => $n + 1", KeyOf(Returned(1)), "false")
+                            : Call("$qAggregateBy", Arg(0), Arg(1), Arg(2), Arg(3), KeyOf(Returned(1)), Flag(Invoke(dps[2].Type) is not null));
                     }
                     case "Chunk":
                         return Call("$qChunk", Arg(0), Arg(1));
@@ -1967,16 +1994,10 @@ namespace Blazor.AutoGen.Generator
         }
 
         // Why items of this type can't be found or compared as .NET's default equality does it (List.Contains, LINQ's
-        // Distinct...); null when they can.
+        // Distinct...); null when they can (by the key EqualityKey gives, where a value isn't its own).
         private string? ByValue(ITypeSymbol item)
         {
-            if (IsStructDto(item) || IsRecord(item) || item.IsAnonymousType || HasOwnEquals(item) || EqualsBelow(item))
-                return "structs, records, anonymous types and classes that define Equals are found by value in .NET and by reference in JavaScript; compare their properties in a loop";
-            if (IsDelegate(item)) return DelegateEquality;
-            if (item.IsValueType && !IsNumeric(item) && !IsBool(item) && !IsChar(item) && Underlying(item) is { TypeKind: not TypeKind.Enum } framework
-                && framework.ToDisplayString() is not ("System.Guid" or "System.DateOnly"))
-                return $"'{item.ToDisplayString()}' items are found by value in .NET, and here they are JSON's text or objects, which one value may have several of";
-            return Untyped(item) ? UntypedReason : null;
+            return Equality(item).Why;
         }
 
         // Members that take a culture: Parse(s, provider), number.ToString(provider), FormattableString.Invariant($"..."),
@@ -2279,9 +2300,7 @@ namespace Blazor.AutoGen.Generator
             if (kind == SyntaxKind.IsExpression) return Error(b, "type tests ('is Type') aren't supported: JavaScript values don't carry .NET types");
             // x == null is a null test whatever == the type defines.
             var nullTest = kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && (IsNullLiteral(b.Left) || IsNullLiteral(b.Right));
-            if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression
-                && (_model.GetTypeInfo(b.Left, _ct).Type is { IsRecord: true } || _model.GetTypeInfo(b.Right, _ct).Type is { IsRecord: true }))
-                return Error(b, "records compare by value in C# and by reference in JavaScript; compare their properties");
+            if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && ValueEquality(b) is { } equality) return equality;
             if (!nullTest && UserOperator(b, _model.GetSymbolInfo(b, _ct).Symbol) is { } refused) return refused;
             if (!nullTest && kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression
                 && (Untyped(_model.GetTypeInfo(b.Left, _ct).Type) || Untyped(_model.GetTypeInfo(b.Right, _ct).Type)))
@@ -2459,7 +2478,7 @@ namespace Blazor.AutoGen.Generator
 
         private string Assignment(AssignmentExpressionSyntax a)
         {
-            if (a.Left is TupleExpressionSyntax || a.Left is DeclarationExpressionSyntax) return Error(a, "deconstruction isn't supported");
+            if (a.Left is TupleExpressionSyntax || a.Left is DeclarationExpressionSyntax) return Deconstruct(a);
             // e => _ = Refresh(): the value is evaluated and nothing kept (as a statement, see Translate).
             if (a.IsKind(SyntaxKind.SimpleAssignmentExpression) && _model.GetOperation(a.Left, _ct) is IDiscardOperation) return Wrap(Value(a.Right));
             if (_model.GetSymbolInfo(a.Left, _ct).Symbol is IEventSymbol) return Error(a, "events aren't supported; use Element.AddEventListener");
@@ -2834,8 +2853,12 @@ namespace Blazor.AutoGen.Generator
                     return "true";
                 case VarPatternSyntax { Designation: SingleVariableDesignationSyntax v }:
                     return "(" + Bind(v, subject) + ", true)";
+                case VarPatternSyntax { Designation: ParenthesizedVariableDesignationSyntax all }:
+                    return InputOf(pattern) is { } whole
+                        ? "(" + subject + " != null && ((" + Targets(TargetsOf(all)!, whole, pattern) + " = " + PartsCopied(whole, all.Variables.Count, subject) + "), true))"
+                        : Error(pattern, "the pattern can't be resolved");
                 case VarPatternSyntax:
-                    return Error(pattern, "deconstruction isn't supported");
+                    return Error(pattern, "this 'var' pattern isn't supported");
                 // int n of an int?, string s of a string: a test for null. Of another type, a type test.
                 case DeclarationPatternSyntax d:
                     if (NotNullOnly(pattern) is { } declaredType) return Error(d.Type, declaredType);
@@ -2846,8 +2869,12 @@ namespace Blazor.AutoGen.Generator
                 case RecursivePatternSyntax r:
                 {
                     if (r.Type is not null && NotNullOnly(pattern) is { } recursiveType) return Error(r.Type, recursiveType);
-                    if (r.PositionalPatternClause is not null) return Error(r.PositionalPatternClause, "positional patterns (deconstruction) aren't supported; name the properties: { X: 1, Y: 2 }");
+                    List<string>? positional = null;
+                    if (r.PositionalPatternClause is { } clause
+                        && (_model.GetOperation(pattern, _ct) is not IRecursivePatternOperation { MatchedType: var matched } || (positional = Positional(subject, matched, clause)) is null))
+                        return Error(clause, "positional patterns work on tuples, records' positional properties and key/value pairs: another type's Deconstruct is .NET code; name the properties: { X: 1, Y: 2 }");
                     var parts = new List<string> { r.Designation is SingleVariableDesignationSyntax named ? "(" + Bind(named, subject) + ") != null" : subject + " != null" };
+                    if (positional is not null) parts.AddRange(positional);
                     foreach (var sub in r.PropertyPatternClause?.Subpatterns ?? default)
                         parts.Add(Subpattern(subject, sub.ExpressionColon?.Expression ?? sub.NameColon?.Name, sub.Pattern));
                     return "(" + string.Join(" && ", parts) + ")";
@@ -3030,7 +3057,7 @@ namespace Blazor.AutoGen.Generator
                 return _model.GetConstantValue(e, _ct) is { HasValue: true, Value: { } enumValue }
                        && enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue && Equals(f.ConstantValue, enumValue)).ToList() is { Count: 1 } named
                     ? Str(named[0].Name)
-                    : Error(e, "enums are numbers in JavaScript, so their names can't be shown; cast to int or use a switch");
+                    : TextOf(type) is { Write: { } writeEnum } ? writeEnum + "(" + Expr(e) + ")" : Error(e, TextOf(type).Why!);
             var code = Expr(e);
             var number = NumberText(type) + "(" + code + (invariant ? ", true" : "") + ")"; // the culture's decimal separator and minus sign
             if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool } constant)
@@ -3038,8 +3065,7 @@ namespace Blazor.AutoGen.Generator
             if (IsNumeric(type)) return number;
             if (IsBool(type)) return IsNullable(type) ? "$text(" + code + ")" : Wrap(code) + " ? \"True\" : \"False\""; // a null bool? is ""
             if (IsString(type) || IsChar(type) || IsNumeric(type)) return MayBeNull(e) ? Wrap(code) + " ?? \"\"" : code;
-            if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return Wrap(code) + " ?? \"\"";
-            return Error(e, $"'{type.ToDisplayString()}' has no text form in JavaScript");
+            return TextOf(type) is { Write: { } write } ? write + "(" + code + ")" : Error(e, TextOf(type).Why!);
         }
 
         // Whether a value may be null (or undefined) when the code runs. Nullable annotations don't tell: new string[n],
@@ -4645,7 +4671,7 @@ namespace Blazor.AutoGen.Generator
                        || value is BaseObjectCreationExpressionSyntax { Initializer: null or { Expressions.Count: 0 } } made && (made.ArgumentList?.Arguments ?? default).All(a =>
                            _model.GetSymbolInfo(a.Expression, _ct).Symbol is IPropertySymbol { IsStatic: true, ContainingType: { } comparer } && comparer.ToDisplayString() == "System.StringComparer")
                     ? "new $Hash(" + (value is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments: { Count: 1 } compared }
-                                      && _model.GetSymbolInfo(compared[0].Expression, _ct).Symbol is IPropertySymbol { Name: var named } && named.EndsWith("IgnoreCase", StringComparison.Ordinal) ? "true" : "false") + ")"
+                                      && _model.GetSymbolInfo(compared[0].Expression, _ct).Symbol is IPropertySymbol { Name: var named } && named.EndsWith("IgnoreCase", StringComparison.Ordinal) ? "$ci" : "false") + ")"
                     : null;
             if (TextDefault(t) is not { } zero) return null;
             if (value is BaseObjectCreationExpressionSyntax { ArgumentList: null or { Arguments.Count: 0 } }) return Str(zero);
@@ -4797,6 +4823,7 @@ namespace Blazor.AutoGen.Generator
             if (IsNumeric(t) || t.TypeKind == TypeKind.Enum) return "0";
             if (IsChar(t)) return "\"\\0\"";
             if (t is INamedTypeSymbol n && IsDto(n)) return Zeros(n, node); // default(T) runs no constructor
+            if (IsTuple(t)) return "{ " + string.Join(", ", Elements(t).Select(f => ItemName(f) + ": " + Default(f.Type, node))) + " }";
             // A property's, which the methods can't use but JSON (and a JsObject) shows.
             if (TextDefault(t) is { } text) return Str(text);
             if (t.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Decimal) return "0";

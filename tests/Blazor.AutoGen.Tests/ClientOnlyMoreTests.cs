@@ -639,4 +639,65 @@ public sealed class ClientOnlyMoreTests
         SameAsDotnet(js, output, "M.Newer");
     }
 #endif
+
+    [Fact]
+    public void Records_structs_and_tuples_compare_and_write_as_in_dotnet()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                public record R(int A, string? B) { public double? C { get; init; } }
+                public sealed record Tree(string Name, Tree? Left, R? Inner);
+                public record struct Rs(int X, double Y);
+                public struct Pt { public int X { get; set; } public double Y { get; set; } }
+                public class K { public int Id { get; set; } }
+                public record Holds(K Key, List<int> L);
+                public record Empty();
+                public record Base1(int Z); public sealed record Der(int Z, bool W) : Base1(Z);
+                public enum Color { Red, Green = 5 }
+                [Flags] public enum Fl { None = 0, A = 1, B = 2, AB = 3, C = 8 }
+                [ClientOnly]
+                public static partial class Vals
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static (int Sum, string Text) Two(int a, int b) => (a + b, a + "+" + b);
+                    private static (double, (int, char)) Nest() => (1.5, (2, 'c'));
+                    private static string Quad(int x, int y) => (x, y) switch { (0, 0) => "origin", (> 0, > 0) => "I", (_, 0) or (0, _) => "axis", var (a, b) when a == -b => "anti" + a, _ => "other" };
+                    private static string Of(R? r) => r switch { (1, "x") => "1x", (var a, null) => "null" + a, R { C: > 2 } => "c", null => "none", _ => "rest" };
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        R a = new(1, "x"), b = new(1, "x"), c = a with { C = 2 }; R? none = null;
+                        r.Add((a == b) + "," + (a != b) + "," + (a == c) + "," + (none == null) + "," + (a == none) + "," + (none == none) + "," + a.Equals(b) + "," + a.Equals(null) + "," + (new R(1, null) == new R(1, "")));
+                        r.Add(a + "|" + c + "|" + none + "|" + new Empty() + "|" + new Der(1, true) + "|" + $"{new Tree("t", new Tree("l", null, a), null)}");
+                        r.Add((new Tree("t", new Tree("l", null, a), null) == new Tree("t", new Tree("l", null, b), null)) + "," + (new Tree("t", null, a) == new Tree("t", null, c)));
+                        var k = new K(); var l = new List<int>(); r.Add((new Holds(k, l) == new Holds(k, l)) + "," + (new Holds(k, l) == new Holds(new K(), l)) + "," + new Holds(k, l));
+                        r.Add((new Rs(1, 2) == new Rs(1, 2)) + "," + new Rs(1, 2.5) + "," + new Rs(1, double.NaN).Equals(new Rs(1, double.NaN)) + "," + (new Rs(0, 0.0) == new Rs(0, -0.0)) + "," + new Pt { X = 1 }.Equals(new Pt { X = 1 }) + "," + new Pt());
+                        var list = new List<R> { a, c, b }; r.Add(list.IndexOf(b) + "," + list.LastIndexOf(b) + "," + list.Contains(new R(1, "x") { C = 2 }) + "," + list.Remove(b) + "," + list.Count + "," + list.Distinct().Count() + "," + Array.IndexOf(new[] { new Pt { X = 3 } }, new Pt { X = 3 }));
+                        var d = new Dictionary<(int, string), int> { [(1, "a")] = 1 }; d[(1, "a")]++; d.TryAdd((2, "a"), 9);
+                        r.Add(d.Count + "," + d[(1, "a")] + "," + M(() => d[(7, "q")].ToString()) + "," + string.Join(";", d.Keys) + "," + M(() => new Dictionary<R, int>()[a].ToString()));
+                        r.Add(string.Join(";", new[] { (1, "x"), (1, "y"), (1, "x") }.GroupBy(t => t).Select(g => g.Key + "=" + g.Count())) + "|" + new HashSet<Pt> { new Pt { X = 1 }, new Pt { X = 1 } }.Count);
+                        r.Add(string.Join(";", new[] { 1, 2, 3 }.GroupBy(x => new { Odd = x % 2 == 1, Big = x > 2 }).Select(g => g.Key + ":" + g.Count())));
+                        r.Add(string.Join(";", from x in new[] { 1, 2 } join y in new[] { 2, 3 } on new { N = x } equals new { N = y } select x + y) + "|" + new[] { a, b }.SequenceEqual(new[] { b, a }) + "|" + new[] { a }.Union(new[] { b, c }).Count() + "|" + new[] { a, c }.ToLookup(x => x)[b].Count());
+                        // Text.
+                        var col = Color.Green; Color? cn = null; var fl = Fl.A | Fl.C; r.Add(col + "," + $"{col}" + "," + cn + "," + (Color)3 + "," + col.ToString() + "," + fl + "," + (Fl.A | Fl.B) + "," + (Fl)16 + "," + string.Join(",", new[] { Color.Red, Color.Green }) + "," + $"{col,8}|");
+                        r.Add((1, "a", (string?)null, 1.5, 'c', true, 0.1f, Color.Red) + "|" + new { A = 1, B = (string?)null, C = new { D = 2.5 } } + "|" + new Pt() + "|" + k + "|" + l + "|" + new int[0]);
+                        // Tuples.
+                        var t = Two(1, 2); var u = t; u.Sum = 9; var (s, text) = Two(3, 4); (int p, var q) = (5, "q"); r.Add(t.Sum + t.Text + u.Item1 + t.Item2 + s + text + p + q);
+                        int i = 1, j = 2; (i, j) = (j, i); var arr = new[] { 1, 2, 3 }; (arr[0], arr[2]) = (arr[2], arr[0]); var ls = new List<int> { 7, 8 }; (ls[0], _) = (ls[1], 0); r.Add(i + "," + j + "," + string.Join(",", arr) + "," + ls[0]);
+                        var (x1, (y1, z1)) = Nest(); r.Add(x1 + "," + y1 + z1 + "," + Nest() + "," + ((1, 2) == (1, 2)) + "," + ((1, "a") != (1, "b")) + "," + ((double.NaN, 1) == (double.NaN, 1)) + "," + (double.NaN, 1).Equals((double.NaN, 1)));
+                        foreach (var (key, value) in new Dictionary<string, int> { ["k"] = 1, ["m"] = 2 }) r.Add(key + value);
+                        foreach (var (n, m) in new List<(int, string)> { (1, "one") }) r.Add(n + m);
+                        var (ra, rb) = a; r.Add(ra + rb); var fs = new List<Func<int>>(); foreach (var (v, _) in new[] { (1, 0), (2, 0) }) fs.Add(() => v); r.Add(string.Join(",", fs.Select(f => f())));
+                        r.Add(Quad(0, 0) + Quad(1, 1) + Quad(0, 5) + Quad(3, -3) + Quad(-1, -2) + "|" + Of(new R(1, "x")) + Of(new R(2, null)) + Of(new R(2, "z") { C = 3 }) + Of(null) + Of(new R(3, "")));
+                        (int A, Pt P) st = (1, new Pt { X = 1 }); var st2 = st; st2.P = new Pt { X = 5 }; var pc = st.P; pc.X = 7; r.Add(st.P.X + "," + st2.P.X + "," + default((int, string)) + "," + st.Equals((1, new Pt { X = 1 })));
+                        r.Add(string.Join(";", new[] { 1, 2 }.Zip(new[] { "a", "b", "c" })) + "|" + (("a", 1) is ("a", > 0)) + "," + ((object?)null == null));
+                        if (Two(1, 1) is (var ps, { Length: 3 } pt)) r.Add(ps + pt);
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Vals");
+    }
 }

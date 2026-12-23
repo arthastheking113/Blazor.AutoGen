@@ -1528,7 +1528,7 @@ public sealed class ClientOnlyTests
     [InlineData("var l = new List<Eq> { new Eq() }; return l.Contains(new Eq()) ? 1 : 0;", true)]
     [InlineData("var l = new List<EqT>(); return l.IndexOf(new EqT());", true)]
     [InlineData("var l = new List<DerEq>(); return l.IndexOf(new DerEq());", true)]
-    [InlineData("var a = new[] { new { X = 1 } }; return Array.IndexOf(a, new { X = 1 });", true)]
+    [InlineData("var a = new[] { new { X = 1 } }; return Array.IndexOf(a, new { X = 1 });", false)]
     [InlineData("var d = new Two { URL = 1, Url = 2 }; return d.URL;", true)]
     [InlineData("var d = new Named { A = 1 }; return d.A;", true)]
     [InlineData("var d = new Proto { P = 1 }; return d.P;", true)]
@@ -1963,8 +1963,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG031", "[ClientOnly] public partial class Ui { public static void M() { } }")]                // not static
     [InlineData("BAG031", "[ClientOnly] public static partial class Ui { static int count; public static void M() { } }")]
     [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static int Count { get; set; } }")]
-    [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static void M() { } public static void M(int a) { } }")]
-    [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static void M<T>() { } }")]
+    [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static void M() { } public static void M(Element e) { } }")] // both Js.M()
     [InlineData("BAG031", "public static class Outer { [ClientOnly] public static partial class Ui { public static void M() { } } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(long id) { } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.OfType<int>(a).Count(); }")]
@@ -1973,7 +1972,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static char M(char c) { c++; return c; } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { using var x = new System.IO.MemoryStream(); } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { try { } catch (InvalidOperationException) { } } }")]
-    [InlineData("BAG032", "public enum E { A } [ClientOnly] public static partial class Ui { public static string M(E e) => $\"{e}\"; }")]
+    [InlineData("BAG032", "public enum E { A, B = 0 } [ClientOnly] public static partial class Ui { public static string M(E e) => $\"{e}\"; }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(double d) => $\"{d:0.00}\"; }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(string s) { var r = 1..2; return s[r]; } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static char M(char c) { c += (char)1; return c; } }")]
@@ -2361,9 +2360,11 @@ public sealed class ClientOnlyTests
     }
 
     [Theory]
-    [InlineData("compare by value", "public record R(int X); [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a == b; }")]
-    [InlineData("compare by value", "public record struct R(int X); [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a != b; }")]
-    [InlineData("names can't be shown", "public enum E { A } [ClientOnly] public static partial class Ui { private static string M(E[] e) => string.Join(\",\", e); }")]
+    [InlineData("aren't equal in .NET", "public record R(int X); public record D(int X) : R(X); [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a == b; }")]
+    [InlineData("is a field", "public record struct R(int X) { public int F = 1; } [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a != b; }")]
+    [InlineData("writes itself with .NET code", "public record R(int X) { public override string ToString() => \"r\"; } [ClientOnly] public static partial class Ui { private static string M(R a) => $\"{a}\"; }")]
+    [InlineData("doesn't carry its type", "public class A { } public class B : A { } [ClientOnly] public static partial class Ui { private static string M(A a) => a.ToString()!; }")]
+    [InlineData("members of one value", "public enum E { A, B = 0 } [ClientOnly] public static partial class Ui { private static string M(E[] e) => string.Join(\",\", e); }")]
     public void Values_javascript_cant_show_as_dotnet_does_fail_the_build(string reason, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
@@ -3315,8 +3316,8 @@ public sealed class ClientOnlyTests
     }
 
     [Theory]
-    [InlineData("public struct P { public int X { get; set; } } [ClientOnly] public static partial class Ui { private static bool M(List<P> l, P p) => l.Contains(p); }")]
-    [InlineData("public record R(int X); [ClientOnly] public static partial class Ui { private static int M(List<R> l, R r) => l.IndexOf(r); }")]
+    [InlineData("public struct P { public int X; } [ClientOnly] public static partial class Ui { private static bool M(List<P> l, P p) => l.Contains(p); }")]
+    [InlineData("public record R(int X); public record D(int X) : R(X); [ClientOnly] public static partial class Ui { private static int M(List<R> l, R r) => l.IndexOf(r); }")]
     [InlineData("public class Money { public int Cents { get; set; } public static Money operator +(Money a, Money b) => new Money(); } [ClientOnly] public static partial class Ui { private static Money M(Money a, Money b) => a + b; }")]
     [InlineData("public class Money { public int Cents { get; set; } public static implicit operator int(Money m) => m.Cents; } [ClientOnly] public static partial class Ui { private static int M(Money a) => a; }")]
     [InlineData("public class Money { public int Cents { get; set; } public static explicit operator int(Money m) => m.Cents; } [ClientOnly] public static partial class Ui { private static int M(Money a) => (int)a; }")]
