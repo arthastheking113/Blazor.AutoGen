@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Blazor.AutoGen.Generator
 {
@@ -101,11 +102,29 @@ namespace Blazor.AutoGen.Generator
         private string? OwnMethod(IMethodSymbol m, SyntaxNode node)
         {
             m = m.PartialImplementationPart ?? m;
-            var declaration = Source(m).Select(r => r.GetSyntax(_ct)).OfType<BaseMethodDeclarationSyntax>().FirstOrDefault(d => d.Body is not null || d.ExpressionBody is not null);
+            SyntaxNode? declaration = null;
+            BaseParameterListSyntax? list = null;
+            BlockSyntax? block = null;
+            ExpressionSyntax? expression = null;
+            foreach (var d in Source(m).Select(r => r.GetSyntax(_ct)))
+            {
+                (list, block, expression) = d switch
+                {
+                    BaseMethodDeclarationSyntax x => (x.ParameterList, x.Body, x.ExpressionBody?.Expression),
+                    // (An indexer's accessor: its body, or the indexer's own expression.)
+                    AccessorDeclarationSyntax x => (d.FirstAncestorOrSelf<IndexerDeclarationSyntax>()?.ParameterList, x.Body, x.ExpressionBody?.Expression),
+                    ArrowExpressionClauseSyntax x => (d.FirstAncestorOrSelf<IndexerDeclarationSyntax>()?.ParameterList, null, x.Expression),
+                    _ => ((BaseParameterListSyntax?)null, (BlockSyntax?)null, (ExpressionSyntax?)null),
+                };
+                if (block is null && expression is null) continue;
+                declaration = d;
+                break;
+            }
             if (!CanOwn) { Error(node, NotInBrowser(m)); return null; }
             if (declaration is null)
             {
-                Error(node, $"'{m.ContainingType.Name}.{m.Name}' is compiled in another project, which doesn't record its data types' methods; put it in a [ClientOnly] class there");
+                Error(node, Source(m.ContainingType).Length > 0 ? $"'{m.ContainingType.Name}.{m.Name}' is written by the compiler, and isn't translated"
+                    : $"'{m.ContainingType.Name}.{m.Name}' is compiled in another project, which doesn't record its data types' methods; put it in a [ClientOnly] class there");
                 return null;
             }
             var closed = Closed(m);
@@ -115,12 +134,14 @@ namespace Blazor.AutoGen.Generator
             return OwnName(closed.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + (closed.IsGenericMethod ? "<" + string.Join(",", closed.TypeArguments.Select(TypeText)) : ""), (name, sb) => Closing(closed.ContainingType, closed, () => Apart(m.IsStatic ? null : "$this", () =>
             {
                 Use(declaration.SyntaxTree);
-                foreach (var p in m.Parameters) CheckType(p.Type, declaration.ParameterList.Parameters[p.Ordinal], $"parameter '{p.Name}'");
-                var parameters = Parameters(m.Parameters, declaration.ParameterList);
+                foreach (var p in m.Parameters.Where(p => p.Ordinal < list?.Parameters.Count)) CheckType(p.Type, list!.Parameters[p.Ordinal], $"parameter '{p.Name}'");
+                var parameters = Parameters(m.Parameters, list);
                 var w = new Writer(1);
                 w.Line($"{(m.IsAsync ? "async " : "")}{name}({(m.IsStatic ? parameters : parameters.Length == 0 ? "$this" : "$this, " + parameters)}) {{");
                 w.Indent++;
-                Body(m, declaration.Body, declaration.ExpressionBody?.Expression, w);
+                // (.NET runs a struct's iterator and async method on a copy of it.)
+                if (m is { IsStatic: false, ContainingType.IsValueType: true } && (m.IsAsync || Yields(block))) w.Line("$this = " + Copy(m.ContainingType, "$this") + ";");
+                Body(m, block, expression, w);
                 w.Indent--;
                 w.Line("},");
                 sb.Append(w);
@@ -139,6 +160,9 @@ namespace Blazor.AutoGen.Generator
             if (self is null) return Error(node, "the object can't be resolved");
             if (self.Length > 0 && self[0] == Binding) { _guard = true; self = self.Substring(1); }
             var target = !type.IsValueType ? "$self(" + self + ")" : OnCopy(node, m) ? Copy(type, self) : self;
+            // p.F.Add(p.Next()): Next may put another struct where F is, and .NET calls Add on the one there then.
+            if (type.IsValueType && node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: var place } } called && !OnCopy(node, m) && called.ArgumentList.Arguments.Any(a => StructMayBeReplaced(place, a.Expression)))
+                return OwnMethod(m, node) is { } there ? "(($e, ...$x) => " + there + "($e(), ...$x))(" + string.Join(", ", new[] { Place(place) }.Concat(args)) + ")" : "undefined";
             var all = new[] { target }.Concat(args);
             // base.M() is the base's own, whatever the object is.
             var atBase = node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } };
@@ -146,17 +170,53 @@ namespace Blazor.AutoGen.Generator
             return table.Length == 0 ? "undefined" : "$virtual(" + table + ", " + string.Join(", ", all) + ")";
         }
 
+        // names.Select(shop.Price), names.Select(Shop.Tidy): a data type's own method as a function; its object is read (and a struct
+        // copied) here, once. Null for another method.
+        private string? OwnGroup(IMethodSymbol m, SyntaxNode node)
+        {
+            if (m.MethodKind != MethodKind.Ordinary || m.ReducedFrom is not null || m.ContainingType.IsStatic || !IsAppCode(m.ContainingType) || !(IsDto(m.ContainingType) || m.ContainingType.TypeKind == TypeKind.Interface)
+                || m.Parameters.Any(p => p.RefKind != RefKind.None)) return null;
+            var receiver = (node as MemberAccessExpressionSyntax)?.Expression;
+            if (receiver is BaseExpressionSyntax) return null;
+            var names = m.Parameters.Select((_, i) => "$a" + i).ToList();
+            var args = m.Parameters.Select((p, i) => IsStructDto(p.Type) ? Copy(p.Type, names[i]) : names[i]).ToList();
+            if (OwnCall(m, m.IsStatic ? null : "$o", args, node) is not { } call) return null;
+            var function = "(" + string.Join(", ", names) + ") => " + call;
+            if (m.IsStatic) return "(" + function + ")";
+            var self = receiver is null ? _self : Expr(receiver);
+            if (self is null) return Error(node, "the object can't be resolved");
+            return "(($o) => " + function + ")(" + (m.ContainingType.IsValueType ? Copy(m.ContainingType, self) : "$target(" + self + ")") + ")";
+        }
+
+        // obj[i] of a type with an indexer of its own.
+        private string OwnIndexer(IPropertySymbol p, ElementAccessExpressionSyntax ea, bool write)
+        {
+            if (Dispatched(p) || p.ContainingType.TypeKind == TypeKind.Interface) return Error(ea, $"'{p.ContainingType.Name}'s indexer is virtual or an interface's, which isn't supported; write a method");
+            if (!IsDto(p.ContainingType) || _model.GetOperation(ea, _ct) is not IPropertyReferenceOperation operation) return Error(ea, "this indexer can't be translated");
+            var self = Expr(ea.Expression);
+            if (p.ContainingType.IsValueType && !write && p.GetMethod is { } reads && OnCopy(ea, reads)) self = Copy(p.ContainingType, self);
+            var args = string.Concat(Arguments(operation.Arguments, ea.ArgumentList).Select(a => ", " + a));
+            string? get = null;
+            if (p.GetMethod is { } getter && (get = OwnMethod(getter, ea)) is null) return "undefined";
+            if (!write) return get + "(" + (p.ContainingType.IsValueType ? self : "$self(" + self + ")") + args + ")";
+            if (p.SetMethod is not { } setter) return Error(ea, $"'{p.ContainingType.Name}'s indexer has no setter");
+            return OwnMethod(setter, ea) is { } set ? "$indexed(" + (get ?? "null") + ", " + set + ", " + self + args + ").v" : "undefined";
+        }
+
         // Whether a struct's method that may change it is called on a copy: of what a property or an indexer gives, not on a variable
         // (a foreach's own too: it can't be assigned, but its methods change it) or an array's element. (What a call gives is a copy already.)
         private bool OnCopy(SyntaxNode call, IMethodSymbol m)
         {
             if (m.IsReadOnly || m.ContainingType.IsReadOnly) return false;
+            // (A getter: only one that may change something.)
+            if (m.MethodKind == MethodKind.PropertyGet && !(m.AssociatedSymbol is IPropertySymbol got && Source(got).SelectMany(r => r.GetSyntax(_ct).DescendantNodes())
+                    .Any(n => n is AssignmentExpressionSyntax or InvocationExpressionSyntax || n.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression or SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression))) return false;
             var receiver = call is InvocationExpressionSyntax inv ? inv.Expression switch
             {
                 MemberAccessExpressionSyntax ma => ma.Expression,
                 MemberBindingExpressionSyntax => call.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault()?.Expression,
                 _ => null,
-            } : null;
+            } : (call as MemberAccessExpressionSyntax)?.Expression ?? (call as ElementAccessExpressionSyntax)?.Expression;
             if (receiver is null || Fresh(receiver)) return false;
             return call is InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax } || !IsVariable(receiver);
 

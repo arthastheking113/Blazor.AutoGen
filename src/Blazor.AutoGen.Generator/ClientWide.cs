@@ -270,6 +270,26 @@ namespace Blazor.AutoGen.Generator
             const $strInsert = (s, i, t) => { $notNull(t, "value"); if (i < 0 || i > s.length) throw $past("startIndex", i >>> 0, s.length); return s.slice(0, i) + t + s.slice(i); };
             const $past = (p, v, max) => new Error(p + " ('" + $numI(v) + "') must be less than or equal to '" + $numI(max) + "'. (Parameter '" + p + "')\nActual value was " + $numI(v) + ".");
             const $target = o => { if (o == null) throw new Error("Delegate to an instance method cannot have null 'this'."); return o; };
+            // A static readonly field: its value, or what its initializer threw, for the page.
+            const $once = (key, type, make) => {
+              const all = $B.$s ??= {}; let r = all[key];
+              if (!r) { try { r = { v: make() }; } catch { r = { e: $ex("TypeInitializationException", new Error("The type initializer for '" + type + "' threw an exception.")) }; } all[key] = r; }
+              if (r.e) throw r.e; return r.v;
+            };
+            const $indexed = (get, set, o, ...a) => ({ get v() { return get($self(o), ...a); }, set v(x) { set($self(o), ...a, x); } });
+            const $arrCopy = (a, i, b, j, n, each, list) => {
+              $notNull(a, "sourceArray"); const bad = m => $ex("ArgumentException", new Error(m)), short = (s, p) => bad(s + " array was not long enough. Check the " + s.toLowerCase() + " index, length, and the array's lower bounds. (Parameter '" + p + "')");
+              if (list && a.length - i < n) throw bad("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+              $notNull(b, "destinationArray"); n ??= a.length; $nonNeg(n, "length");
+              for (const [x, p] of [[i, "sourceIndex"], [j, "destinationIndex"]]) if (x < 0) throw new Error(p + " ('" + $numI(x) + "') must be greater than or equal to '0'. (Parameter '" + p + "')\nActual value was " + $numI(x) + ".");
+              if (i + n > a.length) throw short("Source", "sourceArray"); if (j + n > b.length) throw short("Destination", "destinationArray");
+              a.slice(i, i + n).forEach((x, k) => { b[j + k] = each ? each(x) : x; });
+            };
+            const $random = (r, from, to) => {
+              if (from == null) { $nonNeg(to, "maxValue"); from = 0; } if (from > to) throw $ex("ArgumentOutOfRangeException", new Error("'minValue' cannot be greater than maxValue. (Parameter 'minValue')"));
+              return from + Math.floor($self(r).random() * (to - from));
+            };
+            const $resize = (r, n, zero) => { if (n < 0) throw new Error("Non-negative number required. (Parameter 'newSize')"); const a = r.v; if (a?.length !== n) r.v = Array.from({ length: n }, (_, i) => i < a?.length ? a[i] : zero()); };
             const $strRemove = (s, i, n) => {
               if (n === undefined) { if (i < 0 || i > s.length) throw new Error((i < 0 ? "StartIndex cannot be less than zero" : "startIndex cannot be larger than length of string") + ". (Parameter 'startIndex')"); return s.slice(0, i); }
               $nonNeg(n, "count"); $nonNeg(i, "startIndex"); if (n > s.length - i) throw $past("count", n, s.length - i); return s.slice(0, i) + s.slice(i + n);

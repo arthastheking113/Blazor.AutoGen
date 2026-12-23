@@ -272,6 +272,11 @@ namespace Blazor.AutoGen.Generator
                             why = $"'{n.Name}.{p.Name}' is computed by .NET code, and the record's text shows it; write the properties";
                             return "0";
                         }
+                    if (Bases(n).Any(b => Source(b).Length == 0 && new[] { SymbolKind.Field, SymbolKind.Property }.All(k => shown.Any(m => m.Kind == k && SymbolEqualityComparer.Default.Equals(m.ContainingType, b)))))
+                    {
+                        why = $"'{n.Name}' has public fields beside its properties and is compiled in another project, where the order its text shows them in isn't known; make them properties";
+                        return "0";
+                    }
                     return Written(n.Name + " { ", shown.Select(m => m is IFieldSymbol f ? (f.Name + " = ", f.Type, SlotAccess(f)) : m is not IPropertySymbol p ? default : (p.Name + " = ", p.Type, IsData(p) || Getter(p) ? Access(p) : "\u0003" + Computed(p, p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).FirstOrDefault() ?? _model.SyntaxTree.GetRoot(_ct)))), shown.Count > 0 ? " }" : "}", out why);
                 }
             }

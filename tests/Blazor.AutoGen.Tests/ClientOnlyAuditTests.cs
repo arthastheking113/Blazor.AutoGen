@@ -191,7 +191,7 @@ public sealed class ClientOnlyAuditTests
     public void Internal_types_shown_to_the_app_are_recorded()
     {
         const string types = "internal class X1 { public string N { get; set; } = \"init\"; public X1() { K = 3; } public int K { get; set; } }";
-        foreach (var (source, count) in new[] { ("[assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"App\")]\n" + types, 2), (types, 0) })
+        foreach (var (source, count) in new[] { ("[assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"App\")]\n" + types, 3), (types, 0) }) // (its two values, and how records are written)
         {
             var compilation = Compile("", ProjectKind.PlainClient, name: "Types").AddSyntaxTrees(CSharpSyntaxTree.ParseText(source, GeneratorTests.ParseOptions, path: "T.cs"));
             Driver().RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);

@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,745 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,778 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1502,7 +1502,8 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   (`1.10m` is `1.10`), rounding and overflow, in arithmetic, casts, `Math`, text, LINQ and JSON.
 * **Dates and times.** `DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly` and `TimeOnly` count .NET's ticks: arithmetic,
   comparisons, `AddMonths`, `Kind`, `ToLocalTime` and `ToUniversalTime` in the browser's time zone, every standard and custom
-  format, `ParseExact` and `TryParseExact`, and JSON. `DateTime.Now` is precise to the millisecond.
+  format, `ParseExact` and `TryParseExact`, and JSON. `DateTime.Now` is precise to the millisecond. The calendar is always the
+  Gregorian one: where a language has another (Thai, Arabic of Saudi Arabia, Persian), .NET writes the year `2568` and the script `2025`.
 * **Values compared by value.** Records, structs, tuples and anonymous types are equal, and are keys and found in lists, by their
   members (two records only when they are of one type, `Circle` and `Square` told apart), and write themselves as .NET writes them (`Point { X = 1, Y = 2 }`, `(1, a)`), enums by their names.
 * **Text** is ordered, compared and searched by the culture's rules where .NET does it (`OrderBy(x => x.Name)`, `Sort`,
@@ -1657,16 +1658,18 @@ Of .NET's own members, these work:
 * **`string`:** `new string('-', 20)` and `new string(chars)`, its indexer, `Length`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `IndexOfAny`, `LastIndexOfAny`,
   `Substring`, `Insert`, `Remove`, `Concat`, `ToCharArray`, `Replace`, `Split` (every separator, count and option), `Trim`, `PadLeft`, `PadRight`, `ToUpper`, `ToLower`,
   `Equals`, `CompareTo`, `string.Compare`, `CompareOrdinal`, `Join`, `Format` (with a constant format), `IsNullOrEmpty`,
-  `IsNullOrWhiteSpace`, `Empty`; and `StringBuilder`.
+  `IsNullOrWhiteSpace`, `Empty`; and `StringBuilder` (not its indexer, nor `AppendFormat`).
 * **`char`:** the categories (`IsDigit`, `IsLetter`, `IsWhiteSpace`...), the `IsAscii` ones, `IsBetween`, `ToUpper`, `ToLower`, `c++`.
   (The categories are the browser's Unicode tables, whose version may be newer than .NET's.)
 * **Numbers:** `Parse` and `TryParse` of `int`, `long`, `ulong`, `double` and `decimal`, `CompareTo`, `Equals`, `ToString`, `Math`, and
-  `decimal`'s own functions; `bool.Parse` and `TryParse`, `Convert.ToInt32`, `ToDouble` and `ToBoolean` of the usual types. With a
+  `decimal`'s own functions; `bool.Parse` and `TryParse`, `Random.Shared` and `new Random()`
+  (`Next`, `NextDouble`; not one with a seed), `Convert.ToInt32` of a text or a `bool`, `ToDouble` of a text or an `int`, `ToBoolean` of an `int`. With a
   `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`, `Float | AllowThousands`), and `Float`.
 * **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()`, `GetNames<T>()`, `IsDefined`,
   `Parse<T>` and `TryParse<T>`; `ArgumentNullException.ThrowIfNull`, `ArgumentException.ThrowIfNullOrEmpty`,
   `ArgumentOutOfRangeException.ThrowIfNegative` and the like, with .NET's messages.
-* **Lists and arrays:** all of `List<T>`'s everyday methods, and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find` and the like. In
+* **Lists and arrays:** all of `List<T>`'s everyday methods, and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find`,
+  `Copy`, `CopyTo`, `Resize`, `Clone` and the like. In
   C# 14, an array's span methods too (`IndexOf`, `StartsWith`, `Sort`...).
 * **`Dictionary<TKey, TValue>`, `HashSet<T>`, `Queue<T>` and `Stack<T>`**, in .NET's order: a removed key's place is taken by the
   next one added. A change during a `foreach` throws where .NET throws.
@@ -1680,16 +1683,22 @@ Of .NET's own members, these work:
 * **`Uri.EscapeDataString`**, `Guid.NewGuid`, `Environment.NewLine` (`\n`, as in the browser's .NET).
 
 **Your data types** bring what they do along: fields and a primary constructor's parameters (kept in the object, private ones too,
-and never in its JSON), computed properties (`Total => Qty * Price`), methods, operators and conversions, virtual and interface calls
+and never in its JSON), computed properties (`Total => Qty * Price`), methods, indexers, operators and conversions, virtual and interface calls
 (properties and default methods too), `ToString`, `Deconstruct`, and the order of an `IComparable<T>`. Generic ones (`Cache<T>`,
 `Result<T>.Map<U>(...)`) are written out for each set of types they're used with; a struct of yours or a tuple as their `T` is a build error where
 a method of theirs is called. An object of a class that derives from another, or that another derives from, knows its
 type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfType<Circle>()`, `shape.GetType().Name` and overrides work. A computed property of a type in another
-project works too (that project records it); a method of one doesn't: put it in a `[ClientOnly]` class there.
+project works too (that project records it), unless it uses the `T` of a generic type or reads itself on another object; a method, an
+operator, an indexer or a `static readonly` field of one doesn't: put it in a `[ClientOnly]` class there. Build that project with the same version of Blazor.AutoGen:
+what an older one recorded is used where it still means the same, and is a build error where it doesn't.
 
-A `static readonly` field, of the `[ClientOnly]` class or of a data type, is made when it's first read, once for the page; a static
+Your own exceptions carry their auto-properties (`catch (OrderException e) when (e.Code == 5)`), when their constructors only pass a
+message on and set those properties.
+
+A `static readonly` field, of the `[ClientOnly]` class or of a data type, and a `static T X { get; } = ...`, is made when it's first read, once for the page. (.NET makes all of a
+type's at once: when one of them throws, the others can't be read there, and here they can. One that reads another written below it is a build error.) A static
 computed property (`static string Title => ...`) and types nested in the class work too. A method of .NET's can be passed as it is where
-it's simple enough (`words.Where(string.IsNullOrEmpty)`, `texts.Select(int.Parse)`, `items.ForEach(list.Add)`); else write the lambda.
+it's simple enough (`words.Where(string.IsNullOrEmpty)`, `texts.Select(int.Parse)`, `items.ForEach(list.Add)`); else write the lambda. A method of your data types can too (`orders.Where(filter.Matches)`).
 
 Your own browser APIs can be added with `[BrowserType]` and `[JsTemplate("...")]`, the way the types above are written.
 

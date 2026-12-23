@@ -526,4 +526,106 @@ public sealed partial class ClientOnlySameTests
         int? a = null; double? d = 2.345; L("" + a?.ToString("D3") + d?.ToString("F1", CultureInfo.InvariantCulture) + (a?.ToString() == null) + a.GetValueOrDefault(3).ToString("D2")); DateTime? t = new DateTime(2024, 5, 6); L(t?.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture) + t.GetValueOrDefault().Day);
         """)]
     public void Everyday_edges_run_as_in_dotnet(string name, string body) => Same(name, Everyday_edgesTypes, body);
+
+    // State only a constructor, an override or an operator uses, through a method nothing names; a struct's iterator, async method and getter on a copy; static fields that throw.
+    private const string State_reached_indirectlyTypes = """
+        public class I1 { private int n; public int Out; public I1() { Reset(); } void Reset() { n++; Out = n; } }
+        public class Cntr { private int k = 10; public int Up() { k++; return k; } } public abstract class Anim { public abstract string Say(); public override string ToString() => "an:" + Say(); } public class Dog : Anim { Cntr c = new(); public override string Say() => "w" + c.Up(); }
+        public class Opn { private int _q = 2; private int Bump() => ++_q; public static int operator +(Opn a, int b) => a.Bump() + b; public static implicit operator int(Opn a) => a.Bump() * 100; } public class Pap { private int V { get; set; } = 6; int Z() => V; public int W { get; } public Pap() { W = Z(); } }
+        public class Lexer(string s) { private int _i; public string? Next() { while (_i < s.Length && s[_i] == ' ') _i++; if (_i >= s.Length) return null; var from = _i; while (_i < s.Length && s[_i] != ' ') _i++; return s[from.._i]; } } public class Parser { private readonly List<string> _t = new(); public Parser(string s) { var l = new Lexer(s); while (l.Next() is { } t) _t.Add(t); } public string All => string.Join("|", _t); }
+        public struct SI { public int N; public IEnumerable<int> E() { N++; yield return N; } public async Task B() { N = 50; await Task.CompletedTask; } public int Nx => ++N; }
+        public class Bad { public static readonly int V = int.Parse("x"); public static readonly int W = 3; } public class Ord { public static readonly int A = B + 1; public static readonly int B = 2; }
+        public struct Pq { public int X; } public class Hb { public Pq F; public int Rst() { F = new Pq { X = 100 }; return 1; } } public class Hg { public readonly SI R; public SI P { get; set; } }
+        public class Repo<T, K> where K : notnull { private readonly Dictionary<K, T> all = new(); public void Put(K k, T v) => all[k] = v; public virtual int Cnt => all.Count; public virtual string Txt => $"{all.Count}{typeof(T).Name}"; public static int Sz => 4; }
+        """;
+
+    [Theory]
+    [InlineData("init", """
+        L("" + new I1().Out + new Dog() + new Pap().W); L("" + (new Opn() + 1)); int z = new Opn(); L("" + z);
+        """)]
+    [InlineData("lexer", """
+        L(new Parser("a bb  c").All);
+        """)]
+    [InlineData("siter", """
+        var s = new SI { N = 1 }; var e = s.E(); L(string.Join(",", e) + string.Join(",", e) + s.N);
+        """)]
+    [InlineData("sasync", """
+        public static async Task<string> Run() { var s = new SI { N = 1 }; await s.B(); return "" + s.N; }
+        """)]
+    [InlineData("sget", """
+        var h = new Hg { P = new SI { N = 3 } }; L("" + h.P.Nx + h.P.N + h.R.Nx + h.R.N); var l = new List<SI> { new SI { N = 5 } }; L("" + l[0].Nx + l[0].N); var a = new[] { new SI() }; L("" + a[0].Nx + a[0].N);
+        """)]
+    [InlineData("stat2", """
+        try { L("" + Bad.V); } catch (FormatException) { L("fmt"); } catch (TypeInitializationException e) { L("tie" + e.Message); }
+        """)]
+    [InlineData("repl", """
+        var b = new Hb(); b.F.X = b.Rst(); L("" + b.F.X); b.F.X += b.Rst(); L("" + b.F.X);
+        """)]
+    [InlineData("gvirt", """
+        var r = new Repo<string, int>(); r.Put(1, "a"); L("" + r.Cnt + r.Txt + Repo<int, int>.Sz);
+        """)]
+    public void State_reached_indirectly_run_as_in_dotnet(string name, string body) => Same(name, State_reached_indirectlyTypes, body);
+
+    // A data type's methods passed as delegates, its indexers, exceptions with properties, static { get; } = values, and arrays copied and resized.
+    private const string Method_groups_indexers_and_arraysTypes = """
+        public class Sh { public int K = 2; public int Dbl(int x) => x * K; public static string Neg(int x) => "-" + x; public void Log(int x) { K += x; } public IEnumerable<int> All(int[] a) => a.Select(Dbl); public virtual string V(int x) => "v" + x; }
+        public class Sh2 : Sh { public override string V(int x) => "w" + x + K; }
+        public struct Ct { public int N; public int Next(int x) => N += x; public static Ct Up(Ct c) { c.N++; return c; } }
+        public class AppEx : Exception { public int Code { get; } public string? Hint { get; init; } public AppEx(string m, int code) : base(m + "!") { Code = code; } }
+        public class Sub(string m, List<string> all) : AppEx(m, all.Count) { public List<string> All { get; } = all; public DateTime At { get; set; } = new(2024, 1, 2); }
+        public class Col { public string Name { get; } public Col(string n) { Name = n; } public static Col Blue { get; } = new("blue"); public static readonly List<Col> All = new() { Blue, new("red") }; }
+        public class Grid { private readonly int[] _c = new int[6]; public int this[int x, int y] { get => _c[y * 3 + x]; set => _c[y * 3 + x] = value; } public string this[string k] => k + _c.Sum(); }
+        public class Bag<T> { private readonly List<T> _l = new(); public void Add(T x) => _l.Add(x); public T this[int i] { get { return _l[i]; } set { _l[i] = value; } } }
+        public class Hold { public Ct F; public int Rst() { F = new Ct { N = 100 }; return 1; } } public class Shelf { public Bag<int> B { get; } = new(); }
+        """;
+
+    [Theory]
+    [InlineData("groups", """
+        var s = new Sh(); var a = new[] { 1, 2 }; L(string.Join(",", a.Select(s.Dbl)) + string.Join(",", a.Select(Sh.Neg)) + string.Join(",", s.All(a))); a.ToList().ForEach(s.Log); L("" + s.K);
+        Sh v = new Sh2(); Func<int, string> f = v.V; v = new Sh(); L(f(1) + v.V(2)); Sh? no = null; M(() => { Func<int, int> g = no!.Dbl; return "x"; });
+        var c = new Ct { N = 1 }; Func<int, int> n = c.Next; n(1); L("" + n(1) + c.N); var cs = new List<Ct> { c }; L("" + cs.Select(Ct.Up).First().N + cs[0].N);
+        """)]
+    [InlineData("ex", """
+        try { throw new AppEx("m", 5) { Hint = "h" }; } catch (AppEx e) when (e.Code == 5) { L(e.Message + e.Code + e.Hint); }
+        try { throw new Sub("s", new() { "a", "b" }); } catch (AppEx e) { L(e.Message + e.Code + (e.Hint ?? "null") + (e is Sub { All: var q } b ? string.Join(",", q) + b.At.Year : "")); }
+        """)]
+    [InlineData("stat", """
+        L(Col.Blue.Name + Col.All.Count + ReferenceEquals(Col.Blue, Col.All[0]));
+        """)]
+    [InlineData("index", """
+        var g = new Grid(); g[1, 1] = 4; g[1, 1] += 3; g[0, 0]++; L("" + g[1, 1] + g[0, 0] + g["s"]); M(() => "" + g[9, 9]); var b = new Bag<string>(); b.Add("x"); b[0] += "y"; L(b[0]); M(() => b[3]); var bi = new Bag<int?>(); bi.Add(null); bi[0] ??= 4; L("" + bi[0]);
+        var sh = new Shelf(); sh.B.Add(3); sh.B[0] *= 5; L("" + sh.B[0] + (sh.B[0] = 8) + sh.B[0]--  + sh.B[0]);
+        """)]
+    [InlineData("arrays", """
+        int[] a = { 1, 2, 3 }, b = new int[2]; Array.Copy(a, b, 2); L(string.Join(",", b)); Array.Copy(a, 0, a, 1, 2); L(string.Join(",", a)); a.CopyTo(new int[5], 1); Array.Resize(ref a, 5); L(string.Join(",", a)); Array.Resize(ref a, 1); L("" + a.Length); var d = (int[])a.Clone(); d[0] = 9; L("" + a[0] + d[0]);
+        var l = new List<int> { 1, 2, 3 }; l.CopyTo(0, b, 1, 1); L(string.Join(",", b)); int[]? no = null;
+        void T(Action x) { try { x(); L("ok"); } catch (ArgumentOutOfRangeException e) { L("range" + e.Message); } catch (ArgumentNullException e) { L("null" + e.Message); } catch (ArgumentException e) { L("arg" + e.Message); } }
+        T(() => Array.Copy(a, b, -1)); T(() => Array.Copy(a, new int[9], 5)); T(() => Array.Copy(l.ToArray(), b, 3)); T(() => Array.Copy(no!, b, 1)); T(() => Array.Copy(a, no!, 1)); T(() => Array.Copy(a, -1, b, 0, 1)); T(() => Array.Copy(a, 0, b, -1, 1)); T(() => a.CopyTo(b, -1)); T(() => l.CopyTo(b)); T(() => l.CopyTo(no!)); T(() => l.CopyTo(2, b, 0, 2)); T(() => l.CopyTo(-1, b, 0, 1)); T(() => l.CopyTo(0, b, 1, 2)); T(() => Array.Resize(ref a, -1)); Array.Resize(ref no, 2); L("" + no!.Length);
+        """)]
+    [InlineData("arrstruct", """
+        var a = new[] { new Ct { N = 1 } }; var b = new Ct[2]; Array.Copy(a, b, 1); b[0].N = 5; var c = (Ct[])a.Clone(); c[0].N = 7; Array.Resize(ref b, 3); b[2].N++; L("" + a[0].N + b[0].N + b[2].N);
+        """)]
+    [InlineData("repl", """
+        void Z(ref int x, Hold h) { h.Rst(); x += 5; } var b = new Hold(); b.F.Next(b.Rst()); L("" + b.F.N); b.F.N = 1; Z(ref b.F.N, b); L("" + b.F.N);
+        """)]
+    public void Method_groups_indexers_and_arrays_run_as_in_dotnet(string name, string body) => Same(name, Method_groups_indexers_and_arraysTypes, body);
+
+    // Random numbers in their range; exceptions whose constructors call each other; a generic base's computed properties.
+    private const string Random_and_own_exceptionsTypes = """
+        public record Rk(int A); public class J1(int age) { public int Age => age; } public class Tn { public int B { get; set; } public (int, int) K => (B, 1); }
+        public abstract class Bx<T> { protected readonly List<T> L = new(); public abstract string S { get; } } public class Bi : Bx<int> { public Bi() { L.Add(3); } public override string S => string.Join(",", L) + L.Contains(3); }
+        public class NotFound(string what) : Exception { public string What { get; } = what; } public class Limit : Exception { public decimal Max { get; private set; } public Limit(decimal max) => Max = max; public Limit() : this(1.5m) { } }
+        """;
+
+    [Theory]
+    [InlineData("rnd", """
+        var r = new Random(); var ok = true; for (var i = 0; i < 200; i++) { var x = r.Next(5); var y = Random.Shared.Next(-3, 3); var z = r.NextDouble(); ok &= x is >= 0 and < 5 && y is >= -3 and < 3 && z is >= 0 and < 1 && r.Next() >= 0; } L("" + ok + r.Next(4, 5)); M(() => "" + r.Next(-1)); M(() => "" + r.Next(3, 1)); try { r.Next(3, 1); } catch (ArgumentOutOfRangeException) { L("range"); }
+        """)]
+    [InlineData("gen", """
+        Bx<int> b = new Bi(); L(b.S);
+        """)]
+    [InlineData("exs", """
+        try { throw new NotFound("k"); } catch (NotFound e) { L(e.What + e.Message); } try { throw new Limit(); } catch (Limit e) { L($"{e.Max}"); } try { throw new Limit(2m); } catch (Exception e) when (e is Limit { Max: > 1 } l) { L($"{l.Max}"); }
+        """)]
+    public void Random_and_own_exceptions_run_as_in_dotnet(string name, string body) => Same(name, Random_and_own_exceptionsTypes, body);
 }

@@ -35,7 +35,9 @@ namespace Blazor.AutoGen.Generator
                 IdentifierNameSyntax id => _model.GetSymbolInfo(id, _ct).Symbol,
                 _ => null,
             };
-            // An object's field: the object held, as C# takes the field's address once.
+            // An object's field: the object held, as C# takes the field's address once. (In a struct: what's in the struct's place.)
+            if (e is MemberAccessExpressionSyntax inside && _model.GetSymbolInfo(e, _ct).Symbol is IFieldSymbol { ContainingType.IsValueType: true } part && IsOwnField(part))
+                return "(($h) => (" + Accessors("$h()" + SlotAccess(part)) + "))(" + Place(inside.Expression) + ")";
             if (e is IdentifierNameSyntax or MemberAccessExpressionSyntax && _model.GetSymbolInfo(e, _ct).Symbol is IFieldSymbol field && IsOwnField(field))
                 return "(($h) => (" + Accessors("$h" + SlotAccess(field)) + "))(" + (e is MemberAccessExpressionSyntax through ? "$self(" + Expr(through.Expression) + ")" : _self ?? "$this") + ")";
             if (symbol is IParameterSymbol kept && CapturedAccess(kept) is { } keptAccess) return "(($h) => (" + Accessors("$h" + keptAccess.Substring(_self!.Length)) + "))(" + _self + ")";
@@ -166,6 +168,33 @@ namespace Blazor.AutoGen.Generator
                 ? Wrap(Expr(ma.Expression)) + ".tryTake(" + (m.Name == "TryPeek" ? "true" : "false") + ", " + (OutTarget(ArgumentSyntaxFor(operation, 0), inv) is { Length: > 0 } set ? m.Name == "TryPeek" && IsStructDto(m.ContainingType.TypeArguments[0]) ? "$x => (" + set.Substring(2) + ")(" + Copy(m.ContainingType.TypeArguments[0], "$x") + ")" : set.Substring(2) : "null") + ", " + Default(m.ContainingType.TypeArguments[0], inv) + ")"
                 : null;
 
+        // Array.Copy(a, b, n), a.CopyTo(b, i), list.CopyTo(b), Array.Resize(ref a, n) and (T[])a.Clone(). Null for another method.
+        private string? ArrayMove(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            if (operation is null || !(m.ContainingType.SpecialType == SpecialType.System_Array && m.Name is "Copy" or "CopyTo" or "Resize" or "Clone" || m.Name == "CopyTo" && IsList(m.ContainingType))) return null;
+            var given = operation.Arguments.OrderBy(a => a.Parameter?.Ordinal).Select(Written).OfType<ExpressionSyntax>().ToList();
+            var receiver = m.IsStatic ? null : (inv.Expression as MemberAccessExpressionSyntax)?.Expression;
+            if (given.Count != m.Parameters.Length || !m.IsStatic && receiver is null || m.Parameters.Any(p => p.Type.SpecialType == SpecialType.System_Int64)) return null;
+            ITypeSymbol? Item(ExpressionSyntax e) => ElementType(_model.GetTypeInfo(e, _ct).Type);
+            if (Item(receiver ?? given[0]) is not { } item) return null;
+            var copy = IsStructDto(item) ? "$v => " + Copy(item, "$v") : null;
+            var self = receiver is null ? "" : "$self(" + Expr(receiver) + ")";
+            if (m.Name == "Clone") return self + (copy is null ? ".slice()" : ".map(" + copy + ")");
+            if (m.Name == "Resize") return "$resize(" + RefArgument(given[0], inv) + ", " + Expr(given[1]) + ", () => " + Wrap(Default(item, inv)) + ")";
+            var args = given.Select(g => Expr(g)).ToList();
+            // from, its start, to, its start, how many (null: all)
+            var (to, moves) = (m.IsStatic, args.Count) switch
+            {
+                (true, 5) => (given[2], args),
+                (true, _) => (given[1], new List<string> { args[0], "0", args[1], "0", args[2] }),
+                (_, 4) => (given[1], new List<string> { self, args[0], args[1], args[2], args[3] }),
+                _ => (given[0], new List<string> { self, "0", args[0], args.Count > 1 ? args[1] : "0", "null" }),
+            };
+            if (!SymbolEqualityComparer.Default.Equals(Item(to), item)) return Error(inv, "copy between arrays of one type here; convert the items with Select");
+            var listed = !m.IsStatic && args.Count == 4;
+            return "$arrCopy(" + string.Join(", ", moves) + (copy is null && !listed ? "" : ", " + (copy ?? "null")) + (listed ? ", true" : "") + ")";
+        }
+
         // ---------------------------------------------------------------- iterators
 
         private static bool Yields(SyntaxNode? body) =>
@@ -177,12 +206,13 @@ namespace Blazor.AutoGen.Generator
             if (m.ReturnType.OriginalDefinition.SpecialType != SpecialType.System_Collections_Generic_IEnumerable_T) Error(body, "an iterator returns IEnumerable<T> here");
             if (body.DescendantNodes().OfType<TryStatementSyntax>().FirstOrDefault(t => Yields(t.Block) && t.Finally is not null) is { } tried)
                 Error(tried, "'yield' in a try with a finally isn't supported: LINQ here doesn't dispose what it stops reading, so the finally might not run");
-            var names = string.Join(", ", m.Parameters.Select(p => Name(p.Name)));
+            var ofStruct = _self == "$this" && m is { IsStatic: false, ContainingType.IsValueType: true };
+            var names = string.Join(", ", (ofStruct ? new[] { "$this" } : new string[0]).Concat(m.Parameters.Select(p => Name(p.Name))));
             w.Line("return $qLazy(() => (function* (" + names + ") {");
             w.Indent++;
             foreach (var s in body.Statements) Statement(s, w);
             w.Indent--;
-            w.Line("})(" + string.Join(", ", m.Parameters.Select(p => IsStructDto(p.Type) ? Copy(p.Type, Name(p.Name)) : Name(p.Name))) + "));");
+            w.Line("})(" + string.Join(", ", (ofStruct ? new[] { Copy(m.ContainingType, "$this") } : new string[0]).Concat(m.Parameters.Select(p => IsStructDto(p.Type) ? Copy(p.Type, Name(p.Name)) : Name(p.Name)))) + "));");
         }
 
         private static readonly Dictionary<string, string> Collections = MakeCollections();

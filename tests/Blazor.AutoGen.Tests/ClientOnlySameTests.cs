@@ -290,6 +290,48 @@ public sealed partial class ClientOnlySameTests
         Assert.Equal(expected, Call(Elsewhere(Head + types, Head + Class(body)), "BlazorAutoGen['C'].Run()").AsString());
     }
 
+    // What another project's default struct holds, and a class with nothing but public fields, whose initializers it records.
+    [Fact]
+    public void Default_structs_and_field_classes_of_another_project_are_made_as_dotnet_makes_them()
+    {
+        const string types = """
+            public struct Z1(int k, DateTime at) { public int K => k; public int Y => at.Year; }
+            public class Kq { public int F = 3; public string S() => "s"; }
+            """;
+        const string body = "L(\"\" + default(Z1).K + (new Z1[1])[0].Y + new Z1(4, new DateTime(2024, 1, 1)).K + new Kq().F);";
+        var (js, output) = Run(Head + types + "\n" + Class(body));
+        var expected = SameAsDotnet(js, output, "C", jint: false);
+        Assert.Equal(expected, Call(Elsewhere(Head + types, Head + Class(body)), "BlazorAutoGen['C'].Run()").AsString());
+    }
+
+    // JSON binds a constructor's parameter to a public property of its name, one that computes its value too.
+    [Fact]
+    public void Json_binds_a_constructors_parameter_to_a_computed_property()
+    {
+        var (js, _) = Run(Head + "public class J1(int age) { public int Age => age; } public class J2 { private readonly string _n; public J2(string name) { _n = name; } public string Name => _n; }\n"
+            + "[ClientOnly] public static partial class C { public static async Task<string> Run() { var a = await Http.GetJson<J1>(\"a\"); var b = await Http.GetJson<J2>(\"a\"); return a!.Age + b!.Name; } }");
+        js.Execute("fetch = () => Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{\"age\":4,\"name\":\"x\"}'), json: () => Promise.resolve({ age: 4, name: 'x' }) });");
+        Assert.Equal("4x", Call(js, "BlazorAutoGen['C'].Run()").UnwrapIfPromise().AsString());
+    }
+
+    // A library built with 1.2.0 wrote a decimal as a number and a date as a call this runtime doesn't have: what still means the same
+    // is used, and the rest says to build it again.
+    [Theory]
+    [InlineData("N", "0", true)]
+    [InlineData("Price", "1.5", false)]
+    [InlineData("At", "$now()", false)]
+    public void Records_of_an_older_version_are_used_only_where_they_mean_the_same(string property, string script, bool fine)
+    {
+        var library = Compile("using System; public class Line { public int N { get; set; } = 7; public decimal Price { get; set; } = 1.5m; public DateTime At { get; set; } = DateTime.UtcNow; }\n"
+            + "namespace Blazor.AutoGen.Generated { [global::Blazor.AutoGen.ClientDefault(\"Line\", \"" + property + "\", \"" + script + "\")] public static class ClientDefaults { } }", ProjectKind.PlainClient, name: "Old");
+        using var image = new MemoryStream();
+        Assert.True(library.Emit(image).Success);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Head + "[ClientOnly] public static partial class C { public static int Run() => new Line().N; }", ProjectKind.Server,
+            extra: [Microsoft.CodeAnalysis.MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
+        if (fine) Assert.DoesNotContain(diagnostics, d => d.Id == "BAG032");
+        else Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("built with another version of Blazor.AutoGen"));
+    }
+
     // The hour that comes twice when daylight saving ends: a local time made from a UTC one keeps which of the two it is.
     [Fact]
     public void A_repeated_hour_keeps_its_offset()
@@ -367,7 +409,12 @@ public sealed partial class ClientOnlySameTests
     [InlineData("references to 'string' values can't be compared", "", "private static bool Same<T>(T a, T b) where T : class => a == b; public static bool M(string a) => Same(a, \"b\");")]
     [InlineData("writes two exponents", "", "public static string M(double d) => d.ToString(\"0e0 e00\");")]
     [InlineData("a slice's pattern can only be a variable", "", "public static bool M(int[] a) => a is [1, .. [2, 3]];")]
-    [InlineData("one for the whole app", "public class Db { public static Db One { get; } = new(); public int N { get; set; } }", "public static int M() => Db.One.N;")]
+    [InlineData("one for the whole app", "public class Db { public static Db One { get; set; } = new(); public int N { get; set; } }", "public static int M() => Db.One.N;")]
+    [InlineData("which .NET sets after it", "public class Ord { public static readonly int A = B + 1; public static readonly int B = 2; }", "public static int M() => Ord.A;")]
+    [InlineData("can only be set where the exception is made", "public class Ex1 : Exception { public int Code { get; set; } }", "public static void M(Ex1 e) { e.Code = 1; }")]
+    [InlineData("indexer is virtual", "public class Vi { public virtual int this[int i] => i; }", "public static int M(Vi v) => v[1];")]
+    [InlineData("a Random with a seed", "", "public static int M() => new Random(5).Next();")]
+    [InlineData("written by the compiler", "public record Rk(int A);", "public static int M() => new Rk(1).GetHashCode();")]
     [InlineData("can't be set through the interface", "public interface IHas { int Id { get; set; } } public class H : IHas { public int Id { get; set; } }", "public static void M(H h) { IHas i = h; i.Id = 4; }")]
     [InlineData("read its numbers, and make it with new TimeSpan", "", "public static TimeSpan M(string s) => TimeSpan.Parse(s);")]
     [InlineData("the value awaits", "", "public static async Task<int> M(int[] a) { var i = 0; (i, a[i]) = (await Task.FromResult(1), 2); return i; }")]

@@ -10,23 +10,29 @@ All notable changes to this project are documented here. The format follows
   runs it, values, exceptions and their messages included:
   - **LINQ**, lazy as in .NET, with grouping, joins and lookups, and query syntax.
   - **`long`, `ulong` and `decimal`**, exact, in arithmetic, text and JSON.
-  - **`DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly`** and `Guid`, with their formats, `ParseExact`, the browser's time
+  - **`DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly`**, with their formats, `ParseExact`, the browser's time
     zone, and JSON.
   - **`Dictionary`, `HashSet`, `Queue`, `Stack`, `StringBuilder`**, in .NET's order; dictionaries also in JSON, read and sent.
   - **Text by the culture's rules**: `OrderBy(x => x.Name)`, `Sort`, `CompareTo`, `StartsWith(string)`, in the browser's language.
   - **Records, structs, tuples and anonymous types** compared by value, as keys and as text; deconstruction; enums' names.
-  - **Your data types' own code**: fields, private ones too, primary constructors' parameters, computed properties, methods, generic types'
+  - **Your data types' own code**: fields, private ones too, primary constructors' parameters, computed properties, methods, indexers, generic types'
     and generic methods too, operators, overrides, `ToString`, `Deconstruct`, `IComparable<T>`; type tests and casts between classes that
     derive from one another, `OfType<T>`, `GetType().Name`.
-  - **`static readonly` fields**, static computed properties and nested types in a `[ClientOnly]` class.
+  - **`static readonly` fields** and `static T X { get; } = ...`, static computed properties and nested types in a `[ClientOnly]` class.
+  - **Your own exceptions' properties** (`catch (OrderException e) when (e.Code == 5)`).
   - **Everyday members**: the `ThrowIfNull` family, `Enum.GetValues<T>()`, `TryParse<T>` and `HasFlag`, `GetValueOrDefault`, `string.Insert`,
-    `Remove` and `Concat`, .NET's own methods as delegates (`words.Where(string.IsNullOrEmpty)`).
+    `Remove` and `Concat`, `Random`, `Array.Copy` and `Resize`, .NET's own methods and your data types' as delegates (`words.Where(string.IsNullOrEmpty)`).
   - **Overloads, generic and extension methods, `out` and `ref`, iterators**, every pattern, `when`, `catch` by type and with filters.
   - **Format strings**, standard and custom, alignment, `string.Format`; ranges and `^`; `Split` with every option; the `Find` family;
     the `char` categories; `Uri.EscapeDataString`.
   The README lists what's left, and why.
 - **Changed: a `long` or a `decimal` of a data type is exact in the script**, where 1.2.0 held it as a rounded number it couldn't use. A
   library called through `JsObject` still gets a number.
+- **Changed: libraries built with 1.2.0 need a rebuild** where a `[ClientOnly]` method elsewhere uses a data type of theirs whose
+  initial values 1.2.0 wrote another way (a `decimal`, a `long`, a date, or one it called a helper for). The build says so (BAG032).
+- **Changed: computed properties are recorded for other projects**, in every project with data types but the server app: a build, and an
+  edit outside a method's body, takes up to twice the time 1.2.0's generator took where types have many (with 2,000 types and 3,000 such
+  properties, 1.8 s instead of 1.1 s). `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` turns it off.
 - **Fixed: `List<double>.Sort()` and `List<float>.Sort()` ordered `0` and `-0` differently from .NET**, which moves
   the NaNs to the front before sorting the rest.
 

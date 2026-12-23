@@ -76,7 +76,7 @@ namespace Blazor.AutoGen.Generator
         // Whether a constructor, a property or a method the browser may run names a member of the type.
         private bool UsedByCode(ISymbol s, List<SyntaxNode> own) =>
             Source(s.ContainingType).Select(r => r.GetSyntax(_ct)).SelectMany(t => t.DescendantNodes())
-                .Where(n => n is ConstructorDeclarationSyntax or PropertyDeclarationSyntax && !own.Contains(n)
+                .Where(n => n is ConstructorDeclarationSyntax or IndexerDeclarationSyntax or FieldDeclarationSyntax or PropertyDeclarationSyntax && !own.Contains(n)
                             || n is BaseMethodDeclarationSyntax method and not ConstructorDeclarationSyntax && MayBeCalled(method))
                 .Any(n => n.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => id.Identifier.ValueText == s.Name));
 
@@ -125,15 +125,28 @@ namespace Blazor.AutoGen.Generator
         // A static readonly field, or a table: made when it's first read, one for the page ($B.$s), as .NET's is one for the app.
         private string StaticField(IFieldSymbol f, SyntaxNode node)
         {
-            var name = f.ContainingType.ToDisplayString() + "." + f.Name;
             if (!f.IsReadOnly) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is a field that can be set, state the browser and .NET wouldn't share; make it readonly or a constant");
             if (Source(f).Length == 0 || !CanOwn) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is compiled in another project, which doesn't record its static fields; give it to the browser through a [ClientOnly] method there");
             if (FieldInitializer(f) is not { } init) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' gets its value in a static constructor, which isn't translated; give it an initializer");
             if (f.ContainingType.IsGenericType) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is a generic type's, one for each type it's used with; put it in another class");
+            return StaticValue(f, f.Type, init, node);
+        }
+
+        // $once keeps it for the page, and what its initializer throws, as .NET does.
+        private string StaticValue(ISymbol s, ITypeSymbol type, EqualsValueClauseSyntax init, SyntaxNode node)
+        {
+            // .NET sets a type's static fields in the order they're written: one read before that is still its type's zero.
+            foreach (var id in init.DescendantNodes(n => n is not AnonymousFunctionExpressionSyntax).OfType<IdentifierNameSyntax>())
+                if (Model(id.SyntaxTree).GetSymbolInfo(id, _ct).Symbol is { IsStatic: true } other and (IFieldSymbol { IsConst: false } or IPropertySymbol) && SymbolEqualityComparer.Default.Equals(other.ContainingType, s.ContainingType)
+                    && other.DeclaringSyntaxReferences.FirstOrDefault() is { } at && at.SyntaxTree == init.SyntaxTree && at.Span.Start >= init.Parent!.SpanStart && (other is IFieldSymbol || !RunsCode((IPropertySymbol)other, _ct)))
+                    return Error(node, $"'{s.ContainingType.Name}.{s.Name}' reads '{other.Name}', which .NET sets after it, and so reads as zero or null; write '{other.Name}' first");
+            var name = s.ContainingType.ToDisplayString() + "." + s.Name;
             return OwnName("static " + name, (own, sb) => Apart(null, () =>
             {
                 Use(init.SyntaxTree);
-                sb.Append("  ").Append(own).Append(": () => (($B.$s ??= {})[").Append(Str(name)).Append("] ??= { v: ").Append(FieldCode(f, init)).Append(" }).v,\n");
+                var code = init.Value.IsKind(SyntaxKind.DefaultLiteralExpression) || init.Value is DefaultExpressionSyntax ? Default(type, null) : Value(init.Value);
+                sb.Append("  ").Append(own).Append(": () => $once(").Append(Str(name)).Append(", ").Append(Str(s.ContainingType.ContainingType is null ? s.ContainingType.ToDisplayString() : s.ContainingType.Name))
+                    .Append(", () => ").Append(Wrap(code)).Append("),\n");
                 return true;
             })) + "()";
         }
