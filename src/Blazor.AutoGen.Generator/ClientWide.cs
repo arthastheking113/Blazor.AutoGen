@@ -259,7 +259,7 @@ namespace Blazor.AutoGen.Generator
                   let w; if (adjust < 0) { adjust++; w = place <= first ? "0" : ""; } else if (cur < dig.length) w = dig[cur++]; else w = place > last ? "0" : "";
                   if (w) { out += w; mark(); } place--;
                 } else if (h === ".") { if (place !== 0 || dotted) continue; if (last < 0 || point < count && cur < dig.length) { out += c.d; dotted = true; } }
-                else if (h === "\u2030") out += h; else if (h === "%") out += inv ? "%" : $percent(false)("", "").trim();
+                else if (h === "\u2030") out += !inv && $percent(false)("", "").includes("\u066a") ? "\u0609" : h; else if (h === "%") out += inv ? "%" : $percent(false)("", "").trim();
                 else if (h === ",") continue;
                 else if (h === "'" || h === "\"") { while (++i < p.length && p[i] !== h) out += p[i]; }
                 else if (h === "\\") { if (++i < p.length) out += p[i]; }
@@ -316,6 +316,7 @@ namespace Blazor.AutoGen.Generator
             // .NET's numbers; what a replacement's $1 is.
             const $rxSets = new Map();
             const $rxSet = k => {
+              if (k === "i") return $turkish() ? "i\\u0130" : "iI\\u0130"; if (k === "I") return $turkish() ? "I\\u0131" : "iI\\u0130";
               let made = $rxSets.get(k); if (made !== void 0) return made;
               const c = k[0].toLowerCase(), of = new RegExp({ d: "\\p{Nd}", w: "[\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}]", b: "[\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}\\u200c\\u200d]", s: "[\\t-\\r\\x85\\p{Z}]" }[c] ?? "\\p{" + k.slice(1) + "}", "u"), not = c !== k[0];
               const hex = n => "\\u" + n.toString(16).padStart(4, "0"); made = "";
@@ -326,10 +327,69 @@ namespace Blazor.AutoGen.Generator
             $rxNone.g = [$rxNone];
             const $rxGroup = (g, k) => (typeof k === "number" ? g[k] : g.find(x => x.name === k)) ?? $rxNone;
             const $rxNth = (l, i) => { if (i < 0 || i >= l.length) throw new Error("Specified argument was out of the range of valid values. (Parameter 'i')"); return l[i]; };
-            const $rxFill = (m, t) => t.replace(/\$(?:(\d+)|\{(\w+)\}|([$&`'+_]))/g, (all, n, name, c) => {
+            const $rxFill = (m, t) => t.replace(/\$(?:(\d+)|\{([\p{L}\p{Mn}\p{Nd}\p{Pc}]+)\}|([$&`'+_]))/gu, (all, n, name, c) => {
               if (c) return c === "$" ? "$" : c === "&" ? m.v : c === "`" ? m.s.slice(0, m.i) : c === "'" ? m.s.slice(m.i + m.v.length) : c === "_" ? m.s : m.g[m.g.length - 1].v;
               const g = n !== void 0 || /^\d+$/.test(name) ? m.g[+(n ?? name)] : m.g.find(x => x.name === name); return g ? g.v : all;
             });
+            const $httpNames = { 400: "BadRequest", 401: "Unauthorized", 402: "PaymentRequired", 403: "Forbidden", 404: "NotFound", 405: "MethodNotAllowed", 406: "NotAcceptable", 407: "ProxyAuthenticationRequired", 408: "RequestTimeout", 409: "Conflict", 410: "Gone", 411: "LengthRequired", 412: "PreconditionFailed", 413: "RequestEntityTooLarge", 414: "RequestUriTooLong", 415: "UnsupportedMediaType", 416: "RequestedRangeNotSatisfiable", 417: "ExpectationFailed", 421: "MisdirectedRequest", 422: "UnprocessableEntity", 423: "Locked", 424: "FailedDependency", 426: "UpgradeRequired", 428: "PreconditionRequired", 429: "TooManyRequests", 431: "RequestHeaderFieldsTooLarge", 451: "UnavailableForLegalReasons", 500: "InternalServerError", 501: "NotImplemented", 502: "BadGateway", 503: "ServiceUnavailable", 504: "GatewayTimeout", 505: "HttpVersionNotSupported", 506: "VariantAlsoNegotiates", 507: "InsufficientStorage", 508: "LoopDetected", 510: "NotExtended", 511: "NetworkAuthenticationRequired", 200: "OK" };
+            const $httpCode = e => { const s = $self(e).$status ?? /^HTTP (\d+)$/.exec($message(e))?.[1]; return s == null ? null : +s; };
+            const $httpError = (m, status) => { const e = $ex("System.Net.Http.HttpRequestException", new Error(m)); e.$status = status; return e; };
+            const $query = l => {
+              const q = [], add = (k, v) => q.push(k + "=" + $escData(v));
+              for (const [k, v, mark] of l) {
+                if (!Array.isArray(v)) { if (v != null) add(k, v); continue; }
+                for (const x of v) { if (x == null) throw $ex("ArgumentException", new Error("A null item can't be sent in a query string. (Parameter '" + k + "')")); add(k, x); }
+                if (mark && !v.length) add(k, "");
+              }
+              return q.length ? "?" + q.join("&") : "";
+            };
+            const $segment = (v, k) => {
+              if (v == null || v === "" || v === "." || v === ".." || v.includes("/")) throw $ex("ArgumentException", new Error("Route value '" + k + "' can't be null, empty, '.' or '..', or contain '/'; send such values in the query string or body. (Parameter '" + k + "')"));
+              return $escData(v);
+            };
+            // A call of a [Remote] interface's method: what the generated .NET client sends, and its errors.
+            const $remoteStop = c => { if (!c) return null; const a = new AbortController(), f = () => a.abort(); if (c.on) f(); else c.f.add(f); return { signal: a.signal, done: () => c.f.delete(f) }; };
+            const $remoteError = (e, c) => c?.on ? $ex("System.Threading.Tasks.TaskCanceledException", new Error("A task was canceled.")) : e;
+            const $remoteSend = async (name, method, url, body, known, stop) => {
+              const to = url(), init = { method, headers: { "X-Blazor-AutoGen": "1" } }; if (body) { init.headers["Content-Type"] = "application/json; charset=utf-8"; init.body = body(); } if (stop) init.signal = stop.signal;
+              const r = await fetch(to, init), kind = (r.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase(), code = r.status + " " + ($httpNames[r.status] ?? r.status);
+              if (r.ok) { if (kind === "text/html") throw $httpError("Remote call " + name + " got " + code + " with " + r.headers.get("content-type").split(";")[0].trim() + ", not JSON, so the request probably didn't reach its remote endpoint: a login page, a fallback page or a proxy answered. Check that the server calls MapRemoteServices() and that the HttpClient's BaseAddress points at it.", r.status); return r; }
+              let m = "Remote call " + name + " failed: " + code + ".";
+              if (kind === "application/problem+json") {
+                let p; try { p = JSON.parse(await r.text()); } catch { }
+                const of = k => { let v; for (const x in p ?? {}) if (x.toLowerCase() === k) v = p[x]; return v ?? null; }, d = of("detail"), t = of("title"), x = of("exception");
+                if ([d, t, x].every(v => v === null || typeof v === "string")) {
+                  if (x !== null && known && Object.hasOwn(known, x)) throw known[x](d ?? "");
+                  const s = d ?? t; if (s !== null) m += " " + (s.length > 1000 ? s.slice(0, 1000) + "..." : s);
+                }
+              }
+              throw $httpError(m, r.status);
+            };
+            const $remote = async (name, method, url, body, known, read, c) => {
+              const stop = $remoteStop(c);
+              try { const r = await $remoteSend(name, method, url, body, known, stop), t = await r.text(); if (read) return read(t); } catch (e) { throw $remoteError(e, c); } finally { stop?.done(); }
+            };
+            // Each item as it arrives: the array's text is cut at its own commas.
+            const $remoteItems = (...a) => ({ [Symbol.asyncIterator]: () => $remoteRead(...a) }); // (a request each time it's enumerated)
+            const $remoteRead = async function* (name, method, url, body, known, read, c) {
+              const stop = $remoteStop(c); let from;
+              try {
+                from = (await $remoteSend(name, method, url, body, known, stop)).body.getReader(); const text = new TextDecoder();
+                let t = "", i = 0, at = 0, depth = 0, quoted = false, ended = false;
+                for (;;) {
+                  const { done, value } = await from.read(); t += done ? text.decode() : text.decode(value, { stream: true });
+                  for (; i < t.length; i++) {
+                    const h = t[i];
+                    if (quoted) { if (h === "\\") { if (i + 1 >= t.length) break; i++; } else if (h === "\"") quoted = false; continue; }
+                    if (h === "\"") quoted = true; else if (h === "[" || h === "{") { if (depth++ === 0) at = i + 1; }
+                    else if (h === "," && depth === 1 || (h === "]" || h === "}") && --depth === 0) { const item = t.slice(at, i); at = i + 1; if (h === "]") ended = true; if (h === "," || item.trim()) yield read(item); }
+                  }
+                  t = t.slice(at); i -= at; at = 0;
+                  if (done) { if (!ended && t.trim() !== "null") throw $ex("System.Text.Json.JsonException", new Error("The text isn't valid JSON.")); return; }
+                }
+              } catch (e) { throw $remoteError(e, c); } finally { stop?.done(); from?.cancel().catch(() => { }); }
+            };
+            const $rxResult = (m, t) => { if (!$self(m).ok) throw $ex("NotSupportedException", new Error("Result cannot be called on a failed Match.")); return $rxFill(m, t); };
             const $rxs = new Map();
             const $rx = (src, groups, text) => { let r = $rxs.get(src + "\0" + text); if (!r) $rxs.set(src + "\0" + text, r = new $Rx(src, groups, text)); return r; };
             const $Rx = class {
@@ -343,7 +403,7 @@ namespace Blazor.AutoGen.Generator
               }
               all(s) { const l = []; for (let m = this.at(s, 0); m.ok; m = m.next()) l.push(m); return l; }
               replace(s, by, n = -1) {
-                $notNull(s, "input"); $notNull(by, typeof by === "function" ? "evaluator" : "replacement");
+                $notNull(s, "input"); $notNull(by, "replacement");
                 if (n < -1) throw new Error("Count cannot be less than -1. (Parameter 'count')");
                 let out = "", at = 0; for (let m = this.at(s, 0); m.ok && n-- !== 0; m = m.next()) { out += s.slice(at, m.i) + (typeof by === "function" ? by(m) ?? "" : $rxFill(m, by)); at = m.i + m.v.length; }
                 return out + s.slice(at);
@@ -619,11 +679,11 @@ namespace Blazor.AutoGen.Generator
             const $jsonStrict = (read, type) => (x, q) => { if (typeof x === "string") throw $jsonNull(type, q); return read(x, q); };
             const $same = x => x;
             // A dictionary as JSON writes it: in its order. text: a key's.
-            const $wdict = (write, text) => d => { if (d == null) return d; const o = {}; for (const p of d) o[(/^\d+$/.test(text ? text(p.key) : p.key) ? $kt : "") + (text ? text(p.key) : p.key)] = write ? write(p.value) : p.value; return o; };
+            const $wdict = (write, text) => d => { if (d == null) return d; const o = Object.create(null); for (const p of d) { const k = text ? text(p.key) : $wstr(p.key); o[(/^\d+$/.test(k) ? $kt : "") + k] = write ? write(p.value) : p.value; } return o; };
             // JSON's object read as a dictionary, in its text's order: each value read by read (at its path), each key by key.
             const $hashOf = (read, key, ci, t) => (v, p) => { if (v == null || Array.isArray(v) || typeof v !== "object") return v; const d = new $Hash(ci, 0, t); let at = p; for (const n of Object.keys(v)) { const k = n.startsWith($kt) ? n.slice($kt.length) : n, q = p + $pk(k); if (!key && $wstr(k) !== k) throw $jsonNull("System.String", at); at = q; d.put(key ? key(k, q) : k, read ? read(v[n], q) : v[n], 0); } return d; };
             // A key that's an integer (min to max, big: a long), as .NET reads one from a name.
-            const $keyInt = (type, min, max, big) => (k, p) => { const n = /^-?\d+$/.test(k) ? BigInt(k) : null; if (n === null || n < BigInt(min) || n > BigInt(max)) throw $jsonNull(type, p); return big ? n : Number(n); };
+            const $keyInt = (type, min, max, big) => (k, p) => { const n = /^[+-]?\d+$/.test(k) ? BigInt(k) : null; if (n === null || n < BigInt(min) || n > BigInt(max)) throw $jsonNull(type, p); return big ? n : Number(n); };
             """;
     }
 }

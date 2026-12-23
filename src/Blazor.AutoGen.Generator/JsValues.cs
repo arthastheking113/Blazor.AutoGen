@@ -277,6 +277,7 @@ namespace Blazor.AutoGen.Generator
             why = null;
             var t = Underlying(type)!;
             if (IsString(t) || IsChar(t) || IsBool(t)) return "$text";
+            if (IsRegex(t, "Match") || IsRegex(t, "Group") || IsRegex(t, "Capture")) return "($v => $v == null ? \"\" : $v.v)";
             if (t is INamedTypeSymbol { TypeKind: TypeKind.Enum } e)
             {
                 if (EnumText(e) is { } named) return named;

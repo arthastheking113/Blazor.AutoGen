@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 - **`[ClientOnly]` methods take ordinary C#.** 1.2.0 translated a core of the language; most of what it refused now runs, as .NET
   runs it, values, exceptions and their messages included:
+  - **Your services**: a method takes a `[Remote]` interface as a parameter, and a call on it is a `fetch` to its endpoint, with the
+    generated client's request, results, `[RemoteException]`s, cancellation and streamed items.
+  - **Your other static classes**, extension methods included, without `[ClientOnly]`, in other projects too.
   - **LINQ**, lazy as in .NET, with grouping, joins and lookups, and query syntax.
   - **`long`, `ulong` and `decimal`**, exact, in arithmetic, text and JSON.
   - **`DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly`**, with their formats, `ParseExact`, the browser's time

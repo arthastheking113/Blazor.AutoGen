@@ -120,6 +120,10 @@ namespace Blazor.AutoGen.Generator
             string Receiver() => bound ? _binding! : Wrap(Expr(((MemberAccessExpressionSyntax)inv.Expression).Expression));
             string Arg(int i) => ArgumentSyntaxFor(operation, i) is { } e ? Expr(e) : Error(inv, "unsupported argument");
 
+            // An ISet<T>'s Contains and Remove are its ICollection<T>'s, which may be a list; this one is a HashSet.
+            if (d.ContainingType.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_ICollection_T && d.Name is "Contains" or "Remove" or "Clear" && inv.Expression is MemberAccessExpressionSyntax { Expression: var set }
+                && _model.GetTypeInfo(set, _ct).Type?.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.ISet<T>" && Template(key.Replace("ICollection<T>", "HashSet<T>"), out var ofSet))
+                return CallTemplate(ofSet!, Receiver(), d.Parameters.Select((_, i) => Arg(i)).ToList(), inv);
             // n.GetValueOrDefault(), n.GetValueOrDefault(5), n.Equals(5) of a nullable.
             if (d.ContainingType.SpecialType == SpecialType.System_Nullable_T && inv.Expression is MemberAccessExpressionSyntax)
             {

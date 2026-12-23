@@ -35,12 +35,16 @@ namespace Blazor.AutoGen.Generator
             if (node is not TypeDeclarationSyntax type) return true;
             var bases = type.BaseList?.Types.Select(b => Last(b.Type)) ?? Enumerable.Empty<string>();
             if (bases.Any(b => Frameworks.Contains(b) || b.EndsWith("DbContext", StringComparison.Ordinal))) return false;
-            // (A static class is .NET code, but for a [ClientOnly] one, a browser's, or its constants: see Read.)
-            return !IsStatic(type) || Has(type, "ClientOnly") || Has(type, "BrowserType") || type.Members.Any(IsConstant);
+            // (Of a static class, what sets the app up is left out: see Read.)
+            return !IsStatic(type) || Has(type, "ClientOnly") || Has(type, "BrowserType") || type.Members.Any(IsUsable);
         }
 
         private static bool IsStatic(TypeDeclarationSyntax type) => type.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword));
-        private static bool IsConstant(MemberDeclarationSyntax m) => m is EnumDeclarationSyntax || m is FieldDeclarationSyntax f && f.Modifiers.Any(x => x.IsKind(SyntaxKind.ConstKeyword));
+
+        // What sets up a server or an app: no script calls it.
+        private static readonly string[] Hosts = { "IServiceCollection", "WebApplication", "WebApplicationBuilder", "IApplicationBuilder", "IEndpointRouteBuilder", "RouteGroupBuilder", "IHost", "IHostBuilder", "IHostApplicationBuilder", "WebAssemblyHostBuilder", "MauiAppBuilder", "ModelBuilder", "HttpContext" };
+        private static bool IsUsable(MemberDeclarationSyntax m) => m is not MethodDeclarationSyntax method
+            || method.Identifier.ValueText != "Main" && !method.ParameterList.Parameters.Any(p => p.Type is { } t && Hosts.Contains(Last(t is NullableTypeSyntax n ? n.ElementType : t)));
 
         private static bool Has(TypeDeclarationSyntax type, string attribute) =>
             type.AttributeLists.SelectMany(a => a.Attributes).Any(a => Last(a.Name) is var name && (name == attribute || name == attribute + "Attribute"));
@@ -65,11 +69,11 @@ namespace Blazor.AutoGen.Generator
                 if (p is BaseNamespaceDeclarationSyntax ns) names.Insert(0, ns.Name.ToString());
             }
             var name = node switch { TypeDeclarationSyntax t => t.Identifier.ValueText + (t.Arity > 0 ? "`" + t.Arity : ""), BaseTypeDeclarationSyntax e => e.Identifier.ValueText, _ => ((DelegateDeclarationSyntax)node).Identifier.ValueText };
-            // (Of a static class of .NET's code, what a script can have.)
             var code = node is ClassDeclarationSyntax c && IsStatic(c) && !Has(c, "ClientOnly") && !Has(c, "BrowserType")
-                ? c.WithMembers(SyntaxFactory.List(c.Members.Where(IsConstant))) : node;
+                ? c.WithMembers(SyntaxFactory.List(c.Members.Where(IsUsable))) : node;
             return new ClientSourceModel(string.Join(".", names.Concat(new[] { name })), string.Concat(usings), Text(code),
-                node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax && !IsStatic((TypeDeclarationSyntax)node));
+                node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax && (!IsStatic((TypeDeclarationSyntax)node)
+                || !Has((TypeDeclarationSyntax)node, "ClientOnly") && !Has((TypeDeclarationSyntax)node, "BrowserType") && ((TypeDeclarationSyntax)node).Members.Any(x => x is MethodDeclarationSyntax && IsUsable(x))));
         }
 
         /// <summary>A global using, for the types of every file.</summary>

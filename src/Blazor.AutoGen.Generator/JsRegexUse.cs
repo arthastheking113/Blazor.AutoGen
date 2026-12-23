@@ -27,7 +27,7 @@ namespace Blazor.AutoGen.Generator
             [RegexSpace + "Match.Groups"] = "$self({this}).g",
             [RegexSpace + "Match.Empty"] = "$rxNone",
             [RegexSpace + "Match.NextMatch()"] = "$self({this}).next()",
-            [RegexSpace + "Match.Result(string)"] = "$rxFill({this}, $notNull({0}, \"replacement\"))",
+            [RegexSpace + "Match.Result(string)"] = "$rxResult({this}, $notNull({0}, \"replacement\"))",
             [RegexSpace + "GroupCollection.Count"] = "{this}.length",
             [RegexSpace + "GroupCollection.ContainsKey(string)"] = "{this}.some($g => $g.name === {0})",
             [RegexSpace + "MatchCollection.Count"] = "{this}.length",
@@ -38,8 +38,8 @@ namespace Blazor.AutoGen.Generator
             [RegexSpace + "Regex.Count(string)"] = "{this}.all({0}).length",
             [RegexSpace + "Regex.Replace(string, string)"] = "{this}.replace({0}, {1})",
             [RegexSpace + "Regex.Replace(string, string, int)"] = "{this}.replace({0}, {1}, {2})",
-            [RegexSpace + "Regex.Replace(string, " + RegexSpace + "MatchEvaluator)"] = "{this}.replace({0}, {1})",
-            [RegexSpace + "Regex.Replace(string, " + RegexSpace + "MatchEvaluator, int)"] = "{this}.replace({0}, {1}, {2})",
+            [RegexSpace + "Regex.Replace(string, " + RegexSpace + "MatchEvaluator)"] = "{this}.replace({0}, $notNull({1}, \"evaluator\"))",
+            [RegexSpace + "Regex.Replace(string, " + RegexSpace + "MatchEvaluator, int)"] = "{this}.replace({0}, $notNull({1}, \"evaluator\"), {2})",
             [RegexSpace + "Regex.Split(string)"] = "{this}.split({0})",
             [RegexSpace + "Regex.Split(string, int)"] = "{this}.split({0}, {1})",
         };
@@ -48,7 +48,12 @@ namespace Blazor.AutoGen.Generator
         private string? RegexCall(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
         {
             if (GeneratedRegex(m) is { } generated)
-                return RegexCode(generated.ConstructorArguments[0].Value as string, generated.ConstructorArguments.Skip(1).FirstOrDefault() is { Kind: TypedConstantKind.Enum, Value: int how } ? how : 0, inv);
+            {
+                // (Its cases are the invariant culture's, unless it names another.)
+                var culture = generated.ConstructorArguments.Length > 2 ? generated.ConstructorArguments[generated.ConstructorArguments.Length - 1].Value as string : null;
+                if (!string.IsNullOrEmpty(culture)) return Error(inv, "a [GeneratedRegex] with a culture's name isn't supported; leave it out, and its cases are the invariant culture's");
+                return RegexCode(generated.ConstructorArguments[0].Value as string, generated.ConstructorArguments.Skip(1).FirstOrDefault() is { Kind: TypedConstantKind.Enum, Value: int how } ? how | 512 : 512, inv);
+            }
             if (!m.IsStatic || !IsRegex(m.ContainingType, "Regex") || m.Name == "Escape" || operation is null) return null;
             if (m.Parameters.Length < 2 || m.Parameters[1].Name != "pattern" || m.Parameters.Any(p => p.Type.Name is "ReadOnlySpan" or "TimeSpan")) return Error(inv, NotInBrowser(m));
             string? pattern = null;

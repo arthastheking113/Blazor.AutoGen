@@ -106,7 +106,7 @@ public sealed class ClientOnlyTests
         globalThis.fetch = (url, init) => {
           requests.push({ url, init });
           const body = responses[url];
-          return Promise.resolve({ ok: body !== undefined, status: body === undefined ? 404 : 200, json: () => Promise.resolve(body), text: () => Promise.resolve(texts[url] ?? JSON.stringify(body)) });
+          return Promise.resolve({ ok: body !== undefined, status: body === undefined ? 404 : 200, headers: { get: () => null }, json: () => Promise.resolve(body), text: () => Promise.resolve(texts[url] ?? JSON.stringify(body)) });
         };
         """;
 
@@ -2078,15 +2078,15 @@ public sealed class ClientOnlyTests
     // Client-only code that reaches for the server or for ordinary .NET code fails the build, at the call, never at runtime.
     // The methods are private so the only diagnostics are about the call (a public one could also get BAG033).
     [Theory]
-    [InlineData("runs on the server", "[Remote] public interface IProducts { Task<int> CountAsync(); } [ClientOnly] public static partial class Ui { private static async Task<int> M(IProducts p) => await p.CountAsync(); }")]
-    [InlineData("runs on the server", "public interface IProducts { [Remote] Task<int> CountAsync(); } [ClientOnly] public static partial class Ui { private static Task<int> M(IProducts p) => p.CountAsync(); }")]
+    [InlineData("isn't [Remote]: only the server", "public interface IProducts { [Remote] Task<int> CountAsync(); Task<int> OtherAsync(); } [ClientOnly] public static partial class Ui { private static Task<int> M(IProducts p) => p.OtherAsync(); }")]
+    [InlineData("gives a .NET stream", "[Remote] public interface IProducts { Task<System.IO.Stream> CountAsync(); } [ClientOnly] public static partial class Ui { private static async Task M(IProducts p) { await p.CountAsync(); } }")]
+    [InlineData("takes a .NET stream or file", "[Remote] public interface IProducts { Task CountAsync(System.IO.Stream s); } [ClientOnly] public static partial class Ui { private static Task M(IProducts p) => p.CountAsync(null!); }")]
+    [InlineData("byte[] is base64", "[Remote] public interface IProducts { Task<byte[]> CountAsync(); } [ClientOnly] public static partial class Ui { private static async Task M(IProducts p) { await p.CountAsync(); } }")]
+    [InlineData("no class of this app that the browser can make implements 'IClock.Now'", "public interface IClock { int Now(); } [ClientOnly] public static partial class Ui { private static int M(IClock c) => c.Now(); }")]
     [InlineData("runs on the server", "[Remote] public interface IProducts { Task<int> CountAsync(); } public class Products : IProducts { public Task<int> CountAsync() => Task.FromResult(1); } [ClientOnly] public static partial class Ui { private static Task<int> M(Products p) => p.CountAsync(); }")]
     [InlineData("isn't plain data", "[Remote] public interface IProducts { Task<int> CountAsync(); } public class Products : IProducts { public Task<int> CountAsync() => Task.FromResult(1); } [ClientOnly] public static partial class Ui { private static void M() { var p = new Products(); } }")]
-    [InlineData("is .NET code", "public static class Helpers { public static string Format(int x) => x.ToString(); } [ClientOnly] public static partial class Ui { private static string M() => Helpers.Format(1); }")]
-    [InlineData("is .NET code", "public static class Ext { public static string Twice(this string s) => s + s; } [ClientOnly] public static partial class Ui { private static string M(string s) => s.Twice(); }")]
+    [InlineData("has no JavaScript equivalent", "public static class Helpers { public static string Format(int x) => System.IO.File.ReadAllText(\"a\"); } [ClientOnly] public static partial class Ui { private static string M() => Helpers.Format(1); }")]
     [InlineData("nothing in the browser sets", "[ClientOnly] public static partial class Ui { private static int M(P p) => p.Twice; } public class P { public static int N; public int Twice => N * 2; }")]
-    [InlineData("is .NET code", "public static class Server { public static void Save() { } } [ClientOnly] public static partial class Ui { private static void M() => Window.SetTimeout(() => Server.Save(), 10); }")]
-    [InlineData("can only be called here, not passed around", "public static class Server { public static void Save() { } } [ClientOnly] public static partial class Ui { private static void M() => Window.SetTimeout(Server.Save, 10); }")]
     [InlineData("nothing in the browser sets", "public static class Config { public static string Url { get; set; } = \"\"; } [ClientOnly] public static partial class Ui { private static string M() => Config.Url; }")]
     [InlineData("nothing in the browser sets", "public static class Config { public static string Url = \"\"; } [ClientOnly] public static partial class Ui { private static string M() => Config.Url; }")]
     [InlineData("nothing in the browser sets", "public class Db { public static Db Instance { get; set; } = new(); public List<string> Items { get; } = new(); } [ClientOnly] public static partial class Ui { private static int M() => Db.Instance.Items.Count; }")]
@@ -2102,6 +2102,57 @@ public sealed class ClientOnlyTests
         Assert.Contains(errors, d => d.GetMessage().Contains(reason));
         Assert.All(errors, d => Assert.Equal("Source.cs", d.Location.GetLineSpan().Path));
         Assert.DoesNotContain("ClientScriptAttribute", Generated(output)); // nothing is served while it stands
+    }
+
+    // The Js helper has no parameter for a [Remote] interface (nothing to write in the attribute), and the call is the endpoint's.
+    [Fact]
+    public void A_remote_interface_is_a_parameter_the_helper_leaves_out()
+    {
+        var (js, output) = Run("""
+            [Remote("api/products")] public interface IProducts { [Remote(Method = RemoteHttpMethod.Get)] Task<int> CountAsync(string? like, int[] ids); [Remote("save")] Task SaveAsync(Item item); }
+            public record Item(string Name, decimal Price);
+            public static class Server { public static int Saved; public static void Note() => Saved++; }
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static async Task Show(IProducts products, Element self, string like)
+                {
+                    self.TextContent = $"{await products.CountAsync(like, new[] { 1, 2 })}";
+                    await products.SaveAsync(new Item("n", 1.50m));
+                    Window.SetTimeout(Server.Note, 0);
+                    Window.SetTimeout(() => Server.Note(), 0);
+                }
+                public static int Saved() => Server.Saved;
+            }
+            """);
+        Assert.Contains("static string Show(string like)", Generated(output));
+        js.Execute("add('b'); responses['api/products/CountAsync?like=a%20b&ids=1&ids=2'] = 7; responses['api/products/save'] = null;");
+        Call(js, "BlazorAutoGen['Ui'].Show(1, elements.b, 'a b')");
+        Assert.Equal("7", js.Evaluate("elements.b.textContent").AsString());
+        Assert.Equal("GET 1 undefined|POST 1 {\"item\":{\"name\":\"n\",\"price\":1.50}}", js.Evaluate("requests.map(r => [r.init.method, r.init.headers['X-Blazor-AutoGen'], r.init.body].map(String).join(' ')).join('|')").AsString());
+        Assert.Equal(2, Call(js, "BlazorAutoGen['Ui'].Saved()").AsNumber());
+    }
+
+    // Options that change after they're made, or that another project keeps, can't be known: a build error, not another JSON (nor a
+    // crash of the generator, where an IDE references the other project's code).
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Json_options_that_may_change_fail_the_build(bool elsewhere, bool live)
+    {
+        const string O = "public static class O { public static readonly System.Text.Json.JsonSerializerOptions X = new(System.Text.Json.JsonSerializerDefaults.Web); static O() { X.WriteIndented = true; } } public class D { }\n";
+        const string Code = "[ClientOnly] public static partial class Ui { public static string M(int a) => System.Text.Json.JsonSerializer.Serialize(a, O.X); }";
+        var extra = new List<MetadataReference>();
+        if (elsewhere)
+        {
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + O, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
+            using var image = new MemoryStream();
+            Assert.True(compiled.Emit(image).Success);
+            extra.Add(live ? compiled.ToMetadataReference() : MetadataReference.CreateFromImage(image.ToArray()));
+        }
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + (elsewhere ? "" : O) + Code, ProjectKind.BlazorWasm, extra: [.. extra]), out _, out var diagnostics);
+        Assert.Contains("nothing changes", Assert.Single(diagnostics, d => d.Severity == DiagnosticSeverity.Error).GetMessage());
     }
 
     [Fact]

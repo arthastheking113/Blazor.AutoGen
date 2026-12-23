@@ -131,7 +131,7 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | neither | nothing |
 | a `[ClientOnly]` class, in any project | its `Js` helpers and a `[ClientScript]` attribute on a generated type holding its script (`ClientOnly.g.cs`); a server project also serves every script it sees |
 | a public data type with property initializers or constructors that run code, in any project | a `[ClientDefault("Ns.Type", "Property", "<JavaScript>")]` attribute per translatable initializer, and one per such constructor (`".ctor(System.Int32)"`, a function `($this, ...parameters)`, or `"!"` and why it can't be translated) (`ClientDefaults.g.cs`): compiled code doesn't keep them, so a `[ClientOnly]` method in another project makes the type, and reads it from JSON, as .NET does. `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` (or `BlazorAutoGenEnabled` false) leaves one `ClientDefault("", "", "!not recorded")` instead, and a `[ClientOnly]` method elsewhere that makes, reads or sends the types is BAG032 |
-| a data type or a `[ClientOnly]` class, in any project but a server app | a `[ClientDefault("Ns.Type", "<usings>", "<its C#>")]` attribute on `ClientSources` (`ClientSources.g.cs`), read from the syntax alone. Off with the same settings |
+| a data type or a static class (but those that set up the host), in any project but a server app | a `[ClientDefault("Ns.Type", "<usings>", "<its C#>")]` attribute on `ClientSources` (`ClientSources.g.cs`), read from the syntax alone. Off with the same settings |
 | the client case, in a library project (`OutputType` `Library`) that never calls `AddRemoteClients()` | nothing: the proxies are internal, so only that call could use them; the apps that reference the library generate their own |
 | any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only), but a `[ClientOnly]` class's helpers and script, which the project's markup calls, and one `ClientDefault` record saying the data types aren't recorded |
 | any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121). Unless it declares `[Remote]` interfaces of its own: then it generates, so they get code, and reports BAG022 at each of them |
@@ -326,6 +326,13 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   `DeclarationsComparer`; one inside costs a few ms, whatever their number): about 40 ms for 100 plain
   DTOs, 0.3 s for 1,000, and up to four times that for classes with constructors, bases and computed properties. A server app skips it (nothing
   references its types), and `BlazorAutoGenRecordClientData` turns it off elsewhere.
+- **A call on a `[Remote]` interface is the generated client's, in JavaScript** (`JsRemote.cs`). The interface is a parameter the
+  `Js` helper leaves out, and holds nothing at runtime: the route, HTTP method, parameters and `[RemoteException]`s are those the
+  client's own model has, so both come from one place. `ClientOnlyRemoteTests` runs the same C# with the .NET clients and as
+  JavaScript against one server, and compares every request and result. What a client is given at runtime (call filters, an
+  `HttpClient`, JSON options) isn't in the build, so it doesn't apply; the README says so.
+- **Static classes don't need `[ClientOnly]`.** A method one calls is translated where it's called, as a data type's is. The attribute
+  is for the entry points: the `Js` helpers, and the names in the served script.
 - **Other projects' methods are translated from their C#** (`ClientSources`). A class is translated as before; only when something can't
   be, it is again in a compilation that has the recorded types as its own (then once more with the projects' compiled types out of sight, since
   an extension method found twice is ambiguous), and the result with the fewest errors is kept. An error in recorded code is
@@ -692,7 +699,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 2,008 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 2,040 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

@@ -1351,9 +1351,11 @@ namespace Blazor.AutoGen.Generator
         {
             var name = $"'{m.ContainingType.ToDisplayString()}.{m.Name}'";
             if (IsRemote(m))
-                return name + " runs on the server: from the browser, call its endpoint with Http.GetJson<T>(url) or Http.PostJson(url, body)";
+                return name + " runs on the server: from the browser, call it through its [Remote] interface, which a [ClientOnly] method can take as a parameter";
+            if (m.ContainingType.Name.Length == 0) return name + " is in an extension block, which isn't supported; write the extension method with a 'this' parameter";
             if (IsAppCode(m.ContainingType))
-                return name + " is .NET code, which isn't in the browser: mark its class [ClientOnly] to translate it too, or reach the server through Http";
+                return name + (m.ContainingType.TypeKind == TypeKind.Interface ? " is an interface's: write what it does in a class of this project"
+                    : " " + Elsewhere + ", which didn't record its code for the browser (it has no Blazor.AutoGen, or an older one); write what it does in a class of this project");
             // (Those of the numbers and Math that depend on their types are in Culture and MethodTemplate, not in Builtins.)
             var other = m.Name switch
             {
@@ -1532,7 +1534,9 @@ namespace Blazor.AutoGen.Generator
         }
 
         // A static class nested in a [ClientOnly] class: a part of it.
-        private bool IsPartOf(INamedTypeSymbol t) => t is { IsStatic: true, ContainingType: { } outer } && (IsClientOnly(outer) || IsPartOf(outer));
+        // (Another static class of the app's too: its methods are translated where one is called.)
+        private bool IsPartOf(INamedTypeSymbol t) => t is { IsStatic: true, ContainingType: { } outer } && (IsClientOnly(outer) || IsPartOf(outer))
+            || CanOwn && t.IsStatic && IsAppCode(t) && !IsClientOnly(t) && !IsBrowserType(t) && Source(t).Length > 0;
 
         // A property to write whose accessors are functions of the object (a struct's, or base.P): { v }, which gets and sets it.
         private string OwnAccessors(IPropertySymbol p, string self, SyntaxNode node)
@@ -1621,7 +1625,7 @@ namespace Blazor.AutoGen.Generator
                     if (JsonKeyed(map) is { } unread) return Error(node, unread);
                     _wide = true;
                     var key = map.TypeArguments[0];
-                    var readKey = IsString(key) ? "0" : "$keyInt(" + Str(ClrTypeName(key)) + ", " + (IsWide(key) ? key.SpecialType == SpecialType.System_UInt64 ? "0, \"18446744073709551615\", true" : "\"-9223372036854775808\", \"9223372036854775807\", true" : IntRange(key)!.Value.Min + ", " + IntRange(key)!.Value.Max) + ")";
+                    var readKey = IsString(key) ? "0" : "$keyInt(" + Str(ClrTypeName(key)) + ", " + (IsWide(key) ? key.SpecialType == SpecialType.System_UInt64 ? "0, \"18446744073709551615\", true" : "\"-9223372036854775808\", \"9223372036854775807\", true" : FormattableString.Invariant($"{IntRange(key)!.Value.Min}, {IntRange(key)!.Value.Max}")) + ")";
                     return "$hashOf(" + (Read(map.TypeArguments[1]) ?? "0") + ", " + readKey + ", false, " + (KeyText(key) ?? "undefined") + ")";
                 }
                 // (One of the framework's a method elsewhere may have the code of: see ClientFramework.)
@@ -1769,6 +1773,7 @@ namespace Blazor.AutoGen.Generator
         private static string? JsonCollection(ITypeSymbol? type)
         {
             var t = Underlying(type);
+            if (t is IArrayTypeSymbol { Rank: > 1 }) return ".NET's JSON doesn't take an array of more than one dimension; use an array of arrays";
             if (t is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte }) return "a byte[] is base64 text in .NET's JSON, and an array here; use a string or a List<byte>";
             if (t?.OriginalDefinition.ToDisplayString() == "System.Collections.ObjectModel.ReadOnlyCollection<T>") return ".NET's JSON doesn't read a ReadOnlyCollection<T>; use a List<T>";
             if (t is not INamedTypeSymbol n || IsListLike(n) || IsDictionary(n) && IsFramework(n.ContainingNamespace?.ToDisplayString()) || n.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T) return null;
@@ -2041,6 +2046,7 @@ namespace Blazor.AutoGen.Generator
                 && _model.GetSymbolInfo(UnwrapParens(valueOf), _ct).Symbol is { } changed && inv.ArgumentList.DescendantNodes().OfType<IdentifierNameSyntax>().Any(x => x.Identifier.ValueText == changed.Name
                     && IsWritten(x.Parent is MemberAccessExpressionSyntax of && of.Name == x ? of : x) && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(x, _ct).Symbol, changed)))
                 return Error(inv, $"an argument changes '{changed.Name}', which {symbol.Name} is called on; assign the argument to a local first");
+            if (RemoteCall(symbol, operation, inv) is { } sent) return sent;
             if (RegexCall(symbol, operation, inv) is { } matched) return matched;
             if (JsonText(symbol, operation, inv) is { } json) return json;
             if (TimeCall(symbol, operation, inv) is { } timed) return timed;
@@ -2275,7 +2281,7 @@ namespace Blazor.AutoGen.Generator
                 var call = CallTemplate(template, self, args, inv);
                 // JSON read as T (see JsonShape).
                 // (With a long or a decimal in it, from the text: JSON.parse would round it.)
-                return JsonRead(symbol) is { } read && JsonShape(read, inv) is { } shape ? "$json(" + (_wide ? Regex.Replace(call, @"([$\w.()]+)\.json\(\)", "$1.text().then($$raw)") : call) + ", " + shape + ")" : FromBrowser(call, symbol, inv);
+                return JsonRead(symbol) is { } read && JsonShape(Closed(read), inv) is { } shape ? "$json(" + (_wide ? Regex.Replace(call, @"([$\w.()]+)\.json\(\)", "$1.text().then($$raw)") : call) + ", " + shape + ")" : FromBrowser(call, symbol, inv);
             }
             if ((symbol.IsStatic || symbol.ReducedFrom is not null) && IsClientOnly(symbol.ContainingType))
             {
@@ -2284,6 +2290,8 @@ namespace Blazor.AutoGen.Generator
             }
             if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
                 return FromBrowser(CallTemplate("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv), symbol, inv);
+            // text.Shorten(5), an extension method of a static class of the app's.
+            if (symbol.ReducedFrom is not null && IsPartOf(symbol.ContainingType)) return OwnMethod(symbol.GetConstructedReducedFrom() ?? symbol.ReducedFrom, inv) is { } extends ? extends + "(" + string.Join(", ", args) + ")" : "undefined";
             if (OwnCall(symbol, self, args, inv) is { } own) return own;
             // (Interlocked, Tuple.Create: a static class of the framework's, written again.)
             if (symbol.IsStatic && symbol.ContainingType.IsStatic && WrittenAgain(symbol.ContainingType)) return OwnMethod(symbol, inv) is { } again ? again + "(" + string.Join(", ", args) + ")" : "undefined";
@@ -2509,6 +2517,8 @@ namespace Blazor.AutoGen.Generator
                     case "Empty":
                         return "[]";
                     case "Cast": case "OfType":
+                        if (given?.ToDisplayString() is RegexSpace + "MatchCollection" or RegexSpace + "GroupCollection" && m.TypeArguments[0].ToDisplayString() == RegexSpace + given.Name.Replace("Collection", ""))
+                            return Call("$qSelect", Arg(0), "$v => $v");
                     {
                         // To the items' own type or a base of it: no test of a type, only OfType's of null.
                         var to = m.TypeArguments.FirstOrDefault();
@@ -3952,6 +3962,13 @@ namespace Blazor.AutoGen.Generator
         {
             var type = _model.GetTypeInfo(oc, _ct).Type as INamedTypeSymbol;
             var ctor = _model.GetSymbolInfo(oc, _ct).Symbol as IMethodSymbol;
+            // new T(): the type T is here.
+            if (_model.GetTypeInfo(oc, _ct).Type is ITypeParameterSymbol parameter)
+            {
+                if (Closed(parameter) is not INamedTypeSymbol given) return Error(oc, $"which type '{parameter.Name}' is isn't known here");
+                if (given.IsValueType && !IsAppCode(given)) return Default(given, oc);
+                (type, ctor) = (given, given.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0));
+            }
             var operation = _model.GetOperation(oc, _ct) as IObjectCreationOperation;
             // [new() { ... }]: Roslyn before the .NET 9 SDK's knows such an item only inside the collection's operation.
             if (type is null && operation is null)
@@ -5174,6 +5191,7 @@ namespace Blazor.AutoGen.Generator
             if (p.Name == "Message" && IsException(p.ContainingType) && (p.IsOverride || !IsAppCode(p.ContainingType))) return "$message({this})"; // a library may throw a string, which has no .message
             if (!write && p.Name == "InnerException" && IsException(p.ContainingType) && !IsAppCode(p.ContainingType)) return "$inner({this})";
             if (!write && p.Name == "ParamName" && type.ToDisplayString() == "System.ArgumentException") return "$param({this})";
+            if (!write && p.Name == "StatusCode" && type.ToDisplayString() == "System.Net.Http.HttpRequestException") return "$httpCode({this})";
             if (!write && p.Name == "InnerExceptions" && type.ToDisplayString() == "System.AggregateException") return "($self({this}).$all ?? [])";
             if (p.Name is "Length" && (type.SpecialType == SpecialType.System_String || type.SpecialType == SpecialType.System_Array)) return "{this}.length";
             if (p.Name == "Count" && IsListLike(p.ContainingType)) return "{this}.length";
@@ -5536,6 +5554,8 @@ namespace Blazor.AutoGen.Generator
             ["System.Collections.Generic.HashSet<T>.SetEquals(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 1)",
             ["System.Collections.Generic.HashSet<T>.IsSubsetOf(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 2)",
             ["System.Collections.Generic.HashSet<T>.IsSupersetOf(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 3)",
+            ["System.Collections.Generic.HashSet<T>.IsProperSubsetOf(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 4)",
+            ["System.Collections.Generic.HashSet<T>.IsProperSupersetOf(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 5)",
             ["System.Collections.Generic.HashSet<T>.RemoveWhere(System.Predicate<T>)"] = "$removeWhere({this}, {0})",
             ["System.Collections.Generic.CollectionExtensions.GetValueOrDefault(System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>, TKey)"] = "$notNull({0}, \"dictionary\").getOr({1}, {vdefault})",
             ["System.Collections.Generic.CollectionExtensions.GetValueOrDefault(System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>, TKey, TValue)"] = "$notNull({0}, \"dictionary\").getOr({1}, {2})",

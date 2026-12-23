@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -32,7 +33,7 @@ namespace Blazor.AutoGen.Generator
                 return Error(inv, NotInBrowser(m) + "; Serialize(value) and Deserialize<T>(text), with or without options, have");
             var how = new JsonHow { Text = true };
             if (ArgumentSyntaxFor(operation, 1) is { } options && !IsNullLiteral(options) && !JsonOptions(options, how, 0))
-                return Error(options, "the options must be written here, or be a static readonly field that is: JsonSerializerOptions.Web, or new JsonSerializerOptions { ... } with constant WriteIndented, "
+                return Error(options, "the options must be written here, or be a static readonly field of this project that is and that nothing changes: JsonSerializerOptions.Web, or new JsonSerializerOptions { ... } with constant WriteIndented, "
                     + "PropertyNameCaseInsensitive, NumberHandling (AllowReadingFromString) and PropertyNamingPolicy (JsonNamingPolicy.CamelCase)");
             var value = Arguments(operation.Arguments.Where(a => a.Parameter?.Ordinal == 0), inv.ArgumentList).Single();
             var (saved, wide) = (_json, _wide);
@@ -42,10 +43,10 @@ namespace Blazor.AutoGen.Generator
             {
                 if (writes)
                 {
-                    var writer = JsonWrite(m.TypeArguments[0], inv);
+                    var writer = JsonWrite(Closed(m.TypeArguments[0]), inv);
                     return "$jsonText(" + (_wide ? "$stringify" : "JSON.stringify") + "((" + (writer is null ? value : writer + "(" + value + ")") + ") ?? null" + (how.Indented ? _wide ? ", 2" : ", null, 2" : "") + "))";
                 }
-                var shape = JsonShape(m.TypeArguments[0], inv);
+                var shape = JsonShape(Closed(m.TypeArguments[0]), inv);
                 var parsed = "$jsonParse(" + value + (_wide ? ", $raw" : "") + ")";
                 return shape is null ? parsed : "(" + shape + ")(" + parsed + ", \"$\")";
             }
@@ -63,7 +64,8 @@ namespace Blazor.AutoGen.Generator
                     if (known.Name == "Web") ForWeb();
                     return true;
                 case IFieldSymbol { IsStatic: true, IsReadOnly: true } f when depth < 4:
-                    return f.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_ct) is VariableDeclaratorSyntax { Initializer.Value: { } made } && JsonOptions(made, how, depth + 1);
+                    // (Another project's may change where that isn't recorded.)
+                    return Source(f).FirstOrDefault() is { } code && ClientSources.ProjectOf(code.SyntaxTree) is null && code.GetSyntax(_ct) is VariableDeclaratorSyntax { Initializer.Value: { } made } && !Changed(f) && JsonOptions(made, how, depth + 1);
             }
             if (e is not BaseObjectCreationExpressionSyntax creation || ModelOf(e).GetTypeInfo(e, _ct).Type?.ToDisplayString() != "System.Text.Json.JsonSerializerOptions") return false;
             if (creation.ArgumentList is { Arguments.Count: > 0 } given)
@@ -86,6 +88,25 @@ namespace Blazor.AutoGen.Generator
                 }
             }
             return true;
+        }
+
+        // Whether options kept in a field may be changed after they're made (X.WriteIndented = true, Configure(X), X = ...): they're
+        // used in another way than given to a method that reads or writes JSON.
+        private bool Changed(IFieldSymbol f)
+        {
+            foreach (var tree in _compilation.SyntaxTrees)
+            {
+                if (tree.GetText(_ct).ToString().IndexOf(f.Name, StringComparison.Ordinal) < 0) continue;
+                foreach (var name in tree.GetRoot(_ct).DescendantNodes().OfType<IdentifierNameSyntax>().Where(x => x.Identifier.ValueText == f.Name))
+                {
+                    ExpressionSyntax used = name.Parent is MemberAccessExpressionSyntax of && of.Name == name ? of : name;
+                    var called = (used.Parent as ArgumentSyntax)?.Parent?.Parent is InvocationExpressionSyntax call
+                        ? (call.Expression is MemberAccessExpressionSyntax on ? on.Name : call.Expression as SimpleNameSyntax)?.Identifier.ValueText ?? "" : "";
+                    if (called.StartsWith("Serialize", StringComparison.Ordinal) || called.StartsWith("Deserialize", StringComparison.Ordinal) || called.EndsWith("JsonAsync", StringComparison.Ordinal)) continue;
+                    if (SymbolEqualityComparer.Default.Equals(ModelOf(name).GetSymbolInfo(name, _ct).Symbol, f)) return true;
+                }
+            }
+            return false;
         }
 
         private SemanticModel ModelOf(SyntaxNode node) => node.SyntaxTree == _model.SyntaxTree ? _model : Model(node.SyntaxTree);

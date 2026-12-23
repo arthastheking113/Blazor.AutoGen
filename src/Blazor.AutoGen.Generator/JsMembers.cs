@@ -304,7 +304,7 @@ namespace Blazor.AutoGen.Generator
             if (!open && !m.IsAbstract && methods.All(x => SymbolEqualityComparer.Default.Equals(x.Method, m.ConstructedFrom))) return null;
             // (A generic method's, for the same types.)
             if (m.IsGenericMethod) methods = methods.Select(x => (x.Type, x.Method?.ConstructedFrom.Construct(m.TypeArguments.ToArray()))).ToList();
-            if (methods.Count == 0) { Error(node, $"no type here has '{m.ContainingType.Name}.{m.Name}'"); return ""; }
+            if (methods.Count == 0) { Error(node, $"no class of this app that the browser can make implements '{m.ContainingType.Name}.{m.Name}' (an interface marked [Remote] is called on the server)"); return ""; }
             var entries = new List<string>();
             foreach (var (t, method) in methods)
             {

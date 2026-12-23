@@ -115,7 +115,8 @@ namespace Blazor.AutoGen.Generator
                     {
                         "global::Blazor.AutoGen.Browser.Element" => "this",
                         "global::Blazor.AutoGen.Browser.Event" => "event",
-                        _ => null,
+                        // (A [Remote] interface's calls need no object: any value that isn't null.)
+                        _ => JsTranslator.IsRemoteClient(p.Type) ? "1" : null,
                     };
                     var encoder = special is null ? Encoder(p.Type) : null;
                     if (special is null && encoder is null) { unsupported = p; break; }
@@ -937,6 +938,7 @@ namespace Blazor.AutoGen.Generator
             "  const all = (a, b) => { for (const x of a) if (!b.has(x)) return false; return true; };\n" +
             "  if (how === 0) { for (const x of other) if (d.has(x)) return true; return false; }\n" +
             "  if (how === 1) return d.length === other.length && all(d, other);\n" +
+            "  if (how > 3) return how === 4 ? d.length < other.length && all(d, other) : d.length > other.length && all(other, d);\n" +
             "  return how === 2 ? all(d, other) : all(other, d);\n" +
             "};\n" +
             "const $removeWhere = (d, f) => { $notNull(f, \"match\"); let n = 0; for (let i = 0; i < d.n; i++) if (d.u[i] && f(d.k[i])) { d.del(d.k[i]); n++; } return n; };\n" +

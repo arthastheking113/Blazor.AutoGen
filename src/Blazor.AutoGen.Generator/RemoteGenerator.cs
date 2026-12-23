@@ -518,7 +518,7 @@ namespace Blazor.AutoGen.Generator
         /// type parameter count, and parameter types (without nullable annotations) with their ref kinds.
         /// </summary>
         /// <remarks>The method's own type parameters are written by position (``0), so Foo&lt;T&gt;(T) and Foo&lt;U&gt;(U) match.</remarks>
-        private static string ClientKey(IMethodSymbol method, string name)
+        internal static string ClientKey(IMethodSymbol method, string name)
         {
             var parameters = method.Parameters.Select(p => Modifier(p.RefKind) + Positional(method, p.Type));
             return $"{name}`{method.Arity}({string.Join(",", parameters)})";
@@ -700,7 +700,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         // A [RemoteException] type and what's wrong with it, if anything (BAG030).
-        private static ExceptionModel ReadException(INamedTypeSymbol type, AttributeData attribute, bool withLocation)
+        internal static ExceptionModel ReadException(INamedTypeSymbol type, AttributeData attribute, bool withLocation)
         {
             var status = 400;
             foreach (var named in attribute.NamedArguments)

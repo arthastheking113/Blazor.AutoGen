@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,008 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,040 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1431,17 +1431,18 @@ public static partial class Ui
         self.TextContent = "Copy";
     }
 
-    public static async Task ShowCount(string targetId)
+    // A [Remote] interface: the call becomes a fetch to its endpoint. The markup doesn't pass it: Ui.Js.ShowCount("count").
+    public static async Task ShowCount(IProductService products, string targetId)
     {
-        var count = await Http.GetJson<int>("api/products/CountAsync");
+        var count = await products.CountAsync();
         Dom.GetById(targetId)!.TextContent = $"{count} products";
     }
 }
 ```
 
-`Http` takes any URL. For a method of a `[Remote]` interface it's the generated endpoint's: `_remote/{Namespace.IInterface}/{Method}`
-unless you set a [route](#routes) (the example's interface has the route `api/products`), with the parameters in the query string for a
-GET and as the body's properties for a POST, `Http.PostJson(url, new { filter })`; see [Calling the endpoints](#calling-the-endpoints-from-other-clients).
+**Calling your services.** The interface your InteractiveAuto components use works here too: take it as a parameter, anywhere in the
+method's list, and call it. See [Calling a `[Remote]` interface](#calling-a-remote-interface-from-the-browser) below. For any other
+URL there is `Http` (`await Http.GetJson<Weather>("https://...")`).
 
 The generator translates each method to JavaScript when you build. What it can't translate as .NET would run it
 is a build error at that line (BAG032), with the reason (see **What you can write** below).
@@ -1478,7 +1479,7 @@ script tag is an error in the browser's console naming the tag to add.
 when it changes. The endpoint allows anonymous access even when the remote endpoints require a
 user (`MapRemoteServices().RequireAuthorization()`), since public pages need it too.
 
-So the script is public: keep secrets out of what it's made from. That's the `[ClientOnly]` methods; the data types' methods,
+So the script is public: keep secrets out of what it's made from. That's the `[ClientOnly]` methods; the methods of static classes they call; the data types' methods,
 operators and computed properties they use; and, for each data type they make or read, its constructors and its properties'
 initial values, `[JsonIgnore]`d and `internal` ones too (a constant for a `private` property is left out when only the type's
 own methods could read it).
@@ -1489,6 +1490,43 @@ reports `ENC0011` in a generated file and asks; answer `a` (always), or set `DOT
 
 Under a prefix, `app.MapGroup("/api").MapRemoteServices()`, the script is there too: write
 `<script src="@("api/" + BlazorAutoGenScripts.Src)"></script>`.
+
+#### Calling a `[Remote]` interface from the browser
+
+```csharp
+public static async Task Save(IOrderService orders, Element self, int id)
+{
+    try
+    {
+        var order = await orders.GetAsync(id);
+        order.Note = Dom.GetById("note")!.Value;
+        await orders.SaveAsync(order.Cleaned());      // Cleaned(): an extension method in an ordinary static class
+        self.TextContent = $"Saved {order.Total:N2}";
+    }
+    catch (OrderLockedException e) { self.TextContent = e.Message; }               // a [RemoteException]
+    catch (HttpRequestException e) { self.TextContent = $"{(int?)e.StatusCode}"; }
+}
+```
+
+```razor
+<button onclick="@(Ui.Js.Save(5))">Save</button>
+```
+
+The call becomes a `fetch` that sends what the generated .NET client sends: the same URL, route values, query string, JSON body and
+`X-Blazor-AutoGen` header, with the page's cookies. What comes back is the same too: the result's type, `[RemoteException]`s to catch by
+type, `HttpRequestException` with its `StatusCode` and message, a `CancellationToken` that aborts the request, and `IAsyncEnumerable<T>`
+item by item. So the endpoint's `[Authorize]`, validation and filters on the server apply as ever.
+
+Only the parameter needs the interface. You can pass it on to other methods, or to a class of yours that takes it in its constructor
+(`new OrderStore(orders)`). Code of yours that the method calls is translated with it, wherever it is: static classes don't need
+`[ClientOnly]`, extension methods and other projects' included (with Blazor.AutoGen in them).
+
+What the browser doesn't have is your .NET client's setup: an `IRemoteCallFilter`, an `HttpClient` of your own (another base address, a
+bearer token) and JSON options given to `AddRemoteClients` don't apply. The call goes to the page's own site with web-default JSON. Methods
+with a `Stream` or a file, those marked `[Remote(Exclude = true)]`, and interfaces without `[Remote]` are build errors: a service the browser can't
+reach can't be made to run there.
+
+#### What a client-only method can do
 
 **What you can write.** Ordinary C#: locals, `if`, `switch`, loops, `foreach` (with `var (key, value)` too), `try` with several
 `catch`es by type, `when` filters and `finally`, `throw`, `lock`, `async`/`await`, iterators (`yield return`), lambdas, local
@@ -1586,8 +1624,8 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   records only that it is off, and `[ClientOnly]` code elsewhere that makes, reads or sends its types
   is a build error. So is a project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`.
 
-  Their methods, operators, indexers and static fields work too: the project's DLL carries the C# of its data types and `[ClientOnly]`
-  classes, without comments, and the constants of its other static classes (`Blazor.AutoGen.Generated.ClientSources`). Keep that in mind
+  Their methods, operators, indexers and static fields work too: the project's DLL carries the C# of its data types and of its `[ClientOnly]`
+  and other static classes, without comments (`Blazor.AutoGen.Generated.ClientSources`); not the static classes that set up the host. Keep that in mind
   for a DLL you hand out: a decompiler shows much the same, but not the names of local variables. Only what your methods
   use gets into the script. The same setting turns it off.
 
@@ -1742,9 +1780,8 @@ dictionary as an object, a set as an array, a date as its JSON text; what they g
 **What you can't.** What JavaScript has nothing for is a build error at the exact spot (BAG031, BAG032), with the reason, so what
 compiles runs:
 
-* **The server and the rest of .NET.** A client-only method can't call a `[Remote]` method or the class that implements one (call
-  its endpoint with `Http.GetJson` or `Http.PostJson`), static classes not marked `[ClientOnly]` (mark them too), `HttpClient`,
-  `IJSRuntime`, files, reflection, `Uri`, spans, immutable collections, or other framework types not listed above.
+* **The server and the rest of .NET.** A client-only method can't use the class that implements a `[Remote]` interface (take the
+  interface), a service without a `[Remote]` interface, `HttpClient`, `IJSRuntime`, files, reflection, `Uri`, spans, immutable collections, or other framework types not listed above.
 * **What a value held as `object`, or as an interface of .NET's, is.** `o is string`, unboxing, `==` between them: a boxed `5` isn't
   `5.0` in .NET, and here both are numbers. Type tests work between your own classes, and on exceptions.
 * **`==` between delegates**, whose answer in .NET depends on what the compiler made of a lambda.
@@ -1764,7 +1801,8 @@ to `JsObject`.
 
 A `Js` helper takes strings, chars, bools, numbers (but `decimal`), enums and arrays of them, written as
 JavaScript literals (escaped, culture-independent). A public method with another parameter type
-gets no helper (BAG033) but other client-only methods can still call it.
+gets no helper (BAG033) but other client-only methods can still call it. `Element`, `Event` and `[Remote]` interface parameters aren't
+in the helper: the script fills them in.
 
 **How it works.** Nothing a click runs is .NET; the generator turns it into JavaScript at build
 time, in four steps:

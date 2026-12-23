@@ -133,7 +133,7 @@ namespace Blazor.AutoGen.Generator
             if (atom.Assertion) return Refuse("a repeated assertion");
             if (Take("?")) how += "?";
             while (_spaced && More && char.IsWhiteSpace(Peek())) _i++;
-            if (Peek() is '*' or '+' or '?' || Peek() == '{' && IsDigit(Peek(1)) && _p.IndexOf('}', _i) is var close && close > 0 && _p.Substring(_i + 1, close - _i - 1).All(c => IsDigit(c) || c == ',')) return Refuse("a quantifier after a quantifier");
+            if (Peek() is '*' or '+' or '?' || CountAt(_i)) return Refuse("a quantifier after a quantifier");
             if (most > 1 && atom.Empty) return Refuse("a repeated group that may match nothing");
             // (.NET keeps what an earlier turn captured, where JavaScript forgets it.)
             if (most > 1 && atom.Drops) return Refuse("a repeated group in which another group doesn't take part each time");
@@ -145,6 +145,10 @@ namespace Blazor.AutoGen.Generator
             atom.Drops |= least == 0 && atom.Captures;
             return atom;
         }
+
+        // {2}, {2,}, {2,3}: a count, where { is otherwise itself.
+        private bool CountAt(int at) => at + 1 < _p.Length && _p[at] == '{' && IsDigit(_p[at + 1]) && _p.IndexOf('}', at) is var close && close > 0
+                                        && _p.Substring(at + 1, close - at - 1) is var inner && inner.All(c => IsDigit(c) || c == ',') && inner.Count(c => c == ',') <= 1;
 
         private static bool IsDigit(char c) => c is >= '0' and <= '9';
 
@@ -160,6 +164,7 @@ namespace Blazor.AutoGen.Generator
                 case '$': return new Part { Code = _multiline ? "(?![^\\n])" : "(?=\\n?(?![^]))", Empty = true, Assertion = true };
                 case '\\': return Escape();
                 case '*' or '+' or '?': return Refuse("a quantifier after nothing");
+                case '{' when CountAt(_i - 1): return Refuse("a quantifier after nothing");
                 default: return new Part { Code = Letter(c) };
             }
         }
@@ -170,7 +175,8 @@ namespace Blazor.AutoGen.Generator
             if (!_ignoreCase || c < 128 && !char.IsLetter(c)) return Quote(c);
             if (c >= 128) { Refuse("a letter outside a-z where case is ignored"); return ""; }
             var (low, up) = (char.ToLowerInvariant(c), char.ToUpperInvariant(c));
-            return "[" + low + up + (low == 'k' ? "\\u212a" : low == 'i' && !_invariant ? "\\u0130" : "") + "]";
+            // (An i's cases are the browser's language's: see $rxSet.)
+            return low == 'i' && !_invariant ? "[\u0001" + c + "\u0002]" : "[" + low + up + (low == 'k' ? "\\u212a" : "") + "]";
         }
 
         private static string Quote(char c) => "^$\\.*+?()[]{}|/-".IndexOf(c) >= 0 ? "\\" + c : c is >= ' ' and < '\x7f' ? c.ToString() : "\\u" + ((int)c).ToString("x4", CultureInfo.InvariantCulture);

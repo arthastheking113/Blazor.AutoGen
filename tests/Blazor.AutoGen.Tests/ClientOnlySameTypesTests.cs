@@ -1351,4 +1351,50 @@ public sealed partial class ClientOnlySameTests
         L(System.Text.Json.JsonSerializer.Serialize(new[] { (int?)1, null })); L(System.Text.Json.JsonSerializer.Serialize(new[] { 1, 2 }.Where(x => x > 1))); L(System.Text.Json.JsonSerializer.Serialize(new[] { new[] { 1.5 }, new[] { 2.0 } })); L(System.Text.Json.JsonSerializer.Serialize(DateTime.UnixEpoch)); L(System.Text.Json.JsonSerializer.Serialize(DayOfWeek.Friday) + System.Text.Json.JsonSerializer.Serialize('é') + System.Text.Json.JsonSerializer.Serialize(Guid.Empty) + System.Text.Json.JsonSerializer.Serialize(ulong.MaxValue));
         """)]
     public void Mixed_programs_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Mixed_programsTypes, body);
+
+    // What an audit found: JSON of a type parameter, new T(), keys JavaScript treats as its own, a failed match's Result, ISet<T>'s members.
+    private const string JSON_in_generic_types_regular_expressions_and_sets_an_audit_foundTypes = """
+        public enum Co { Red, Blue } public class Bs { public Co C { get; set; } = Co.Blue; public string? N { get; set; } }
+        public static class O1 { public static readonly System.Text.Json.JsonSerializerOptions X = new(System.Text.Json.JsonSerializerDefaults.Web); static O1() { X.WriteIndented = true; } }
+        public static class O2 { public static readonly System.Text.Json.JsonSerializerOptions Y = new(System.Text.Json.JsonSerializerDefaults.Web); public static string Use(Bs b) => System.Text.Json.JsonSerializer.Serialize(b, Y); }
+        public class Sto<T> { public List<T> Load(string s) => System.Text.Json.JsonSerializer.Deserialize<List<T>>(s) ?? new(); public string Save(T x) => System.Text.Json.JsonSerializer.Serialize(x); public static async Task<T> Get(string u) => await Http.GetJson<T>(u); }
+        public class St5 { public static T Load<T>(string s) => System.Text.Json.JsonSerializer.Deserialize<T>(s)!; }
+        public class Gn<T> where T : new() { public T V { get; set; } = new(); public T Make() => new T(); }
+        """;
+
+    [Theory]
+    [InlineData("generic", """
+        var st = new Sto<Bs>(); L("" + st.Load("[{\"N\":\"q\"}]")[0].N + st.Save(new Bs { N = "z" })); L("" + St5.Load<Bs>("{\"N\":\"w\"}").N); L("" + new Sto<int>().Load("[4]")[0]);
+        """)]
+    [InlineData("new T", """
+        L("" + new Gn<Bs>().V.C + new Gn<Bs>().Make().C + new Gn<int>().Make());
+        """)]
+    [InlineData("proto", """
+        L(System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, int> { ["__proto__"] = 4, ["a"] = 2 })); L(System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, int> { ["\ud800"] = 1 }));
+        """)]
+    [InlineData("rx small", """
+        M(() => System.Text.RegularExpressions.Regex.Match("abc", "z").Result("$1")); L(System.Text.RegularExpressions.Regex.Replace("abc", "(?<é>b)", "<${é}>")); M(() => new System.Text.RegularExpressions.Regex("a").Replace("a", (System.Text.RegularExpressions.MatchEvaluator)null!));
+        """)]
+    [InlineData("plus key", """
+        L(System.Text.Json.JsonSerializer.Deserialize<Dictionary<int, string>>("{\"+1\":\"a\"}")![1]);
+        """)]
+    [InlineData("sets", """
+        ISet<int> s = new HashSet<int> { 1 }; L("" + s.Contains(1) + s.Remove(1) + s.Count); IReadOnlySet<int> q = new HashSet<int> { 1 }; L("" + q.IsProperSubsetOf(new[] { 1, 2 }) + q.IsProperSupersetOf(new[] { 1 }));
+        """)]
+    [InlineData("matches", """
+        var ms = System.Text.RegularExpressions.Regex.Matches("a1b2", @"\d"); L(string.Join(",", ms.Cast<System.Text.RegularExpressions.Match>().Select(m => m.Value))); L($"{ms[0]}" + ms[1]);
+        """)]
+    public void JSON_in_generic_types_regular_expressions_and_sets_an_audit_found_run_as_in_dotnet(string name, string body) => SameElsewhere(name, JSON_in_generic_types_regular_expressions_and_sets_an_audit_foundTypes, body);
+
+    // A static class that isn't [ClientOnly]: its methods, extension methods, state and constants, translated where they're used.
+    private const string Static_classes_of_dotnet_codeTypes = """
+        public static class Hx { public static int Uses; public const int K = 3; static readonly List<string> Log = new(); public static string Short(this string s, int n) { Uses++; Log.Add(s); return s.Length <= n ? s : s[..n] + ".."; } public static T Pick<T>(this IEnumerable<T> l, Func<T, bool> f, T other) { foreach (var x in l) if (f(x)) return x; return other; } public static string Seen => string.Join("|", Log); public static async Task<int> Twice(int n) { await Task.Yield(); return Dbl(n); } static int Dbl(int n) => n * 2; }
+        public class Tool { public string N { get; set; } = "t"; public string Up() => Hx.Short(N.ToUpper(), 2); }
+        """;
+
+    [Theory]
+    [InlineData("static helpers", """
+        L("abcdef".Short(3) + Hx.Short("ab", 3) + Hx.Uses + Hx.Seen + Hx.K); L("" + new[] { 1, 5, 7 }.Pick(x => x > 3, 0) + "" + Hx.Seen.Length + new Tool { N = "tools" }.Up()); L(string.Join(",", new[] { "aaaa", "b" }.Select(x => x.Short(1)))); string? z = null; L("" + z?.Short(1) + "."); Func<string, int, string> f = Hx.Short; L(f("qwerty", 2));
+        """)]
+    public void Static_classes_of_dotnet_code_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Static_classes_of_dotnet_codeTypes, body);
 }
