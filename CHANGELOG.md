@@ -6,29 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-- **Added: LINQ in `[ClientOnly]` methods.** `Where`, `Select`, `SelectMany`, `OrderBy` and `ThenBy`, `Take`, `Skip`,
-  `Distinct`, `Concat`, `Zip`, `ToList`, `Count`, `Any`, `First`, `Single`, `Sum`, `Average`, `Min`, `Max`, `Aggregate`,
-  `Enumerable.Range` and the rest the README lists. Queries are lazy, as in .NET: one runs when it's enumerated, again
-  each time, and a list changed while it's read throws. Exceptions and their messages are .NET's. Text is ordered with
-  `StringComparer.Ordinal` or `OrdinalIgnoreCase` (BAG032 without one: .NET's default order is the culture's).
-  A query sent as JSON, or given to `JsObject`, is sent as its items, and `new List<T>(query)` copies struct items, as .NET does.
-- **Added: C# 14's span methods on arrays, and `Split` and `Trim` by chars.** `a.IndexOf(x)`, `LastIndexOf`,
-  `StartsWith`, `EndsWith` and `a.Sort()` (which C# 14 binds to `MemoryExtensions`) run as .NET runs them, a null array
-  as an empty span. `s.Split(',', ';')`, `s.Trim('x')`, `TrimStart` and `TrimEnd` of chars translate, with .NET's white
-  space when no chars are passed.
-- **Added: dictionaries and sets in `[ClientOnly]` methods.** `Dictionary<TKey, TValue>` and `HashSet<T>` with their
-  indexer, `Add`, `TryGetValue`, `Remove`, `Keys`, `Values`, set operations and `foreach`, in .NET's order (a removed
-  key's place goes to the next one added), and LINQ's `GroupBy`, `ToDictionary`, `ToHashSet`, `DistinctBy`, `MinBy`,
-  `MaxBy`, `Union`, `Intersect`, `Except` (and `By`), `Chunk`, and `Cast`/`OfType` to the items' own type. A data type's
-  dictionary of string keys is read from JSON with its values checked.
-- **Added: patterns, format strings and more members in `[ClientOnly]` methods.** Property, list, `var` and declaration
-  patterns, `is { } x`, `when` (in switch expressions and switch statements, whose cases may now be patterns); `{x:F2}`,
-  `x.ToString("N0")`, `D`, `X` and alignment (`{name,-10}`); `&`, `|`, `^` (and `&=`...) on bools; `s[1..^1]`, `a[^1]`;
-  `char.IsDigit` and the other categories; `Uri.EscapeDataString`; `IndexOf` from a start; `Split` with a count and options;
-  `List`'s `Find`, `FindAll`, `RemoveAll`, `ForEach`, `GetRange`, `InsertRange` and the rest, and `Array.Sort` and `Array.Find`.
+- **`[ClientOnly]` methods take ordinary C#.** 1.2.0 translated a core of the language; most of what it refused now runs, as .NET
+  runs it, values, exceptions and their messages included:
+  - **LINQ**, lazy as in .NET, with grouping, joins and lookups, and query syntax.
+  - **`long`, `ulong` and `decimal`**, exact, in arithmetic, text and JSON.
+  - **`DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly`** and `Guid`, with their formats, `ParseExact`, the browser's time
+    zone, and JSON.
+  - **`Dictionary`, `HashSet`, `Queue`, `Stack`, `StringBuilder`**, in .NET's order; dictionaries also in JSON, read and sent.
+  - **Text by the culture's rules**: `OrderBy(x => x.Name)`, `Sort`, `CompareTo`, `StartsWith(string)`, in the browser's language.
+  - **Records, structs, tuples and anonymous types** compared by value, as keys and as text; deconstruction; enums' names.
+  - **Your data types' own code**: computed properties, methods, operators, overrides, `ToString`; type tests and casts between classes
+    that derive from one another.
+  - **Overloads, generic and extension methods, `out` and `ref`, iterators**, every pattern, `when`, `catch` by type and with filters.
+  - **Format strings**, standard and custom, alignment, `string.Format`; ranges and `^`; `Split` with every option; the `Find` family;
+    the `char` categories; `Uri.EscapeDataString`.
+  The README lists what's left, and why.
+- **Changed: a `long` or a `decimal` of a data type is exact in the script**, where 1.2.0 held it as a rounded number it couldn't use. A
+  library called through `JsObject` still gets a number.
 - **Fixed: `List<double>.Sort()` and `List<float>.Sort()` ordered `0` and `-0` differently from .NET**, which moves
-  the NaNs to the front before sorting the rest. `Sort()` of `long` is now refused as `long` (JavaScript can't hold it
-  exactly) instead of as a type that orders itself by .NET code.
+  the NaNs to the front before sorting the rest.
 
 ## [1.2.0] - 2026-12-21
 

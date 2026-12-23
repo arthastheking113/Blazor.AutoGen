@@ -1478,9 +1478,10 @@ script tag is an error in the browser's console naming the tag to add.
 when it changes. The endpoint allows anonymous access even when the remote endpoints require a
 user (`MapRemoteServices().RequireAuthorization()`), since public pages need it too.
 
-So the script is public: keep secrets out of what it's made from. That's the `[ClientOnly]` methods, and, for each data
-type they make or read, its constructors and its properties' initial values, `[JsonIgnore]`d and `internal` ones too (a
-constant for a `private` property is left out when only the type's own methods could read it).
+So the script is public: keep secrets out of what it's made from. That's the `[ClientOnly]` methods; the data types' methods,
+operators and computed properties they use; and, for each data type they make or read, its constructors and its properties'
+initial values, `[JsonIgnore]`d and `internal` ones too (a constant for a `private` property is left out when only the type's
+own methods could read it).
 
 **Hot Reload.** An edit to a `[ClientOnly]` method applies while the app runs when the class is in the server project. In
 another project, such as `.Client`, the app has to restart, since the script is in the server's code: `dotnet watch`
@@ -1489,21 +1490,29 @@ reports `ENC0011` in a generated file and asks; answer `a` (always), or set `DOT
 Under a prefix, `app.MapGroup("/api").MapRemoteServices()`, the script is there too: write
 `<script src="@("api/" + BlazorAutoGenScripts.Src)"></script>`.
 
-**What you can write.** Locals, `if`, `switch`, `for`, `foreach`, `while`, `try`/`catch
-(Exception)`/`finally`, `throw`, `async`/`await`, lambdas, local functions, string interpolation (with format strings and
-alignment: `{price:F2}`, `{name,-10}`), `?.`, `??`, `&`, `|` and `^` on bools, patterns (`is null`, constants, relational,
-`and`/`or`/`not`, property patterns `{ Total: > 100, Customer.Name: "x" }`, list patterns `[1, .., 9]`, `is { } x`,
-`is int n` of an `int?`, `var`, and `when` in switch expressions and switch statements), `s[1..^1]` and `a[^1]`,
-`int.TryParse(s, out var n)`, `d.TryGetValue(k, out var v)`, calls between `[ClientOnly]` methods (also across classes),
-constants and enums. It behaves as .NET 10 does, and where JavaScript
-would differ the generated code does what .NET does:
+**What you can write.** Ordinary C#: locals, `if`, `switch`, loops, `foreach` (with `var (key, value)` too), `try` with several
+`catch`es by type, `when` filters and `finally`, `throw`, `lock`, `async`/`await`, iterators (`yield return`), lambdas, local
+functions, overloads, generic and extension methods, `out` and `ref` parameters, tuples and deconstruction, every pattern
+(type, property, positional, relational, list, `and`/`or`/`not`, `var`, `when`), switch expressions, query syntax
+(`from x in xs where ... select ...`), string interpolation with formats and alignment, ranges and `^`, object and collection
+initializers (nested ones too), records and `with`, constants, enums, and calls between `[ClientOnly]` methods, also across
+classes. It behaves as .NET 10 does, and where JavaScript would differ the generated code does what .NET does:
 
-* **Format strings.** `F`, `N`, `D` and `X` (`{x:F2}`, `x.ToString("N0")`, with up to 99 digits), and `G`, `R` or none,
-  in the current culture or the invariant one, as .NET writes them: the number's exact value rounded to the nearest
-  (`1.005` is `1.00`: the double is 1.00499...), and to the even digit when it's exactly halfway (`0.125` is `0.12`, `2.5`
-  is `2`), `-0.00` for a negative number that rounds to zero, the culture's digit groups
-  (India's `12,34,567`), a negative integer's two's complement in hex. `F` and `N` without digits write two decimals,
-  as most cultures' .NET does.
+* **`long`, `ulong` and `decimal`** are exact: 64-bit integers that wrap as C#'s do, and decimals with .NET's 28 digits, scale
+  (`1.10m` is `1.10`), rounding and overflow, in arithmetic, casts, `Math`, text, LINQ and JSON.
+* **Dates and times.** `DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly` and `TimeOnly` count .NET's ticks: arithmetic,
+  comparisons, `AddMonths`, `Kind`, `ToLocalTime` and `ToUniversalTime` in the browser's time zone, every standard and custom
+  format, `ParseExact` and `TryParseExact`, and JSON. `DateTime.Now` is precise to the millisecond.
+* **Values compared by value.** Records, structs, tuples and anonymous types are equal, and are keys and found in lists, by their
+  members, and write themselves as .NET writes them (`Point { X = 1, Y = 2 }`, `(1, a)`), enums by their names.
+* **Text** is ordered, compared and searched by the culture's rules where .NET does it (`OrderBy(x => x.Name)`, `Sort`,
+  `CompareTo`, `StartsWith(string)`), in the browser's language: both use ICU. `StringComparison` and `StringComparer` choose
+  others.
+* **Generic methods** are written out for each set of types they're called with, so a `T` is what it is there.
+* **Format strings.** Every standard one (`F`, `N`, `D`, `X`, `E`, `P`, `G`, `R`, and `C` in the invariant culture) and custom
+  ones (`#,##0.00;(0.00)`), as .NET writes them: the number's exact value rounded, a tie to the even digit (`0.125` is `0.12`)
+  but for `decimal` and custom formats, which round it up. `F`, `N` and `P` without digits write three decimals in a language's
+  culture and two in the invariant one, as .NET's ICU cultures do.
 * **Numbers.** Integers and enums wrap as in unchecked C# (by their own size), division truncates,
   `/` or `%` by zero throws; casts from `double` saturate to `int` (a `double` of 1e10 cast to `int` is `int.MaxValue`,
   NaN is 0) and wrap below it, as .NET 10 does; `float` math rounds to single precision; a null
@@ -1552,26 +1561,19 @@ would differ the generated code does what .NET does:
   * A constructor parameter no property matches throws .NET's error.
   * An explicit `null` stays `null`.
   * Lists are lists (a change during their `foreach` throws) and arrays are arrays.
-  * A DTO may have properties the methods can't use: `long`, `ulong`, `decimal`, `Guid`, `Uri`, dates and
-    times, dictionaries of keys other than strings (a method that reads one is a build error; one of string keys is a
-    dictionary the methods use). They are read, a value of the wrong kind throws, and a missing one gets .NET's default
-    or its initializer: a constant, `Guid.Empty`, `Guid.NewGuid()`, `DateTime.MinValue`, `DateTime.UtcNow` or `Now`,
-    `TimeSpan.Zero`, `new()` and an empty dictionary are known, in a constructor and where a method sets such a
-    property (`order.Id = Guid.NewGuid();`, `new Order { ... }`) too. Another object's property (`a.Total = b.Total`) and,
-    for a `long` or `decimal`, an `int` or a `char` can be given to one as well, and
-    a nullable one can be compared with `null`.
+  * A `long`'s, `ulong`'s and `decimal`'s digits are read as they are, a dictionary (of string or integer keys) in the order of
+    the JSON, and dates and times in System.Text.Json's forms.
 
   What `Http.PostJson` sends is what System.Text.Json writes:
   * Properties come in its order: the type's own first, then its base's, then by
     `[JsonPropertyOrder]`.
   * `[JsonIgnore]`d properties are left out. So are `WhenWritingNull` and `WhenWritingDefault`
     properties that hold their default, and .NET 10's `WhenWriting` ones (`WhenReading` ones aren't read).
-  * A `Guid` and a `Uri` are sent as .NET writes them. Sending a `long`, a `decimal`, a date or time, or a
-    dictionary is a build error: the browser could change its digits, format or order without a word. Leave it
-    out of the type you send, or send it as a string.
+  * Numbers keep their digits (`1.10m` is `1.10`), dates and times are written as System.Text.Json writes them, and a dictionary in
+    its order.
   * A `float` has its fewest digits (`0.1`), and half a surrogate pair in a string becomes U+FFFD.
   * A NaN or infinite `double` throws, since .NET can't write it.
-  * A computed property in the body is a build error, since .NET would send it.
+  * A computed property is sent too, computed here.
 
   This holds for types compiled in another project too. The generator records the
   initializers and constructors of each project's public data types (as
@@ -1590,16 +1592,12 @@ Where that can't reach:
 * **The JSON text itself.** `JSON.parse` keeps one value for a name written twice: the last, but in
   the first one's place. So the first isn't checked, and `{"A":1,"a":2,"A":3}` reads 2 where .NET
   reads 3. A `-0` double or float is sent as `0`.
-* **What a date's text holds, and a dictionary's keys, when read.** `"nonsense"` for a `DateTime` is read, where
-  System.Text.Json throws, and so are the keys of a dictionary of keys other than strings (`{"a":1}` for a
-  `Dictionary<int, int>`). The methods can't use either. A dictionary of string keys is read with its values checked, its
-  keys in the order the browser's `JSON.parse` keeps them, which puts keys that are numbers (`"2"`, `"10"`) first, in
-  ascending order. An invalid
-  `Uri` (`"http://"`) is read too, and so is the number one past a `long`'s, `ulong`'s or `decimal`'s largest.
+* **An invalid `Uri`** (`"http://"`) is read, where System.Text.Json throws.
 * **JSON nested deeper than 64.** System.Text.Json refuses it, reading and writing, and an object that holds
   itself; the browser reads and sends the deep one, and for the other throws its own stack overflow message.
 * **Numbers JSON writes another way.** `5.0` and `1e2` for an `int` read as 5 and 100, where
-  System.Text.Json throws. The browser's `JSON.parse` makes the same number of `5` and `5.0`.
+  System.Text.Json throws: the browser's `JSON.parse` makes the same number of `5` and `5.0`. (Not where a `long`, a `decimal` or
+  a dictionary is read too: then the numbers are read from the text.)
 * **An `await` of a task that has already finished.** .NET goes on at once; the browser's `await`
   always lets the caller run first. A `Task` known to have finished (`Task.CompletedTask`, `Task.Delay(0)`,
   a `Task.Delay` or a `Task.WhenAll` that has finished, kept in a variable or through `ConfigureAwait` too) and `await Task.FromResult(x)`
@@ -1617,6 +1615,10 @@ Where that can't reach:
   result another way than .NET (as .NET itself does from one OS to another): `Math.Cbrt(-0.002513314158429072)`
   is `-0.13596138895319632` in .NET on Windows and `-0.1359613889531963` in V8. `+ - * /`, `Sqrt`,
   `Abs`, `Floor`, `Ceiling` and `Truncate` are exact in both.
+* **The browser's language data.** Names of months and days, their abbreviations and the order of a date's parts come from the
+  browser's version of CLDR, which may be newer or older than .NET's (`Mar.` or `Mar`), as .NET's own is from one machine to
+  another. In 36 cultures compared, 9 lines in 10 are the same. A search by the culture's rules can differ around characters it
+  ignores (a soft hyphen, a joiner) or on an accent by itself.
 * **The end of the messages.** They stop at the path, without the line and byte position
   System.Text.Json adds, which a parsed object no longer has.
 
@@ -1646,126 +1648,70 @@ writes it as JSON, or reads the property).
 
 Of .NET's own members, these work:
 
-* **`string`:** `Length`, `[i]`, `[^i]`, `[i..j]`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf` and `LastIndexOf` (of a char,
-  from a start and for a count too; of a string, from a start with `StringComparison.Ordinal` or `OrdinalIgnoreCase`),
-  `IndexOfAny`, `LastIndexOfAny`, `Substring`, `Replace`, `Split` (by one char, a string, several chars or several strings,
-  with a count and `RemoveEmptyEntries`/`TrimEntries`), `Trim`, `TrimStart`, `TrimEnd` (of white space or the chars passed),
-  `PadLeft`, `PadRight`, `ToUpper`, `ToLower` (and `Invariant`), `Equals`, `ToString`, `string.Join`, `IsNullOrEmpty`,
-  `IsNullOrWhiteSpace`, `Empty`, `string.CompareOrdinal`, and `string.Compare` with `StringComparison.Ordinal` or `OrdinalIgnoreCase`.
-* **`char`:** `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsUpper`, `IsLower`, `IsNumber`, `IsPunctuation`, `IsSymbol`,
-  `IsSeparator`, `IsControl`, `IsWhiteSpace`, the surrogate tests (of a char or of a string's char at an index), the `IsAscii`
-  ones, `IsBetween`, `ToUpper`, `ToLower` (and `Invariant`). The categories are the browser's Unicode tables, which a newer
-  .NET or browser may have a newer version of (a letter added since).
-* **`Uri.EscapeDataString`**, as .NET escapes (all but `A-Z a-z 0-9 - _ . ~`, as UTF-8).
-* **Lists and arrays:** `Count`, `Length`, `[i]`, `[^i]`, `[i..j]`, `foreach`, `Add`, `AddRange`, `Insert`, `InsertRange`, `Remove`,
-  `RemoveAt`, `RemoveRange`, `RemoveAll`, `Clear`, `Contains`, `IndexOf`, `LastIndexOf`, `Find`, `FindLast`, `FindIndex`,
-  `FindLastIndex`, `FindAll`, `Exists`, `TrueForAll`, `ConvertAll`, `ForEach`, `GetRange`, `Reverse`, `Sort` (of numbers,
-  chars, bools and enums, or with a comparison: `items.Sort((a, b) => a.Price.CompareTo(b.Price))`, `names.Sort(string.CompareOrdinal)`),
-  `ToArray`, and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `LastIndexOf`, `Find` and the others above, `Empty`,
-  collection expressions and spreads.
-  In C# 14, which lets an array call `MemoryExtensions`' span methods, also an array's `IndexOf`, `LastIndexOf`,
-  `StartsWith` and `EndsWith` (of an item or of a run of items, with `StringComparer.Ordinal` or `OrdinalIgnoreCase` or
-  without), and `Sort` in place (as `List.Sort` sorts, or with one of those comparers). A null array is an empty span there, as in .NET.
-* **Dictionaries and sets:** `Dictionary<TKey, TValue>` (and `IDictionary`, `IReadOnlyDictionary`) and `HashSet<T>`, made with
-  `StringComparer.Ordinal`, `OrdinalIgnoreCase` or no comparer, from another collection, or with initializers (`{ ["a"] = 1 }`,
-  `{ { "a", 1 } }`, `{ 1, 2 }`): `[k]` (read, written, `d[k]++`), `Add`, `TryAdd`, `Remove`, `ContainsKey`, `ContainsValue`,
-  `TryGetValue`, `GetValueOrDefault`, `Keys`, `Values`, `Count`, `Clear`, `foreach` over pairs (`p.Key`, `p.Value`) and LINQ;
-  a set's `Add`, `Remove`, `Contains`, `UnionWith`, `IntersectWith`, `ExceptWith`, `Overlaps`, `SetEquals`, `IsSubsetOf`,
-  `IsSupersetOf` and `RemoveWhere`. They keep .NET's order: the order of adding, a removed key's place taken by the next
-  one added. A change that adds a key during a `foreach` over them throws, and removing doesn't, as in .NET. Keys are
-  strings, numbers, chars, bools, enums, or classes found by reference; a data type's dictionary read from JSON needs
-  string keys.
-* **LINQ:** `Where`, `Select`, `SelectMany`, `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Concat`, `Append`, `Prepend`,
-  `Distinct`, `DistinctBy`, `Reverse`, `DefaultIfEmpty`, `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Order`, `Zip` (with
-  a result selector), `GroupBy` (`g.Key`, its overloads with element and result selectors), `Union`, `Intersect`, `Except`
-  (and their `By`), `Chunk`, `Cast` and `OfType` to the items' own type or a base of it, `ToList`, `ToArray`, `ToDictionary`,
-  `ToHashSet`, `Count`, `Any`, `All`, `Contains`, `SequenceEqual`, `First`, `Last`, `Single` and
-  their `OrDefault`, `ElementAt`, `Sum`, `Average`, `Min`, `Max`, `MinBy`, `MaxBy`, `Aggregate`, `Enumerable.Range`, `Repeat` and `Empty`. As in
-  .NET, a query is lazy: it runs when it's enumerated, again each time, on the list as it is then, and a list changed while
-  a query reads it throws (`Skip` and `Take` of a list read it as it is, as .NET's do). A query given to `JsObject` is an
-  array, wherever it is in the value (an argument, an object's property, an array's item). Ordering text, and `Min` or `Max` of text, need `StringComparer.Ordinal` or `OrdinalIgnoreCase`
-  (.NET's default order is the culture's); `Distinct` and `Contains` take those too (`Contains` and `SequenceEqual` on an array also in C# 14, which calls
-  `MemoryExtensions`' span overloads). Not `Join`, `GroupJoin`, `ToLookup`, `CountBy`, `AggregateBy`, a `Cast` or
-  `OfType` that tests types, or query syntax (`from x in ...`).
-  Two of .NET's internal shortcuts, which change between its versions, aren't copied: a selector with side effects can run
-  for items .NET skips (`list.Select(f).Skip(3)` calls `f` for the three skipped), and `ElementAt` out of range on some
-  queries over an array or a list throws `ArgumentOutOfRangeException` with Enumerable's message where .NET uses the list's.
-* **Numbers:** `int.Parse`, `double.Parse`, `int.TryParse(s, out var n)`, `double.TryParse`, `double.IsNaN`, `CompareTo`,
-  `ToString`, and `Math`'s `Abs`, `Min`, `Max`, `Clamp`, `Sign`, `Round` (to even or by `MidpointRounding`, with digits or not),
-  `Floor`, `Ceiling`, `Truncate`, `Sqrt`, `Cbrt`, `Pow`, `Exp`, the logarithms and the trigonometric ones.
+* **`string`:** its indexer, `Length`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `IndexOfAny`, `LastIndexOfAny`,
+  `Substring`, `Replace`, `Split` (every separator, count and option), `Trim`, `PadLeft`, `PadRight`, `ToUpper`, `ToLower`,
+  `Equals`, `CompareTo`, `string.Compare`, `CompareOrdinal`, `Join`, `Format` (with a constant format), `IsNullOrEmpty`,
+  `IsNullOrWhiteSpace`, `Empty`; and `StringBuilder`.
+* **`char`:** the categories (`IsDigit`, `IsLetter`, `IsWhiteSpace`...), the `IsAscii` ones, `IsBetween`, `ToUpper`, `ToLower`, `c++`.
+  (The categories are the browser's Unicode tables, whose version may be newer than .NET's.)
+* **Numbers:** `Parse` and `TryParse` of `int`, `long`, `ulong`, `double` and `decimal`, `CompareTo`, `Equals`, `ToString`, `Math`, and
+  `decimal`'s own functions.
+* **Lists and arrays:** all of `List<T>`'s everyday methods, and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find` and the like. In
+  C# 14, an array's span methods too (`IndexOf`, `StartsWith`, `Sort`...).
+* **`Dictionary<TKey, TValue>`, `HashSet<T>`, `Queue<T>` and `Stack<T>`**, in .NET's order: a removed key's place is taken by the
+  next one added. A change during a `foreach` throws where .NET throws.
+* **LINQ:** nearly all of it: filtering, projecting, ordering, grouping, joining (`Join`, `GroupJoin`, `LeftJoin`, `RightJoin`), sets,
+  `ToLookup`, `Zip`, `Chunk`, `Aggregate`, `CountBy`, `AggregateBy`... As in .NET, a query is lazy: it runs when it's enumerated,
+  again each time, on the list as it is then, and a list changed while a query reads it throws. A query given to `JsObject` is
+  an array. Two of .NET's internal shortcuts, which change between its versions, aren't copied: a selector with side effects
+  can run for items .NET skips (`list.Select(f).Skip(3)` calls `f` for the three skipped), and `ElementAt` out of range on some
+  queries throws `ArgumentOutOfRangeException` with Enumerable's message where .NET uses the list's.
 * **Tasks:** `Task.Delay`, `WhenAll`, `FromResult`, `CompletedTask`, `ConfigureAwait`.
+* **`Uri.EscapeDataString`**, `Guid.NewGuid`, `Environment.NewLine` (`\n`, as in the browser's .NET).
 
-In these forms: `Math.Log(x)` with one argument, a string's `LastIndexOf(string)` without a start. Among those that don't work
-yet: ordering text by the culture (`a.CompareTo(b)`), custom format strings (`"0.00"`, `"#,##0"`) and `C`, `E`, `P`,
-`string.Format`, `Uri.UnescapeDataString`. Your own browser APIs can be added with `[BrowserType]` and
-`[JsTemplate("...")]`, the way the types above are written.
+**Your data types** bring what they do along: computed properties (`Total => Qty * Price`), methods, operators and conversions,
+virtual and interface calls, `ToString`. An object of a class that derives from another, or that another derives from, knows its
+type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:` and overrides work. A computed property of a type in another
+project works too (that project records it); a method of one doesn't: put it in a `[ClientOnly]` class there.
+
+Your own browser APIs can be added with `[BrowserType]` and `[JsTemplate("...")]`, the way the types above are written.
 
 **Event listeners.** `element.AddEventListener("keydown", Ui.OnKey)` adds one from code, and `RemoveEventListener` with the same
 method name removes it, from any method. A lambda can be removed through the variable that holds it
 (`Action<Event> h = e => ...;`), in the method that made it. The browser calls listeners and timer callbacks itself, so an
 error in one goes to the console, not to `BlazorAutoGen.onError`: give them their own `try`/`catch`.
 
-**Prices and other `decimal`s.** The methods can hold and pass on a DTO's `decimal` or `long`, not calculate with it, compare
-or show it. Give the DTO a `double`, or the text to show, for what the browser works with.
+**Libraries** get plain JavaScript from `JsObject`: a `long` or a `decimal` as a number (rounded, as JavaScript holds it), a
+dictionary as an object, a set as an array, a date as its JSON text; what they give is made into the .NET type you ask for.
 
-**What you can't.** Anything else in .NET: `DateTime`, `SortedDictionary` and the other collections, reflection, `long` and
-`decimal` (a JavaScript number can't hold them exactly), type tests (`is string s`), and what needs a
-value's .NET type when it's held as `object`, an interface or a type parameter (`==` between them,
-constant patterns and `switch` on them, `Contains`/`IndexOf` among them, unboxing `(int)o` and casts to a
-derived type: a boxed `5` isn't `5.0` in .NET, and two equal strings are two objects), an array used as
-an array, `IList<T>` or `ICollection<T>` of its base type (`object[] a = strings`; passing one to a
-`JsObject` call is fine), a `switch` expression with no `_` arm over a
-`[Flags]` enum or one with members of one value, a type test in a pattern (`is string s` of an `object`), positional
-patterns (`is (1, 2)`), Index and Range values held in variables (`var r = 1..3;`), fields and
-properties on the class (nothing it kept would be shared between the browser and .NET), overloads,
-generic methods, operators and conversions your types define (`operator +`, `implicit operator`),
-combining delegates, `JsonSerializer` (its defaults, such as PascalCase names, aren't JavaScript's `JSON`),
-`string.Join` over `object` items held in a variable (a boxed `float` or enum is only a number there),
-`Contains`/`IndexOf` on structs, records, anonymous types and classes that override `Equals` or implement
-`IEquatable<T>`, or that a class deriving from them does (which compare by value), `==` between delegates and `Contains`/`IndexOf` among them (.NET makes a
-lambda that captures nothing once; JavaScript makes a new function each time), two properties of a data type with one
-JSON name, compared ignoring case (`URL` and `Url`, or a `[JsonPropertyName]` taken twice) or one named `"__proto__"` (a JavaScript object
-has one property of a name, and `__proto__` is its prototype), reading or writing JSON of a type with a JSON name that
-is a number (a JavaScript object puts it first), `[JsonDerivedType]`/`[JsonPolymorphic]`, a `[JsonConverter]` other
-than the string enum ones, `[JsonNumberHandling]`, `[JsonUnmappedMemberHandling]`, `[JsonObjectCreationHandling]`,
-`[JsonExtensionData]`, `[JsonStringEnumMemberName]`, `[JsonInclude]` on a field or a non-public accessor, a
-`[JsonConverter]` on an enum read or written (the string enum ones too), JSON sent of a value held as `object`, an
-interface or a class another class deriving from adds properties to (.NET writes by the value's own type, or by the
-static type's properties), JSON read as an interface or `object` (.NET throws, or makes a `JsonElement`), JSON sent with a `long`, a `decimal`,
-a date or time, a dictionary or a `JsonElement` in it, a `byte[]` (base64 in .NET's JSON) or a collection other than arrays,
-`List<T>` and their interfaces (`HashSet<T>`, `Stack<T>`) read or sent as JSON, an enum over `long` read or sent, an
-override with another JSON name than the property it overrides, a property JSON reads as a delegate, a `Type` or a `Half`,
-a virtual computed property that reads a primary constructor's parameter (keep it in a property), an exception class
-that overrides `Message`, an exception's actual value that isn't a number, a bool, a string or an enum with one name
-per value, `Contains`/`IndexOf` on dates, times and other framework structs (`Guid` and `DateOnly` are fine), a task of a task, an anonymous type with two members of
-one camelCase name (`X` and `x`) or one named `__proto__`, a `switch` expression on
-something other than a name whose arms `await` (assign it to a local first), a `switch` expression over objects with no `_` arm
-(but `null` and `not null` together are enough), `with` on a record through a base type that
-a derived record computes a property of, `Half`, `Int128`, `UInt128`, `BigInteger` and `Complex`, a data type of
-another project with an initializer its project couldn't translate, a `foreach` whose
-variable's type needs an explicit conversion of the items (`foreach (byte b in ints)`: write `var` and convert in the
-body), and the culture-sensitive `StartsWith`/`EndsWith`/`IndexOf`/`LastIndexOf(string)`
-(pass `StringComparison.Ordinal` or `OrdinalIgnoreCase`: JavaScript has no culture's comparison
-rules), a data type's settable property whose accessors run code (a body, or C# 14's `field`: .NET runs it on
-every read and write, a JavaScript object's property doesn't), integer arithmetic and conversions that can overflow in a project with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`
-(JavaScript's integers wrap, as unchecked C#'s do: write `unchecked(...)`; `/`, `%` and conversions such as `(double)i` are fine), a `[ClientOnly]` class named `Js`,
-and calls into a `[ClientOnly]` class compiled in a project where Blazor.AutoGen didn't run (no script
-for the browser), and two `[ClientOnly]` classes of one name in a server's projects. Each is a build error at the exact spot (BAG031, BAG032), with the reason, so
-what compiles runs.
+**What you can't.** What JavaScript has nothing for is a build error at the exact spot (BAG031, BAG032), with the reason, so what
+compiles runs:
 
-That includes reaching for the server. A client-only method can't call a `[Remote]` method or the
-class that implements one (the error says to call its endpoint with `Http.GetJson`/`Http.PostJson`),
-your own .NET methods, extension methods or static members outside `[ClientOnly]` classes (mark
-their class `[ClientOnly]` too), `HttpClient`, `IJSRuntime`, files or any other framework API, in
-its body or in a lambda it passes on. It can read your DTOs' properties, but not a computed one
-(`Full => First + Last`: compute it in the method); a virtual or abstract one read through the base
-type calls the override, as in .NET, on objects made or read here, and it can't `new` a class that has methods or
-implements a `[Remote]` interface, only plain data. Two things the build can't look into: the URL
-you give `Http`, and the names you pass to `JsObject`. A `[ClientOnly]` method called from .NET runs its C#
-(so a method that uses no browser type works on both sides); a browser type's members throw
-`NotSupportedException` there.
+* **The server and the rest of .NET.** A client-only method can't call a `[Remote]` method or the class that implements one (call
+  its endpoint with `Http.GetJson` or `Http.PostJson`), static classes not marked `[ClientOnly]` (mark them too), `HttpClient`,
+  `IJSRuntime`, files, reflection, `Regex`, `JsonSerializer`, `SortedDictionary`, `LinkedList` or other framework types not
+  listed above.
+* **State.** Fields and properties on the class itself: nothing it kept would be shared between the browser and .NET. Fields of a
+  data type: they aren't in its JSON; make them properties.
+* **What a value held as `object`, or as an interface of .NET's, is.** `o is string`, unboxing, `==` between them: a boxed `5` isn't
+  `5.0` in .NET, and here both are numbers. Type tests work between your own classes, and on exceptions.
+* **Your own `Equals`** for keys and searches, comparers other than `StringComparer`'s, and `==` between delegates.
+* **Parsing without a format:** `DateTime.Parse` takes texts in many forms; `ParseExact` says which.
+* **A currency:** a browser's language doesn't say its currency, so `C` is for the invariant culture; write `$"${price:N2}"`.
+* **Statements and types:** `goto`, `using`, `checked` (and a project with `<CheckForOverflowUnderflow>`: write `unchecked(...)`), `await
+  foreach`, `yield` in a `try` with a `finally`, generic local functions, generic methods of another project or called with an
+  anonymous type, arrays of more than one dimension, an array used as an array of its base type, `Index` and `Range` values held
+  in variables, `Half`, `Int128`, `BigInteger`, combined delegates.
+* **Data types** whose settable properties run code, whose property hides another (`new`), or that have two properties of one JSON
+  name ignoring case (`URL` and `Url`); and in JSON: `[JsonDerivedType]`, a `[JsonConverter]` other than the string enum ones (and
+  those where the browser reads the enum), `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, a set, a `byte[]`, `object`
+  or an interface.
 
-A `Js` helper takes strings, chars, bools, numbers, enums and arrays of them, written as
+A `[ClientOnly]` method called from .NET runs its C# (so a method that uses no browser type works on both sides); a browser type's
+members throw `NotSupportedException` there. Two things the build can't look into: the URL you give `Http`, and the names you pass
+to `JsObject`.
+
+A `Js` helper takes strings, chars, bools, numbers (but `decimal`), enums and arrays of them, written as
 JavaScript literals (escaped, culture-independent). A public method with another parameter type
 gets no helper (BAG033) but other client-only methods can still call it.
 
@@ -1838,7 +1784,7 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 |---|---|---|---|
 | One method that toggles a class | 739 bytes | 455 | 387 |
 | The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,750 bytes | 2,269 | 1,994 |
-| Methods using nearly every helper (the tests' `Parity` class), casing included | 27,957 bytes | 9,253 | 8,377 |
+| Methods using nearly every helper of numbers and text (the tests' `Parity` class), casing included | 28,611 bytes | 9,435 | 8,534 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli); before casing used the browser's mapping and the class's short name, the "nearly every helper"
