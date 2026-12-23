@@ -130,7 +130,7 @@ public sealed class ClientScriptSizeTests
             "sample" => BundleOf(Sample),
             // The test client's Ui and Parity classes, which use nearly every helper; not what it serves, whose RemoteFromBrowser class
             // is there for its results, not its size.
-            _ => BundleOf(File.ReadAllText(Path.Combine(Path.GetDirectoryName(Here())!, "..", "TestClient", "ClientOnlyContracts.cs"))),
+            _ => BundleOf(Contracts()),
         };
         var (plain, gzip, brotli) = Sizes(script);
         _output.WriteLine($"{app}: {plain:N0} bytes, {gzip:N0} gzip, {brotli:N0} Brotli");
@@ -140,7 +140,12 @@ public sealed class ClientScriptSizeTests
         Assert.True(brotli <= brotliBudget, $"{app}: {brotli} bytes after Brotli, over {brotliBudget}");
     }
 
-    private static string Here([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+    // Embedded: on CI the compiler maps source paths to /_/, so none leads to the file.
+    private static string Contracts()
+    {
+        using var reader = new StreamReader(typeof(ClientScriptSizeTests).Assembly.GetManifestResourceStream("ClientOnlyContracts.cs")!);
+        return reader.ReadToEnd();
+    }
 
     // The minifier drops a number's parentheses only between delimiters, and minifies a template literal's expressions,
     // not its text.

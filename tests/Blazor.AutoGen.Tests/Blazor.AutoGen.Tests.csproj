@@ -33,6 +33,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\TestClient\ClientOnlyContracts.cs" LogicalName="ClientOnlyContracts.cs" />
     <ProjectReference Include="..\TestClient\TestClient.csproj" />
     <ProjectReference Include="..\..\src\Blazor.AutoGen\Blazor.AutoGen.csproj" />
     <!-- Runs as this project's generator and is also loaded by the driver tests. -->
