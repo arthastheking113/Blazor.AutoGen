@@ -33,6 +33,10 @@ public sealed class ClientOnlyTests
         Assert.True(errors.Count == 0, string.Join("\n", errors));
         var engine = new Engine();
         engine.Execute(FakeBrowser);
+        // Jint has no Intl. Text is compared by .NET's own culture rules, as a browser's are ICU's too: the order itself is checked in a browser's engine.
+        engine.SetValue("hostCompare", new Func<string, string, bool, bool, int>((a, b, ignoreCase, invariant) =>
+            (invariant ? CultureInfo.InvariantCulture : CultureInfo.CurrentCulture).CompareInfo.Compare(a, b, ignoreCase ? CompareOptions.IgnoreCase : CompareOptions.None)));
+        engine.Execute("globalThis.Intl = { Collator: class { constructor(l, o) { this.o = o; this.l = l; } compare(a, b) { return hostCompare(a, b, this.o?.sensitivity === 'accent', this.l !== undefined); } } };");
         engine.Execute(Bundle(output));
         return (engine, output);
     }
@@ -2657,10 +2661,8 @@ public sealed class ClientOnlyTests
     }
 
     [Theory]
-    [InlineData("compares by the current culture's rules", "[ClientOnly] public static partial class Ui { private static bool M(string s) => s.StartsWith(\"a\"); }")]
-    [InlineData("compares by the current culture's rules", "[ClientOnly] public static partial class Ui { private static int M(string s) => s.IndexOf(\"a\"); }")]
-    [InlineData("only StringComparison.Ordinal", "[ClientOnly] public static partial class Ui { private static bool M(string s) => s.EndsWith(\"a\", StringComparison.CurrentCulture); }")]
-    [InlineData("only StringComparison.Ordinal", "[ClientOnly] public static partial class Ui { private static bool M(string s, StringComparison c) => s.Contains(\"a\", c); }")]
+    [InlineData("from a start by the current culture", "[ClientOnly] public static partial class Ui { private static int M(string s) => s.LastIndexOf(\"a\", 2); }")]
+    [InlineData("must be a constant", "[ClientOnly] public static partial class Ui { private static bool M(string s, StringComparison c) => s.Contains(\"a\", c); }")]
     public void Culture_sensitive_comparisons_fail_the_build(string reason, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);

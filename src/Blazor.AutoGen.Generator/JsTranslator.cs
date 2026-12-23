@@ -1615,18 +1615,36 @@ namespace Blazor.AutoGen.Generator
                 };
 
             var key = Key((symbol.ReducedFrom ?? symbol).OriginalDefinition);
-            if (CultureSearch.Contains(key))
-                return Error(inv, $"'{symbol.Name}(string)' compares by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase");
-            if (key is "string.CompareTo(string)" or "string.Compare(string, string)" or "string.Compare(string, string, bool)")
-                return Error(inv, "it orders text by the current culture's rules (ICU's), which JavaScript doesn't have; use string.CompareOrdinal(a, b), or string.Compare(a, b, StringComparison.OrdinalIgnoreCase)");
+            // By the culture's rules, the browser's language's (which are ICU's, as .NET's are).
+            if (key is "string.CompareTo(string)") return CallTemplate("$collate($self({this}), {0})", self, args, inv);
+            if (key is "string.Compare(string, string)") return CallTemplate("$collate({0}, {1})", self, args, inv);
+            if (key is "string.Compare(string, string, bool)") return CallTemplate("$collate({0}, {1}, {2} ? 1 : 0)", self, args, inv);
+            if (CultureFinds.TryGetValue(symbol.Name, out var how) && CultureSearch.Contains(key))
+            {
+                if (args.Count > 1 && symbol.Name == "LastIndexOf" || args.Count > 2) return Error(inv, "searching from a start by the current culture's rules isn't supported here; pass StringComparison.Ordinal or OrdinalIgnoreCase, or search a Substring");
+                return CallTemplate("$cfind({this}, {0}, " + how + ", 0" + (args.Count > 1 ? ", {1})" : ")"), self, args, inv);
+            }
             // The StringComparison overloads: Ordinal and OrdinalIgnoreCase, which JavaScript can do exactly.
             if (Comparisons.TryGetValue(key, out var forms))
             {
                 var comparison = operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == symbol.Parameters.Length - 1);
                 var ignoreCase = comparison?.Value.ConstantValue is { HasValue: true, Value: int c } ? c switch { 4 => false, 5 => true, _ => (bool?)null } : null;
-                if (ignoreCase is null)
-                    return Error(comparison?.Syntax ?? inv, "only StringComparison.Ordinal and StringComparison.OrdinalIgnoreCase can be used: JavaScript has no culture's comparison rules");
                 args.RemoveAt(args.Count - 1);
+                if (ignoreCase is null)
+                {
+                    if (comparison?.Value.ConstantValue is not { HasValue: true, Value: int culture and >= 0 and <= 3 }) return Error(comparison?.Syntax ?? inv, "the StringComparison must be a constant");
+                    var text = culture.ToString(CultureInfo.InvariantCulture);
+                    return (symbol.Name, args.Count) switch
+                    {
+                        ("Compare", 2) => CallTemplate("$collate({0}, {1}, " + text + ")", self, args, inv),
+                        ("Equals", 2) => CallTemplate("($collate({0}, {1}, " + text + ") === 0)", self, args, inv),
+                        ("Equals", 1) => CallTemplate("($collate($self({this}), {0}, " + text + ") === 0)", self, args, inv),
+                        ("Contains", 1) => CallTemplate("($cfind({this}, {0}, 0, " + text + ") >= 0)", self, args, inv),
+                        ("IndexOf", 2) => CallTemplate("$cfind({this}, {0}, 0, " + text + ", {1})", self, args, inv),
+                        (var name, 1) when CultureFinds.TryGetValue(name, out var way) => CallTemplate("$cfind({this}, {0}, " + way + ", " + text + ")", self, args, inv),
+                        _ => Error(inv, "this overload isn't supported by a culture's rules; pass StringComparison.Ordinal or OrdinalIgnoreCase"),
+                    };
+                }
                 return CallTemplate(ignoreCase.Value ? forms.IgnoreCase : forms.Ordinal, self, args, inv);
             }
 
@@ -1718,8 +1736,8 @@ namespace Blazor.AutoGen.Generator
                     // .NET finds structs and records by value; JavaScript's includes and indexOf, by reference.
                     case "System.Collections.Generic.List<T>.Sort()":
                         var sorted = symbol.ContainingType.TypeArguments[0];
-                        if (IsString(sorted)) return Error(inv, "Sort() orders text by the current culture's rules (ICU's), which JavaScript doesn't have; pass string.CompareOrdinal, or (a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase)");
-                        if (IsWide(Underlying(sorted)) || IsTime(sorted))
+                        // (Text by the culture's order.)
+                        if (IsWide(Underlying(sorted)) || IsTime(sorted) || IsString(sorted))
                         {
                             if (OwnOrder(sorted) is { } own) template = "$sort({this}, " + own + ")";
                             break;
@@ -1822,7 +1840,9 @@ namespace Blazor.AutoGen.Generator
                 if (Written(a) is not { } e || IsNullLiteral(e)) continue;
                 var property = _model.GetSymbolInfo(e, _ct).Symbol is IPropertySymbol p ? p.ContainingType.ToDisplayString() + "." + p.Name : null;
                 comparer = property switch { "System.StringComparer.Ordinal" => "", "System.StringComparer.OrdinalIgnoreCase" => "ci", _ => null };
-                if (comparer is null) return Error(e, "only StringComparer.Ordinal and StringComparer.OrdinalIgnoreCase can be passed here: another comparer is .NET code");
+                if (comparer is null && a.Parameter!.Type.OriginalDefinition.ToDisplayString() is not "System.Collections.Generic.IEqualityComparer<T>")
+                    comparer = property switch { "System.StringComparer.CurrentCulture" => "0", "System.StringComparer.CurrentCultureIgnoreCase" => "1", "System.StringComparer.InvariantCulture" => "2", "System.StringComparer.InvariantCultureIgnoreCase" => "3", _ => null };
+                if (comparer is null) return Error(e, "only a StringComparer can be passed here (to tell equal texts, only Ordinal and OrdinalIgnoreCase): another comparer is .NET code");
             }
 
             // The arguments by parameter, comparers left out. Through ?. (list?.Count()), the source is the bound receiver.
@@ -1875,7 +1895,7 @@ namespace Blazor.AutoGen.Generator
             string OrDefault() => name.EndsWith("OrDefault", StringComparison.Ordinal) ? "[" + (value is { } v ? Arg(v) : Default(source, inv)) + "]" : "undefined";
             string Flag(bool b) => b ? "true" : "false";
             ITypeSymbol? ordered = null; // what the operator orders by: decimals have an order of their own
-            string Order() => comparer switch { "" => "$ordinal", "ci" => "($a, $b) => $ordinal($a, $b, true)", _ => OwnOrder(ordered) ?? "undefined" };
+            string Order() => comparer switch { "" => "$ordinal", "ci" => "($a, $b) => $ordinal($a, $b, true)", { Length: 1 } => "($a, $b) => $collate($a, $b, " + comparer + ")", _ => OwnOrder(ordered) ?? "undefined" };
             string? Equality() => source is null ? null : ByValue(source);
             string Key() => KeyOf(source);
             string KeyOf(ITypeSymbol? type) => comparer == "ci" ? "$ci" : EqualityKey(type) ?? "undefined"; // (what two equal values share)
@@ -1962,9 +1982,6 @@ namespace Blazor.AutoGen.Generator
                     {
                         var of = fn is null ? source : Returned(fn);
                         if (of is null) return Error(inv, "the items' type can't be resolved");
-                        // (A selector's Min and Max take no comparer: text is selected first, then compared.)
-                        if (fn is not null && IsString(of) && comparer is null)
-                            return Error(inv, $"text is ordered by the current culture's rules (ICU's), which JavaScript doesn't have; select it, then pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase: .Select(x => ...).{name}(StringComparer.Ordinal)");
                         if (Ordered(of, comparer is not null) is { } why) return Error(inv, why);
                         ordered = of;
                         return Call("$qMinMax", Arg(0), fn is { } s ? Arg(s) : "undefined", Flag(name == "Max"), Flag(IsNullable(of) || of.IsReferenceType), Order());
@@ -2042,7 +2059,7 @@ namespace Blazor.AutoGen.Generator
         // null when they can.
         private static string? Ordered(ITypeSymbol t, bool comparer)
         {
-            if (IsString(t)) return comparer ? null : "text is ordered by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase";
+            if (IsString(t)) return null; // (by the culture's rules, or the comparer's)
             if (IsNumeric(t) || IsBool(t) || IsChar(t) || Underlying(t)?.TypeKind == TypeKind.Enum) return null;
             if (IsWide(Underlying(t))) return null;
             if (IsTime(t)) return null;
@@ -4466,6 +4483,7 @@ namespace Blazor.AutoGen.Generator
 
         // .NET's culture-sensitive searches: they follow ICU's collation (ignorable characters, canonical equivalence),
         // which JavaScript can't search with.
+        private static readonly Dictionary<string, string> CultureFinds = new(StringComparer.Ordinal) { ["IndexOf"] = "0", ["LastIndexOf"] = "1", ["StartsWith"] = "2", ["EndsWith"] = "3" };
         private static readonly HashSet<string> CultureSearch = new(StringComparer.Ordinal)
         {
             "string.StartsWith(string)", "string.EndsWith(string)", "string.IndexOf(string)", "string.LastIndexOf(string)",

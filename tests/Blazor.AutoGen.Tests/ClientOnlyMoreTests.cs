@@ -973,4 +973,36 @@ public sealed class ClientOnlyMoreTests
             Assert.Equal((string)net.GetMethod("Send")!.Invoke(null, new object[] { json })!, js.Evaluate("bodies.join()").AsString());
         }
     }
+
+    [Fact]
+    public void Text_is_ordered_compared_and_found_by_the_culture_as_in_dotnet()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                public class P { public string? Name { get; set; } public int N { get; set; } }
+                [ClientOnly]
+                public static partial class Coll
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static string J(IEnumerable<string?> s) => string.Join(" ", s.Select(x => x ?? "null"));
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        string?[] w = ["b", "a", "B", "A", "\u00e9", "e", "f", "co-op", "coop", "co op", null, "", "10", "9", "\u00e4", "z", "ss", "\u00df", "r\u00e9sum\u00e9", "resume", "Resume", "_x", "x"];
+                        r.Add(J(w.OrderBy(x => x)) + "|" + J(w.OrderByDescending(x => x)) + "|" + J(w.Order(StringComparer.CurrentCultureIgnoreCase)) + "|" + J(w.OrderBy(x => x, StringComparer.InvariantCulture)) + "|" + J(w.Order(StringComparer.Ordinal)));
+                        var l = new List<string> { "b", "A", "a", "\u00c4" }; l.Sort(); r.Add(J(l)); var a = new[] { "b", "A", "a" }; Array.Sort(a); r.Add(J(a) + a.Max() + a.Min() + w.Max() + w.Min());
+                        var ps = new List<P> { new P { Name = "bob", N = 1 }, new P { Name = "Ann", N = 2 }, new P { Name = "ann", N = 3 }, new P { N = 4 } };
+                        r.Add(string.Join(",", ps.OrderBy(p => p.Name).ThenBy(p => p.N).Select(p => p.N)) + "|" + string.Join(",", (from p in ps orderby p.Name descending select p.N)) + "|" + ps.MinBy(p => p.Name)!.N + ps.MaxBy(p => p.Name)!.N + "|" + ps.Max(p => p.Name) + ps.Min(p => p.Name));
+                        ps.Sort((x, y) => string.Compare(x.Name, y.Name)); r.Add(string.Join(",", ps.Select(p => p.N)));
+                        r.Add("a".CompareTo("B") + "," + "b".CompareTo(null) + "," + string.Compare("a", "A") + "," + string.Compare("a", "A", true) + "," + string.Compare(null, "a") + "," + string.Compare("a", "B", StringComparison.CurrentCulture) + "," + string.Compare("\u00e9", "e\u0301", StringComparison.InvariantCulture) + "," + "A".Equals("a", StringComparison.CurrentCultureIgnoreCase) + string.Equals("a", null, StringComparison.InvariantCulture));
+                        r.Add("r\u00e9sum\u00e9".StartsWith("re\u0301") + "," + "resume".StartsWith("re") + "," + "abc".EndsWith("BC", StringComparison.CurrentCultureIgnoreCase) + "," + "abcabc".IndexOf("ca") + "," + "abcabc".LastIndexOf("ab") + "," + "abcabc".IndexOf("ab", 1) + "," + "abc".IndexOf("") + "abc".LastIndexOf("") + "," + "abc".IndexOf("x") + "," + "ABC".Contains("bc", StringComparison.InvariantCultureIgnoreCase) + "," + "e\u0301x".IndexOf("e") + "," + "so\u00adft".IndexOf("of") + "," + M(() => "a".StartsWith(null!).ToString()) + M(() => "a".IndexOf("a", 5).ToString()));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        InCulture("en-US", () => SameAsDotnet(js, output, "M.Coll"));
+        InCulture("da-DK", () => SameAsDotnet(js, output, "M.Coll"));
+    }
 }

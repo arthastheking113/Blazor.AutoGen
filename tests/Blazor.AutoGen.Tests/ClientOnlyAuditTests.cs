@@ -39,8 +39,6 @@ public sealed class ClientOnlyAuditTests
     [InlineData("its branches have none in common", "public class A1 { public int X { get; set; } } public class B1 { public int Y { get; set; } } public static Task M(bool b) => Http.PostJson(\"u\", b ? new A1() : new B1());")]
     [InlineData("can't be sent", "public class A1 { public Version? X { get; set; } } public static Task M(A1? a) => Http.PostJson(\"u\", a!);")]
     [InlineData("an arm awaits", "private static async Task<int> F() { await Task.Delay(1); return 1; } public static async Task<int> M(int n) => (n % 2) switch { 0 => await F(), _ => 2 };")]
-    [InlineData("current culture's rules", "public static void M(List<string> l) => l.Sort();")]
-    [InlineData("current culture's rules", "public static int M(string a, string b) => a.CompareTo(b);")]
     [InlineData("pass a comparison", "public class K { } public static void M(List<K> l) => l.Sort();")]
     [InlineData("a lambda keeps an out variable", "public static void M(string s, List<Func<int>> l) { while (int.TryParse(s, out var n)) l.Add(() => n); }")]
     [InlineData("give the out argument a variable", "public static void M(string s, int[] a) => int.TryParse(s, out a[0]);")]

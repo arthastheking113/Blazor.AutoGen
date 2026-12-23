@@ -96,8 +96,9 @@ namespace Blazor.AutoGen.Generator
                             var ordering = o.Orderings[i];
                             if (_model.GetSymbolInfo(ordering, _ct).Symbol is IMethodSymbol m && Refused(m, ordering) is { } refused) return refused;
                             if (_model.GetTypeInfo(ordering.Expression, _ct).Type is { } ordered && Ordered(ordered, false) is { } why)
-                                return Error(ordering.Expression, IsString(ordered) ? why.Replace("pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase", "write the method, which takes a comparer: .OrderBy(x => ..., StringComparer.Ordinal)") : why);
-                            source = (i == 0 ? "$qOrderBy(" : "$qThenBy(") + source + ", " + Function(names, Expr(ordering.Expression)) + ", " + (ordering.AscendingOrDescendingKeyword.IsKind(SyntaxKind.DescendingKeyword) ? "true" : "false") + ")";
+                                return Error(ordering.Expression, why);
+                            source = (i == 0 ? "$qOrderBy(" : "$qThenBy(") + source + ", " + Function(names, Expr(ordering.Expression)) + ", " + (ordering.AscendingOrDescendingKeyword.IsKind(SyntaxKind.DescendingKeyword) ? "true" : "false")
+                                + (OwnOrder(_model.GetTypeInfo(ordering.Expression, _ct).Type) is { } own ? ", " + own : "") + ")";
                         }
                         break;
                     default:

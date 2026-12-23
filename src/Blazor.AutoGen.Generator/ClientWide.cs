@@ -5,6 +5,23 @@ namespace Blazor.AutoGen.Generator
     internal static class ClientWide
     {
         internal const string Script = """
+            // ---- text by a culture's rules, which are ICU's in .NET and in Intl. how: 0 the browser's language, 1 ignoring case, 2 and 3 the invariant
+            // culture's (the root order, which English has).
+            const $colls = [];
+            const $coll = how => $colls[how] ??= new Intl.Collator(how & 2 ? "en" : void 0, how & 1 ? { sensitivity: "accent" } : {});
+            const $collate = (a, b, how = 0) => a == null || b == null ? (b == null) - (a == null) : a === b ? 0 : Math.sign($coll(how).compare(a, b));
+            // IndexOf (0), LastIndexOf (1), StartsWith (2) and EndsWith (3): a match is a slice the culture finds equal; it neither starts nor
+            // ends before an accent of the letter before, and starts after what it ignores (a soft hyphen).
+            const $cfind = (s, v, way, how, from) => {
+              const l = s.length; $notNull(v, "value"); const c = $coll(how), eq = (x, y) => c.compare(x, y) === 0;
+              if (from !== undefined) { if (from < 0 || from > l) throw new Error("Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'startIndex')"); const r = $cfind(s.slice(from), v, way, how); return r < 0 ? r : r + from; }
+              if (eq(v, "")) return way > 1 ? true : way ? l : 0;
+              const edge = i => i === 0 || i === l || !/^\p{M}/u.test(s.slice(i)), ends = i => { for (let j = i; j <= l; j++) if (edge(j) && eq(s.slice(i, j), v)) return true; return false; };
+              if (way === 2) return ends(0);
+              if (way === 3) { for (let i = l; i >= 0; i--) if (eq(s.slice(i), v)) return true; return false; }
+              for (let i = way ? l : 0; way ? i >= 0 : i <= l; way ? i-- : i++) if (edge(i) && ends(i)) { if (!way) while (i < l && eq(s[i], "") && ends(i + 1)) i++; return i; }
+              return -1;
+            };
             // ---- long and ulong
             const $big = x => x == null ? x : BigInt(x);
             // A BigInt as the nearest double (by its text: an engine may go through 64 bits), and a whole double as a BigInt.

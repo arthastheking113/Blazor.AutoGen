@@ -23,7 +23,7 @@ namespace Blazor.AutoGen.Generator
         // The function that gives equal values of a type one key, and the one that orders them, for the types whose values are
         // objects of the script's own; null for those JavaScript compares as they are.
         private static string? OwnKey(ITypeSymbol? t) => IsDecimalType(t) ? "$dkey" : TimeOf(t) switch { Time.DateTime => "$dtKey", Time.Offset => "$doKey", _ => null };
-        private static string? OwnOrder(ITypeSymbol? t) => IsDecimalType(t) ? "$dcmp" : TimeOf(t) switch { Time.DateTime => "$dtCmp", Time.Offset => "$doCmp", _ => null };
+        private static string? OwnOrder(ITypeSymbol? t) => IsString(t) ? "$collate" : IsDecimalType(t) ? "$dcmp" : TimeOf(t) switch { Time.DateTime => "$dtCmp", Time.Offset => "$doCmp", _ => null };
 
         // A value written in a format ("" or null for ToString()'s); inv: "true" for the invariant culture.
         private static string TimeText(Time t, string value, string format, string inv) => t switch
