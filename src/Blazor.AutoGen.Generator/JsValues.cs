@@ -34,11 +34,77 @@ namespace Blazor.AutoGen.Generator
         private (string? Key, string? Why) Equality(ITypeSymbol type)
         {
             type = Closed(type);
+            if (OwnEquality(type) is { } mine) return mine;
             if (Unkeyed(type) is { } why) return (null, why);
             if (OwnKey(type) is { } own) return (own, null);
             if (!ByMembers(type)) return (null, null);
             var code = KeyCode(type, new Dictionary<string, string>(StringComparer.Ordinal), out var inner);
-            return inner is not null ? (null, inner) : ("$keyed(" + Str(TypeId(type)) + ", () => " + code + ")", null);
+            return inner is not null ? (null, inner) : code.Contains("$uniq(") ? (Uniques(code), null) : ("$keyed(" + Str(TypeId(type)) + ", () => " + code + ")", null);
+        }
+
+        // A type whose Equals is code of the app's: values get the number of the first equal one the key function has seen (found
+        // by GetHashCode, as .NET's collections do), so one function's keys are compared with each other only. Null for others.
+        private (string? Key, string? Why)? OwnEquality(ITypeSymbol type)
+        {
+            if (!CanOwn || Underlying(type) is not INamedTypeSymbol t || IsTuple(t) || t.IsAnonymousType || !IsAppCode(t) || !IsDto(t) || Source(t).Length == 0) return null;
+            var all = Tagged(t).SelectMany(Bases).ToList();
+            var written = all.SelectMany(b => b.GetMembers("Equals")).OfType<IMethodSymbol>().Where(m => !m.IsStatic && m.Parameters.Length == 1 && Handwritten(m)).ToList();
+            if (written.Count == 0) return null;
+            // IEquatable<T>'s, else object's: what EqualityComparer<T>.Default calls.
+            var equatable = t.AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.ToDisplayString() == "System.IEquatable<T>" && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], t));
+            var equals = (equatable is null ? null : t.FindImplementationForInterfaceMember(equatable.GetMembers("Equals")[0]) as IMethodSymbol)
+                ?? Bases(t).SelectMany(b => b.GetMembers("Equals")).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsOverride && m.Parameters.Length == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Object);
+            var hash = Bases(t).SelectMany(b => b.GetMembers("GetHashCode")).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsOverride && m.Parameters.Length == 0 && Handwritten(m));
+            if (equals is null || !Handwritten(equals) && !t.IsRecord) return (null, $"a type deriving from '{t.Name}' defines Equals, by which .NET finds it by value; define it in '{t.Name}' too");
+            if (hash is null) return (null, $"'{t.Name}' defines Equals and not GetHashCode: .NET finds it by value in some collections and not in others; define both");
+            var at = Source(hash)[0].GetSyntax(_ct);
+            if (OwnCall(hash, "$v", new List<string>(), at) is not { } hashed || OwnCall(equals, "$a", new List<string> { t.IsValueType ? Copy(t, "$b") : "$b" }, at) is not { } same) return null;
+            return ("$uniq($v => " + hashed + ", ($a, $b) => " + same + ")", null);
+        }
+
+        // A key made of others: those of types with Equals of their own made once for the function, not at each call of it.
+        private static string Uniques(string code)
+        {
+            var made = new List<string>();
+            for (int i; (i = code.IndexOf("$uniq(", StringComparison.Ordinal)) >= 0;)
+            {
+                var (depth, end) = (0, i + 5);
+                do { if (code[end] == '(') depth++; else if (code[end] == ')') depth--; else if (code[end] == '"') while (code[++end] != '"') if (code[end] == '\\') end++; end++; } while (depth > 0);
+                var name = "$u" + made.Count;
+                made.Add("const " + name + " = " + code.Substring(i, end - i).Replace("$uniq(", "$uni\u0001q(") + ";");
+                code = code.Substring(0, i) + name + code.Substring(end);
+            }
+            return "(() => { " + string.Join(" ", made).Replace("$uni\u0001q(", "$uniq(") + " return " + code + "; })()";
+        }
+
+        // x.GetHashCode(): an int's own value; a text's is any number in .NET too, another in each run.
+        private string Hashed(ITypeSymbol type, string code, SyntaxNode node)
+        {
+            type = Closed(type);
+            var t = Underlying(type)!;
+            if (IsBool(t)) return "+!!" + Wrap(code);
+            if (IsChar(t)) return "(($c) => $c == null ? 0 : $c.charCodeAt(0) * 65537 | 0)(" + code + ")";
+            if (t.SpecialType == SpecialType.System_Double) return "$hcReal(" + code + ")";
+            if (IntRange(t) is not null) return "((" + code + ") ?? 0 | 0)";
+            if (t.TypeKind == TypeKind.Enum) return "$hc(" + code + ")";
+            var (key, why) = Equality(type);
+            if (why is not null && !Untyped(t)) return Error(node, why);
+            if (OwnEquality(type) is { Key: not null } && t is INamedTypeSymbol own && Bases(own).SelectMany(b => b.GetMembers("GetHashCode")).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsOverride && Handwritten(m)) is { } mine)
+                return "(($v) => $v == null ? 0 : " + OwnCall(mine, "$v", new List<string>(), node) + ")(" + code + ")";
+            return key is not null ? "$hc(" + key + "(" + code + "))" : t.IsValueType || IsString(t) ? "$hc(" + code + ")" : "$hc($id(" + code + "))";
+        }
+
+        // HashCode.Combine(a, b), EqualityComparer<T>.Default.GetHashCode(a), StringComparer.OrdinalIgnoreCase.GetHashCode(s). Null for others.
+        private string? Hashing(IMethodSymbol m, InvocationExpressionSyntax inv)
+        {
+            var args = inv.ArgumentList.Arguments;
+            var of = m.ContainingType.OriginalDefinition.ToDisplayString();
+            if (m.Name == "Combine" && of == "System.HashCode")
+                return "$hcMix(" + string.Join(", ", args.Select((a, i) => Hashed(m.TypeArguments[i], Value(a.Expression), a))) + ")";
+            if (m.Name != "GetHashCode" || m.Parameters.Length != 1 || inv.Expression is not MemberAccessExpressionSyntax { Expression: var by } || _model.GetSymbolInfo(by, _ct).Symbol is not IPropertySymbol p) return null;
+            if (of == "System.Collections.Generic.EqualityComparer<T>" && p.Name == "Default") return Hashed(m.ContainingType.TypeArguments[0], Value(args[0].Expression), inv);
+            return p.ContainingType.ToDisplayString() == "System.StringComparer" && p.Name is "Ordinal" or "OrdinalIgnoreCase" && IsString(_model.GetTypeInfo(args[0].Expression, _ct).Type)
+                ? "$hc(" + (p.Name == "Ordinal" ? "" : "$ci") + "($notNull(" + Value(args[0].Expression) + ", \"obj\")))" : null;
         }
 
         private string? EqualityKey(ITypeSymbol? type) => type is null ? null : Equality(type).Key;
@@ -132,6 +198,12 @@ namespace Blazor.AutoGen.Generator
             var parts = new List<string>();
             foreach (var (memberType, access) in members)
             {
+                if (OwnEquality(memberType) is { } mine)
+                {
+                    if (mine.Why is { } unlike) { why = unlike; return "0"; }
+                    parts.Add(mine.Key + "($v" + access + ")");
+                    continue;
+                }
                 if (Unkeyed(memberType) is { } inner) { why = $"'{type.ToDisplayString()}' has '{access.TrimStart('.')}': {inner}"; return "0"; }
                 if (ByMembers(memberType))
                 {
@@ -214,6 +286,15 @@ namespace Blazor.AutoGen.Generator
             if (IsNumeric(t) || IsWide(t)) return NumberText(t);
             if (IsTime(t)) return "($v => " + TimeText(TimeOf(t), "$v", "\"\"", "false") + ")";
             if (t.ToDisplayString() == "System.Guid") return "$text";
+            if (t is INamedTypeSymbol { IsGenericType: true } pair && pair.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>")
+            {
+                var of = TextCode(pair.TypeArguments[0], making, out why);
+                if (why is not null) return "0";
+                var to = TextCode(pair.TypeArguments[1], making, out why);
+                return why is not null ? "0" : "($v => $v == null ? \"\" : \"[\" + " + of + "($v.key) + \", \" + " + to + "($v.value) + \"]\")";
+            }
+            if (IsIndex(t)) return "$indexText";
+            if (IsRange(t)) return "($r => $indexText($r.Start) + \"..\" + $indexText($r.End))";
             if (TextDefault(t) is not null || Untyped(t) || IsDelegate(t) || IsBrowserType(t) || IsTask(t))
             {
                 why = $"'{type.ToDisplayString()}' has no text form in JavaScript";
@@ -462,14 +543,13 @@ namespace Blazor.AutoGen.Generator
         // foreach (var (k, v) in pairs): each item taken apart into the body's own variables.
         private void ForEachParts(ForEachVariableStatementSyntax fe, Writer w)
         {
-            if (fe.AwaitKeyword != default) { Error(fe, "'await foreach' isn't supported"); return; }
             var collection = _model.GetTypeInfo(fe.Expression, _ct).Type;
             if (OwnSequence(collection) is { } mine) { Error(fe.Expression, mine); return; }
             if (collection is not null && IsDictionary(collection) && UnreadDictionary(collection) is { } unread) Error(fe.Expression, unread);
             var item = _model.GetForEachStatementInfo(fe).ElementType;
             var each = "$it" + _temp++;
-            var items = _model.GetTypeInfo(fe.Expression, _ct).Type is IArrayTypeSymbol ? Wrap(Expr(fe.Expression)) : "$each(" + Expr(fe.Expression) + ")";
-            w.Line($"for (const {each} of {items}) {{");
+            var items = _model.GetTypeInfo(fe.Expression, _ct).Type is IArrayTypeSymbol || fe.AwaitKeyword != default ? "$self(" + Expr(fe.Expression) + ")" : "$each(" + Expr(fe.Expression) + ")";
+            w.Line(Labeled(fe) + $"for{(fe.AwaitKeyword != default ? " await" : "")} (const {each} of {items}) {{");
             w.Indent++;
             if (DeclareOuts(Outs(fe.Variable)) is { Length: > 0 } declared) w.Line(declared);
             var targets = TargetsOf(fe.Variable) ?? new List<SyntaxNode>();
@@ -513,6 +593,11 @@ namespace Blazor.AutoGen.Generator
                     ? Handwritten(symbol) ? OwnMethod(symbol, call.Node) is { } above ? above + "(" + _self + ")" : "undefined"
                         : Error(call.Node, $"'{symbol.ContainingType.Name}' writes itself with the properties of the types deriving from it too; write them out")
                     : IsTagged(at) || at.IsGenericType ? Error(call.Node, "object's ToString writes the name of the object's own type; write it out") : Str(ClrTypeName(at));
+            if (symbol.Name == "GetHashCode" && symbol.Parameters.Length == 0 && !(IsAppCode(symbol.ContainingType) && Handwritten(symbol)))
+                return call.Node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } } ? symbol.ContainingType.SpecialType == SpecialType.System_Object ? "$hc($id(" + _self + "))" : null
+                    : IsNullable(type) ? Hashed(type, call.Self, call.Node) : Hashed(type, type.IsValueType ? call.Self : "$self(" + call.Self + ")", call.Node);
+            // Equals of the app's own.
+            if (symbol.Name == "Equals" && symbol.Parameters.Length == 1 && IsAppCode(symbol.ContainingType) && CanOwn && Handwritten(symbol)) return null;
             string Self() => type.IsValueType ? call.Self : "$self(" + call.Self + ")"; // null.ToString() throws
             if (symbol.Name == "ToString" && symbol.Parameters.Length == 0 && !IsException(type)
                 && (ByMembers(type) || Underlying(type)!.TypeKind == TypeKind.Enum || type is INamedTypeSymbol { TypeKind: TypeKind.Class } app && IsAppCode(app) && IsDto(app)))

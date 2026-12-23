@@ -20,7 +20,14 @@ All notable changes to this project are documented here. The format follows
     derive from one another, `OfType<T>`, `GetType().Name`.
   - **All of this for other projects' data types too**, and structs and tuples as the `T` of your generic types.
   - **`static readonly` fields** and `static T X { get; } = ...`, static computed properties and nested types in a `[ClientOnly]` class.
-  - **Your own exceptions' properties** (`catch (OrderException e) when (e.Code == 5)`).
+  - **Your own exceptions**, with what they add (`catch (OrderException e) when (e.Code == 5)`).
+  - **State**: static fields and properties that change, static constructors, events, combined delegates, setters that run code. A page's static state is its
+    own, apart from the server's.
+  - **Your own `Equals`, comparers and collections**, wherever .NET would use them.
+  - **`using`, `checked`, `goto`, `await foreach`**, `yield` where a `finally` follows, arrays of more dimensions, `Index` and `Range` values.
+  - **Regular expressions** with constant patterns, matched as .NET matches them.
+  - **More of the framework**: `SortedDictionary`, `SortedList`, `SortedSet`, `LinkedList`, `PriorityQueue`, `ObservableCollection`, `Lazy`, `Tuple`, `Version`,
+    `Stopwatch`, `Random` with a seed, `TaskCompletionSource`, `CancellationTokenSource`.
   - **Everyday members**: the `ThrowIfNull` family, `Enum.GetValues<T>()`, `TryParse<T>` and `HasFlag`, `GetValueOrDefault`, `string.Insert`,
     `Remove` and `Concat`, `Random`, `Array.Copy` and `Resize`, .NET's own methods and your data types' as delegates (`words.Where(string.IsNullOrEmpty)`).
   - **Overloads, generic and extension methods, `out` and `ref`, iterators**, every pattern, `when`, `catch` by type and with filters.

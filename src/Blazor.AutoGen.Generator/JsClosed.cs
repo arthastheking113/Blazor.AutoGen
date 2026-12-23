@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Blazor.AutoGen.Generator
@@ -86,6 +87,46 @@ namespace Blazor.AutoGen.Generator
             };
             return order + "(" + (type.IsReferenceType ? "$self(" + Expr(self) + ")" : Expr(self)) + ", " + Expr(inv.ArgumentList.Arguments[0].Expression) + ")";
         }
+
+        // The names classes are tested or cast by in a tree: (Button)sender, o is Money m. (Read once for a tree.)
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SyntaxTree, HashSet<string>> Tests = new();
+
+        // Whether code of the type's project tests for it, or casts to it: an object of one says which type it is (see IsTagged).
+        private bool TestedFor(INamedTypeSymbol t)
+        {
+            if (Source(t).Length == 0) return false;
+            var project = ClientSources.ProjectOf(Source(t)[0].SyntaxTree);
+            if (!_tested.TryGetValue(project ?? "", out var names))
+            {
+                _tested[project ?? ""] = names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var tree in _compilation.SyntaxTrees)
+                    if (ClientSources.ProjectOf(tree) == project)
+                        names.UnionWith(Tests.GetValue(tree, x => new HashSet<string>(x.GetRoot().DescendantNodes().SelectMany(n => n switch
+                        {
+                            CastExpressionSyntax cast => new[] { Last(cast.Type) },
+                            BinaryExpressionSyntax b when b.Kind() is SyntaxKind.IsExpression or SyntaxKind.AsExpression => new[] { Last(b.Right) },
+                            DeclarationPatternSyntax d => new[] { Last(d.Type) },
+                            TypePatternSyntax p => new[] { Last(p.Type) },
+                            RecursivePatternSyntax { Type: { } r } => new[] { Last(r) },
+                            ConstantPatternSyntax k => new[] { Last(k.Expression) }, // (o is Money, in a pattern)
+                            GenericNameSyntax { Identifier.ValueText: "OfType" or "Cast" } g => g.TypeArgumentList.Arguments.Select(Last),
+                            _ => Enumerable.Empty<string>(),
+                        }).Where(name => name.Length > 0), StringComparer.Ordinal)));
+            }
+            return names.Contains(t.Name);
+
+            static string Last(ExpressionSyntax e) => e switch
+            {
+                NullableTypeSyntax n => Last(n.ElementType),
+                QualifiedNameSyntax q => q.Right.Identifier.ValueText,
+                AliasQualifiedNameSyntax a => a.Name.Identifier.ValueText,
+                SimpleNameSyntax s => s.Identifier.ValueText,
+                MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
+                _ => "",
+            };
+        }
+
+        private readonly Dictionary<string, HashSet<string>> _tested = new(StringComparer.Ordinal);
 
         // EqualityComparer<T>.Default.Equals(a, b). Null for another call.
         private string? DefaultComparer(IMethodSymbol m, InvocationExpressionSyntax inv)

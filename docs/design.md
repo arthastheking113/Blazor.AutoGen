@@ -54,6 +54,8 @@ src/Blazor.AutoGen.Generator/    incremental source generator (netstandard2.0, R
   ClientEmitter.cs / ServerEmitter.cs    generated code
   JsTranslator.cs                        [ClientOnly] method bodies (a C# subset) to JavaScript
   ClientOnly.cs                          [ClientOnly] class checks, Js helpers, the served bundle
+  ClientSources.cs, ClientFramework.cs   other projects' C#, and framework types written again in C#, to translate
+  JsRegex.cs                             a .NET regular expression as the browser's
   Model.cs                               equatable pipeline model
   Diagnostics.cs                         BAG001-BAG035
 samples/SampleApp, SampleApp.Client      stock Interactive Auto + Individual auth template using the generator
@@ -327,6 +329,13 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   be, it is again in a compilation that has the recorded types as its own (then once more with the projects' compiled types out of sight, since
   an extension method found twice is ambiguous), and the result with the fewest errors is kept. An error in recorded code is
   reported at the code of this project that uses it. An edit reads its own file again.
+- **Framework types written again in C#** (`ClientFramework`): sorted collections, `LinkedList`, `PriorityQueue`, a seeded `Random`, `Lazy`, `Tuple`,
+  `Version`, `ObservableCollection`... are classes in their .NET namespaces that the translator treats as the app's own. They join that second
+  compilation only when an error names one, so a build that uses none pays nothing, and a member that isn't written is an error as any
+  other. JSON doesn't take them: .NET has rules of its own for each.
+- **Regular expressions are read at build time** (`JsRegex`). The pattern is written again for the browser's engine, matching UTF-16 units as .NET does, with
+  classes made from Unicode categories when first used (`$rxSet`), `$` before a last line feed, and .NET's numbers for groups (the named
+  ones last). Where the engines differ in what they capture or how they back out, the pattern is refused, never approximated.
 - **Records say how they're written** (`ClientDefault("", "format", "2")`): a library may be built with another version than the app. Raise
   `ClientOnly.Format` when a type's JavaScript value changes or a helper the records call goes. A record of another format is used only
   where it plainly means the same (`ReadsAlike`), and is a build error otherwise.
@@ -682,7 +691,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 1,824 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 1,960 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

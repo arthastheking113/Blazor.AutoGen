@@ -23,7 +23,10 @@ namespace Blazor.AutoGen.Generator
         // The function that gives equal values of a type one key, and the one that orders them, for the types whose values are
         // objects of the script's own; null for those JavaScript compares as they are.
         private static string? OwnKey(ITypeSymbol? t) => IsDecimalType(t) ? "$dkey" : TimeOf(t) switch { Time.DateTime => "$dtKey", Time.Offset => "$doKey", _ => null };
-        private string? OwnOrder(ITypeSymbol? t) => OwnCompare(t) is { } own ? own : IsString(t) ? "$collate" : IsDecimalType(t) ? "$dcmp" : TimeOf(t) switch { Time.DateTime => "$dtCmp", Time.Offset => "$doCmp", _ => null };
+        private string? OwnOrder(ITypeSymbol? t) => IsTuple(t) && !IsNullable(t) ? TupleOrder(t!) : OwnCompare(t) is { } own ? own : IsString(t) ? "$collate" : IsDecimalType(t) ? "$dcmp" : TimeOf(t) switch { Time.DateTime => "$dtCmp", Time.Offset => "$doCmp", _ => null };
+
+        // (a, b), by a, then b: as ValueTuple compares, each by its type's own order.
+        private string TupleOrder(ITypeSymbol t) => "(($a, $b) => " + string.Join(" || ", Elements(t).Select(f => (OwnOrder(f.Type) ?? "$compare") + "($a." + ItemName(f) + ", $b." + ItemName(f) + ")")) + ")";
 
         // A value written in a format ("" or null for ToString()'s); inv: "true" for the invariant culture.
         private static string TimeText(Time t, string value, string format, string inv) => t switch
@@ -115,7 +118,11 @@ namespace Blazor.AutoGen.Generator
                 return self is null ? Error(inv, "the value can't be resolved") : TimeText(t, self, Argument("format") is { } f ? (MayBeNull(f) ? Wrap(Expr(f)) + " ?? \"\"" : Expr(f)) : "\"\"", m.Parameters.Any(p => p.Name is "provider" or "formatProvider") ? Inv(m.Parameters.Any(p => p.Name == "provider") ? "provider" : "formatProvider") : "false");
             }
             var name = m.ContainingType.Name;
-            if (m.Name is "Parse" or "TryParse" && t == Time.Span) return Error(inv, $"TimeSpan.{m.Name} isn't supported; read its numbers, and make it with new TimeSpan(...)");
+            if (m.Name is "Parse" or "TryParse" && t == Time.Span && m.Parameters.Length > 0 && IsString(m.Parameters[0].Type) && ArgumentSyntaxFor(operation, 0) is { } spanText)
+            {
+                var by = Inv(m.Parameters.FirstOrDefault(p => p.Type.Name == "IFormatProvider")?.Name ?? "");
+                return m.Name == "Parse" ? "$tsParse(" + Expr(spanText) + ", " + by + ")" : "$tryParse($tsParse, " + Expr(spanText) + ", " + by + (OutTarget(ArgumentSyntaxFor(operation, m.Parameters.Length - 1), inv) is { Length: > 0 } given ? given : ", undefined") + ", 0n)";
+            }
             if (m.Name is "Parse" or "TryParse")
                 return Error(inv, $"{name}.{m.Name} takes a text in many forms, which JavaScript can't read as .NET does; say its format: {name}.{m.Name}Exact(s, \"yyyy-MM-dd\", CultureInfo.InvariantCulture{(m.Name == "TryParse" ? ", DateTimeStyles.None, out var d" : "")})");
             if (m.Name is not ("ParseExact" or "TryParseExact")) return null;
@@ -133,7 +140,7 @@ namespace Blazor.AutoGen.Generator
             string Bound() { _guard = true; return _binding!; }
         }
 
-        private static bool Template(string key, out string? template) => Builtins.TryGetValue(key, out template) || Times.TryGetValue(key, out template) || Collections.TryGetValue(key, out template) || Simple.TryGetValue(key, out template);
+        private static bool Template(string key, out string? template) => Regexes.TryGetValue(key, out template) || Builtins.TryGetValue(key, out template) || Times.TryGetValue(key, out template) || Collections.TryGetValue(key, out template) || Simple.TryGetValue(key, out template);
 
         // Static fields of the framework's that have a value here.
         private static readonly Dictionary<string, string> Constants = new(StringComparer.Ordinal)
@@ -142,6 +149,7 @@ namespace Blazor.AutoGen.Generator
             ["System.DateTimeOffset.MinValue"] = "new $Do(0n, 0)", ["System.DateTimeOffset.MaxValue"] = "new $Do($dtMax, 0)", ["System.DateTimeOffset.UnixEpoch"] = "new $Do($dtUnix, 0)",
             ["System.TimeSpan.Zero"] = "0n", ["System.TimeSpan.MinValue"] = "-9223372036854775808n", ["System.TimeSpan.MaxValue"] = "9223372036854775807n",
             ["System.TimeSpan.TicksPerDay"] = "864000000000n", ["System.TimeSpan.TicksPerSecond"] = "10000000n",
+            ["System.EventArgs.Empty"] = "$noArgs",
             ["System.Guid.Empty"] = "\"00000000-0000-0000-0000-000000000000\"",
         };
 

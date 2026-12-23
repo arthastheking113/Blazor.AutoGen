@@ -90,9 +90,9 @@ namespace Blazor.AutoGen.Generator
             return t.SpecialType == SpecialType.System_Decimal ? "$d(" + value + ")" : u && IntRange(f)!.Value.Min < 0 ? "(($a) => $a == null ? $a : $u64(BigInt($a)))(" + value + ")" : "$big(" + value + ")";
         }
 
-        private static string Wrap64(ITypeSymbol t, string code) => (t.SpecialType == SpecialType.System_UInt64 ? "$u64(" : "$l64(") + code + ")";
+        private string Wrap64(ITypeSymbol t, string code) => _over ? "$chkTo(" + code + ", " + Bounds(t)!.Value.Low + ", " + Bounds(t)!.Value.High + ", true)" : (t.SpecialType == SpecialType.System_UInt64 ? "$u64(" : "$l64(") + code + ")";
 
-        private static string WideArithmetic(SyntaxKind kind, ITypeSymbol t, string x, string y)
+        private string WideArithmetic(SyntaxKind kind, ITypeSymbol t, string x, string y)
         {
             if (t.SpecialType == SpecialType.System_Decimal)
                 return kind switch

@@ -835,4 +835,408 @@ public sealed partial class ClientOnlySameTests
         L("" + Lib.Ns[1]);
         """)]
     public void Another_projects_ClientOnly_class_runs_as_in_dotnet(string name, string body) => SameElsewhere(name, Another_projects_ClientOnly_classTypes, body);
+
+    // Exceptions with fields, methods, computed properties, an overridden Message, an inner exception, bases and interfaces.
+    private const string Exceptions_of_your_ownTypes = """
+        public class AppEx : Exception { public int Code { get; set; } = 7; public string? Note { get; set; } public bool Bad => Code > 100; public string Full() => Message + "/" + Code + "/" + Note; public AppEx(string m) : base(m) { } public AppEx(string m, Exception inner) : base(m, inner) { } }
+        public class SubEx : AppEx { public List<string> Errors { get; } = new(); public SubEx(string m, params string[] e) : base(m + "!") { foreach (var x in e) if (x != "") Errors.Add(x); Code = Errors.Count; } public string All => string.Join(";", Errors); }
+        public class FieldEx : Exception { private readonly int _n; public readonly string Tag; public FieldEx(int n) : base("n=" + n) { _n = n; Tag = n > 1 ? "big" : "small"; } public int Twice() => _n * 2; }
+        public class MsgEx : Exception { public string What { get; } public MsgEx(string w) { What = w; } public override string Message => "what: " + What; }
+        public class PrimEx(int id, string why) : InvalidOperationException(why + id) { public int Id => id; public string Why { get; } = why; }
+        public abstract class BaseEx : Exception { protected BaseEx(string m) : base(m) { } public abstract int Status { get; } public virtual string Kind() => "base"; } public class NotFoundEx : BaseEx { public NotFoundEx() : base("nf") { } public override int Status => 404; public override string Kind() => "nf/" + base.Kind(); }
+        public interface IHasCode { int Code { get; } int Twice() => Code * 2; } public class CodeEx(int c) : Exception("c" + c), IHasCode { public int Code => c; }
+        public class B1 : Exception { public string Log = "0"; public int X; public B1(string m) : base(m) { Log += "1"; X = 1; } } public class B2 : B1 { public int Y { get; private set; } = 5; public B2(int n) : this(n, "d" + n) { Log += "2a"; } public B2(int n, string s) : base(s + "!") { Log += "2b"; Y += n; } } public class B3 : B2 { public B3(int n) : base(n + 1) { Log += "3"; X++; } public override string Message => "[" + base.Message + "]"; }
+        public class GEx<T>(T v) : Exception("g" + v) { public T V { get; } = v; public string? Extra { get; init; } public GEx<T> Self() => this; }
+        public class OrdEx2 : Exception { static string Say(StringBuilder s, string x) { s.Append(x); return x; } public OrdEx2(StringBuilder s, int n) : base(Say(s, "base")) { Say(s, "body" + n); } }
+        public class HideEx : Exception { public new string Message => "mine"; public new int Data { get; } = 5; public HideEx() : base("theirs") { } }
+        public class DefEx : Exception { public DefEx() { } public DefEx(string m) : base(m) { } } public class DefArg : ArgumentException { public DefArg() { } public DefArg(string p) : base("m", p) { } }
+        """;
+
+    [Theory]
+    [InlineData("inner", """
+        try { try { throw new InvalidOperationException("a"); } catch (Exception e) { throw new AppEx("b", e); } } catch (AppEx e) { L(e.Message + e.InnerException!.Message + (e.InnerException is InvalidOperationException) + (e.InnerException.InnerException is null)); }
+        """)]
+    [InlineData("inner2", """
+        var e = new Exception("o", new ArgumentException("i", "p")); L(e.InnerException?.Message ?? "none"); L("" + (new Exception("x").InnerException == null)); L(e.GetBaseException().Message); var i = e.InnerException; L("" + ReferenceEquals(i, e.InnerException));
+        """)]
+    [InlineData("param", """
+        try { ArgumentNullException.ThrowIfNull((object?)null, "abc"); } catch (ArgumentException e) { L(e.ParamName + "|" + e.Message); } var a = new ArgumentException("m"); L("" + (a.ParamName is null)); var q = new ArgumentOutOfRangeException("q", 5, "msg"); L(q.ParamName!); L("" + (new ArgumentException(q.Message).ParamName is null)); try { "ab".Substring(5); } catch (ArgumentOutOfRangeException e) { L(e.ParamName!); }
+        """)]
+    [InlineData("prop", """
+        var e = new AppEx("m") { Note = "n" }; e.Code = 200; e.Code++; e.Note += "x"; L(e.Full() + e.Bad); try { throw e; } catch (AppEx x) when (x.Bad) { x.Code = 1; L("" + e.Code + x.Bad); }
+        """)]
+    [InlineData("sub", """
+        var s = new SubEx("m", "a", "", "b"); L(s.Message + s.Code + s.All + s.Full()); AppEx b = s; L("" + b.Code + (b is SubEx { Errors.Count: 2 }));
+        """)]
+    [InlineData("field", """
+        var f = new FieldEx(3); L(f.Message + f.Tag + f.Twice());
+        """)]
+    [InlineData("msg", """
+        try { throw new MsgEx("w"); } catch (Exception e) { L(e.Message); } Exception g = new MsgEx("z"); L(g.Message);
+        """)]
+    [InlineData("prim", """
+        try { throw new PrimEx(4, "y"); } catch (InvalidOperationException e) when (e is PrimEx p && p.Id == 4) { L(e.Message + ((PrimEx)e).Why); }
+        """)]
+    [InlineData("abs", """
+        try { throw new NotFoundEx(); } catch (BaseEx e) { L("" + e.Status + e.Kind() + e.Message); }
+        """)]
+    [InlineData("rethrow", """
+        try { try { throw new AppEx("r") { Code = 3 }; } catch (AppEx e) { e.Note = "seen"; throw; } } catch (Exception e) { L(((AppEx)e).Full()); }
+        """)]
+    [InlineData("agg", """
+        var a = new AggregateException("many", new Exception("1"), new AppEx("2")); L("" + a.InnerExceptions.Count + a.InnerException!.Message + a.Message);
+        """)]
+    [InlineData("iface", """
+        Exception e = new CodeEx(3); L("" + ((IHasCode)e).Code); if (e is IHasCode h) L("" + h.Code + h.Twice()); IHasCode c = new CodeEx(4); L("" + c.Code + (c is CodeEx) + ((Exception)c).Message);
+        """)]
+    [InlineData("chain", """
+        var b = new B3(1); L(b.Message + "|" + b.X + b.Y + b.Log); try { throw b; } catch (B2 e) { L(e.Message + e.Log + e.GetType().Name); }
+        """)]
+    [InlineData("genex", """
+        try { throw new GEx<int>(5) { Extra = "x" }; } catch (GEx<string>) { L("no"); } catch (GEx<int> e) { L("" + e.V + e.Extra + e.Message + e.Self().V); }
+        """)]
+    [InlineData("nullinner", """
+        AppEx? n = null; try { L(n!.Note!); } catch (NullReferenceException) { L("nre"); } L("" + (n?.Code is null) + (n?.InnerException is null) + new AppEx("a", null!).Full());
+        """)]
+    [InlineData("init", """
+        var a = new AppEx("a", new AppEx("b") { Note = "in" }) { Code = 1, Note = "q" }; L(a.Full() + ((AppEx)a.InnerException!).Full()); var l = new List<Exception> { a, a.InnerException! }; L(string.Join(",", l.OfType<AppEx>().Select(x => x.Note)) + l.Contains(a) + (a == l[0]));
+        """)]
+    [InlineData("order", """
+        var s = new StringBuilder(); new OrdEx2(s, 1); L(s.ToString());
+        """)]
+    [InlineData("hide", """
+        var h = new HideEx(); Exception x = h; L(h.Message + x.Message + h.Data);
+        """)]
+    [InlineData("dflt", """
+        L(new DefEx().Message + new DefEx("z").Message + new DefArg().Message + (new DefArg().ParamName ?? "null") + new DefArg("p").ParamName);
+        """)]
+    [InlineData("asyn", """
+        public static async Task<string> Run() { try { await Fail(2); } catch (AppEx e) when (e.Code == 2) { return e.Full(); } return ""; } static async Task Fail(int c) { await Task.Delay(1); throw new AppEx("async") { Code = c }; }
+        """)]
+    [InlineData("reads", """
+        var e = new AppEx("t"); e.Code += 5; e.Note ??= "d"; var (c, m) = (e.Code, e.Message); L(c + m + e.Note); L($"{e.Code:000} {e.Message}"); Func<string> f = e.Full; L(f());
+        """)]
+    public void Exceptions_of_your_own_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Exceptions_of_your_ownTypes, body);
+
+    // Properties whose setters run code: validation, order, virtual and base accessors, structs, records and with.
+    private const string Setters_of_codeTypes = """
+        public class Temp { private double _c; public double C { get => _c; set { if (value < -273) throw new ArgumentOutOfRangeException(nameof(value), "cold"); _c = value; } } public double F { get => _c * 9 / 5 + 32; set => _c = (value - 32) * 5 / 9; } public string? Name { get; set; } }
+        public class Log { public StringBuilder S = new(); private int _a, _b; public int A { get { S.Append("ga"); return _a; } set { S.Append("sa" + value); _a = value; } } public int B { get => _b; set { S.Append("sb"); _b = value; A = value + 1; } } public int Say(int n) { S.Append("v" + n); return n; } }
+        public struct Pt { private int _x; public int X { get => _x; set => _x = value < 0 ? 0 : value; } public int Y; public Pt(int x) { X = x; } }
+        public abstract class Ctl { protected string T = ""; public virtual string Text { get => T; set => T = value.Trim(); } public abstract int W { get; set; } } public class Btn : Ctl { private int _w; public override string Text { get => "<" + base.Text + ">"; set => base.Text = value + "!"; } public override int W { get => _w; set => _w = value * 2; } } public class Half : Ctl { public override string Text { get => "h" + T; } public override int W { get; set; } } public class Setr : Ctl { public override string Text { set => T = value + "?"; } public override int W { get; set; } = 3; }
+        public record Rc { private int _n; public int N { get => _n; init => _n = Math.Max(0, value); } public string S { get; init; } = "s"; public virtual int V => _n * 2; } public record Rt { private int _n = 1; public int N { get => _n; set => _n = value + 1; } public string Z { get; set; } = "z"; } public record Rd : Rc { public override int V => base.V + 1; }
+        public class Priv { private string _s = ""; private string P { get => _s; set => _s = value + "."; } public void Go() { P = "a"; P += "b"; } public string R => P; public int Only { get; private set; } public int Q { get => Only; private set => Only = value; } public Priv() { Q = 4; } }
+        public class Nod { public Nod? Next; public virtual int Depth => Next == null ? 1 : Next.Depth + 1; public int V { get => Next?.V ?? 7; set { if (Next != null) Next.V = value; } } }
+        """;
+
+    [Theory]
+    [InlineData("temp", """
+        var t = new Temp { C = 20, Name = "n" }; L("" + t.F); t.F = 212; L("" + t.C); t.C += 5; t.C++; L("" + t.C + t.C-- + --t.C); try { t.C = -300; } catch (ArgumentOutOfRangeException e) { L(e.Message + t.C); } try { new Temp { C = -999 }; } catch (ArgumentException) { L("init"); }
+        """)]
+    [InlineData("order", """
+        var z = new Log(); z.A = z.Say(1); z.A += z.Say(2); z.B = 5; L(z.S.ToString()); var p = new Log(); var q = new Log { A = p.Say(1), B = p.Say(2) }; L(q.S.ToString() + p.S + q.A + q.B); L("" + (z.A = 9) + z.A);
+        """)]
+    [InlineData("strct", """
+        var s = new Pt(-4); L("" + s.X); s.X = 5; var c = s; c.X = -1; c.Y = 3; L("" + s.X + c.X + c.Y); s.X++; s.X += 2; L("" + s.X); var i = new Pt { X = -3, Y = 2 }; L("" + i.X + i.Y); var a = new Pt[2]; a[1].X = 8; L("" + a[0].X + a[1].X + default(Pt).X);
+        """)]
+    [InlineData("virt", """
+        Ctl b = new Btn(); b.Text = " a "; b.W = 3; L(b.Text + b.W); b.Text += "x"; L(b.Text); Ctl h = new Half { W = 4 }; h.Text = " q "; L(h.Text + h.W); Ctl s = new Setr(); s.Text = "k"; L(s.Text + s.W);
+        """)]
+    [InlineData("rec", """
+        var r = new Rc { N = -5 }; var d = new Rd { N = 3, S = "z" }; var e = d with { N = 4 }; L("" + r.N + d.S + e.S + e.V + d.V + (d == e) + (d == new Rd { N = 3, S = "z" })); Rc u = d; var w = u with { S = "y" }; L("" + w.S + w.V + (w is Rd));
+        """)]
+    [InlineData("rtext", """
+        var r = new Rt { N = 4 }; var q = r with { Z = "k" }; q.N = 8; L("" + r + q + (r == q) + (r == new Rt { N = 4 }));
+        """)]
+    [InlineData("priv", """
+        var p = new Priv(); p.Go(); L(p.R + p.Q);
+        """)]
+    [InlineData("node", """
+        var n = new Nod { Next = new Nod { Next = new Nod() } }; L("" + n.Depth + n.V); n.V = 3; L("" + n.V);
+        """)]
+    [InlineData("nul", """
+        Temp? t = null; try { t!.C = 1; } catch (NullReferenceException) { L("nre"); } L("" + (t?.C is null)); var l = new List<Temp> { new() { C = 1 }, new() { C = 2 } }; foreach (var x in l) x.C *= 3; L(string.Join(",", l.Select(x => x.C)));
+        """)]
+    public void Setters_of_code_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Setters_of_codeTypes, body);
+
+    // Events, combined delegates, static fields and properties that change, static constructors, generic types' own statics.
+    private const string Events_and_static_stateTypes = """
+        public class Btn { public event Action? Clicked; public event EventHandler<Args>? Changed; public Action<int>? Plain; public Func<int, int>? F { get; set; } private readonly List<string> _l = new(); private event Action? _x; public event Action Custom { add { _l.Add("add"); _x += value; } remove { _l.Add("rem"); _x -= value; } } public void Click() => Clicked?.Invoke(); public void Fire(int n) { Changed?.Invoke(this, new Args(n)); Plain?.Invoke(n); } public string Run() { _x?.Invoke(); return string.Join(",", _l); } public bool Has => Clicked != null; public string Name = "b"; public void Bare() { Clicked!(); } }
+        public class Args(int n) : EventArgs { public int N => n; } public class Sub { public int C; public StringBuilder S = new(); public void On() { C++; } public void OnCh(object? s, Args a) => S.Append((s is null ? "n" : "o") + a.N); }
+        public interface INote { event Action<string>? Noted; void Go(string s); } public class Note : INote { public event Action<string>? Noted; public void Go(string s) => Noted?.Invoke(s); } public class Note2 : INote { public event Action<string>? Noted; public void Go(string s) => Noted?.Invoke(s + "2"); }
+        public class Cnt { private static int _n; public static int Made { get; private set; } = 10; public int Id { get; } public Cnt() { Id = ++_n; Made++; } public static void Reset() => _n = 0; public static event Action? Ev; public static void Raise() => Ev?.Invoke(); private static int _p; public static int P { get => _p; set => _p = value * 2; } }
+        public class Lazy1 { private static Lazy1? _i; public static Lazy1 I => _i ??= new Lazy1(); public int V = 1; } public class Reg { public static readonly Dictionary<string, int> M; public static readonly int Z; static Reg() { M = new() { ["a"] = 1 }; M["b"] = 2; Z = M.Count; } } public class Gs<T> { public static int N; public static readonly List<T> L = new(); public static T? Last { get; set; } public void Add(T t) { N++; L.Add(t); Last = t; } }
+        """;
+
+    [Theory]
+    [InlineData("ev", """
+        var b = new Btn(); var s = new Sub(); L("" + b.Has); b.Clicked += s.On; b.Clicked += s.On; b.Clicked += () => L("x"); b.Click(); L("" + s.C + b.Has); b.Clicked -= s.On; b.Click(); L("" + s.C); b.Clicked -= s.On; b.Clicked -= s.On; b.Click(); L("" + s.C);
+        """)]
+    [InlineData("args", """
+        var b = new Btn { Name = "q" }; var s = new Sub(); b.Changed += s.OnCh; b.Changed += (o, a) => L("" + a.N + (o == null)); b.Plain += n => L("p" + n); b.Plain += n => L("r" + n); b.Fire(4); L(s.S.ToString()); try { new Btn().Bare(); } catch (NullReferenceException) { L("nre"); }
+        """)]
+    [InlineData("fn", """
+        Func<int, int> f = x => x + 1; Func<int, int> g = x => x * 10; var h = f + g; L("" + h(3)); h -= g; L("" + h(3)); h -= f; L("" + (h == null)); h += g; L("" + h!(2)); Action? a = null; a += () => L("a"); a += a; a(); var b = new Btn(); b.F += f; b.F += g; L("" + b.F!(5)); var c = f + g + f + g; c -= f + g; L("" + c!.GetInvocationList().Length); Action t = () => L("1"); t += () => throw new Exception("e"); t += () => L("3"); try { t(); } catch (Exception e) { L(e.Message); }
+        """)]
+    [InlineData("custom", """
+        var b = new Btn(); Action h = () => L("h"); b.Custom += h; b.Custom += h; b.Custom -= h; L(b.Run());
+        """)]
+    [InlineData("iface", """
+        foreach (var n in new INote[] { new Note(), new Note2() }) { Action<string> h = x => L(x); n.Noted += h; n.Go("a"); n.Noted -= h; n.Go("b"); }
+        """)]
+    [InlineData("stat", """
+        Cnt.Reset(); var a = new Cnt(); var b = new Cnt(); var m = Cnt.Made; new Cnt(); L("" + a.Id + b.Id + (Cnt.Made - m)); Action h = () => L("ev"); Cnt.Ev += h; Cnt.Raise(); Cnt.Ev -= h; Cnt.Raise(); Cnt.P = 4; Cnt.P += 1; L("" + Cnt.P + Cnt.P++ + Cnt.P);
+        """)]
+    [InlineData("lazy", """
+        Lazy1.I.V++; L("" + Lazy1.I.V + ReferenceEquals(Lazy1.I, Lazy1.I)); L("" + Reg.M["b"] + Reg.Z);
+        """)]
+    [InlineData("gen", """
+        new Gs<int>().Add(4); new Gs<string>().Add("s"); new Gs<string>().Add("t"); L("" + Gs<int>.N + Gs<string>.N + Gs<string>.Last + Gs<int>.L[0] + Gs<string>.L.Count); Gs<int>.N = 9; L("" + Gs<int>.N + Gs<string>.N);
+        """)]
+    [InlineData("script", """
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); _n = 0; Total = 7; S2.Kept = "s"; Name = null; H = null; Cache.Clear();
+        L("" + Next() + Next() + Total + S2.Twice(4) + S2.Kept); Total += 5; Total++; L("" + Total); S2.Kept = "k"; L(S2.Kept + S2.In.Deep(1)); H += () => L("h"); H?.Invoke(); Cache["a"] = 1; Cache["a"]++; L("" + Cache["a"]); Pt.X = 5; Pt.X++; var c = Pt; c.X = 0; L("" + Pt.X); Name ??= "nm"; Name += "!"; L(Name); (Total, Name) = (1, "z"); L(Total + Name); static void Ref(ref int n) => n += 3; Ref(ref _n); L("" + Next()); L(Table.Length + Table[1]);
+        return o.ToString(); }
+        private static int _n; public static int Total { get; set; } = 7; static event Action? H; static readonly Dictionary<string, int> Cache = new(); static V2 Pt; static string? Name; static readonly string[] Table; static C() { Table = new[] { "p", "q" }; } static int Next() => ++_n; static class S2 { public static string Kept = "s"; public static int Twice(int x) => x * 2; public static class In { public static int Deep(int n) => n + 100; } } struct V2 { public int X; }
+        """)]
+    public void Events_and_static_state_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Events_and_static_stateTypes, body);
+
+    // Classes, structs and records with Equals and GetHashCode of their own, in every collection and LINQ method that compares; classes that enumerate themselves.
+    private const string Equality_and_collections_of_your_ownTypes = """
+        public class Pid : IEquatable<Pid> { public string C; public int N; public Pid(string c, int n) { C = c; N = n; } public bool Equals(Pid? o) => o is not null && string.Equals(C, o.C, StringComparison.OrdinalIgnoreCase) && N == o.N; public override bool Equals(object? o) => Equals(o as Pid); public override int GetHashCode() => HashCode.Combine(C.ToUpperInvariant(), N); public static bool operator ==(Pid? a, Pid? b) => a is null ? b is null : a.Equals(b); public static bool operator !=(Pid? a, Pid? b) => !(a == b); }
+        public class Mod : IEquatable<Mod> { public int V; public Mod(int v) { V = v; } public bool Equals(Mod? o) => o != null && V % 10 == o.V % 10; public override bool Equals(object? o) => o is Mod m && Equals(m); public override int GetHashCode() => V % 10; }
+        public class OnlyObj { public int V; public OnlyObj(int v) { V = v; } public override bool Equals(object? o) => o is OnlyObj x && x.V == V; public override int GetHashCode() => V; }
+        public readonly struct Ang : IEquatable<Ang> { public readonly int D; public Ang(int d) { D = d; } public bool Equals(Ang o) => (D - o.D) % 360 == 0; public override bool Equals(object? o) => o is Ang a && Equals(a); public override int GetHashCode() => ((D % 360) + 360) % 360; }
+        public record Nm(string S) { public virtual bool Equals(Nm? o) => o is not null && S.ToLowerInvariant() == o.S.ToLowerInvariant(); public override int GetHashCode() => S.ToLowerInvariant().GetHashCode(); }
+        public class Bag : IEnumerable<int> { private readonly List<int> _l = new(); public void Add(int n) => _l.Add(n); public IEnumerator<int> GetEnumerator() => _l.GetEnumerator(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); public int Count => _l.Count; }
+        public class Tree<T> : IEnumerable<T> { public T V; public Tree<T>? L, R; public Tree(T v) { V = v; } public IEnumerator<T> GetEnumerator() { if (L != null) foreach (var x in L) yield return x; yield return V; if (R != null) foreach (var x in R) yield return x; } System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        """;
+
+    [Theory]
+    [InlineData("eq", """
+        var a = new Pid("x", 1); var b = new Pid("X", 1); L("" + a.Equals(b) + (a == b) + (a != b) + a.Equals(null) + ReferenceEquals(a, b) + a.Equals((object)b)); L("" + new List<Pid> { a }.Contains(b) + new List<Pid> { a }.IndexOf(b) + new[] { a, b }.Distinct().Count());
+        """)]
+    [InlineData("dict", """
+        var d = new Dictionary<Pid, int> { [new Pid("a", 1)] = 5 }; d[new Pid("A", 1)] += 2; d[new Pid("A", 2)] = 1; L("" + d.Count + d[new Pid("a", 1)] + d.ContainsKey(new Pid("b", 1))); var h = new HashSet<Mod> { new(1), new(11), new(2) }; L("" + h.Count + h.Contains(new Mod(21)) + h.Remove(new Mod(32)) + h.Count);
+        """)]
+    [InlineData("linq", """
+        var l = new[] { new Mod(1), new Mod(12), new Mod(21), new Mod(2) }; foreach (var g in l.GroupBy(x => x)) L("" + g.Key.V + ":" + string.Join(",", g.Select(x => x.V))); L("" + l.Distinct().Count() + l.Union(new[] { new Mod(5) }).Count() + l.Except(new[] { new Mod(31) }).Count() + l.Intersect(new[] { new Mod(42) }).Count() + l.SequenceEqual(new[] { new Mod(11), new Mod(2), new Mod(1), new Mod(22) }) + l.Contains(new Mod(9)));
+        """)]
+    [InlineData("obj", """
+        L("" + new OnlyObj(1).Equals(new OnlyObj(1)) + new List<OnlyObj> { new(2) }.Contains(new OnlyObj(2)) + new HashSet<OnlyObj> { new(1), new(1) }.Count + (new OnlyObj(1) == new OnlyObj(1)));
+        """)]
+    [InlineData("strct", """
+        var s = new Ang(370); L("" + s.Equals(new Ang(10)) + new HashSet<Ang> { s, new(10), new(-350) }.Count + new[] { s }.Contains(new Ang(730)) + new Dictionary<Ang, string> { [s] = "k" }[new Ang(10)]);
+        """)]
+    [InlineData("rec", """
+        L("" + (new Nm("A") == new Nm("a")) + new HashSet<Nm> { new("q"), new("Q") }.Count + new Nm("A").Equals(new Nm("b")));
+        """)]
+    [InlineData("bag", """
+        var b = new Bag { 1, 2, 3 }; b.Add(4); foreach (var x in b) L("" + x); L("" + b.Sum() + b.Count + b.Where(x => x > 2).Count() + string.Join("-", b) + b.ToList().Count + b.First() + b.Max()); IEnumerable<int> e = b; L("" + e.Skip(1).First()); int[] arr = [.. b, 9]; L("" + arr.Length);
+        """)]
+    [InlineData("tree", """
+        var t = new Tree<string>("m") { L = new("a") { R = new("c") }, R = new("z") }; L(string.Concat(t) + string.Join(",", t.OrderByDescending(x => x)) + t.Count()); foreach (var x in t) { if (x == "m") break; L(x); } using var en = t.GetEnumerator(); en.MoveNext(); L(en.Current);
+        """)]
+    [InlineData("tuple", """
+        var d = new Dictionary<(Mod, int), int> { [(new Mod(1), 2)] = 3 }; L("" + d[(new Mod(11), 2)] + (new Mod(1), 1).Equals((new Mod(11), 1)));
+        """)]
+    public void Equality_and_collections_of_your_own_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Equality_and_collections_of_your_ownTypes, body);
+
+    // using in every form, Dispose through interfaces and overrides, await using, and enumerators written by hand.
+    private const string Using_and_enumeratorsTypes = """
+        public class Res : IDisposable { public static readonly List<string> Log = new(); public string N; public Res(string n) { N = n; Log.Add("+" + n); } public virtual void Dispose() { Log.Add("-" + N); } }
+        public class Sub : Res { public Sub(string n) : base(n) { } public override void Dispose() { Log.Add("sub"); base.Dispose(); } }
+        public struct Sc : IDisposable { public int K; public Sc(int k) { K = k; } public void Dispose() { Res.Log.Add("s" + K); } }
+        public class Exp : IDisposable { void IDisposable.Dispose() { Res.Log.Add("exp"); } }
+        public class Asy : IAsyncDisposable { public async ValueTask DisposeAsync() { await Task.Delay(1); Res.Log.Add("asy"); } }
+        public class Cnt { public int N; public Cnt(int n) { N = n; } public En GetEnumerator() => new En(N); public struct En { private readonly int _n; private int _i; public En(int n) { _n = n; _i = 0; } public int Current => _i; public bool MoveNext() => ++_i <= _n; } }
+        public class Walk : IEnumerator<int> { private int _i; public int Current => _i * 10; object System.Collections.IEnumerator.Current => Current; public bool MoveNext() => ++_i < 4; public void Reset() { _i = 0; } public void Dispose() { Res.Log.Add("wd"); } }
+        public class Walks : IEnumerable<int> { public IEnumerator<int> GetEnumerator() => new Walk(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        """;
+
+    [Theory]
+    [InlineData("decl", """
+        Res.Log.Clear(); int F(int n) { using var a = new Res("a"); using Res b = new Sub("b"); if (n > 1) return a.N.Length + Res.Log.Count; Res.Log.Add("end"); return 0; } L("" + F(1) + F(2)); L(string.Join(",", Res.Log)); Res.Log.Clear(); try { using var c = new Res("c"); throw new InvalidOperationException("x"); } catch (InvalidOperationException e) { Res.Log.Add(e.Message); } L(string.Join(",", Res.Log));
+        """)]
+    [InlineData("stmt", """
+        Res.Log.Clear(); using (var a = new Res("a")) L(a.N); using (Res b = new Res("b"), c = new Sub("c")) { L(b.N + c.N); } using (new Res("d")) { } Res? none = null; using (none) { L("none"); } foreach (var i in new[] { 1, 2, 3 }) { using var r = new Res("" + i); if (i == 1) continue; if (i == 2) break; } L(string.Join(",", Res.Log));
+        """)]
+    [InlineData("iface", """
+        Res.Log.Clear(); IDisposable d = new Sub("q"); d.Dispose(); using (d) { } using (IDisposable e = new Exp()) { } using var z = new Exp(); using (var s = new Sc(4)) { L("" + s.K); } var all = new List<IDisposable> { new Res("1"), new Exp() }; foreach (var x in all) x.Dispose(); d?.Dispose(); L(string.Join(",", Res.Log));
+        """)]
+    [InlineData("enums", """
+        Res.Log.Clear(); foreach (var x in new Cnt(3)) L("" + x); foreach (var x in new Walks()) { L("" + x); if (x == 20) break; } L("" + new Walks().Sum()); using (var w = new Walk()) { while (w.MoveNext()) L("" + w.Current); } L(string.Join(",", Res.Log)); IEnumerator<int> e = new List<int> { 4, 5 }.GetEnumerator(); while (e.MoveNext()) L("" + e.Current); e.Dispose();
+        """)]
+    [InlineData("asyncs", """
+        public static async Task<string> Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10);
+        Res.Log.Clear(); await using (var a = new Asy()) { Res.Log.Add("in"); } await using var b = new Asy(); async Task G() { await using var c = new Asy(); Res.Log.Add("g"); } await G(); L(string.Join(",", Res.Log));
+        return o.ToString(); }
+        """)]
+    [InlineData("excep", """
+        Res.Log.Clear(); var o2 = new List<string>(); int H() { try { using var a = new Res("a"); return o2.Count; } finally { o2.Add("f"); } } L("" + H() + o2.Count); Func<int> f = () => { using var r = new Res("l"); return 3; }; L("" + f() + string.Join(",", Res.Log));
+        """)]
+    public void Using_and_enumerators_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Using_and_enumeratorsTypes, body);
+
+    // An actual value handed on by constructors as an object, and a singleton made at first use.
+    private const string Values_boxed_for_exceptionsTypes = """
+        public enum Kd { A, B } public class Oo(object? v) : ArgumentOutOfRangeException("p", v, "m"); public class Op(Kd c) : Oo(c);
+        public class Si { static Si? _i; public static int Made { get; private set; } public Si() { Made++; } public static Si Instance => _i ??= new(); }
+        """;
+
+    [Theory]
+    [InlineData("actual", """
+        M(() => throw new Op(Kd.B)); M(() => throw new Oo(1.1f)); M(() => throw new Oo(null)); M(() => throw new Oo("s"));
+        """)]
+    [InlineData("single", """
+        L("" + ReferenceEquals(Si.Instance, Si.Instance) + (Si.Made > 0));
+        """)]
+    public void Values_boxed_for_exceptions_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Values_boxed_for_exceptionsTypes, body);
+
+    // Regular expressions, INotifyPropertyChanged, Tuple, Version, Interlocked, ObservableCollection, ConcurrentDictionary.
+    private const string Regex_notifications_and_tuplesTypes = """
+        public class Vm : System.ComponentModel.INotifyPropertyChanged { public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged; private string _n = ""; public string Name { get => _n; set { if (_n == value) return; _n = value; PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Name))); } } }
+        """;
+
+    [Theory]
+    [InlineData("inpc", """
+        var v = new Vm(); var o2 = ""; v.PropertyChanged += (s, e) => o2 += e.PropertyName + ReferenceEquals(s, v); v.Name = "a"; v.Name = "a"; v.Name = "b"; L(o2);
+        """)]
+    [InlineData("regex", """
+        L("" + System.Text.RegularExpressions.Regex.IsMatch("abc123", @"\d+$") + System.Text.RegularExpressions.Regex.Replace("a  b   c", @"\s+", " ") + System.Text.RegularExpressions.Regex.Match("k=v", @"(\w)=(\w)").Groups[2].Value + string.Join("|", System.Text.RegularExpressions.Regex.Split("a,b;c", "[,;]"))); foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches("a1b22", @"[a-z](?<n>\d+)")) L(m.Value + m.Index + m.Length + m.Groups["n"].Value); var rx = new System.Text.RegularExpressions.Regex("^h(.)", System.Text.RegularExpressions.RegexOptions.IgnoreCase); L("" + rx.IsMatch("Hello") + rx.Match("zz").Success + rx.Replace("hello", "$1-") + rx.Replace("hello", x => x.Value.ToUpper()));
+        """)]
+    [InlineData("misc", """
+        var t = Tuple.Create(1, "a"); L("" + t.Item1 + t.Item2 + t); var t3 = new Tuple<int, int>(1, 2); L("" + t3.Equals(Tuple.Create(1, 2))); int x = 5; System.Threading.Interlocked.Increment(ref x); L("" + x + System.Threading.Interlocked.Add(ref x, 4) + System.Threading.Interlocked.Exchange(ref x, 1) + System.Threading.Interlocked.CompareExchange(ref x, 7, 1) + x); var ver = new Version(1, 2, 3); L("" + ver + ver.Major + ver.CompareTo(new Version(1, 3)) + (Version.Parse("1.2.3") == ver)); object lk = new(); lock (lk) { x++; } L("" + x);
+        """)]
+    [InlineData("obs", """
+        var c = new System.Collections.ObjectModel.ObservableCollection<int> { 1 }; var o2 = ""; c.CollectionChanged += (s, e) => o2 += e.Action; c.Add(2); c.Remove(1); c[0] = 5; c.Clear(); c.Insert(0, 3); L(o2 + c.Count + string.Join(",", c)); var d = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(); L("" + d.TryAdd("a", 1) + d.TryAdd("a", 2) + d.GetOrAdd("b", k => 5) + d.AddOrUpdate("a", 1, (k, v) => v + 1) + d["a"] + d.TryRemove("a", out var g) + g + d.Count);
+        """)]
+    public void Regex_notifications_and_tuples_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Regex_notifications_and_tuplesTypes, body);
+
+    // Those types' edges: messages, order of notifications, parsing.
+    private const string Framework_types_written_againTypes = """
+        public class Vm5 { public int N; }
+        """;
+
+    [Theory]
+    [InlineData("obs2", """
+        var c = new System.Collections.ObjectModel.ObservableCollection<string>(new[] { "a", "b", "c" }); var o2 = ""; System.Collections.Specialized.NotifyCollectionChangedEventHandler h = (s, e) => o2 += e.Action + ":" + e.NewStartingIndex + ":" + e.OldStartingIndex + ";"; c.CollectionChanged += h; c.Move(0, 2); c.RemoveAt(1); c.Insert(0, "z"); c[1] = "q"; L(o2 + string.Join("", c)); M(() => { c.RemoveAt(9); return ""; }); M(() => { c.Insert(9, ""); return ""; }); M(() => { c[9] = ""; return ""; }); M(() => c[9]); c.CollectionChanged -= h; c.Clear(); L(o2 + c.Count);
+        """)]
+    [InlineData("obs3", """
+        var c = new System.Collections.ObjectModel.ObservableCollection<int>(); var n = 0; c.CollectionChanged += (s, e) => { if (c.Count < 3) c.Add(9); n++; }; c.Add(1); L("" + n + c.Count); c.CollectionChanged += (s, e) => n++; M(() => { c.Clear(); c.Add(1); return ""; }); L("" + n + c.Count); foreach (var x in c) L("" + x); L("" + c.Contains(1) + c.IndexOf(5) + c.Where(x => x > 0).Sum());
+        """)]
+    [InlineData("ver", """
+        foreach (var s in new[] { "1.2", "1.2.3.4", "1", "1.2.3.4.5", "1.x", "1.-2", " 1. 2", "", "1.2.", "99999999999.1" }) { M(() => Version.Parse(s).ToString()); L("" + Version.TryParse(s, out var v) + v); } M(() => new Version(-1, 2).ToString()); M(() => new Version(1, 2, -3).ToString()); var a = new Version("1.2.3"); var b = new Version(1, 10); L("" + (a < b) + (a > b) + (a <= a) + (a == new Version(1, 2, 3)) + (a != b) + a.Equals(b) + a.CompareTo(null) + new Version() + a.Build + a.Revision); L(string.Join(",", new[] { b, a }.OrderBy(x => x)));
+        """)]
+    [InlineData("tup", """
+        var (x, y) = Tuple.Create(1, "b"); L("" + x + y); var t = Tuple.Create(1, (string?)null, 2.5); L("" + t + t.Equals(Tuple.Create(1, (string?)null, 2.5)) + t.Equals(null) + (t == Tuple.Create(1, (string?)null, 2.5))); var d = new Dictionary<Tuple<int, int>, string> { [Tuple.Create(1, 2)] = "k" }; L(d[Tuple.Create(1, 2)] + d.ContainsKey(Tuple.Create(2, 1))); L("" + new[] { Tuple.Create(1), Tuple.Create(1) }.Distinct().Count());
+        """)]
+    [InlineData("inter", """
+        long l = long.MaxValue; L("" + System.Threading.Interlocked.Increment(ref l) + l); int i = 3; L("" + System.Threading.Interlocked.Decrement(ref i) + System.Threading.Interlocked.CompareExchange(ref i, 9, 5) + i + System.Threading.Interlocked.Exchange(ref i, 8) + i); var v = new Vm5(); System.Threading.Interlocked.Add(ref v.N, 5); L("" + v.N);
+        """)]
+    [InlineData("conc", """
+        var d = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(); d["a"] = 1; L("" + d.Count + d.IsEmpty + d.TryUpdate("a", 5, 2) + d.TryUpdate("a", 5, 1) + d["a"] + d.TryGetValue("z", out var z) + z); M(() => "" + d["q"]); M(() => "" + d.GetOrAdd(null!, 1)); M(() => "" + d.TryAdd(null!, 1)); d.Clear(); L("" + d.Count);
+        """)]
+    [InlineData("refq", """
+        var a = new Vm5(); object o1 = a, o3 = 5; L("" + ReferenceEquals(o1, a) + ReferenceEquals(o3, a) + ReferenceEquals(a, null) + ReferenceEquals(new Vm5(), a));
+        """)]
+    public void Framework_types_written_again_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Framework_types_written_againTypes, body);
+
+    // Task.WhenAny, string.Format with an array written in place, Array.Fill of a part.
+    private const string Any_task_formats_and_fillsTypes = """
+        public class Nw { public int N; }
+        """;
+
+    [Theory]
+    [InlineData("any", """
+        public static async Task<string> Run() { var o = ""; var a = Task.Delay(1); var b = new TaskCompletionSource<int>(); var w = await Task.WhenAny(a, b.Task); o += w == a; var c = new TaskCompletionSource<int>(); c.SetResult(7); var f = await Task.WhenAny(b.Task, c.Task); o += f == c.Task; o += await f; var bad = Task.FromException<int>(new Exception("q")); var r = await Task.WhenAny(new List<Task<int>> { bad, c.Task }); o += r == bad; try { await r; } catch (Exception e) { o += e.Message; } try { await Task.WhenAny(new Task[0]); } catch (Exception e) { o += e.Message; } o += await Task.WhenAny(b.Task, Task.Delay(1)) == b.Task ? "in time" : "late"; return o; }
+        """)]
+    [InlineData("fmta", """
+        L(string.Format("{0}|{1:0.0}", new object[] { 5, 2.0 })); L(string.Format("{0}{1}{2}{3}", new object[] { 'a', 1.5m, true, "z" })); int i = 0; L(string.Format("{0}{1}", new object?[] { ++i, null }));
+        """)]
+    [InlineData("fill", """
+        var a = new[] { 1, 2, 3, 4 }; Array.Fill(a, 9, 1, 2); L(string.Join(",", a)); M(() => { Array.Fill(a, 0, 5, 1); return ""; }); M(() => { Array.Fill(a, 0, 2, 3); return ""; }); M(() => { Array.Fill(a, 0, -1, 1); return ""; }); M(() => { Array.Fill(a, 0, 0, -1); return ""; }); Array.Fill(a, 1, 4, 0); L(string.Join(",", a));
+        """)]
+    public void Any_task_formats_and_fills_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Any_task_formats_and_fillsTypes, body);
+
+    // c[^1], c[1..3] and c?[i] on types of your own.
+    private const string Ends_ranges_and_conditional_indexersTypes = """
+        public class Coll { private readonly List<int> _l = new() { 1, 2, 3, 4 }; public int Count => _l.Count; public int this[int i] { get => _l[i]; set => _l[i] = value; } public Coll Slice(int s, int n) { var c = new Coll(); c._l.Clear(); c._l.AddRange(_l.Skip(s).Take(n)); return c; } public override string ToString() => string.Join("", _l); }
+        public class Lens { public int Length { get; set; } = 3; public virtual string this[int i] => "i" + i; public string Slice(int s, int n) => s + ":" + n; }
+        public class Lens2 : Lens { public override string this[int i] => "j" + i; }
+        public class Hold { public Coll? C; public string? this[string k] => k == "a" ? "A" : null; }
+        """;
+
+    [Theory]
+    [InlineData("coll", """
+        var c = new Coll(); L("" + c[^1] + c[1..3]); c[^2] = 9; L("" + c); Coll? z = null; L("" + (z?[0] == null) + c?[1]); c![^1] += 5; c[^1]++; L("" + c + c[..] + c[..^1] + c[^2..]); M(() => "" + c[^9]);
+        """)]
+    [InlineData("lens", """
+        Lens l = new Lens2(); L(l[^1] + l[1..] + l[^2..^1] + l[2..1] + new Lens()[^3]); l.Length = 10; int n = 2; L(l[^n] + l[n..^n]);
+        """)]
+    [InlineData("hold", """
+        Hold? h = new Hold(); L("" + h?["a"] + h?["b"]?.Length + h?["a"]?.Length + (h?.C?[0] == null)); h!.C = new Coll(); L("" + h?.C?[^1] + h?.C?[2]); h = null; L("" + (h?["a"] == null));
+        """)]
+    public void Ends_ranges_and_conditional_indexers_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Ends_ranges_and_conditional_indexersTypes, body);
+
+    // base.P of an overridden auto-property, virtual and abstract events.
+    private const string Overridden_properties_and_eventsTypes = """
+        public class Bp { public virtual int V { get; set; } = 3; public virtual string W => "w"; public int Read() => V; }
+        public class Bq : Bp { public override int V { get => base.V + 1; set => base.V = value * 2; } public override string W => base.W + "!"; }
+        public class Br : Bq { public override int V { get => base.V + 100; } }
+        public class Bs : Bp { public override int V { get; set; } = 8; public int Old() => base.V; public void SetOld(int x) => base.V = x; }
+        public class Ve { public virtual event Action? E; public void Go() => E?.Invoke(); }
+        public class Vf : Ve { public override event Action? E { add { Cnt++; base.E += value; } remove { Cnt--; base.E -= value; } } public int Cnt; }
+        public abstract class Va { public abstract event Action<int>? A; public abstract void Fire(int n); } public class Vb : Va { public override event Action<int>? A; public override void Fire(int n) => A?.Invoke(n); }
+        """;
+
+    [Theory]
+    [InlineData("basev", """
+        Bp b = new Bq(); L("" + b.V + b.W + b.Read()); b.V = 5; L("" + b.V); b.V++; L("" + b.V); var r = new Br(); L("" + r.V); r.V = 2; L("" + r.V + ((Bp)r).V + new Bp().V); var s = new Bs(); L("" + s.V + s.Old()); s.SetOld(7); s.V = 1; L("" + s.V + s.Old());
+        """)]
+    [InlineData("vevt", """
+        var v = new Vf(); var n = 0; Action h = () => n++; v.E += h; ((Ve)v).E += h; v.Go(); L("" + n + v.Cnt); v.E -= h; v.Go(); L("" + n + v.Cnt); var p = new Ve(); p.E += h; p.Go(); L("" + n); Va a = new Vb(); a.A += x => n += x; a.Fire(10); L("" + n);
+        """)]
+    public void Overridden_properties_and_events_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Overridden_properties_and_eventsTypes, body);
+
+    // An override that reads and writes base.P, and what random regular expressions found.
+    private const string Base_values_and_regex_edgesTypes = """
+        public class A0 { public virtual int V { get; set; } = 1; } public class D1 : A0 { public override int V { get => base.V * 10; set => base.V = value; } }
+        public class D2 : A0 { public override int V => base.V * 10; }
+        public class D3 : A0 { public int W { get; set; } = 2; public override int V { get => base.V + W; set => base.V = value * 2; } }
+        """;
+
+    [Theory]
+    [InlineData("make", """
+        L("" + new D1().V + new D2().V + new D3().V + new D1 { V = 4 }.V + new D3 { V = 4, W = 1 }.V); A0 a = new D2(); a.V = 7; L("" + a.V);
+        """)]
+    [InlineData("optional group", """
+        var r = new System.Text.RegularExpressions.Regex(@"((\s*)x??)?"); foreach (var s in new[] { "x", " x", "", "ax" }) foreach (System.Text.RegularExpressions.Match m in r.Matches(s)) L(m.Index + "+" + m.Length + m.Groups[1].Success + m.Groups[2].Success);
+        """)]
+    [InlineData("kelvin", """
+        L("" + System.Text.RegularExpressions.Regex.IsMatch("\u212A", "k", System.Text.RegularExpressions.RegexOptions.IgnoreCase) + System.Text.RegularExpressions.Regex.Matches("a\n", "a$").Count + System.Text.RegularExpressions.Regex.Replace("a1\u0661", @"\d", "#") + System.Text.RegularExpressions.Regex.Replace("ab", "(?<n>a)(b)", "$1${n}$2"));
+        """)]
+    public void Base_values_and_regex_edges_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Base_values_and_regex_edgesTypes, body);
+
+    // The framework types written again, used as sequences, in fields and with every mode of Lazy.
+    private const string Framework_types_in_useTypes = """
+        public class Yh { public SortedSet<int> S = new() { 3, 1, 2 }; }
+        """;
+
+    [Theory]
+    [InlineData("ienum", """
+        IEnumerable<int> s = new SortedSet<int> { 5, 1, 3 }; L(string.Join(",", s) + s.First() + s.Count()); L("" + new SortedDictionary<int, string> { [2] = "b", [1] = "a" }.Where(p => p.Key > 1).Count() + new SortedDictionary<int, string> { [2] = "b", [1] = "a" }.First().Value);
+        """)]
+    [InlineData("lazymode", """
+        var z = new Lazy<int>(() => 5, System.Threading.LazyThreadSafetyMode.None); L("" + z.Value);
+        """)]
+    [InlineData("field", """
+        var h = new Yh(); L(string.Join(",", h.S) + h.S.Min + h.S.Max); L("" + h.S.Contains(2) + h.S.Reverse().First());
+        """)]
+    [InlineData("rand", """
+        var r = new Random(5); L("" + r.Next(10) + r.NextInt64(100) + r.NextSingle()); var a = new[] { 1, 2, 3 }; r.Shuffle(a); L(string.Join(",", a));
+        """)]
+    [InlineData("lazymodes", """
+        var n = 0; var z = new Lazy<int>(() => { n++; if (n < 3) throw new Exception("e" + n); return n; }, System.Threading.LazyThreadSafetyMode.PublicationOnly); M(() => "" + z.Value); M(() => "" + z.Value); M(() => "" + z.Value); var k = 0; var y = new Lazy<int>(() => { k++; throw new Exception("k" + k); }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication); M(() => "" + y.Value); M(() => "" + y.Value);
+        """)]
+    public void Framework_types_in_use_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Framework_types_in_useTypes, body);
 }

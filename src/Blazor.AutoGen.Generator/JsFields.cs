@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -28,13 +29,81 @@ namespace Blazor.AutoGen.Generator
         // A property or a field of an object.
         private bool IsMemberValue(ISymbol? s) => s is IPropertySymbol { IsStatic: false } || IsOwnField(s);
 
-        private static string SlotAccess(ISymbol s) => "[Symbol.for(" + Str(MetadataName(s is IFieldSymbol f ? f.ContainingType : s.ContainingSymbol.ContainingType) + "." + (s is IFieldSymbol ? "" : "(") + s.Name) + ")]";
+        private static string SlotAccess(ISymbol s) => "[Symbol.for(" + Str(MetadataName(s is IFieldSymbol or IEventSymbol or IPropertySymbol ? s.ContainingType : s.ContainingSymbol.ContainingType) + "." + (s is IFieldSymbol or IEventSymbol ? "" : s is IPropertySymbol ? "=" : "(") + s.Name) + ")]";
 
-        private Slot SlotOf(ISymbol s) => new() { Symbol = s, Type = s is IFieldSymbol f ? f.Type : ((IParameterSymbol)s).Type, Access = SlotAccess(s), Name = s is IFieldSymbol ? s.Name : null };
+        // A property whose accessors use C# 14's 'field', a value of its own. (Its kind, to a compiler that has it.)
+        private bool UsesField(IPropertySymbol p) => CanOwn && Source(p).Length > 0 && Declarations(p, _ct).Any(d => d.DescendantNodes().Any(n => n.RawKind == FieldExpression));
+        private const int FieldExpression = 8757;
+
+        // An auto-property that a class overriding it reads or writes as base.P: .NET keeps its value apart from the override's.
+        private readonly Dictionary<IPropertySymbol, bool> _apart = new(SymbolEqualityComparer.Default);
+        private bool KeptApart(IPropertySymbol p)
+        {
+            if (!CanOwn || p.IsStatic || p.IsAbstract || p.IsIndexer || !Dispatched(p) || Source(p).Length == 0 || !IsAuto(p)) return false;
+            p = p.OriginalDefinition;
+            if (_apart.TryGetValue(p, out var known)) return known;
+            return _apart[p] = Below(p.ContainingType, d => d.GetMembers(p.Name).OfType<IPropertySymbol>().Any(x => x.IsOverride)
+                && Source(d).Select(r => r.GetSyntax(_ct)).SelectMany(s => s.DescendantNodes()).OfType<MemberAccessExpressionSyntax>()
+                    .Any(a => a.Expression is BaseExpressionSyntax && a.Name.Identifier.ValueText == p.Name && SymbolEqualityComparer.Default.Equals(Model(a.SyntaxTree).GetSymbolInfo(a, _ct).Symbol?.OriginalDefinition, p)));
+        }
+
+        private Slot SlotOf(ISymbol s) => new() { Symbol = s, Type = s is IFieldSymbol f ? f.Type : s is IEventSymbol e ? e.Type : s is IPropertySymbol p ? p.Type : ((IParameterSymbol)s).Type, Access = SlotAccess(s), Name = s is IFieldSymbol ? s.Name : null };
 
         // The type's own, in the order written; those of its bases too, first.
         private IEnumerable<Slot> OwnSlots(INamedTypeSymbol type) =>
-            Captured(type).Concat(type.GetMembers().Where(m => IsOwnField(m) && !UnusedField((IFieldSymbol)m))).Select(SlotOf);
+            Captured(type).Concat(type.GetMembers().Where(m => IsOwnField(m) && !UnusedField((IFieldSymbol)m) || m is IEventSymbol { IsStatic: false } e && IsFieldLike(e) || m is IPropertySymbol { IsStatic: false } p && (UsesField(p) || KeptApart(p)))).Select(SlotOf);
+
+        // public event Action? Changed; : one that keeps its handlers, not one with add and remove of its own.
+        private bool IsFieldLike(IEventSymbol e) => CanOwn && !e.IsAbstract && Source(e).Any(r => r.GetSyntax(_ct) is VariableDeclaratorSyntax);
+
+        // The place an event keeps its handlers in, of this object (or its class, for a static one).
+        private string EventPlace(IEventSymbol e, string? self, SyntaxNode node) =>
+            !IsFieldLike(e) ? Error(node, $"'{e.ContainingType.Name}.{e.Name}' keeps no handlers of its own here")
+            : e.IsStatic ? StaticValue(e, node) : self is null ? Error(node, $"'{e.Name}' has no receiver") : Substitute("{this}" + SlotAccess(e), self, new List<string>(), node);
+
+        // button.Clicked += handler, or -=.
+        private string EventAssignment(AssignmentExpressionSyntax a, IEventSymbol e)
+        {
+            if (!IsAppCode(e.ContainingType) || Source(e).Length == 0 || !CanOwn) return Error(a, $"'{e.ContainingType.Name}.{e.Name}' " + (IsAppCode(e.ContainingType) ? Elsewhere : "is .NET's event, which the browser doesn't have (for an element's: Element.AddEventListener)"));
+            var add = a.IsKind(SyntaxKind.AddAssignmentExpression);
+            var how = add ? "$both" : "$less";
+            var left = UnwrapParens(a.Left);
+            var self = e.IsStatic ? null : left is MemberAccessExpressionSyntax { Expression: var of } ? of is BaseExpressionSyntax ? _self : Wrap(Expr(of)) : _self;
+            if (!e.IsStatic && self is null) return Error(a, $"'{e.Name}' has no receiver");
+            var handler = Value(a.Right);
+            string Put(IEventSymbol own, string o, string h) => own.IsStatic ? EventPlace(own, null, a) + " = " + how + "(" + EventPlace(own, null, a) + ", " + h + ")"
+                : IsFieldLike(own) ? o + SlotAccess(own) + " = " + how + "(" + o + SlotAccess(own) + ", " + h + ")"
+                : (add ? own.AddMethod : own.RemoveMethod) is { } accessor && OwnMethod(accessor, a) is { } call ? call + "(" + o + ", " + h + ")" : "undefined";
+            if (e.ContainingType.TypeKind == TypeKind.Interface)
+            {
+                var types = Tagged(e.ContainingType).Where(t => !t.IsAbstract).ToList();
+                if (types.Count == 0) return Error(a, $"no type here implements '{e.ContainingType.Name}'");
+                var puts = new List<string>();
+                foreach (var t in types)
+                    if (t.FindImplementationForInterfaceMember(e) is not IEventSymbol own || own.IsVirtual || own.IsAbstract || own.IsOverride) return Error(a, $"'{t.Name}.{e.Name}' is virtual, or code that can't be translated");
+                    else puts.Add(Str(Tag(t)) + ": ($o, $h) => { " + Put(own, "$o", "$h") + "; }");
+                return "$virtual({ " + string.Join(", ", puts) + " }, $self(" + self + "), " + handler + ")";
+            }
+            // A virtual event: the accessors of the object's own type. (base.E += h: the base's.)
+            if ((e.IsVirtual || e.IsAbstract || e.IsOverride) && !(left is MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax }))
+            {
+                IEventSymbol? On(INamedTypeSymbol t) => Bases(t).SelectMany(b => b.GetMembers(e.Name)).OfType<IEventSymbol>().FirstOrDefault(x =>
+                {
+                    for (var o = x; o is not null; o = o.OverriddenEvent) if (SymbolEqualityComparer.Default.Equals(o.OriginalDefinition, e.OriginalDefinition)) return true;
+                    return false;
+                });
+                if (Below(e.ContainingType, d => d.GetMembers(e.Name).OfType<IEventSymbol>().Any(x => x.IsOverride)))
+                {
+                    var ways = new List<string>();
+                    foreach (var t in Tagged(e.ContainingType).Where(t => !t.IsAbstract))
+                        if (On(t) is { IsAbstract: false } own) ways.Add(Str(Tag(t)) + ": ($o, $h) => { " + Put(own, "$o", "$h") + "; }");
+                    return ways.Count == 0 ? Error(a, $"no type here has '{e.ContainingType.Name}.{e.Name}'") : "$virtual({ " + string.Join(", ", ways) + " }, $self(" + self + "), " + handler + ")";
+                }
+                if (e.IsAbstract) return Error(a, $"no type here has '{e.ContainingType.Name}.{e.Name}'");
+            }
+            if (e.IsStatic) return IsFieldLike(e) ? Put(e, "", handler) : (add ? e.AddMethod : e.RemoveMethod) is { } put && OwnMethod(put, a) is { } made ? made + "(" + handler + ")" : "undefined";
+            return "(($o, $h) => { " + Put(e, "$o", "$h") + "; })($self(" + self + "), " + handler + ")";
+        }
 
         private List<Slot> Slots(INamedTypeSymbol type) =>
             type.IsAnonymousType || !IsDto(type) ? new List<Slot>() : Bases(type).Reverse().SelectMany(OwnSlots).ToList();
@@ -127,10 +196,7 @@ namespace Blazor.AutoGen.Generator
         // A static readonly field, or a table: made when it's first read, one for the page ($B.$s), as .NET's is one for the app.
         private string StaticField(IFieldSymbol f, SyntaxNode node)
         {
-            if (!f.IsReadOnly) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is a field that can be set, state the browser and .NET wouldn't share; make it readonly or a constant");
             if (Source(f).Length == 0 || !CanOwn) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is compiled in another project, which doesn't record its static fields; give it to the browser through a [ClientOnly] method there");
-            if (FieldInitializer(f) is null) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' gets its value in a static constructor, which isn't translated; give it an initializer");
-            if (f.ContainingType.IsGenericType) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is a generic type's, one for each type it's used with; put it in another class");
             return StaticValue(f, node);
         }
 
@@ -140,6 +206,7 @@ namespace Blazor.AutoGen.Generator
         {
             public INamedTypeSymbol Type = null!;
             public string Name = "";
+            public string? Constructor;
             public readonly Dictionary<ISymbol, string?> Values = new(SymbolEqualityComparer.Default); // (null: not translated yet)
         }
 
@@ -150,27 +217,89 @@ namespace Blazor.AutoGen.Generator
         private string StaticValue(ISymbol s, SyntaxNode node)
         {
             var type = s.ContainingType;
-            if (type.StaticConstructors.Any(c => !c.IsImplicitlyDeclared)) return Error(node, $"'{type.Name}' has a static constructor, which isn't translated; give its static fields initializers");
+            type = (INamedTypeSymbol)Closed(type);
+            if (StaticConstructor(type) is { } made && Reaches(made, type) is { } what) return Error(node, $"'{type.Name}' has a static constructor that uses {what}, which .NET runs when the type is first used in any way; do that in a method");
+            s = type.GetMembers(s.Name).FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, s.OriginalDefinition)) ?? s; // (List<int>'s, of a List<T>)
+            NoteStatic(s.OriginalDefinition, node);
             _callsOwn = true;
             if (!_statics.TryGetValue(type, out var state))
             {
                 _statics[type] = state = new Statics { Type = type, Name = "$m" + _own.Count };
                 _own["statics of " + type.ToDisplayString()] = state.Name;
                 foreach (var x in type.GetMembers().Where(IsStaticValue))
-                    if (MadeByItself(type, StaticInitializer(x)!.Value)) state.Values[x] = null;
+                    if (StaticConstructor(type) is not null || StaticInitializer(x) is { } init && MadeByItself(type, init.Value)) state.Values[x] = null;
             }
             if (!state.Values.ContainsKey(s)) state.Values[s] = null;
             return "$C." + state.Name + "()." + Name(s.Name);
         }
 
+        private readonly Dictionary<ISymbol, (SyntaxNode Node, SyntaxNode? Asked)?> _staticReads = new(SymbolEqualityComparer.Default); // (null: something here sets it)
+
+        private void NoteStatic(ISymbol s, SyntaxNode node)
+        {
+            if (s is not (IFieldSymbol { IsReadOnly: false } or IPropertySymbol { SetMethod: not null })) return;
+            if (Sets(node)) _staticReads[s] = null;
+            else if (!_staticReads.ContainsKey(s)) _staticReads[s] = (node, _asked);
+        }
+
+        // Whether a name is what an assignment, ++ or a ref argument writes.
+        private static bool Sets(SyntaxNode node)
+        {
+            while (node.Parent is MemberAccessExpressionSyntax ma && ma.Name == node || node.Parent is ParenthesizedExpressionSyntax or TupleExpressionSyntax || node.Parent is ArgumentSyntax { Parent: TupleExpressionSyntax }) node = node.Parent!;
+            return node.Parent is AssignmentExpressionSyntax a && a.Left == node || node.Parent is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } arg && !arg.RefKindKeyword.IsKind(SyntaxKind.InKeyword)
+                || node.Parent?.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression or SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression;
+        }
+
+        // A static that code here reads and only .NET code sets (Config.Url, set in Program.cs): the page has its own, which would keep
+        // its first value without a word. Refused, when it can be set outside its type or code there that isn't translated sets it.
+        private void UnsetStatics()
+        {
+            var own = new Lazy<List<SyntaxNode>>(() => AppTypes().Where(x => IsClientOnly(x)).SelectMany(x => Source(x)).Select(r => r.GetSyntax(_ct)).ToList());
+            foreach (var (s, read) in _staticReads.Select(x => (x.Key, x.Value)).ToList())
+            {
+                if (read is not { } at) continue;
+                bool Set(IEnumerable<SyntaxNode> where) => where.SelectMany(n => n.DescendantNodes().OfType<IdentifierNameSyntax>())
+                    .Any(n => n.Identifier.ValueText == s.Name && Sets(n) && n.FirstAncestorOrSelf<ConstructorDeclarationSyntax>()?.Modifiers.Any(SyntaxKind.StaticKeyword) != true
+                              && SymbolEqualityComparer.Default.Equals(Model(n.SyntaxTree).GetSymbolInfo(n, _ct).Symbol?.OriginalDefinition, s));
+                var setter = s is IPropertySymbol p ? p.SetMethod!.DeclaredAccessibility : s.DeclaredAccessibility;
+                if (setter == Accessibility.Private && !Set(Source(s.ContainingType).Select(r => r.GetSyntax(_ct))) || Set(own.Value)) continue;
+                _asked = at.Asked;
+                Error(at.Node, $"nothing in the browser sets '{s.ContainingType.Name}.{s.Name}', and what .NET code sets it to isn't there: the page has a copy of its own; pass the value as a parameter, or make it readonly");
+            }
+            _asked = null;
+        }
+
         private EqualsValueClauseSyntax? StaticInitializer(ISymbol s) => s switch
         {
-            IFieldSymbol { IsConst: false, IsReadOnly: true, AssociatedSymbol: null } f => FieldInitializer(f),
-            IPropertySymbol { SetMethod: null, IsIndexer: false } p when !RunsCode(p, _ct) => Initializer(p),
+            IFieldSymbol f => FieldInitializer(f),
+            IPropertySymbol p => Initializer(p),
+            IEventSymbol e => Source(e).Select(r => r.GetSyntax(_ct)).OfType<VariableDeclaratorSyntax>().FirstOrDefault()?.Initializer,
             _ => null,
         };
 
-        private bool IsStaticValue(ISymbol s) => s.IsStatic && StaticInitializer(s) is not null;
+        // What a type keeps: a field, an auto-property, an event.
+        private bool IsStaticValue(ISymbol s) => s.IsStatic && !s.IsImplicitlyDeclared && s switch
+        {
+            IFieldSymbol { IsConst: false, AssociatedSymbol: null } f => true,
+            IPropertySymbol { IsIndexer: false } p => Source(p).Length > 0 && !RunsCode(p, _ct),
+            IEventSymbol e => IsFieldLike(e),
+            _ => false,
+        };
+
+        private ConstructorDeclarationSyntax? StaticConstructor(INamedTypeSymbol type) =>
+            type.StaticConstructors.Where(c => !c.IsImplicitlyDeclared).SelectMany(c => Source(c)).Select(r => r.GetSyntax(_ct)).OfType<ConstructorDeclarationSyntax>().FirstOrDefault();
+
+        // Something outside the type that a static constructor reads or changes, which would tell when it runs: here when a static
+        // field is first used, in .NET also when an object is made or a method called. Null when there's nothing.
+        private string? Reaches(ConstructorDeclarationSyntax made, INamedTypeSymbol type)
+        {
+            foreach (var id in made.DescendantNodes().OfType<SimpleNameSyntax>())
+                if (Model(id.SyntaxTree).GetSymbolInfo(id, _ct).Symbol is { IsStatic: true } s and not INamedTypeSymbol && s.ContainingType is { } of && !SymbolEqualityComparer.Default.Equals(of.OriginalDefinition, type.OriginalDefinition)
+                    && (IsAppCode(of) && s is not IFieldSymbol { IsConst: true } && of.TypeKind != TypeKind.Enum || IsBrowserType(of) || of.Name == "Console")) return $"'{of.Name}.{s.Name}'";
+            return null;
+        }
+
+        private static ITypeSymbol ValueType(ISymbol s) => s switch { IFieldSymbol f => f.Type, IPropertySymbol p => p.Type, _ => ((IEventSymbol)s).Type };
 
         // Whether an initializer runs code of the type itself (Red = new("red"), in Color), or of one deriving from it or nested in it.
         private bool MadeByItself(INamedTypeSymbol type, ExpressionSyntax value)
@@ -190,14 +319,28 @@ namespace Blazor.AutoGen.Generator
                 foreach (var s in state.Values.Where(v => v.Value is null).Select(v => v.Key).ToList())
                 {
                     any = true;
-                    var init = StaticInitializer(s)!;
-                    var type = s is IFieldSymbol f ? f.Type : ((IPropertySymbol)s).Type;
-                    state.Values[s] = Apart(null, () =>
+                    var init = StaticInitializer(s);
+                    var type = ValueType(s);
+                    state.Values[s] = Closing(state.Type, null, () => Apart(null, () =>
                     {
+                        if (init is null) return Default(type, null);
                         Use(init.SyntaxTree);
-                        return init.Value.IsKind(SyntaxKind.DefaultLiteralExpression) || init.Value is DefaultExpressionSyntax ? Default(type, null) : Value(init.Value);
-                    });
+                        return init.Value.IsKind(SyntaxKind.DefaultLiteralExpression) || init.Value is DefaultExpressionSyntax ? Default(type, null) : DataValue(type, init.Value);
+                    }));
                 }
+            foreach (var state in _statics.Values.Where(s => s.Constructor is null && StaticConstructor(s.Type) is not null).ToList())
+            {
+                any = true;
+                var made = StaticConstructor(state.Type)!;
+                state.Constructor = Closing(state.Type, null, () => Apart(null, () =>
+                {
+                    Use(made.SyntaxTree);
+                    var w = new Writer(2);
+                    if (made.Body is { } body) foreach (var s in body.Statements) Statement(s, w);
+                    else w.Line(StatementOf(Expr(made.ExpressionBody!.Expression, statement: true)) + ";");
+                    return "() => {\n" + w + "  }";
+                }));
+            }
             return any;
         }
 
@@ -210,8 +353,8 @@ namespace Blazor.AutoGen.Generator
                 sb.Append("  ").Append(state.Name).Append(": () => $C.").Append(slot).Append(" ?? $static(").Append(Str(state.Type.ToDisplayString())).Append(", ")
                     .Append(Str(state.Type.ContainingType is null ? state.Type.ToDisplayString() : state.Type.Name)).Append(", $C, ").Append(Str(slot)).Append(", () => [")
                     .Append(string.Join(", ", state.Values.OrderBy(v => order.IndexOf(v.Key)).Select(v =>
-                        "[" + Str(Name(v.Key.Name)) + ", " + Default(v.Key is IFieldSymbol f ? f.Type : ((IPropertySymbol)v.Key).Type, null) + ", () => " + Wrap(v.Value!) + "]")))
-                    .Append("]),\n");
+                        "[" + Str(Name(v.Key.Name)) + ", " + Closing(state.Type, null, () => Default(ValueType(v.Key), null)) + ", () => " + Wrap(v.Value!) + "]")))
+                    .Append("]").Append(state.Constructor is null ? "" : ", " + state.Constructor).Append("),\n");
             }
         }
     }

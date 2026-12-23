@@ -67,21 +67,8 @@ namespace Blazor.AutoGen.Generator
                         else if (m.IsPartialDefinition && m.PartialImplementationPart is null) Problem(m, $"[ClientOnly] method '{name}.{m.Name}' needs a body to translate.");
                         else methods.Add(m);
                         break;
-                    case IMethodSymbol { MethodKind: MethodKind.StaticConstructor, IsImplicitlyDeclared: false } m: // (not the one for a static field, which is reported)
-                        Problem(m, $"[ClientOnly] class '{name}' can't have a static constructor: it keeps no state.");
-                        break;
-                    case IMethodSymbol:
-                        break; // accessors: their property is reported
-                    case IFieldSymbol { IsConst: true }:
-                    case IFieldSymbol { IsImplicitlyDeclared: true }:
-                    case IFieldSymbol { IsStatic: true, IsReadOnly: true }: // (a table: see StaticField)
-                    case IPropertySymbol { IsStatic: true, SetMethod: null, IsIndexer: false } computed when JsTranslator.RunsCode(computed, ct):
-                    case IPropertySymbol { IsStatic: true, SetMethod: null, IsIndexer: false } made when made.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct) is PropertyDeclarationSyntax { Initializer: not null }):
-                    case INamedTypeSymbol { IsStatic: false }: // a type of its own, nested here
-                        break;
+                    // (Its state is the page's: see StaticValue. A type nested here is one of its own, a static class a part of this one.)
                     default:
-                        if (!member.IsImplicitlyDeclared)
-                            Problem(member, $"'{name}.{member.Name}': a [ClientOnly] class holds only methods, constants, readonly fields and computed properties, since nothing it keeps would be shared between the browser and .NET.");
                         break;
                 }
                 if (member.Name == "Js" && !member.IsImplicitlyDeclared)
@@ -92,8 +79,14 @@ namespace Blazor.AutoGen.Generator
                 .ThenBy(m => m.Locations.FirstOrDefault()?.SourceSpan.Start ?? 0).ToList();
             var (script, translation) = JsTranslator.Translate(type, methods, compilation, ct);
             // It uses code of another project's data types: again, with that code (see ClientSources).
-            if (translation.Any(d => d.Id == Diagnostics.NotTranslatable.Id))
-            foreach (var merged in ClientSources.With(compilation, ct))
+            var framework = new List<string>();
+            for (var first = true; translation.Any(d => d.Id == Diagnostics.NotTranslatable.Id); first = false)
+            {
+            // (And with the framework's types it names whose code is in ClientFramework; those of code found so, next.)
+            var known = framework.Count;
+            framework = framework.Union(ClientFramework.Named(translation.SelectMany(d => d.Arguments))).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+            if (!first && framework.Count == known) break;
+            foreach (var merged in ClientSources.With(compilation, framework, ct))
             {
                 if (!translation.Any(d => d.Id == Diagnostics.NotTranslatable.Id)) break;
                 var here = methods.SelectMany(m => m.DeclaringSyntaxReferences).Select(r => r.GetSyntax(ct)).Select(s => merged.GetSemanticModel(s.SyntaxTree).GetDeclaredSymbol(s, ct)).OfType<IMethodSymbol>()
@@ -105,6 +98,7 @@ namespace Blazor.AutoGen.Generator
                     // (As many: the first's say what the project recorded, unless one is that it doesn't record this.)
                     if (Errors(again.Diagnostics) < Errors(translation) || Errors(again.Diagnostics) == Errors(translation) && translation.Any(d => d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere)))) (script, translation) = again;
                 }
+            }
             }
             diagnostics.AddRange(translation);
 
@@ -649,7 +643,7 @@ namespace Blazor.AutoGen.Generator
             "    if (params) check();\n" +
             "    const o = make(j);\n" +
             "    read(0);\n" +
-            "    for (const x of props) if (!x[2] && x[0] in j) o[x[0]] = j[x[0]];\n" +
+            "    for (const k of keys) { const x = find(k); if (x && !x[2]) o[x[0]] = j[x[0]]; }\n" +
             "    if (!params) check();\n" +
             "    return o;\n" +
             "  };\n" +
@@ -741,7 +735,14 @@ namespace Blazor.AutoGen.Generator
             "const $qIs = Symbol(\"query\");\n" +
             "const $qLazy = f => ({ [Symbol.iterator]: f, [$qIs]: 1 });\n" +
             // An operator over one source: f is given the source's iterator, once per enumeration, and returns next().
-            "const $qPipe = (s, f) => $qLazy(() => ({ next: f($each(s)[Symbol.iterator]()) }));\n" +
+            "const $qPipe = (s, f) => $qLazy(() => { const it = $each(s)[Symbol.iterator](); return $qOpen([it], f(it)); });\n" +
+            // An operator's iterator over others: it ends them when it ends, stops or throws, as .NET disposes them. (A list's has no
+            // end, nor what reads one: nothing is added there. any: one that has may come later.)
+            "const $qOpen = (its, next, any) => {\n" +
+            "  if (!any && !its.some(i => i.return)) return { next };\n" +
+            "  const end = () => { for (const i of its.splice(0)) i?.return?.(); };\n" +
+            "  return { next() { let r; if (!its.length) return $qEnd; try { r = next(); } catch (e) { end(); throw e; } if (r.done) end(); return r; }, return(v) { end(); return { value: v, done: true }; } };\n" +
+            "};\n" +
             "const $qIter = s => $each(s)[Symbol.iterator]();\n" +
             "const $qWhere = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0; return () => { for (let r; !(r = it.next()).done;) if (f(r.value, i++)) return r; return $qEnd; }; }); };\n" +
             // (Select of a list, or of a part of one, keeps a part: Skip and Take of it read the list by index, as .NET's do; not
@@ -750,10 +751,10 @@ namespace Blazor.AutoGen.Generator
             // g: SelectMany's resultSelector, when given.
             "const $qSelectMany = (s, f, g) => {\n" +
             "  s = $qSrc(s); $notNull(f, g === undefined ? \"selector\" : \"collectionSelector\"); if (g !== undefined) $notNull(g, \"resultSelector\");\n" +
-            "  return $qPipe(s, it => { let i = 0, x, inner = null; return () => { for (;;) {\n" +
-            "    if (inner) { const r = inner.next(); if (!r.done) return g === undefined ? r : { value: g(x, r.value), done: false }; inner = null; }\n" +
-            "    const o = it.next(); if (o.done) return $qEnd; x = o.value; inner = $qIter($chars(f(x, i++)));\n" +
-            "  } }; });\n" +
+            "  return $qLazy(() => { let i = 0, x, inner = null; const it = $qIter(s), its = [it]; return $qOpen(its, () => { for (;;) {\n" +
+            "    if (inner) { const r = inner.next(); if (!r.done) return g === undefined ? r : { value: g(x, r.value), done: false }; inner = null; its.shift(); }\n" +
+            "    const o = it.next(); if (o.done) return $qEnd; x = o.value; its.unshift(inner = $qIter($chars(f(x, i++))));\n" +
+            "  } }, 1); });\n" +
             "};\n" +
             // What .NET reads as a list (IList<T>): an array, a List<T>, and Range, Repeat, and Skip and Take of one. Its count and items,
             // read when asked: Skip and Take of one read it by index, as it is then, without the version check (.NET's ListPartition),
@@ -766,16 +767,16 @@ namespace Blazor.AutoGen.Generator
             "const $qSkipWhile = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0, on = true; return () => { for (let r; !(r = it.next()).done;) { if (on && f(r.value, i++)) continue; on = false; return r; } return $qEnd; }; }); };\n" +
             "const $qConcat = (s, t) => {\n" +
             "  s = $qSrc(s, \"first\"); t = $qSrc(t, \"second\");\n" +
-            "  return $qLazy(() => { let it = $qIter(s), second = false; return { next() { for (;;) { const r = it.next(); if (!r.done || second) return r; second = true; it = $qIter(t); } } }; });\n" +
+            "  return $qLazy(() => { const its = [$qIter(s)]; let second = false; return $qOpen(its, () => { for (;;) { const r = its[0].next(); if (!r.done || second) return r; second = true; its[0] = $qIter(t); } }, 1); });\n" +
             "};\n" +
-            "const $qAppend = (s, x, before) => { s = $qSrc(s); return before ? $qConcat([x], s) : $qConcat(s, [x]); };\n" +
+            "const $qAppend = (s, x, before) => { s = $qSrc(s); if (before) return $qConcat([x], s); const o = $qConcat(s, [x]); o.$qTail = [x]; return o; };\n" +
             // Equal as .NET's default equality has it for the items allowed here: NaN equals NaN, null equals a missing value. key: OrdinalIgnoreCase's.
             "const $qSame = (a, b) => a === b || a !== a && b !== b || a == null && b == null;\n" +
             "const $qKey = (x, key) => x == null ? null : key ? key(x) : x;\n" +
             "const $qDistinct = (s, key) => { s = $qSrc(s); return $qPipe(s, it => { const seen = new Set(); return () => { for (let r; !(r = it.next()).done;) { const k = $qKey(r.value, key); if (!seen.has(k)) { seen.add(k); return r; } } return $qEnd; }; }); };\n" +
             "const $qReverse = s => { s = $qSrc(s); return $qLazy(() => [...$each(s)].reverse()[Symbol.iterator]()); };\n" +
             // d: [the default].
-            "const $qDefaultIfEmpty = (s, d) => { s = $qSrc(s); return $qLazy(() => { const it = $qIter(s); let first = true, end; return { next() { if (end) return $qEnd; const r = it.next(); if (first) { first = false; if (r.done) { end = 1; return { value: d[0], done: false }; } } return r; } }; }); };\n" +
+            "const $qDefaultIfEmpty = (s, d) => { s = $qSrc(s); return $qLazy(() => { const it = $qIter(s); let first = true, end; return $qOpen([it], () => { if (end) return $qEnd; const r = it.next(); if (first) { first = false; if (r.done) { end = 1; return { value: d[0], done: false }; } } return r; }); }); };\n" +
             // OrderBy and ThenBy: stable, each key computed once per item (the first key's for all items, then the next's), as .NET does. keys: [selector, descending, compare].
             "const $qCompareKeys = (keys, a, b) => { for (let j = 0; j < keys.length; j++) { const c = keys[j][2](a[j], b[j]); if (c) return keys[j][1] ? -c : c; } return 0; };\n" +
             "const $qSorted = (s, keys) => {\n" +
@@ -799,7 +800,7 @@ namespace Blazor.AutoGen.Generator
             "  s = $qSrc(s, \"first\"); t = $qSrc(t, \"second\");\n" +
             "  if (Array.isArray(s) && Array.isArray(t) && s.length !== t.length) return false;\n" +
             "  const a = $qIter(s), b = $qIter(t);\n" +
-            "  for (;;) { const x = a.next(), y = b.next(); if (x.done || y.done) return x.done && y.done; if (!$qSame($qKey(x.value, key), $qKey(y.value, key))) return false; }\n" +
+            "  try { for (;;) { const x = a.next(), y = b.next(); if (x.done || y.done) return x.done && y.done; if (!$qSame($qKey(x.value, key), $qKey(y.value, key))) return false; } } finally { b.return?.(); a.return?.(); }\n" +
             "};\n" +
             // MemoryExtensions' searches of a span (an array, or a string's chars): how 0 IndexOf, 1 LastIndexOf, 2 StartsWith,
             // 3 EndsWith, of an item or (seq) of a run of items, found as Contains finds them.
@@ -820,7 +821,7 @@ namespace Blazor.AutoGen.Generator
             "  const v = $qView($notNull(s, \"source\")); if (f !== undefined) $notNull(f, \"predicate\");\n" +
             "  if (v) { for (let i = v.n() - 1; i >= 0; i--) { const x = v.at(i); if (f === undefined || f(x)) return x; } return $qNone(f, d); }\n" +
             "  if (s.$qKeys) { let found = false, m, mk; for (const x of $each(s.$qSource)) if (f === undefined || f(x)) { const k = s.$qKeys.map(q => q[0](x)); if (!found || $qCompareKeys(s.$qKeys, k, mk) >= 0) { found = true; m = x; mk = k; } } return found ? m : $qNone(f, d); }\n" +
-            "  s = $chars(s);\n" +
+            "  if (s.$qTail && f === undefined) return s.$qTail[0]; s = $chars(s);\n" +
             "  let found = false, m; for (const x of $each(s)) if (f === undefined || f(x)) { found = true; m = x; } return found ? m : $qNone(f, d);\n" +
             "};\n" +
             "const $qSingle = (s, f, d) => {\n" +
@@ -954,12 +955,12 @@ namespace Blazor.AutoGen.Generator
             "const $qDistinctBy = (s, k, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); return $qPipe(s, it => { const seen = new Set(); return () => { for (let r; !(r = it.next()).done;) { const key = $qKey(k(r.value), ci); if (!seen.has(key)) { seen.add(key); return r; } } return $qEnd; }; }); };\n" +
             "const $qMinBy = (s, k, max, nullItem, nullKey, c = $compare) => {\n" +
             "  s = $qSrc(s); $notNull(k, \"keySelector\");\n" +
-            "  const it = $qIter(s); let r = it.next();\n" +
+            "  const it = $qIter(s); try { let r = it.next();\n" +
             "  if (r.done) { if (nullItem) return null; throw new Error(\"Sequence contains no elements\"); }\n" +
             "  let value = r.value, key = k(value);\n" +
             "  if (nullKey && key == null) { const first = value; do { r = it.next(); if (r.done) return first; value = r.value; key = k(value); } while (key == null); }\n" +
             "  while (!(r = it.next()).done) { const nk = k(r.value); if (nullKey && nk == null) continue; const c2 = c(nk, key); if (max ? c2 > 0 : c2 < 0) { key = nk; value = r.value; } }\n" +
-            "  return value;\n" +
+            "  return value; } finally { it.return?.(); }\n" +
             "};\n" +
             // how: 0 Union, 1 Intersect, 2 Except; k: the By's key selector.
             "const $qSetOp = (s, t, how, k, ci) => {\n" +
@@ -967,7 +968,7 @@ namespace Blazor.AutoGen.Generator
             "  const id = x => $qKey(x, ci);\n" +
             "  const key = x => $qKey(k === undefined ? x : k(x), ci);\n" +
             "  if (how === 0) return $qPipe($qConcat(s, $qSrc(t, \"second\")), it => { const seen = new Set(); return () => { for (let r; !(r = it.next()).done;) { const v = key(r.value); if (!seen.has(v)) { seen.add(v); return r; } } return $qEnd; }; });\n" +
-            "  return $qLazy(() => { const set = new Set(); for (const x of $each($chars(t))) set.add(id(x)); const it = $qIter(s); return { next: () => { for (let r; !(r = it.next()).done;) { const v = key(r.value); if (how === 1 ? set.delete(v) : !set.has(v) && set.add(v)) return r; } return $qEnd; } }; });\n" +
+            "  return $qLazy(() => { const set = new Set(); for (const x of $each($chars(t))) set.add(id(x)); const it = $qIter(s); return $qOpen([it], () => { for (let r; !(r = it.next()).done;) { const v = key(r.value); if (how === 1 ? set.delete(v) : !set.has(v) && set.add(v)) return r; } return $qEnd; }); });\n" +
             "};\n" +
             "const $qChunk = (s, n) => { s = $qSrc(s); if (n < 1) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'size')\"); return $qPipe(s, it => { let end; return () => { const c = []; for (let r; !end && c.length < n;) if (!(end = (r = it.next()).done)) c.push(r.value); return c.length ? { value: c, done: false } : $qEnd; }; }); };\n" +
             // Join (a key's inner items kept in order, null keys never matching), LeftJoin and RightJoin (none: [the default of the side
@@ -976,11 +977,11 @@ namespace Blazor.AutoGen.Generator
             "const $qJoin = (o, i, ok, ik, f, ci, none) => {\n" +
             "  o = $qSrc(o, \"outer\"); i = $qSrc(i, \"inner\"); $notNull(ok, \"outerKeySelector\"); $notNull(ik, \"innerKeySelector\"); $notNull(f, \"resultSelector\");\n" +
             "  const right = none && none.length > 1, a = right ? i : o, b = right ? o : i, ak = right ? ik : ok, bk = right ? ok : ik;\n" +
-            "  return $qLazy(() => { const it = $qIter(a); let l, x, g = [], n = 0; return { next: () => { for (;;) {\n" +
+            "  return $qLazy(() => { const it = $qIter(a); let l, x, g = [], n = 0; return $qOpen([it], () => { for (;;) {\n" +
             "    if (n < g.length) { const y = g[n++]; return { value: right ? f(y, x) : f(x, y), done: false }; }\n" +
             "    const r = it.next(); if (r.done) return $qEnd;\n" +
             "    l ??= $qLookup(b, bk, ci); if (!none && !l.gs.some(g => g.Key != null)) return $qEnd; x = r.value; g = l.of(ak(x)) ?? (none ? [none[0]] : []); n = 0;\n" +
-            "  } } }; });\n" +
+            "  } }); });\n" +
             "};\n" +
             "const $qGroupJoin = (o, i, ok, ik, f, ci) => {\n" +
             "  o = $qSrc(o, \"outer\"); i = $qSrc(i, \"inner\"); $notNull(ok, \"outerKeySelector\"); $notNull(ik, \"innerKeySelector\"); $notNull(f, \"resultSelector\");\n" +
@@ -989,11 +990,11 @@ namespace Blazor.AutoGen.Generator
             "const $qToLookup = (s, k, e, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); const l = $qLookup(s, k, ci, e), at = key => l.m.get(ci && key != null ? ci(key) : key ?? null); return { get length() { return l.gs.length; }, has: key => !!at(key), get: key => at(key) ?? [], [Symbol.iterator]: () => l.gs[Symbol.iterator](), [$qIs]: 1 }; };\n" +
             // CountBy and AggregateBy: pairs in the order of their keys' first items.
             "const $qAggregateBy = (s, k, seed, f, ci, made) => { s = $qSrc(s); $notNull(k, \"keySelector\"); $notNull(f, \"func\"); return $qLazy(() => { const d = new $Hash(ci); for (const x of $each(s)) { const key = k(x), i = d.at(key); d.put(key, f(i === undefined ? made ? seed(key) : seed : d.v[i], x), 0); } return d[Symbol.iterator](); }); };\n" +
-            "const $qAggregate = (s, f) => { s = $qSrc(s); $notNull(f, \"func\"); const it = $qIter(s); let r = it.next(); if (r.done) throw new Error(\"Sequence contains no elements\"); let a = r.value; while (!(r = it.next()).done) a = f(a, r.value); return a; };\n" +
+            "const $qAggregate = (s, f) => { s = $qSrc(s); $notNull(f, \"func\"); const it = $qIter(s); let r = it.next(); if (r.done) throw new Error(\"Sequence contains no elements\"); let a = r.value; try { while (!(r = it.next()).done) a = f(a, r.value); } finally { it.return?.(); } return a; };\n" +
             "const $qFold = (s, a, f, g) => { s = $qSrc(s); $notNull(f, \"func\"); if (g !== undefined) $notNull(g, \"resultSelector\"); for (const x of $each(s)) a = f(a, x); return g === undefined ? a : g(a); };\n" +
-            "const $qZip = (s, t, f) => {\n" +
-            "  s = $qSrc(s, \"first\"); t = $qSrc(t, \"second\"); $notNull(f, \"resultSelector\");\n" +
-            "  return $qLazy(() => { const a = $qIter(s), b = $qIter(t); return { next() { const x = a.next(); if (x.done) return $qEnd; const y = b.next(); return y.done ? $qEnd : { value: f(x.value, y.value), done: false }; } }; });\n" +
+            "const $qZip = (s, t, f, name = \"second\") => {\n" +
+            "  s = $qSrc(s, \"first\"); t = $qSrc(t, name); $notNull(f, \"resultSelector\");\n" +
+            "  return $qLazy(() => { const a = $qIter(s), b = $qIter(t); return $qOpen([b, a], () => { const x = a.next(); if (x.done) return $qEnd; const y = b.next(); return y.done ? $qEnd : { value: f(x.value, y.value), done: false }; }); });\n" +
             "};\n" +
             "const $qRange = (start, n) => { if (n < 0 || start + n - 1 > 2147483647) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'count')\"); return $qViewed({ n: () => n, at: i => start + i }); };\n" +
             "const $qRepeat = (x, n) => { if (n < 0) throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'count')\"); return $qViewed({ n: () => n, at: () => x }); };\n" +
@@ -1290,7 +1291,7 @@ namespace Blazor.AutoGen.Generator
               return n;
             };
             // TryParse: set gives the variable the value, or 0 when the text isn't one.
-            const $tryParse = (parse, s, inv, set) => { let v = 0, ok = true; try { v = parse(s, inv); } catch (e) { ok = false; } if (set) set(v); return ok; };
+            const $tryParse = (parse, s, inv, set, zero = 0) => { let v = zero, ok = true; try { v = parse(s, inv); } catch (e) { ok = false; } if (set) set(v); return ok; };
             const $parseDouble = (s, inv) => {
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
               const c = $culture(inv), t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), c).replace(/^([^e]*e)(.+)/i, (_, a, b) => a + $sign(b, c)), k = t.indexOf(c.d);

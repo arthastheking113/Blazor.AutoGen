@@ -380,10 +380,8 @@ public sealed class ClientOnlyLinqTests
     // What JavaScript can't do as .NET does is a build error at the call.
     [Theory]
     [InlineData("its own .NET code", "public class K { } private static IEnumerable<K> M(K[] a) => a.OrderBy(x => x);")]
-    [InlineData("finds it by value", "public class R { public override bool Equals(object? o) => true; public override int GetHashCode() => 0; } private static int M(R[] a) => a.Distinct().Count();")]
-    [InlineData("only Ordinal and OrdinalIgnoreCase", "public static int M(string[] a) => a.Distinct(StringComparer.CurrentCulture).Count();")]
+    [InlineData("'System.StringComparer.CurrentCulture' has no JavaScript equivalent", "public static int M(string[] a) => a.Distinct(StringComparer.CurrentCulture).Count();")]
     [InlineData("tests each item's .NET type", "public static int M(object[] a) => a.OfType<string>().Count();")]
-    [InlineData("Zip of three", "public static int M(int[] a, int[] b) => a.Zip(b, a).Count();")]
     [InlineData("has no JavaScript equivalent", "public static int M(int[] a) => a.AsParallel().Count();")]
     [InlineData("only Dictionary<TKey, TValue>", "public static int M(SortedDictionary<string, int> d) => d.Count();")]
     [InlineData("members of one value", "public enum Dup { A = 1, B = 1 } public static int M() => new Dictionary<Dup, int>().Count;")]

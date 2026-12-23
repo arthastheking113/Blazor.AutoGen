@@ -124,6 +124,14 @@ namespace Blazor.AutoGen.Generator
                 break;
             }
             if (!CanOwn) { Error(node, NotInBrowser(m)); return null; }
+            // { get; set => field = value.Trim(); }: the one without code reads, or sets, the field.
+            if (declaration is null && m.AssociatedSymbol is IPropertySymbol auto && UsesField(auto))
+            {
+                var kept = SlotAccess(auto);
+                var gets = SymbolEqualityComparer.Default.Equals(auto.GetMethod?.OriginalDefinition, m.OriginalDefinition);
+                return OwnName("auto " + (gets ? "get " : "set ") + auto.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), (name, sb) =>
+                    sb.Append("  ").Append(name).Append(gets ? "($this) { return $this" + kept + "; },\n" : "($this, $v) { $this" + kept + " = " + (IsStructDto(auto.Type) ? Copy(auto.Type, "$v") : "$v") + "; },\n"));
+            }
             if (declaration is null)
             {
                 Error(node, Source(m.ContainingType).Length > 0 ? $"'{m.ContainingType.Name}.{m.Name}' is written by the compiler, and isn't translated"
@@ -140,7 +148,7 @@ namespace Blazor.AutoGen.Generator
                 foreach (var p in m.Parameters.Where(p => p.Ordinal < list?.Parameters.Count)) CheckType(p.Type, list!.Parameters[p.Ordinal], $"parameter '{p.Name}'");
                 var parameters = Parameters(m.Parameters, list);
                 var w = new Writer(1);
-                w.Line($"{(m.IsAsync ? "async " : "")}{name}({(m.IsStatic ? parameters : parameters.Length == 0 ? "$this" : "$this, " + parameters)}) {{");
+                w.Line($"{(Promises(m) ? "async " : "")}{name}({(m.IsStatic ? parameters : parameters.Length == 0 ? "$this" : "$this, " + parameters)}) {{");
                 w.Indent++;
                 // (.NET runs a struct's iterator and async method on a copy of it.)
                 if (m is { IsStatic: false, ContainingType.IsValueType: true } && (m.IsAsync || Yields(block))) w.Line("$this = " + Copy(m.ContainingType, "$this") + ";");
@@ -157,7 +165,7 @@ namespace Blazor.AutoGen.Generator
         private string? OwnCall(IMethodSymbol m, string? self, List<string> args, SyntaxNode node)
         {
             var type = m.ContainingType;
-            if (IsRemote(m) || type.IsStatic || !IsAppCode(type) || !(IsDto(type) || type.TypeKind == TypeKind.Interface && !type.AllInterfaces.Concat(new[] { type }).Any(IsRemoteInterface))) return null;
+            if (IsRemote(m) || type.IsStatic && !IsPartOf(type) || !IsAppCode(type) || !(IsDto(type) || type.IsStatic || type.TypeKind == TypeKind.Interface && !type.AllInterfaces.Concat(new[] { type }).Any(IsRemoteInterface))) return null;
             if (m.IsStatic) return OwnMethod(m, node) is { } made ? made + "(" + string.Join(", ", args) + ")" : "undefined";
             if (self is null) self = _self;
             if (self is null) return Error(node, "the object can't be resolved");
@@ -177,7 +185,7 @@ namespace Blazor.AutoGen.Generator
         // copied) here, once. Null for another method.
         private string? OwnGroup(IMethodSymbol m, SyntaxNode node)
         {
-            if (m.MethodKind != MethodKind.Ordinary || m.ReducedFrom is not null || m.ContainingType.IsStatic || !IsAppCode(m.ContainingType) || !(IsDto(m.ContainingType) || m.ContainingType.TypeKind == TypeKind.Interface)
+            if (m.MethodKind != MethodKind.Ordinary || m.ReducedFrom is not null || m.ContainingType.IsStatic && !IsPartOf(m.ContainingType) || !IsAppCode(m.ContainingType) || !(IsDto(m.ContainingType) || m.ContainingType.IsStatic || m.ContainingType.TypeKind == TypeKind.Interface)
                 || m.Parameters.Any(p => p.RefKind != RefKind.None)) return null;
             var receiver = (node as MemberAccessExpressionSyntax)?.Expression;
             if (receiver is BaseExpressionSyntax) return null;
@@ -196,7 +204,18 @@ namespace Blazor.AutoGen.Generator
         // obj[i] of a type with an indexer of its own.
         private string OwnIndexer(IPropertySymbol p, ElementAccessExpressionSyntax ea, bool write)
         {
-            if (Dispatched(p) || p.ContainingType.TypeKind == TypeKind.Interface) return Error(ea, $"'{p.ContainingType.Name}'s indexer is virtual or an interface's, which isn't supported; write a method");
+            if (ea.ArgumentList.Arguments.Count == 1 && UnwrapParens(ea.ArgumentList.Arguments[0].Expression) is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } fromEnd
+                && p.Parameters.Length == 1 && p.Parameters[0].Type.SpecialType == SpecialType.System_Int32)
+                return OwnFromEnd(ea, fromEnd, _model.GetTypeInfo(ea.Expression, _ct).Type, write, Expr(ea.Expression)) ?? Error(ea, "this indexer can't be translated");
+            if (Dispatched(p) && ea.Expression is not BaseExpressionSyntax || p.ContainingType.TypeKind == TypeKind.Interface)
+            {
+                if (_model.GetOperation(ea, _ct) is not IPropertyReferenceOperation through) return Error(ea, "this indexer can't be translated");
+                var given0 = Arguments(through.Arguments, ea.ArgumentList);
+                if (!write) return OwnCall(p.GetMethod!, Expr(ea.Expression), given0, ea) ?? Error(ea, "this indexer can't be translated");
+                var names = given0.Select((_, i) => "$" + i).ToList();
+                string? Way(IMethodSymbol? m, IEnumerable<string> with) => m is null ? "null" : OwnCall(m, "$o", with.ToList(), ea) is { } made ? "(" + string.Join(", ", new[] { "$o" }.Concat(with)) + ") => " + made : null;
+                return Way(p.GetMethod, names) is { } gets && Way(p.SetMethod, names.Concat(new[] { "$v" })) is { } sets ? "$indexed(" + gets + ", " + sets + ", " + string.Join(", ", new[] { Expr(ea.Expression) }.Concat(given0)) + ").v" : Error(ea, "this indexer can't be translated");
+            }
             if (!IsDto(p.ContainingType) || _model.GetOperation(ea, _ct) is not IPropertyReferenceOperation operation) return Error(ea, "this indexer can't be translated");
             if (write && p.ContainingType.IsValueType && ea.Parent is AssignmentExpressionSyntax { Right: var given } && StructMayBeReplaced(ea.Expression, given))
                 return Error(ea, "assign it to a local first: the value may replace the struct it's written to");
@@ -208,6 +227,36 @@ namespace Blazor.AutoGen.Generator
             if (!write) return get + "(" + (p.ContainingType.IsValueType ? self : "$self(" + self + ")") + args + ")";
             if (p.SetMethod is not { } setter) return Error(ea, $"'{p.ContainingType.Name}'s indexer has no setter");
             return OwnMethod(setter, ea) is { } set ? "$indexed(" + (get ?? "null") + ", " + set + ", " + self + args + ").v" : "undefined";
+        }
+
+        // c[^1] and c[1..3] of a type with a Count or a Length: C# reads that once and calls the indexer by int, or Slice. Null for another.
+        private string? OwnFromEnd(ExpressionSyntax ea, ExpressionSyntax index, ITypeSymbol? type, bool write, string receiver)
+        {
+            if (type is not INamedTypeSymbol named || !IsAppCode(named) || !IsDto(named) || named.IsValueType) return null;
+            IEnumerable<ISymbol> All(string name) => Bases(named).SelectMany(b => b.GetMembers(name));
+            if (All("Length").Concat(All("Count")).OfType<IPropertySymbol>().FirstOrDefault(p => !p.IsStatic && p.GetMethod is not null && p.Type.SpecialType == SpecialType.System_Int32) is not { } length) return null;
+            var size = Source(length.GetMethod!).Length > 0 && !IsAuto(length) ? OwnCall(length.GetMethod!, "$o", new List<string>(), ea) ?? (OwnMethod(length.GetMethod!, ea) is { } counts ? counts + "($o)" : null) : "$o[" + ObjectName(length) + "]";
+            if (size is null) return "undefined";
+            if (index is PrefixUnaryExpressionSyntax end)
+            {
+                if (Bases(named).SelectMany(b => b.GetMembers()).OfType<IPropertySymbol>().FirstOrDefault(p => p.IsIndexer && p.Parameters.Length == 1 && p.Parameters[0].Type.SpecialType == SpecialType.System_Int32) is not { GetMethod: { } reads } by) return null;
+                string? Of(IMethodSymbol accessor, params string[] with) => OwnCall(accessor, "$o", with.ToList(), ea) ?? (OwnMethod(accessor, ea) is { } own ? own + "($o, " + string.Join(", ", with) + ")" : null);
+                if (!write) return Of(reads, "$i") is { } read ? "(($o, $n) => { const $i = " + size + " - $n; return " + read + "; })($self(" + receiver + "), " + Expr(end.Operand) + ")" : "undefined";
+                if (by.SetMethod is not { } sets) return Error(ea, $"'{named.Name}'s indexer has no setter");
+                if (!IsSimple(receiver)) return Error(ea, "assign it to a local first: a[^i] = x reads it twice");
+                return Of(reads, "$i") is { } got && Of(sets, "$i", "$v") is { } put
+                    ? "$indexed(($o, $i) => " + got + ", ($o, $i, $v) => " + put + ", " + receiver + ", (($o, $n) => " + size + " - $n)($self(" + receiver + "), " + Expr(end.Operand) + ")).v" : "undefined";
+            }
+            if (write) return Error(ea, "a range can't be assigned to");
+            if (All("Slice").OfType<IMethodSymbol>().FirstOrDefault(s => !s.IsStatic && s.Parameters.Length == 2 && s.Parameters.All(p => p.Type.SpecialType == SpecialType.System_Int32)) is not { } slice) return null;
+            var range = (RangeExpressionSyntax)index;
+            // (An end that is an int isn't checked, as C# doesn't: Slice sees what it's given.)
+            string? Side(ExpressionSyntax? e, string all) => e is null ? all
+                : UnwrapParens(e) is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } from ? size + " - " + Wrap(Expr(from.Operand))
+                : _model.GetTypeInfo(e, _ct).Type?.SpecialType == SpecialType.System_Int32 ? Expr(e) : null;
+            if (Side(range.LeftOperand, "0") is not { } start || Side(range.RightOperand, size) is not { } stop) return Error(index, "a range of Index values isn't supported here; write its numbers");
+            var cut = OwnCall(slice, "$o", new List<string> { "$s", "$e - $s" }, ea) ?? (OwnMethod(slice, ea) is { } cuts ? cuts + "($o, $s, $e - $s)" : null);
+            return cut is null ? "undefined" : "(($o) => { const $s = " + start + ", $e = " + stop + "; return " + cut + "; })($self(" + receiver + "))";
         }
 
         // Whether a struct's method that may change it is called on a copy: of what a property or an indexer gives, not on a variable
@@ -269,7 +318,6 @@ namespace Blazor.AutoGen.Generator
         // item.Id, of an interface of the app's: the property of the object's own type.
         private string Through(IPropertySymbol p, string self, bool write, SyntaxNode node)
         {
-            if (write) return Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set through the interface here; set it on the object's own type");
             var types = Tagged(p.ContainingType).Where(t => !t.IsAbstract).ToList();
             p = (IPropertySymbol)AsClosed(p);
             if (types.Count == 0) return Error(node, $"no type here implements '{p.ContainingType.Name}'");
@@ -278,15 +326,72 @@ namespace Blazor.AutoGen.Generator
             foreach (var t in types)
             {
                 if (t.FindImplementationForInterfaceMember(p) is not IPropertySymbol own) return Error(node, $"'{t.Name}' has '{p.Name}' from code that can't be translated");
+                if (write)
+                {
+                    // (Its own property, by its name: JavaScript's setter where it's code.)
+                    if (own.ContainingType.TypeKind == TypeKind.Interface || !(IsData(own) || Coded(own)) || own.IsVirtual || own.IsOverride || Access(own) != Access(p)) return Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set through the interface here; set it on the object's own type");
+                    continue;
+                }
                 if (own.IsVirtual || own.IsAbstract || own.IsOverride)
                     own = Bases(t).SelectMany(b => b.GetMembers(own.Name).OfType<IPropertySymbol>()).FirstOrDefault(x => x.IsOverride) ?? own;
                 var read = own.ContainingType.TypeKind != TypeKind.Interface && (IsData(own) || Getter(own)) ? "$o => $o" + Access(own) : Computed(own, node);
                 if (read is null) return "undefined";
                 reads.Add((Str(Tag(t)), read));
             }
+            if (write) return "$self(" + self + ")" + Access(p);
             return reads.All(r => r.Read == reads[0].Read) && reads[0].Read.StartsWith("$o => $o", StringComparison.Ordinal) ? self + reads[0].Read.Substring(8)
                 : "$virtual({ " + string.Join(", ", reads.Select(r => r.Tag + ": " + r.Read)) + " }, " + self + ")";
         }
+
+        // An object of a class that enumerates itself is a sequence of JavaScript's: its iterator runs its GetEnumerator; and one that
+        // is an IEnumerator<T> has the methods $En has. False, reported, when one can't be translated.
+        private bool DefineEnumeration(INamedTypeSymbol type, Writer w, SyntaxNode node)
+        {
+            if (!CanOwn || type.IsValueType || Source(type).Length == 0) return true;
+            if (Enumerates(type) is { } get)
+            {
+                if (OwnMethod(get, node) is not { } own) return false;
+                var each = "";
+                // (An enumerator of the app's: a struct has no methods on it.)
+                if (get.ReturnType is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } by && IsAppCode(by))
+                {
+                    if (Moves(by, node) is not { } parts) return false;
+                    var end = Bases(by).SelectMany(b => b.GetMembers("Dispose")).OfType<IMethodSymbol>().FirstOrDefault(x => x.Parameters.Length == 0) is { } dispose ? OwnMethod(dispose, node) : null;
+                    each = ", " + parts.Move + ", " + parts.Current + (end is null ? "" : ", " + end);
+                }
+                w.Line("Object.defineProperty($this, Symbol.iterator, { value() { return $iterate(" + own + "(this)" + each + "); } });");
+            }
+            var defined = new List<string>();
+            if (type.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerator))
+            {
+                if (Moves(type, node) is not { } parts) return false;
+                defined.Add("$move: { value() { return " + parts.Move + "(this); } }, $cur: { get() { return (" + parts.Current + ")(this); } }");
+            }
+            foreach (var (of, what, end) in new[] { ("System.IDisposable", "Dispose", "$end"), ("System.IAsyncDisposable", "DisposeAsync", "$endAsync") })
+                if (type.AllInterfaces.FirstOrDefault(i => i.ToDisplayString() == of) is { } through && type.FindImplementationForInterfaceMember(through.GetMembers(what)[0]) is IMethodSymbol found)
+                {
+                    if (OwnMethod(Override(type, found) ?? found, node) is not { } own) return false;
+                    defined.Add(end + ": { value() { return " + own + "(this); } }");
+                }
+            if (defined.Count > 0) w.Line("Object.defineProperties($this, { " + string.Join(", ", defined) + " });");
+            return true;
+        }
+
+        // The functions that move an enumerator of the app's and read its Current; null, reported, when it has none that can be translated.
+        private (string Move, string Current)? Moves(INamedTypeSymbol type, SyntaxNode node)
+        {
+            var move = Bases(type).SelectMany(b => b.GetMembers("MoveNext")).OfType<IMethodSymbol>().FirstOrDefault(x => !x.IsStatic && x.Parameters.Length == 0);
+            var current = Bases(type).SelectMany(b => b.GetMembers("Current")).OfType<IPropertySymbol>().FirstOrDefault();
+            if (move is null || current is null) { Error(node, $"'{type.Name}' needs a public MoveNext and Current to be enumerated here"); return null; }
+            if (OwnMethod(move, node) is not { } moves) return null;
+            var read = IsData(current) || Getter(current) ? "$e => $e" + Access(current) : Computed(current, node);
+            return read is null ? null : (moves, "(" + read + ")");
+        }
+
+        // The GetEnumerator a foreach over a class of the app's runs; null when it has none.
+        private IMethodSymbol? Enumerates(INamedTypeSymbol type) =>
+            Bases(type).SelectMany(b => b.GetMembers("GetEnumerator")).OfType<IMethodSymbol>().FirstOrDefault(m => !m.IsStatic && m.Parameters.Length == 0 && m.DeclaredAccessibility == Accessibility.Public)
+            ?? Bases(type).SelectMany(b => b.GetMembers()).OfType<IMethodSymbol>().FirstOrDefault(m => m.ExplicitInterfaceImplementations.Any(x => x.Name == "GetEnumerator" && x.ContainingType.IsGenericType));
 
         private static IMethodSymbol? Override(INamedTypeSymbol type, IMethodSymbol m)
         {
@@ -356,8 +461,8 @@ namespace Blazor.AutoGen.Generator
 
         // Whether an object of this type says which it is: a class (or record) that derives from another, that another derives
         // from, or that implements an interface of the app's. Others are only ever what their static type says.
-        private bool IsTagged(INamedTypeSymbol t) => t.TypeKind == TypeKind.Class && !t.IsAnonymousType && IsDto(t)
-            && (DtoBase(t) is not null || t.AllInterfaces.Any(IsAppCode) || Below(t, _ => true));
+        private bool IsTagged(INamedTypeSymbol t) => (t.TypeKind == TypeKind.Class || t.TypeKind == TypeKind.Struct && !IsTuple(t)) && !t.IsAnonymousType && IsDto(t)
+            && (t.IsValueType ? TestedFor(t) : TestedFor(t) || DtoBase(t) is not null || t.AllInterfaces.Any(IsAppCode) || Below(t, _ => true));
 
         private string AsTagged(INamedTypeSymbol t, string code) => IsTagged(t) ? "$as(" + Str(Tag(t)) + ", " + code + ")" : code;
 

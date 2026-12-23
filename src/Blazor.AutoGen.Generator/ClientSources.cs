@@ -109,7 +109,7 @@ namespace Blazor.AutoGen.Generator
             return sb.ToString();
         }
 
-        private sealed class Merged { public List<Compilation> Compilations = new(); }
+        private sealed class Merged { public readonly Dictionary<string, List<Compilation>> Compilations = new(StringComparer.Ordinal); }
 
         // (One for the compilation, whatever number of classes asks; each project's code parsed once while its reference stays.)
         private static readonly ConditionalWeakTable<Compilation, Merged> Compilations = new();
@@ -119,10 +119,24 @@ namespace Blazor.AutoGen.Generator
         /// The compilation with the recorded types of the projects it references as its own; none when they recorded none. Then
         /// one where those are all it sees of these projects: an extension method would be there twice, and C# take neither.
         /// </summary>
-        public static IReadOnlyList<Compilation> With(Compilation compilation, CancellationToken ct) =>
-            Compilations.GetValue(compilation, c => new Merged { Compilations = Merge(c, ct) }).Compilations;
+        /// <param name="framework">The framework's types to add, whose code is in ClientFramework.</param>
+        public static IReadOnlyList<Compilation> With(Compilation compilation, IReadOnlyCollection<string> framework, CancellationToken ct)
+        {
+            var merged = Compilations.GetValue(compilation, _ => new Merged());
+            var key = string.Join(",", framework);
+            lock (merged)
+            {
+                if (!merged.Compilations.TryGetValue(key, out var made)) merged.Compilations[key] = made = Merge(compilation, framework, ct);
+                return made;
+            }
+        }
 
-        private static List<Compilation> Merge(Compilation compilation, CancellationToken ct)
+        private static readonly ConditionalWeakTable<Compilation, Compilation> Originals = new();
+
+        /// <summary>What a compilation with framework types written again was made from; null for another.</summary>
+        public static Compilation? Original(Compilation merged) => Originals.TryGetValue(merged, out var original) ? original : null;
+
+        private static List<Compilation> Merge(Compilation compilation, IReadOnlyCollection<string> framework, CancellationToken ct)
         {
             var options = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
             var trees = new List<SyntaxTree>();
@@ -144,9 +158,12 @@ namespace Blazor.AutoGen.Generator
                 if (mine.Count > 0) from.Add(reference);
                 foreach (var t in mine) known.Add(t.Name);
             }
-            if (trees.Count == 0) return new List<Compilation>();
-            var merged = compilation.AddSyntaxTrees(trees);
-            return new List<Compilation> { merged, from.Aggregate(merged, (c, r) => c.ReplaceReference(r, r.WithAliases(new[] { "BlazorAutoGenCompiled" }))) };
+            if (trees.Count == 0 && framework.Count == 0) return new List<Compilation>();
+            var merged = compilation.AddSyntaxTrees(trees.Concat(framework.Select(f => CSharpSyntaxTree.ParseText(ClientFramework.Code(f), options, PathPrefix + ClientFramework.Project + "/" + f, Encoding.UTF8, ct))));
+            var made = new List<Compilation> { merged };
+            if (from.Count > 0) made.Add(from.Aggregate(merged, (c, r) => c.ReplaceReference(r, r.WithAliases(new[] { "BlazorAutoGenCompiled" }))));
+            if (framework.Count > 0) foreach (var m in made) Originals.Add(m, compilation);
+            return made;
         }
 
         private static List<(string, SyntaxTree)> Parse(IAssemblySymbol assembly, CSharpParseOptions? options, CancellationToken ct)

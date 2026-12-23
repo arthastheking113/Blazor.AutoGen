@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,824 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,960 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1492,7 +1492,7 @@ Under a prefix, `app.MapGroup("/api").MapRemoteServices()`, the script is there 
 
 **What you can write.** Ordinary C#: locals, `if`, `switch`, loops, `foreach` (with `var (key, value)` too), `try` with several
 `catch`es by type, `when` filters and `finally`, `throw`, `lock`, `async`/`await`, iterators (`yield return`), lambdas, local
-functions, overloads, generic and extension methods, `out` and `ref` parameters, tuples and deconstruction, every pattern
+functions, `using`, `checked`, `goto`, `await foreach`, overloads, generic and extension methods, `out` and `ref` parameters, tuples and deconstruction, every pattern
 (type, property, positional, relational, list with `.. var rest`, `and`/`or`/`not`, `var`, `when`), switch expressions, query syntax
 (`from x in xs where ... select ...`), string interpolation with formats and alignment, ranges and `^`, object and collection
 initializers (nested ones too), records and `with`, constants, enums, and calls between `[ClientOnly]` methods, also across
@@ -1515,7 +1515,8 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   ones (`#,##0.00;(0.00)`), as .NET writes them: the number's exact value rounded, a tie to the even digit (`0.125` is `0.12`)
   but for `decimal` and custom formats, which round it up. `F`, `N` and `P` without digits write three decimals in a language's
   culture and two in the invariant one, as .NET's ICU cultures do.
-* **Numbers.** Integers and enums wrap as in unchecked C# (by their own size), division truncates,
+* **Numbers.** Integers and enums wrap as in unchecked C# (by their own size), or throw in `checked` code and in a project with
+  `<CheckForOverflowUnderflow>`; division truncates,
   `/` or `%` by zero throws; casts from `double` saturate to `int` (a `double` of 1e10 cast to `int` is `int.MaxValue`,
   NaN is 0) and wrap below it, as .NET 10 does; `float` math rounds to single precision; a null
   `int?` makes arithmetic null and comparisons false; a `char` used as a number is its code
@@ -1623,6 +1624,8 @@ Where that can't reach:
 * **A number or date changed by its own call's argument, through a lambda or a method.** `n.CompareTo(next())`, where `next` changes `n`, compares
   the old `n`; .NET the new one. (`n.CompareTo(n++)` is a build error.)
 * **An `in` parameter whose variable changes during the call.** Here it keeps the value it was given, where .NET's `in` sees the change.
+* **A hash code's value.** Equal values have equal ones, but `GetHashCode()` returns another number than .NET, whose own differ from
+  one run to the next for strings and records.
 * **The last digit of `Math` functions.** `Math.Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`,
   `Exp`, `Log`, `Log10`, `Log2`, `Pow` and `Cbrt` are the browser's, which may round the last bit of a
   result another way than .NET (as .NET itself does from one OS to another): `Math.Cbrt(-0.002513314158429072)`
@@ -1667,28 +1670,36 @@ Of .NET's own members, these work:
 * **`string`:** `new string('-', 20)` and `new string(chars)`, its indexer, `Length`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `IndexOfAny`, `LastIndexOfAny`,
   `Substring`, `Insert`, `Remove`, `Concat`, `ToCharArray`, `Replace`, `Split` (every separator, count and option), `Trim`, `PadLeft`, `PadRight`, `ToUpper`, `ToLower`,
   `Equals`, `CompareTo`, `string.Compare`, `CompareOrdinal`, `Join`, `Format` (with a constant format), `IsNullOrEmpty`,
-  `IsNullOrWhiteSpace`, `Empty`; and `StringBuilder` (not its indexer, nor `AppendFormat`).
+  `IsNullOrWhiteSpace`, `Empty`, `Normalize`; and `StringBuilder`.
 * **`char`:** the categories (`IsDigit`, `IsLetter`, `IsWhiteSpace`...), the `IsAscii` ones, `IsBetween`, `ToUpper`, `ToLower`, `c++`.
   (The categories are the browser's Unicode tables, whose version may be newer than .NET's.)
-* **Numbers:** `Parse` and `TryParse` of `int`, `long`, `ulong`, `double` and `decimal`, `CompareTo`, `Equals`, `ToString`, `Math`, and
-  `decimal`'s own functions; `bool.Parse` and `TryParse`, `Random.Shared` and `new Random()`
-  (`Next`, `NextDouble`; not one with a seed), `Convert.ToInt32` of a text or a `bool`, `ToDouble` of a text or an `int`, `ToBoolean` of an `int`. With a
-  `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`, `Float | AllowThousands`), and `Float`.
+* **Numbers:** `Parse` and `TryParse` of every integer type, `double` and `decimal`, `CompareTo`, `Equals`, `ToString`, `Math`, and
+  `decimal`'s own functions; `bool.Parse` and `TryParse`; `Random`, which with a seed gives .NET's own numbers; `Convert`'s everyday
+  conversions, bases and hex text too. With a `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`,
+  `Float | AllowThousands`), `Float`, and the hex ones.
 * **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()`, `GetNames<T>()`, `IsDefined`,
   `Parse<T>` and `TryParse<T>`; `ArgumentNullException.ThrowIfNull`, `ArgumentException.ThrowIfNullOrEmpty`,
   `ArgumentOutOfRangeException.ThrowIfNegative` and the like, with .NET's messages.
 * **Lists and arrays:** all of `List<T>`'s everyday methods, and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find`,
-  `Copy`, `CopyTo`, `Resize`, `Clone` and the like. In
+  `Copy`, `CopyTo`, `Resize`, `Clone` and the like; arrays of more dimensions (`int[,]`); `Index` and `Range` values. In
   C# 14, an array's span methods too (`IndexOf`, `StartsWith`, `Sort`...).
 * **`Dictionary<TKey, TValue>`, `HashSet<T>`, `Queue<T>` and `Stack<T>`**, in .NET's order: a removed key's place is taken by the
   next one added. A change during a `foreach` throws where .NET throws.
+* **More collections:** `SortedDictionary`, `SortedList`, `SortedSet`, `LinkedList`, `PriorityQueue`, `ObservableCollection` (its event says
+  what happened and where, not the items), and `ConcurrentDictionary` (not enumerated: .NET promises no order).
+* **Regular expressions:** `Regex`, with a pattern and options that are constants: `IsMatch`, `Match`, `Matches`, `Replace`, `Split`, groups by number and
+  name, `[GeneratedRegex]`. The pattern is made into the browser's when the app is built, with .NET's `\d`, `\w`, `$` and `\b`; what the browser's
+  engine does another way is a build error: atomic groups, conditionals, options within the pattern, `RightToLeft`, and a repeated group in which another group
+  doesn't take part each time.
+* **Others:** `Lazy<T>`, `Tuple`, `Version`, `Stopwatch`, `Interlocked`, `PropertyChangedEventArgs`, `Guid`'s parsing and formats.
 * **LINQ:** nearly all of it: filtering, projecting, ordering, grouping, joining (`Join`, `GroupJoin`, `LeftJoin`, `RightJoin`), sets,
   `ToLookup`, `Zip`, `Chunk`, `Aggregate`, `CountBy`, `AggregateBy`... As in .NET, a query is lazy: it runs when it's enumerated,
   again each time, on the list as it is then, and a list changed while a query reads it throws. A query given to `JsObject` is
   an array. Two of .NET's internal shortcuts, which change between its versions, aren't copied: a selector with side effects
   can run for items .NET skips (`list.Select(f).Skip(3)` calls `f` for the three skipped), and `ElementAt` out of range on some
   queries throws `ArgumentOutOfRangeException` with Enumerable's message where .NET uses the list's.
-* **Tasks:** `Task.Delay`, `WhenAll`, `FromResult`, `CompletedTask`, `ConfigureAwait`.
+* **Tasks:** `Task.Delay`, `WhenAll`, `WhenAny` (awaited where it's called), `FromResult`, `FromException`, `CompletedTask`, `Yield`, `ConfigureAwait`, `ValueTask`,
+  `TaskCompletionSource`, and `CancellationTokenSource` with its token.
 * **`Uri.EscapeDataString`**, `Guid.NewGuid`, `Environment.NewLine` (`\n`, as in the browser's .NET).
 
 **Your data types** bring what they do along: fields and a primary constructor's parameters (kept in the object, private ones too,
@@ -1700,13 +1711,15 @@ project work the same, its internal and private members included: that project's
 integers there throw when they overflow (`<CheckForOverflowUnderflow>`). Build that project with the same version of Blazor.AutoGen:
 what an older one recorded is used where it still means the same, and is a build error where it doesn't.
 
-Your own exceptions carry their auto-properties (`catch (OrderException e) when (e.Code == 5)`), when their constructors only pass a
-message on and set those properties.
+Your own exceptions carry what they add: properties, methods, and what their constructors do. Events (with `add` and `remove` of your own too),
+combined delegates, setters that run code, your own `Equals` and `GetHashCode` in every collection and LINQ method that compares, comparers you write,
+and classes that enumerate themselves work as in .NET.
 
-A `static readonly` field, of the `[ClientOnly]` class or of a data type, and a `static T X { get; } = ...`, is made when one of its type's is
-first read, in the order .NET makes them, once for the page. Only those your methods read are, and those the type's own code makes (`Red = new("red")` in
-`Color`): one that nothing reads and that would throw in .NET doesn't. A type with a static constructor is a build error. A static
-computed property (`static string Title => ...`) and classes, records, structs and enums (not static classes) nested in the class work too. A method of .NET's can be passed as it is where
+**Static state** works, in the `[ClientOnly]` class and in your data types: fields, properties, static constructors, made in the order .NET makes them.
+It is the page's own: it starts anew when the page is loaded, and the server's (or WebAssembly's) static fields of the same name are others, with their own
+values. So code that only .NET runs can't hand something to a client-only method through one, and a field that nothing in the
+browser sets is a build error. Only what your methods read is made: a field that nothing reads and that would throw in .NET doesn't.
+Classes, records, structs and enums nested in the class work too. A method of .NET's can be passed as it is where
 it's simple enough (`words.Where(string.IsNullOrEmpty)`, `texts.Select(int.Parse)`, `items.ForEach(list.Add)`); else write the lambda. A method of your data types can too (`orders.Where(filter.Matches)`).
 
 Your own browser APIs can be added with `[BrowserType]` and `[JsTemplate("...")]`, the way the types above are written.
@@ -1724,22 +1737,18 @@ compiles runs:
 
 * **The server and the rest of .NET.** A client-only method can't call a `[Remote]` method or the class that implements one (call
   its endpoint with `Http.GetJson` or `Http.PostJson`), static classes not marked `[ClientOnly]` (mark them too), `HttpClient`,
-  `IJSRuntime`, files, reflection, `Regex`, `JsonSerializer`, `SortedDictionary`, `LinkedList` or other framework types not
-  listed above.
-* **State.** Static fields and properties that can be set: nothing they kept would be shared between the browser and .NET.
+  `IJSRuntime`, files, reflection, `JsonSerializer`, or other framework types not listed above.
 * **What a value held as `object`, or as an interface of .NET's, is.** `o is string`, unboxing, `==` between them: a boxed `5` isn't
   `5.0` in .NET, and here both are numbers. Type tests work between your own classes, and on exceptions.
-* **Your own collections.** A class with its own `GetEnumerator` isn't enumerated; give it a method that returns an `IEnumerable<T>`.
-* **Your own `Equals`** for keys and searches, comparers other than `StringComparer`'s and `EqualityComparer<T>.Default`, and `==` between delegates.
-* **Parsing without a format:** `DateTime.Parse` takes texts in many forms; `ParseExact` says which (with `DateTimeStyles.None`).
+* **`==` between delegates**, whose answer in .NET depends on what the compiler made of a lambda.
+* **`DateTime.Parse` without a format** takes texts in many forms; `ParseExact` says which (with `DateTimeStyles.None`).
 * **A currency:** a browser's language doesn't say its currency, so `C` is for the invariant culture; write `$"${price:N2}"`.
-* **Statements and types:** `goto`, `using`, `checked` (and a project with `<CheckForOverflowUnderflow>`: write `unchecked(...)`), `await
-  foreach`, `yield` in a `try` with a `finally`, generic local functions, generic methods called with an
-  anonymous type, arrays of more than one dimension, an array used as an array of its base type, `Index` and `Range` values held
-  in variables, `Half`, `Int128`, `BigInteger`, combined delegates.
-* **Data types** whose settable properties run code, whose property hides another (`new`), or that have two properties of one JSON
+* **Statements and types:** a `goto` to a label within a `switch` section, generic methods called with an anonymous type, an array used as an array of its base
+  type, `Half`, `Int128`, `BigInteger`, C# 14's extension blocks.
+* **Whether a task has finished** (`IsCompleted`, `Status`, `Result`): JavaScript's promises don't say; `await` it.
+* **Data types** whose property hides another (`new`), or that have two properties of one JSON
   name ignoring case (`URL` and `Url`); and in JSON: `[JsonDerivedType]`, a `[JsonConverter]` other than the string enum ones (and
-  those where the browser reads the enum), `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, a set, a `byte[]`, `object`
+  those where the browser reads the enum), `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, a set, a sorted collection, a `byte[]`, `object`
   or an interface.
 
 A `[ClientOnly]` method called from .NET runs its C# (so a method that uses no browser type works on both sides); a browser type's
@@ -1928,7 +1937,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
 | BAG029 | Warning | `[Remote]` on a method of a class or struct, where it has no effect: it belongs on an interface or an interface method |
 | BAG030 | Error | A `[RemoteException]` type the client can't create again: it must derive from `Exception`, be public (and so must any type it is nested in), not be abstract or generic, have a public constructor that takes only the message (`string`) and sets any `required` members, and have a `StatusCode` from 400 to 599 |
-| BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` with only methods and constants, and no member named `Js` |
+| BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` without extension blocks and without a member named `Js` |
 | BAG032 | Error | Code in a `[ClientOnly]` method has a JavaScript translation: the message names the expression and why it can't run in the browser |
 | BAG033 | Warning | A public `[ClientOnly]` method whose parameters can't all be written in an HTML attribute gets no `Js` helper |
 | BAG034 | Warning | A server project that has `[ClientOnly]` scripts calls `MapRemoteServices()`, which serves them (a library or a test project doesn't have to) |

@@ -15,6 +15,25 @@ namespace Blazor.AutoGen.Generator
     {
         private static readonly Dictionary<string, string> Simple = new(StringComparer.Ordinal)
         {
+            ["System.Delegate.GetInvocationList()"] = "$calls({this}).slice()",
+            ["System.MulticastDelegate.GetInvocationList()"] = "$calls({this}).slice()",
+            ["System.Exception.GetBaseException()"] = "$baseError({this})",
+            ["System.Collections.Generic.List<T>.AsReadOnly()"] = "$self({this})",
+            ["System.Math.DivRem(int, int)"] = "(($a, $b) => ({ Item1: $div($a, $b), Item2: $mod($a, $b) }))({0}, {1})",
+            ["System.Math.BigMul(int, int)"] = "(BigInt({0}) * BigInt({1}))",
+            ["System.Convert.ToInt32(double)"] = "$toInt32({0})",
+            ["System.Convert.ToInt32(float)"] = "$toInt32({0})",
+            ["System.Convert.ToInt32(string, int)"] = "$fromBase({0}, {1}, 32)",
+            ["System.Convert.ToString(int, int)"] = "$toBase({0}, {1}, 32)",
+            ["System.Convert.ToHexString(byte[])"] = "$notNull({0}, \"inArray\").map($b => $b.toString(16).padStart(2, \"0\")).join(\"\").toUpperCase()",
+            ["System.Convert.FromHexString(string)"] = "$fromHex({0})",
+            ["System.Convert.ToChar(int)"] = "$toChar({0})",
+            ["string.Normalize()"] = "$self({this}).normalize()",
+            ["string.Normalize(System.Text.NormalizationForm)"] = "$self({this}).normalize({ 1: \"NFC\", 2: \"NFD\", 5: \"NFKC\", 6: \"NFKD\" }[{0}])",
+            ["string.IsNormalized()"] = "(($s) => $s.normalize() === $s)($self({this}))",
+            ["System.Guid.Parse(string)"] = "$guidParse({0})",
+            ["System.Guid.ToString(string)"] = "$guidText({this}, {0})",
+            ["System.Guid.CompareTo(System.Guid)"] = "Math.sign($ordinal({this}, {0}))",
             ["string.Insert(int, string)"] = "$strInsert({this}, {0}, {1})",
             ["string.Remove(int)"] = "$strRemove({this}, {0})",
             ["string.Remove(int, int)"] = "$strRemove({this}, {0}, {1})",
@@ -73,17 +92,52 @@ namespace Blazor.AutoGen.Generator
                 return "$throwIf(\"" + d.Name.Substring(7) + "\", " + string.Join(", ", Arguments(operation, inv)) + ")";
             }
 
-            if (d.ContainingType.SpecialType == SpecialType.System_Enum && (d.IsStatic || d.Name == "HasFlag")) return EnumCall(m, d, operation, inv);
+            if (d.ContainingType.SpecialType == SpecialType.System_Enum && (d.IsStatic && !(d.Name == "GetName" && d.IsGenericMethod) || d.Name == "HasFlag")) return EnumCall(m, d, operation, inv);
 
             if (d.Name is "Parse" or "TryParse" && d.Parameters.Length >= 2 && d.Parameters[1].Type.ToDisplayString() == "System.Globalization.NumberStyles") return ParseStyled(m, operation, inv);
 
+            if (key == "string.Concat(System.Collections.Generic.IEnumerable<T>)" && !IsChar(m.TypeArguments[0]) && !IsString(m.TypeArguments[0]) && TextOf(m.TypeArguments[0]) is { Write: { } itemText })
+                return "[...$notNull(" + Arg(0) + ", \"values\")].map($v => " + itemText + "($v)).join(\"\")";
             if (key == "string.Concat(System.Collections.Generic.IEnumerable<T>)" && !IsChar(m.TypeArguments[0]) && !IsString(m.TypeArguments[0])) return Error(inv, "write each item as text first: string.Concat(items.Select(x => x.ToString()))");
             // string.Concat("a", 1, 'c'): each as + writes it.
             if (d.Name == "Concat" && d.ContainingType.SpecialType == SpecialType.System_String && (d.Parameters.All(p => p.Type.SpecialType == SpecialType.System_Object)
                 || inv.ArgumentList.Arguments.Count > 3 && (ElementType(d.Parameters[0].Type) ?? (d.Parameters[0].Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault())?.SpecialType == SpecialType.System_Object))
                 return "[" + string.Join(", ", inv.ArgumentList.Arguments.Select(a => Text(a.Expression))) + "].join(\"\")";
+            // Convert.ToString(5): as its ToString().
+            if (d.ContainingType.ToDisplayString() == "System.Convert" && d.Name == "ToString" && d.Parameters.Length == 1 && d.Parameters[0].Type.SpecialType is not SpecialType.System_Object && ArgumentSyntaxFor(operation, 0) is { } converted)
+                return Text(converted);
+            if (d.Name == "CompareTo" && IsTuple(m.ContainingType) && ArgumentSyntaxFor(operation, 0) is { } tuple && !bound && Ordered(m.ContainingType, false) is null) return OwnOrder(m.ContainingType) + "(" + Receiver() + ", " + Expr(tuple) + ")";
+            if (d.Name == "ToString" && d.Parameters.Length == 0 && d.ContainingType.ToDisplayString().StartsWith("System.Collections.Generic.KeyValuePair<", StringComparison.Ordinal) && TextOf(m.ContainingType) is { Write: { } pairText }) return pairText + "(" + Receiver() + ")";
+            // byte.Parse, short.TryParse...: as a long, in the type's range.
+            if (d.Name is "Parse" or "TryParse" && IntRange(d.ContainingType) is var (low, high) && d.ContainingType.SpecialType != SpecialType.System_Int32 && d.ContainingType.TypeKind != TypeKind.Enum && IsString(d.Parameters[0].Type)
+                && (d.Name == "Parse" ? d.Parameters.Length == 1 || d.Parameters.Length == 2 && d.Parameters[1].Type.Name == "IFormatProvider" : d.Parameters.Length == 2 || d.Parameters.Length == 3 && d.Parameters[1].Type.Name == "IFormatProvider"))
+            {
+                var parse = "$parseSmall(" + Str(d.ContainingType.Name) + ", " + low.ToString(CultureInfo.InvariantCulture) + ", " + high.ToString(CultureInfo.InvariantCulture) + ")";
+                var inv0 = d.Parameters.Any(p => p.Type.Name == "IFormatProvider") && ArgumentSyntaxFor(operation, 1) is { } by ? Provider(by) : "false";
+                return d.Name == "Parse" ? parse + "(" + Arg(0) + ", " + inv0 + ")" : "$tryParse(" + parse + ", " + Arg(0) + ", " + inv0 + OutTarget(ArgumentSyntaxFor(operation, d.Parameters.Length - 1), inv) + ")";
+            }
+            if (d.ContainingType.SpecialType == SpecialType.System_Enum && d.Name == "GetName" && d.IsGenericMethod && m.TypeArguments[0] is INamedTypeSymbol named && OneNameEach(named)) return "(" + EnumNames(named) + "[" + Arg(0) + "] ?? null)";
+            if (d.ContainingType.SpecialType == SpecialType.System_Enum && !d.IsStatic) return EnumOwn(m, d, operation, inv);
             switch (key)
             {
+                case "System.Math.DivRem(int, int, int)":
+                    return "(($a, $b) => { const $r = $mod($a, $b); " + (OutTarget(ArgumentSyntaxFor(operation, 2), inv) is { Length: > 0 } rest ? "(" + rest.Substring(2) + ")($r); " : "") + "return $div($a, $b); })(" + Arg(0) + ", " + Arg(1) + ")";
+                case "System.Array.Clear(System.Array)": case "System.Array.Clear(System.Array, int, int)":
+                    return ArgumentSyntaxFor(operation, 0) is { } cleared && _model.GetTypeInfo(cleared, _ct).Type is IArrayTypeSymbol { Rank: 1 } emptied
+                        ? "$clearArray(" + Expr(cleared) + ", () => (" + Default(emptied.ElementType, inv) + ")" + (d.Parameters.Length == 3 ? ", " + Arg(1) + ", " + Arg(2) : "") + ")" : null;
+                case "System.Guid.TryParse(string, System.Guid)":
+                    return "(($g) => { " + (OutTarget(ArgumentSyntaxFor(operation, 1), inv) is { Length: > 0 } guid ? "(" + guid.Substring(2) + ")($g ?? \"00000000-0000-0000-0000-000000000000\"); " : "") + "return $g != null; })($guidRead(" + Arg(0) + "))";
+                case "System.Text.StringBuilder.AppendFormat(string, object)": case "System.Text.StringBuilder.AppendFormat(string, object, object)": case "System.Text.StringBuilder.AppendFormat(string, object, object, object)":
+                case "System.Text.StringBuilder.AppendFormat(string, object[])": case "System.Text.StringBuilder.AppendFormat(string, System.ReadOnlySpan<object>)":
+                case "System.Text.StringBuilder.AppendFormat(System.IFormatProvider, string, object)": case "System.Text.StringBuilder.AppendFormat(System.IFormatProvider, string, object, object)":
+                case "System.Text.StringBuilder.AppendFormat(System.IFormatProvider, string, object, object, object)": case "System.Text.StringBuilder.AppendFormat(System.IFormatProvider, string, object[])":
+                    return bound ? Error(inv, "'?.AppendFormat' isn't supported; test it for null first") : Receiver() + ".add(" + Format(m, operation, inv) + ")";
+                case "System.Array.BinarySearch(T[], T)":
+                    if (Ordered(m.TypeArguments[0], false) is { } unordered) return Error(inv, unordered);
+                    return "$search($notNull(" + Arg(0) + ", \"array\"), " + Arg(1) + ", " + (OwnOrder(m.TypeArguments[0]) ?? "$compare") + ")";
+                case "System.Collections.Generic.List<T>.BinarySearch(T)" when !bound:
+                    if (Ordered(m.ContainingType.TypeArguments[0], false) is { } unlisted) return Error(inv, unlisted);
+                    return "$search(" + Receiver() + ", " + Arg(0) + ", " + (OwnOrder(m.ContainingType.TypeArguments[0]) ?? "$compare") + ")";
                 case "bool.TryParse(string, bool)":
                     return "$tryBool(" + Arg(0) + OutTarget(ArgumentSyntaxFor(operation, 1), inv) + ")";
                 // Its key's value too, out of the dictionary: d.Remove(k, out var v).
@@ -102,6 +156,18 @@ namespace Blazor.AutoGen.Generator
                     return receiver + ".add([...$notNull(" + args[1] + ", \"values\")]" + (IsString(item) ? "" : ".map($v => " + write + "($v))") + ".join(" + Wrap(args[0]) + " ?? \"\"))";
                 }
             }
+            return null;
+        }
+
+        // An enum value's own ToString(format) and CompareTo.
+        private string? EnumOwn(IMethodSymbol m, IMethodSymbol d, IInvocationOperation? operation, InvocationExpressionSyntax inv)
+        {
+            if (d.Name == "HasFlag" || inv.Expression is not MemberAccessExpressionSyntax { Expression: var value } || ArgumentSyntaxFor(operation, 0) is not { } given) return null;
+            if (d.Name == "ToString" && d.Parameters.Length == 1 && _model.GetConstantValue(given, _ct) is { HasValue: true, Value: string spec }) return FormatNumber(value, spec, "false", inv);
+            if (d.Name == "CompareTo" && IntRange(_model.GetTypeInfo(value, _ct).Type) is not null && SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(value, _ct).Type, _model.GetTypeInfo(given, _ct).Type))
+                // (Of a small type, how far apart they are.)
+                return _model.GetTypeInfo(value, _ct).Type is INamedTypeSymbol { EnumUnderlyingType.SpecialType: SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_UInt16 }
+                    ? "(" + Wrap(Expr(value)) + " - " + Wrap(Expr(given)) + ")" : "$compare(" + Expr(value) + ", " + Expr(given) + ")";
             return null;
         }
 
@@ -151,6 +217,12 @@ namespace Blazor.AutoGen.Generator
         {
             var type = m.ContainingType;
             var own = type.SpecialType switch { SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_UInt64 => 7, SpecialType.System_Double => 231, SpecialType.System_Decimal => 111, _ => -1 };
+            if (IsString(m.Parameters[0].Type) && ArgumentSyntaxFor(operation, 1) is { } hexed && _model.GetConstantValue(hexed, _ct) is { HasValue: true, Value: 512 or 515 } hex && IntRange(type) is var (least, most))
+            {
+                var read = "$parseHex(" + Str(type.Name) + ", " + (least < 0 ? "true" : "false") + ", " + (most > ushort.MaxValue ? "32" : most > byte.MaxValue || most == short.MaxValue ? "16" : "8") + ", " + (hex.Value is 512 ? "true" : "false") + ")";
+                var digits = ArgumentSyntaxFor(operation, 0) is { } hexText ? Expr(hexText) : Error(inv, "unsupported argument");
+                return m.Name == "Parse" ? read + "(" + digits + ")" : "$tryParse(" + read + ", " + digits + ", false" + OutTarget(ArgumentSyntaxFor(operation, m.Parameters.Length - 1), inv) + ")";
+            }
             if (own < 0 || !IsString(m.Parameters[0].Type)) return Error(inv, NotInBrowser(m));
             if (ArgumentSyntaxFor(operation, 1) is not { } styles || _model.GetConstantValue(styles, _ct) is not { HasValue: true, Value: int style } || style != own && !(style == 167 && own == 231))
                 return Error(inv, $"'{type.Name}.{m.Name}' reads the style its own {m.Name} without one does here: NumberStyles.{(own == 7 ? "Integer" : own == 111 ? "Number" : "Float | NumberStyles.AllowThousands (or Float alone)")}");

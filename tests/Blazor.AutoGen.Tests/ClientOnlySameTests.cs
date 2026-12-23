@@ -12,7 +12,7 @@ namespace Blazor.AutoGen.Tests;
 /// </summary>
 public sealed partial class ClientOnlySameTests
 {
-    private const string Head = "using System.Linq; using System.Text; using System.Globalization;\n";
+    private const string Head = "using System.Linq; using System.Text; using System.Globalization; using System.Threading;\n";
 
     private static string Class(string body) => body.Contains("static string Run()") || body.Contains("static async Task<string> Run()") ? "[ClientOnly] public static partial class C {\n" + body + "\n}" : """
         [ClientOnly]
@@ -26,7 +26,7 @@ public sealed partial class ClientOnlySameTests
 
         """ + body + "\nreturn o.ToString(); } }";
 
-    private static string Same(string name, string types, string body)
+    private static string Same(string name, string types, string body, bool checks = false)
     {
         // (Some messages and rules are .NET 9's and 10's: the script gives .NET 10's.)
         if (Environment.Version.Major < 10) return name;
@@ -34,11 +34,21 @@ public sealed partial class ClientOnlySameTests
         System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture; // (node's Intl has no numbers here: see InNode)
         try
         {
-            var (js, output) = Run(Head + types + "\n" + Class(body));
+            var (js, output) = Run(Head + types + "\n" + Class(body), checks: checks);
             return SameAsDotnet(js, output, "C", jint: false);
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
     }
+
+    // A project with <CheckForOverflowUnderflow>: integers that overflow throw, in the methods and in data types' own code.
+    [Theory]
+    [InlineData("int", "int a = int.MaxValue; M(() => \"\" + (a + 1)); M(() => \"\" + a * 2); M(() => \"\" + -(a - a - a - 1)); M(() => { a++; return \"no\"; }); L(\"\" + a + unchecked(a + 1));")]
+    [InlineData("long", "long a = long.MaxValue; M(() => \"\" + (a + 1)); M(() => { a *= 2; return \"no\"; }); ulong u = 0; M(() => { u--; return \"no\"; }); L(\"\" + a + u);")]
+    [InlineData("casts", "double d = 1e10; M(() => \"\" + (int)d); int i = 300; M(() => \"\" + (byte)i); M(() => \"\" + (uint)-i); d = double.NaN; M(() => \"\" + (int)d); L(\"\" + (byte)200 + unchecked((byte)i));")]
+    [InlineData("small", "byte b = 255; M(() => { b++; return \"no\"; }); short s = short.MinValue; M(() => { s -= 1; return \"no\"; }); L(\"\" + b + s);")]
+    [InlineData("types", "var t = new Tot { N = int.MaxValue }; M(() => \"\" + t.Next()); L(\"\" + t.N);")]
+    public void A_project_that_checks_overflow_runs_as_in_dotnet(string name, string body) =>
+        Same(name, "public class Tot { public int N { get; set; } public int Next() => N + 1; }", body, checks: true);
 
     // Data types' own code, conversions, structs, equality and collections.
     private const string Data_and_collectionsTypes = """
@@ -324,6 +334,17 @@ public sealed partial class ClientOnlySameTests
         Assert.Equal("4x", Call(js, "BlazorAutoGen['C'].Run()").UnwrapIfPromise().AsString());
     }
 
+    // An override that reads base.P: JSON runs its setter, which keeps the value in the base's.
+    [Fact]
+    public void Json_sets_an_overridden_property_through_its_own_setter()
+    {
+        var (js, _) = Run(Head + "public class A0 { public virtual int V { get; set; } = 1; } public class D1 : A0 { public override int V { get => base.V * 10; set => base.V = value; } }\n"
+            + "[ClientOnly] public static partial class C { public static async Task<string> Run() { var d = await Http.GetJson<D1>(\"a\"); await Http.PostJson(\"b\", d); return \"\" + d!.V + new D1().V; } }");
+        js.Execute("globalThis.sent = ''; fetch = (u, i) => { if (i?.body) sent = i.body; return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{\"v\":3}'), json: () => Promise.resolve({ v: 3 }) }); };");
+        Assert.Equal("3010", Call(js, "BlazorAutoGen['C'].Run()").UnwrapIfPromise().AsString());
+        Assert.Equal("{\"v\":30}", js.Evaluate("sent").AsString());
+    }
+
     // A library built with 1.2.0 wrote a decimal as a number and a date as a call this runtime doesn't have: what still means the same
     // is used, and the rest says to build it again.
     [Theory]
@@ -401,36 +422,33 @@ public sealed partial class ClientOnlySameTests
 
     // What can't be the same is a build error that says so.
     [Theory]
-    [InlineData("enumerates itself with code of its own", "public class Bag { public IEnumerator<int> GetEnumerator() { yield return 1; } }", "public static int M() { var t = 0; foreach (var x in new Bag()) t += x; return t; }")]
-    [InlineData("enumerates itself with code of its own", "public class Bag : IEnumerable<int> { public IEnumerator<int> GetEnumerator() { yield return 1; } System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }", "public static int M() => new Bag().Sum();")]
-    [InlineData("enumerates itself with code of its own", "public class Bag : IEnumerable<int> { public IEnumerator<int> GetEnumerator() { yield return 1; } System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }", "public static IEnumerable<int> M() => new Bag();")]
-    [InlineData("only Dictionary<TKey, TValue>", "public class Sd { public SortedDictionary<string, int> D { get; set; } = new(); }", "public static async Task<int> M() { var n = 0; foreach (var (k, v) in (await Http.GetJson<Sd>(\"u\")).D) n += v; return n; }")]
+    [InlineData("SortedDictionary<string, int>' can't be read in the browser", "public class Sd { public SortedDictionary<string, int> D { get; set; } = new(); }", "public static async Task<int> M() { var n = 0; foreach (var (k, v) in (await Http.GetJson<Sd>(\"u\")).D) n += v; return n; }")]
     [InlineData("implements IJsonOnDeserialized", "public class Cb : System.Text.Json.Serialization.IJsonOnDeserialized { public int V { get; set; } public void OnDeserialized() => V = 7; }", "public static async Task<int> M() => (await Http.GetJson<Cb>(\"u\")).V;")]
     [InlineData("implements IJsonOnSerializing", "public class Cb : System.Text.Json.Serialization.IJsonOnSerializing { public int V { get; set; } public void OnSerializing() => V = 7; }", "public static Task M() => Http.PostJson(\"u\", new Cb());")]
     [InlineData("holds types of itself without end", "public record G<T>(T V, G<List<T>>? N);", "public static bool M() => new G<int>(1, null) == new G<int>(1, null);")]
     [InlineData("holds types of itself without end", "public record G<T>(T V, G<List<T>>? N);", "public static string M() => \"\" + new G<int>(1, null);")]
     [InlineData("write x = x + 1", "public record Eur(decimal A) { public static implicit operator Eur(decimal d) => new(d); public static implicit operator decimal(Eur e) => e.A; public static implicit operator int(Eur e) => 1; }", "public static void M() { Eur e = 2.5m; e++; }")]
     [InlineData("only DateTimeStyles.None", "", "public static DateTimeOffset M(string s) => DateTimeOffset.ParseExact(s, \"yyyy-MM-dd\", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);")]
-    [InlineData("a field that can be set", "public class Db { public static int N; public int Get() => N; }", "public static int M() => new Db().Get();")]
+    [InlineData("nothing in the browser sets", "public class Db { public static int N; public int Get() => N; }", "public static int M() => new Db().Get();")]
     [InlineData("the types deriving from it too", "public record Ra(int X); public record Rb(int X, int Y) : Ra(X) { public override string ToString() => \"b\" + base.ToString(); }", "public static string M() => \"\" + new Rb(1, 2);")]
     [InlineData("the name of the object's own type", "public class Ka { public override string ToString() => \"a\" + base.ToString(); } public class Kb : Ka;", "public static string M() => \"\" + new Kb();")]
     [InlineData("hides it with its own", "public class Bs { public string W() => \"base\"; } public class Hd : Bs { public new string W() => \"new\"; }", "private static string W<T>(T t) where T : Bs => t.W(); public static string M() => W(new Hd());")]
     [InlineData("references to 'string' values can't be compared", "", "private static bool Same<T>(T a, T b) where T : class => a == b; public static bool M(string a) => Same(a, \"b\");")]
     [InlineData("writes two exponents", "", "public static string M(double d) => d.ToString(\"0e0 e00\");")]
     [InlineData("a slice's pattern can only be a variable", "", "public static bool M(int[] a) => a is [1, .. [2, 3]];")]
-    [InlineData("one for the whole app", "public class Db { public static Db One { get; set; } = new(); public int N { get; set; } }", "public static int M() => Db.One.N;")]
-    [InlineData("keep an Action? property", "public class Ce { public event Action? Changed; public void Go() { Changed?.Invoke(); } }", "public static void M(Ce c) => c.Go();")]
-    [InlineData("use static readonly _i = new()", "public class Si { static Si? _i; public static Si Instance => _i ??= new(); }", "public static bool M() => Si.Instance == null;")]
-    [InlineData("can't run in the browser: 'System.Text.RegularExpressions.Regex' can't be created", "public class Fr { readonly System.Text.RegularExpressions.Regex _r = new System.Text.RegularExpressions.Regex(\"a\"); public bool Is() => _r == null; }", "public static bool M(Fr f) => f.Is();")]
+    [InlineData("nothing in the browser sets", "public class Db { public static Db One { get; set; } = new(); public int N { get; set; } }", "public static int M() => Db.One.N;")]
+    [InlineData("can't run in the browser: 'System.Net.Http.HttpClient' can't be created", "public class Fr { readonly System.Net.Http.HttpClient _r = new System.Net.Http.HttpClient(); public bool Is() => _r == null; }", "public static bool M(Fr f) => f.Is();")]
+    [InlineData("must be a constant here", "", "public static bool M(string p) => System.Text.RegularExpressions.Regex.IsMatch(\"a\", p);")]
+    [InlineData("a quantifier after a quantifier", "", "public static bool M(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, \"a+{2}\");")]
+    [InlineData("a repeated group that may match nothing", "", "public static bool M(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, \"(a*)+\");")]
+    [InlineData("does not contain a definition for 'GetViewBetween'", "", "public static int M() => new SortedSet<int> { 1 }.GetViewBetween(1, 3).Count;")]
+    [InlineData("isn't supported in the browser: No overload for method 'ToString'", "", "public static string M() => new Version(1, 2, 3).ToString(2);")]
+    [InlineData("'System.Collections.Generic.SortedSet<int>' can't be created", "public class Pk { public static string F(object d) => \"o\"; public static string F(ICollection<int> d) => \"c\"; }", "public static string M() => Pk.F(new SortedSet<int>());")]
+    [InlineData("an atomic group", "", "public static bool M(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, \"(?>a+)b\");")]
+    [InlineData("can't be sent", "public class Sv { public SortedDictionary<string, int> D { get; set; } = new(); }", "public static Task M(Sv v) => Http.PostJson(\"u\", v);")]
+    [InlineData("can't be read", "public class Rv { public Tuple<int, int>? T { get; set; } }", "public static Task<Rv> M() => Http.GetJson<Rv>(\"u\");")]
     [InlineData("an argument changes 'i'", "", "public static int M(int i) => i.CompareTo(i++);")]
     [InlineData("an argument changes 'd'", "", "public static int M(DateTime d) => d.AddDays((d = new DateTime(2025, 1, 10)).Day).Year;")]
-    [InlineData("has a static constructor", "public class Sc { public static readonly Dictionary<string, int> D = new(); static Sc() { D[\"a\"] = 1; } }", "public static int M() => Sc.D.Count;")]
-    [InlineData("can only be set where the exception is made", "public class Ex1 : Exception { public int Code { get; set; } }", "public static void M(Ex1 e) { e.Code = 1; }")]
-    [InlineData("indexer is virtual", "public class Vi { public virtual int this[int i] => i; }", "public static int M(Vi v) => v[1];")]
-    [InlineData("a Random with a seed", "", "public static int M() => new Random(5).Next();")]
-    [InlineData("written by the compiler", "public record Rk(int A);", "public static int M() => new Rk(1).GetHashCode();")]
-    [InlineData("can't be set through the interface", "public interface IHas { int Id { get; set; } } public class H : IHas { public int Id { get; set; } }", "public static void M(H h) { IHas i = h; i.Id = 4; }")]
-    [InlineData("read its numbers, and make it with new TimeSpan", "", "public static TimeSpan M(string s) => TimeSpan.Parse(s);")]
     [InlineData("the value awaits", "", "public static async Task<int> M(int[] a) { var i = 0; (i, a[i]) = (await Task.FromResult(1), 2); return i; }")]
     public void What_cant_be_the_same_is_refused(string reason, string types, string members)
     {

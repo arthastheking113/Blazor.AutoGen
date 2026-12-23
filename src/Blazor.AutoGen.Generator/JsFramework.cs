@@ -40,6 +40,7 @@ namespace Blazor.AutoGen.Generator
                 return "(($h) => (" + Accessors("$h()" + SlotAccess(part)) + "))(" + Place(inside.Expression) + ")";
             if (e is IdentifierNameSyntax or MemberAccessExpressionSyntax && _model.GetSymbolInfo(e, _ct).Symbol is IFieldSymbol field && IsOwnField(field))
                 return "(($h) => (" + Accessors("$h" + SlotAccess(field)) + "))(" + (e is MemberAccessExpressionSyntax through ? "$self(" + Expr(through.Expression) + ")" : _self ?? "$this") + ")";
+            if (e is not null && _model.GetSymbolInfo(e, _ct).Symbol is IFieldSymbol { IsStatic: true, IsConst: false } shared && IsAppCode(shared.ContainingType)) return Accessors(StaticField(shared, e));
             if (symbol is IParameterSymbol kept && CapturedAccess(kept) is { } keptAccess) return "(($h) => (" + Accessors("$h" + keptAccess.Substring(_self!.Length)) + "))(" + _self + ")";
             if (symbol is IParameterSymbol p) return ByRef(p) ? Name(p.Name) : Accessors(Name(p.Name));
             if (symbol is not ILocalSymbol local) return Error(e ?? node, "an out or ref argument is a variable, a parameter or an element");
@@ -54,7 +55,7 @@ namespace Blazor.AutoGen.Generator
         // string.Format("{0:N2} of {1}", a, b): an interpolated string, its format known when it's built. Null for another method.
         private string? Format(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
         {
-            if (m.Name != "Format" || m.ContainingType.SpecialType != SpecialType.System_String || operation is null) return null;
+            if (!(m.Name == "Format" && m.ContainingType.SpecialType == SpecialType.System_String || m.Name == "AppendFormat") || operation is null) return null;
             ExpressionSyntax? format = null;
             var invariant = "false";
             var values = new List<ExpressionSyntax>();
@@ -65,6 +66,12 @@ namespace Blazor.AutoGen.Generator
                 else if (p.Name == "format") format = Written(a);
                 else if (a.ArgumentKind == ArgumentKind.Explicit)
                 {
+                    // (The array written here: its values, whose types are known.)
+                    if (p.Type is IArrayTypeSymbol && Written(a) is { } array && (UnwrapParens(array) switch { ArrayCreationExpressionSyntax x => x.Initializer, ImplicitArrayCreationExpressionSyntax x => x.Initializer, _ => null }) is { } items)
+                    {
+                        values.AddRange(items.Expressions);
+                        continue;
+                    }
                     if (p.Type is IArrayTypeSymbol) return Error(inv, "string.Format with an array of values isn't supported; pass them one by one, or write $\"...\"");
                     if (Written(a) is { } value) values.Add(value);
                 }
@@ -205,16 +212,16 @@ namespace Blazor.AutoGen.Generator
         // An iterator's body: a sequence that runs it from its start each time it's enumerated, on its own copies of the parameters.
         private void Iterator(IMethodSymbol m, BlockSyntax body, Writer w)
         {
-            if (m.ReturnType.OriginalDefinition.SpecialType != SpecialType.System_Collections_Generic_IEnumerable_T) Error(body, "an iterator returns IEnumerable<T> here");
-            if (body.DescendantNodes().OfType<TryStatementSyntax>().FirstOrDefault(t => Yields(t.Block) && t.Finally is not null) is { } tried)
-                Error(tried, "'yield' in a try with a finally isn't supported: LINQ here doesn't dispose what it stops reading, so the finally might not run");
+            var enumerator = m.ReturnType.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerator_T;
+            var later = m.ReturnType.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.IAsyncEnumerable<T>";
+            if (!enumerator && !later && m.ReturnType.OriginalDefinition.SpecialType != SpecialType.System_Collections_Generic_IEnumerable_T) Error(body, "an iterator returns IEnumerable<T> here");
             var ofStruct = _self == "$this" && m is { IsStatic: false, ContainingType.IsValueType: true };
             var names = string.Join(", ", (ofStruct ? new[] { "$this" } : new string[0]).Concat(m.Parameters.Select(p => Name(p.Name))));
-            w.Line("return $qLazy(() => (function* (" + names + ") {");
+            w.Line("return " + (enumerator ? "new $En(" : "") + (later ? "$later(() => (async function* (" : "$qLazy(() => (function* (") + names + ") {");
             w.Indent++;
-            foreach (var s in body.Statements) Statement(s, w);
+            Statements(body.Statements, w);
             w.Indent--;
-            w.Line("})(" + string.Join(", ", (ofStruct ? new[] { Copy(m.ContainingType, "$this") } : new string[0]).Concat(m.Parameters.Select(p => IsStructDto(p.Type) ? Copy(p.Type, Name(p.Name)) : Name(p.Name)))) + "));");
+            w.Line("})(" + string.Join(", ", (ofStruct ? new[] { Copy(m.ContainingType, "$this") } : new string[0]).Concat(m.Parameters.Select(p => IsStructDto(p.Type) ? Copy(p.Type, Name(p.Name)) : Name(p.Name)))) + "))" + (enumerator ? ")" : "") + ";");
         }
 
         private static readonly Dictionary<string, string> Collections = MakeCollections();
@@ -233,6 +240,11 @@ namespace Blazor.AutoGen.Generator
                 d[t + "Clear()"] = "{this}.clear()";
                 d[t + "ToArray()"] = "[...{this}]";
             }
+            foreach (var x in new[] { "List", "HashSet", "Queue", "Stack", "Dictionary", "IEnumerable", "IList", "IReadOnlyList", "ICollection", "IReadOnlyCollection" })
+                d["System.Collections.Generic." + x + (x == "Dictionary" ? "<TKey, TValue>" : "<T>") + ".GetEnumerator()"] = "new $En($notNull({this}))";
+            foreach (var x in new[] { "System.Collections.IEnumerator", "System.Collections.Generic.IEnumerator<T>", "System.Collections.Generic.List<T>.Enumerator", "System.Collections.Generic.HashSet<T>.Enumerator", "System.Collections.Generic.Dictionary<TKey, TValue>.Enumerator", "System.Collections.Generic.Queue<T>.Enumerator", "System.Collections.Generic.Stack<T>.Enumerator" })
+                (d[x + ".MoveNext()"], d[x + ".Current"], d[x + ".Dispose()"]) = ("{this}.$move()", "{this}.$cur", "{this}.$end()");
+            (d["System.IDisposable.Dispose()"], d["System.IAsyncDisposable.DisposeAsync()"]) = ("{this}.$end()", "{this}.$endAsync()");
             d["System.Text.StringBuilder.Length"] = "{this}.length";
             return d;
         }

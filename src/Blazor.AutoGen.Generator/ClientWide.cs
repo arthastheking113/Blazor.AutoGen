@@ -12,6 +12,11 @@ namespace Blazor.AutoGen.Generator
             const $virtual = (methods, o, ...a) => methods[o[$ty]](o, ...a);
             // An exception made here says its type; one the runtime (or the browser) throws is told by its message.
             const $ex = (type, e) => { e.$t = type; return e; };
+            const $made = e => { try { Error.captureStackTrace?.(e); } catch { } return e; };
+            const $inner = e => $self(e).$i ?? e.$all?.[0] ?? null;
+            const $param = e => { const p = $self(e).$p; return p !== void 0 ? p : / \(Parameter '([^']*)'\)/.exec($message(e))?.[1] ?? null; };
+            const $manyMsg = (m, all) => (m ?? "One or more errors occurred.") + all.map(e => " (" + $message(e) + ")").join("");
+            const $baseError = e => { $self(e); for (let i; (i = $inner(e)) != null;) e = i; return e; };
             const $xt = e => e?.$t ?? (m => /^Object reference not set/.test(m) ? "NullReferenceException" : /^Value cannot be null/.test(m) ? "ArgumentNullException" : /^Attempted to divide by zero/.test(m) ? "DivideByZeroException"
               : /^Index was outside the bounds of the array/.test(m) ? "IndexOutOfRangeException" : /^The given key '[^]*' was not present in the dictionary/.test(m) ? "System.Collections.Generic.KeyNotFoundException"
               : /^(The input string '[^]*' was not in a correct format|Input string was not in a correct format|String '[^]*' (was not recognized as a valid|contains parts which)|Format specifier '|Cannot find a matching quote|The UTC representation|The DateTime represented by the string)/.test(m) ? "FormatException"
@@ -272,18 +277,201 @@ namespace Blazor.AutoGen.Generator
             const $target = o => { if (o == null) throw new Error("Delegate to an instance method cannot have null 'this'."); return o; };
             // A type's static fields, made in their order when one is first read: rows of [name, zero, make]. What one of them throws, each read
             // throws. (Another class's script may know of others: they're made when it asks.)
-            const $static = (key, type, to, slot, rows) => {
+            const $static = (key, type, to, slot, rows, last) => {
               const all = $B.$s ??= {}, r = all[key] ??= { v: { __proto__: null }, n: 0 }; if (r.e) throw r.e;
               const todo = rows().filter(([x]) => !(x in r.v)); for (const [x, zero] of todo) r.v[x] = zero;
               r.n++;
-              try { for (const [x, , make] of todo) r.v[x] = make(); }
-              catch { throw r.e = $ex("TypeInitializationException", new Error("The type initializer for '" + type + "' threw an exception.")); }
+              try { for (const [x, , make] of todo) r.v[x] = make(); if (last && !r.c) { r.c = 1; to[slot] = r.v; last(); } }
+              catch (e) { to[slot] = void 0; throw r.e = $ex("TypeInitializationException", Object.assign(new Error("The type initializer for '" + type + "' threw an exception."), { $i: $nre(e) })); }
               finally { r.n--; }
               if (!r.n) to[slot] = r.v; return r.v;
             };
             // An object's method as a function: one for each, however often it's named.
             const $handlers = new WeakMap();
             const $handler = (o, key, f) => { let all = $handlers.get(o); if (!all) $handlers.set(o, all = {}); return all[key] ??= f; };
+            // Delegates: a + b calls both, and is a function that knows which ($fs); a - b leaves out the last b in a.
+            const $noArgs = {};
+            const $calls = f => f.$fs ?? [f];
+            const $many = fs => fs.length === 1 ? fs[0] : Object.assign((...a) => { let r; for (const f of fs) r = f(...a); return r; }, { $fs: fs });
+            const $both = (a, b) => a == null ? b ?? null : b == null ? a : $many([...$calls(a), ...$calls(b)]);
+            const $less = (a, b) => {
+              if (a == null || b == null) return a ?? null;
+              const all = $calls(a), out = $calls(b);
+              for (let i = all.length - out.length; i >= 0; i--) if (out.every((f, j) => all[i + j] === f)) return all.length === out.length ? null : $many([...all.slice(0, i), ...all.slice(i + out.length)]);
+              return a;
+            };
+            // An IEnumerator<T> over a sequence; and a sequence that runs one.
+            const $En = class {
+              constructor(s) { this.s = s; this.$cur = void 0; }
+              $move() { if (this.d) return false; const r = (this.i ??= $each($chars(this.s))[Symbol.iterator]()).next(); this.d = r.done; this.$cur = r.done ? void 0 : r.value; return !r.done; }
+              $end() { this.d = true; this.i?.return?.(); }
+            };
+            const $iterate = function* (e, move = x => x.$move(), cur = x => x.$cur, end = x => x.$end?.()) { try { while (move(e)) yield cur(e); } finally { end(e); } };
+            // Equality by code of the app's: see OwnEquality.
+            const $uniq = (hash, same) => { const seen = new Map(); let n = 0; return v => { if (v == null) return null; const h = hash(v); let all = seen.get(h); if (!all) seen.set(h, all = []); for (const [x, k] of all) if (x === v || same(x, v)) return k; const k = "#" + ++n; all.push([v, k]); return k; }; };
+            const $hc = v => { if (v == null) return 0; if (typeof v === "number" && (v | 0) === v) return v; let h = 17; for (const c of String(v)) h = Math.imul(h, 31) + c.codePointAt(0) | 0; return h; };
+            const $hcReal = v => { if (v == null) return 0; const d = new DataView(new ArrayBuffer(8)); d.setFloat64(0, v === 0 ? 0 : v); return d.getInt32(0) ^ (v !== v ? 0 : d.getInt32(4)); };
+            const $hcMix = (...all) => all.reduce((h, x) => Math.imul(h ^ x, 16777619) + 374761393 | 0, 5381);
+            // Regular expressions (see JsRegex): a class of .NET's as the units of UTF-16 it has, found once; a match with its groups by
+            // .NET's numbers; what a replacement's $1 is.
+            const $rxSets = new Map();
+            const $rxSet = k => {
+              let made = $rxSets.get(k); if (made !== void 0) return made;
+              const c = k[0].toLowerCase(), of = new RegExp({ d: "\\p{Nd}", w: "[\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}]", b: "[\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}\\u200c\\u200d]", s: "[\\t-\\r\\x85\\p{Z}]" }[c] ?? "\\p{" + k.slice(1) + "}", "u"), not = c !== k[0];
+              const hex = n => "\\u" + n.toString(16).padStart(4, "0"); made = "";
+              for (let i = 0, from = -1; i <= 65536; i++) { const on = i < 65536 && of.test(String.fromCharCode(i)) !== not; if (on && from < 0) from = i; else if (!on && from >= 0) { made += hex(from) + (i - 1 > from ? "-" + hex(i - 1) : ""); from = -1; } }
+              $rxSets.set(k, made); return made;
+            };
+            const $rxNone = { ok: false, v: "", i: 0, name: "0", g: null, next: () => $rxNone };
+            $rxNone.g = [$rxNone];
+            const $rxGroup = (g, k) => (typeof k === "number" ? g[k] : g.find(x => x.name === k)) ?? $rxNone;
+            const $rxNth = (l, i) => { if (i < 0 || i >= l.length) throw new Error("Specified argument was out of the range of valid values. (Parameter 'i')"); return l[i]; };
+            const $rxFill = (m, t) => t.replace(/\$(?:(\d+)|\{(\w+)\}|([$&`'+_]))/g, (all, n, name, c) => {
+              if (c) return c === "$" ? "$" : c === "&" ? m.v : c === "`" ? m.s.slice(0, m.i) : c === "'" ? m.s.slice(m.i + m.v.length) : c === "_" ? m.s : m.g[m.g.length - 1].v;
+              const g = n !== void 0 || /^\d+$/.test(name) ? m.g[+(n ?? name)] : m.g.find(x => x.name === name); return g ? g.v : all;
+            });
+            const $rxs = new Map();
+            const $rx = (src, groups, text) => { let r = $rxs.get(src + "\0" + text); if (!r) $rxs.set(src + "\0" + text, r = new $Rx(src, groups, text)); return r; };
+            const $Rx = class {
+              constructor(src, groups, text) { this.src = src.replace(/\x01(.*?)\x02/g, (_, k) => $rxSet(k)); this.r = new RegExp(this.src, "g"); this.groups = groups; this.text = text; }
+              at(s, from) {
+                $notNull(s, "input"); this.r.lastIndex = from; const m = this.r.exec(s); if (!m) return $rxNone;
+                const made = { ok: true, v: m[0], i: m.index, name: "0", s, g: null, next: () => made.v ? this.at(s, made.i + made.v.length) : made.i < s.length ? this.at(s, made.i + 1) : $rxNone };
+                const g = made.g = [made], src = this.src;
+                this.groups.forEach(([n, name], k) => { const v = m[k + 1]; g[n] = v === void 0 ? { ok: false, v: "", i: 0, name } : { ok: true, v, name, get i() { const r = new RegExp(src, "dg"); r.lastIndex = made.i; return r.exec(s).indices[k + 1][0]; } }; });
+                return made;
+              }
+              all(s) { const l = []; for (let m = this.at(s, 0); m.ok; m = m.next()) l.push(m); return l; }
+              replace(s, by, n = -1) {
+                $notNull(s, "input"); $notNull(by, typeof by === "function" ? "evaluator" : "replacement");
+                if (n < -1) throw new Error("Count cannot be less than -1. (Parameter 'count')");
+                let out = "", at = 0; for (let m = this.at(s, 0); m.ok && n-- !== 0; m = m.next()) { out += s.slice(at, m.i) + (typeof by === "function" ? by(m) ?? "" : $rxFill(m, by)); at = m.i + m.v.length; }
+                return out + s.slice(at);
+              }
+              split(s, n = 0) {
+                $notNull(s, "input"); if (n < 0) throw new Error("Count cannot be less than -1. (Parameter 'count')");
+                if (n === 1) return [s]; const l = []; let at = 0, left = n - 1;
+                for (let m = this.at(s, 0); m.ok; m = m.next()) { l.push(s.slice(at, m.i)); at = m.i + m.v.length; for (const g of m.g.slice(1)) if (g.ok) l.push(g.v); if (--left === 0) break; }
+                l.push(s.slice(at)); return l;
+              }
+            };
+            const $rxEscape = s => $notNull(s, "str").replace(/[\\*+?|{[()^$.# \t\n\f\r]/g, c => "\\" + ({ "\t": "t", "\n": "n", "\f": "f", "\r": "r" }[c] ?? c));
+            // Task.WhenAny: the first that finishes, whether it failed or not.
+            const $whenAny = ts => {
+              const a = [...$notNull(ts, "tasks")];
+              if (!a.length) throw new Error("The tasks argument contains no tasks. (Parameter 'tasks')");
+              if (a.some(t => t == null)) throw new Error("The tasks argument included a null value. (Parameter 'tasks')");
+              return new Promise(ok => a.forEach(t => Promise.resolve(t).then(() => ok({ task: t }), () => ok({ task: t }))));
+            };
+            const $fillPart = (a, v, i, n) => {
+              if (i < 0 || i > $notNull(a, "array").length) throw new Error("Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'startIndex')");
+              if (n < 0 || i > a.length - n) throw new Error("Count must be positive and count must refer to a location within the string/array/collection. (Parameter 'count')");
+              a.fill(v, i, i + n);
+            };
+            // An Index: a number, ~ of it from the end.
+            const $index = (n, end) => { if (n < 0) throw $ex("ArgumentOutOfRangeException", new Error("Non-negative number required. (Parameter 'value')")); return end ? ~n : n; };
+            const $ends = i => i < 0 ? [~i, true] : [i, false];
+            const $placed = (a, i) => i < 0 ? a.length - ~i : i;
+            const $indexText = i => i < 0 ? "^" + ~i : String(i);
+            const $offset = (r, n) => { const i = $placed({ length: n }, r.Start), j = $placed({ length: n }, r.End); if (i < 0 || j > n || i > j) throw new Error("Specified argument was out of the range of valid values. (Parameter 'length')"); return { Item1: i, Item2: j - i }; };
+            // TimeSpan.Parse: [-]d, [-][d.]h:m[:s[.f]], [-]d:h:m:s[.f]
+            const $tsParse = (s, inv) => {
+              $notNull(s, "input");
+              const d = $culture(inv).d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), bad = $ex("FormatException", new Error("String '" + s + "' was not recognized as a valid TimeSpan."));
+              const m = new RegExp("^\\s*(-?)(?:(\\d+)|(?:(\\d+)(?:\\.|:(?=\\d+:\\d+:\\d+)))?(\\d+):(\\d+)(?::(\\d+)(?:(?:\\.|" + d + ")(\\d+))?)?)\\s*$").exec(s);
+              if (!m) throw bad;
+              const [, neg, only, days = only ?? "0", h = "0", mi = "0", sec = "0", f = "0"] = m;
+              if (days.replace(/^0+/, "").length > 8 || +days > 10675199 || +h > 23 || +mi > 59 || +sec > 59 || f.length > 7) throw $ex("OverflowException", new Error("The TimeSpan string '" + s + "' could not be parsed because at least one of the numeric components is out of range or contains too many digits."));
+              const ticks = ((BigInt(days) * 24n + BigInt(h)) * 60n + BigInt(mi)) * 600000000n + BigInt(sec) * 10000000n + BigInt(f.padEnd(7, "0"));
+              if (ticks > 9223372036854775807n + (neg ? 1n : 0n)) throw $ex("OverflowException", new Error("The TimeSpan string '" + s + "' could not be parsed because at least one of the numeric components is out of range or contains too many digits."));
+              return neg ? -ticks : ticks;
+            };
+            // ---- small members (Everyday)
+            const $clearArray = (a, zero, i = 0, n = $notNull(a, "array").length) => { if (i < 0 || n < 0 || i > a.length - n) throw new Error("Index was outside the bounds of the array."); for (let k = i; k < i + n; k++) a[k] = zero(); };
+            const $toInt32 = x => { let r = Math.round(x); if (Math.abs(x % 1) === 0.5 && r % 2) r--; if (!(r >= -2147483648 && r <= 2147483647)) throw $tooBig("Int32"); return r + 0; };
+            const $toChar = n => { if (n < 0 || n > 65535) throw $tooBig("Char"); return String.fromCharCode(n); };
+            const $badBase = () => new Error("Invalid Base.");
+            const $toBase = (n, b, bits) => { if (![2, 8, 10, 16].includes(b)) throw $badBase(); return b === 10 ? String(n) : (n >>> 0).toString(b); };
+            const $fromBase = (s, b) => {
+              if (![2, 8, 10, 16].includes(b)) throw $badBase();
+              if (s == null) return 0;
+              if (b === 10) return $parseInt(s, true);
+              if (!s) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values. (Parameter 'Index was out of range. Must be non-negative and less than the size of the collection.')"));
+              if (s[0] === "-") throw new Error("String cannot contain a minus sign if the base is not 10.");
+              const t = b === 16 ? s.replace(/^0[xX]/, "") : s, d = "0123456789abcdef".slice(0, b);
+              if (!t || !d.includes(t[0].toLowerCase())) throw new Error("Could not find any recognizable digits.");
+              if ([...t].some(c => !d.includes(c.toLowerCase()))) throw new Error("Additional non-parsable characters are at the end of the string.");
+              const n = parseInt(t, b); if (n > 4294967295) throw new Error("Value was either too large or too small for a UInt32."); return n | 0;
+            };
+            const $fromHex = s => { $notNull(s, "s"); if (s.length % 2) throw new Error("The input is not a valid hex string as its length is not a multiple of 2."); if (/[^\da-fA-F]/.test(s)) throw new Error("The input is not a valid hex string as it contains a non-hex character."); return (s.match(/../g) ?? []).map(x => parseInt(x, 16)); };
+            const $parseSmall = (type, lo, hi) => (s, inv) => { let n; try { n = $parseLong(s, inv); } catch (e) { throw /Int64/.test(e.message) ? $tooBig(type) : e; } if (n < lo || n > hi) throw $tooBig(type); return Number(n); };
+            const $parseHex = (type, signed, bits, only) => s => {
+              if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
+              const t = only ? s : s.replace(/\0+$/, "").replace($ws, "");
+              if (!/^[\da-fA-F]+$/.test(t)) throw $bad(s);
+              const h = t.replace(/^0+(?=.)/, ""); if (h.length > bits / 4) throw $tooBig(type);
+              const n = parseInt(h, 16); return signed && n >= 2 ** (bits - 1) ? n - 2 ** bits : n;
+            };
+            const $enumHex = (n, w) => n == null ? "" : (n >>> 0).toString(16).toUpperCase().padStart(8, "0").slice(-w);
+            // A Guid's text in its forms N, D, B and P and X; null when it isn't one.
+            const $guidRead = s => {
+              if (s == null) return null;
+              const x = /^\{0x([\da-f]{1,8}),0x([\da-f]{1,4}),0x([\da-f]{1,4}),\{((?:0x[\da-f]{1,2},){7}0x[\da-f]{1,2})\}\}$/i.exec(s.replace(/\s/g, ""));
+              if (x) { const b = x[4].split(",").map(y => y.slice(2).padStart(2, "0")).join(""); return (x[1].padStart(8, "0") + "-" + x[2].padStart(4, "0") + "-" + x[3].padStart(4, "0") + "-" + b.slice(0, 4) + "-" + b.slice(4)).toLowerCase(); }
+              const t = s.replace($ws, ""), m = /^(?:([\da-f]{32})|([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})|\{([\da-f-]{36})\}|\(([\da-f-]{36})\))$/i.exec(t), h = m && (m[1] ?? m[2] ?? m[3] ?? m[4]).toLowerCase();
+              if (!h || !m[1] && !/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/.test(h)) return null;
+              return m[1] ? h.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5") : h;
+            };
+            const $guidParse = (s, p = "input") => {
+              $notNull(s, p); const g = $guidRead(s); if (g) return g;
+              const t = s.replace($ws, ""), inner = /^[({]/.test(t), d = inner ? t.slice(1, -1) : t;
+              throw $ex("FormatException", new Error(!t || !t.includes("-") && !inner && t.length !== 32 ? "Unrecognized Guid format." : t[0] === "{" && !t.includes("-") ? "Expected {0xdddddddd, etc}."
+                : !t.includes("-") && !inner ? "Guid string should only contain hexadecimal characters." : t.length !== (inner ? 38 : 36) || inner && t.at(-1) !== (t[0] === "{" ? "}" : ")") ? "Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)."
+                : /^.{8}-.{4}-.{4}-.{4}-/.test(d) ? "Guid string should only contain hexadecimal characters." : "Dashes are in the wrong position for GUID parsing."));
+            };
+            const $guidText = (g, f) => { switch ((f || "D").toUpperCase()) { case "D": return g; case "N": return g.replace(/-/g, ""); case "B": return "{" + g + "}"; case "P": return "(" + g + ")"; case "X": { const [a, b, c, d, e] = g.split("-"); return "{0x" + a + ",0x" + b + ",0x" + c + ",{" + (d + e).match(/../g).map(x => "0x" + x).join(",") + "}}"; } } throw new Error("Format string can be only \"D\", \"d\", \"N\", \"n\", \"P\", \"p\", \"B\", \"b\", \"X\" or \"x\"."); };
+            const $search = (a, x, order) => { let lo = 0, hi = a.length - 1; while (lo <= hi) { const i = lo + (hi - lo >> 1), c = order(a[i], x); if (c === 0) return i; if (c < 0) lo = i + 1; else hi = i - 1; } return ~lo; };
+            const $qTakeRange = (s, a, ae, b, be) => { s = $qSrc(s); return $qLazy(() => { const l = [...$each(s)], n = l.length, i = Math.max(0, ae ? n - a : a), j = Math.min(n, be ? n - b : b); return l.slice(i, Math.max(i, j))[Symbol.iterator](); }); };
+            const $qAtEnd = (s, n, or) => { const l = [...$each($qSrc(s))], i = l.length - n; if (i >= 0 && i < l.length) return l[i]; if (or) return or[0]; throw new Error((Array.isArray(s) ? "Index was out of range. Must be non-negative and less than the size of the collection." : "Specified argument was out of the range of valid values.") + " (Parameter 'index')"); };
+            const $chk = (n, lo, hi) => { if (!(n >= lo && n <= hi)) throw new Error("Arithmetic operation resulted in an overflow."); return n + 0; };
+            const $chkTo = (x, lo, hi, big) => { if (typeof x === "number") x = Math.trunc(x); if (!(x >= lo && x <= hi)) throw new Error("Arithmetic operation resulted in an overflow."); return big ? BigInt(x) : Number(x) + 0; };
+            // An array of more dimensions: its sizes and its items, row by row.
+            const $Grid = class {
+              constructor(d, a) { this.d = d; this.a = a; }
+              get length() { return this.a.length; }
+              at(i) { let k = 0; for (let n = 0; n < i.length; n++) { if (i[n] < 0 || i[n] >= this.d[n]) throw new Error("Index was outside the bounds of the array."); k = k * this.d[n] + i[n]; } return k; }
+              [Symbol.iterator]() { return this.a[Symbol.iterator](); }
+            };
+            const $newGrid = (zero, ...d) => { if (d.some(n => n < 0)) throw new Error("Arithmetic operation resulted in an overflow."); return new $Grid(d, Array.from({ length: d.reduce((a, b) => a * b, 1) }, zero)); };
+            const $gridAt = (g, ...i) => g.a[g.at(i)];
+            const $gridPut = (g, ...i) => { const v = i.pop(); g.a[g.at(i)] = v; };
+            const $gridSize = (g, n) => { const d = $self(g).d ?? [g.length]; if (n < 0 || n >= d.length) throw new Error("Index was outside the bounds of the array."); return d[n]; };
+            // Tasks: an async iterator's sequence, a task ended by hand, cancellation.
+            const $later = f => ({ [Symbol.asyncIterator]: f });
+            const $failed = e => { const p = Promise.reject($notNull(e, "exception")); p.catch(() => {}); return p; };
+            const $Tcs = class {
+              constructor() { this.task = new Promise((y, n) => { this.y = y; this.n = n; }); this.task.catch(() => {}); }
+              end(ok, v, must) { if (this.did) { if (must) throw $ex("InvalidOperationException", new Error("An attempt was made to transition a task to a final state when it had already completed.")); return false; } this.did = true; ok ? this.y(v) : this.n(v); return true; }
+            };
+            const $Cts = class {
+              constructor(ms) { this.on = false; this.f = new Set(); if (ms !== void 0) this.after(ms); }
+              cancel() { if (this.on) return; this.on = true; clearTimeout(this.t); for (const f of [...this.f]) f(); this.f.clear(); }
+              after(ms) { clearTimeout(this.t); if (ms >= 0 && !this.on) this.t = setTimeout(() => this.cancel(), ms); }
+              stop() { clearTimeout(this.t); }
+              check() { if (this.on) throw $ex("OperationCanceledException", new Error("The operation was canceled.")); }
+            };
+            const $noToken = new $Cts();
+            const $delayed = (ms, c) => new Promise((y, n) => {
+              const no = () => { clearTimeout(t); n($ex("System.Threading.Tasks.TaskCanceledException", new Error("A task was canceled."))); };
+              let t; if (c.on) return no();
+              t = ms < 0 ? 0 : setTimeout(() => { c.f.delete(no); y(); }, ms); c.f.add(no);
+            });
+            // Comparers: a and b's order as a function, a StringComparer's with what equal texts share.
+            const $scOrdinal = Object.assign((a, b) => $ordinal(a, b), { key: v => v });
+            const $scAnyCase = Object.assign((a, b) => $ordinal(a, b, true), { key: v => $ci(v) });
+            const $scKey = c => $notNull(c, "comparer").key;
+            const $stat = (get, set) => ({ get v() { return get(); }, set v(x) { set(x); } });
+            const $clone = o => Object.defineProperties({}, Object.getOwnPropertyDescriptors(o));
             const $indexed = (get, set, o, ...a) => ({ get v() { return get($self(o), ...a); }, set v(x) { set($self(o), ...a, x); } });
             const $arrCopy = (a, i, b, j, n, each, list) => {
               $notNull(a, "sourceArray"); const bad = m => $ex("ArgumentException", new Error(m)), short = (s, p) => bad(s + " array was not long enough. Check the " + s.toLowerCase() + " index, length, and the array's lower bounds. (Parameter '" + p + "')");
@@ -335,6 +523,8 @@ namespace Blazor.AutoGen.Generator
               insert(i, t) { if (i < 0 || i > this.s.length) throw new Error("Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')"); this.s = this.s.slice(0, i) + t + this.s.slice(i); return this; }
               remove(i, n) { $nonNeg(n, "length"); $nonNeg(i, "startIndex"); if (n > this.s.length - i) throw new Error("Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'length')"); this.s = this.s.slice(0, i) + this.s.slice(i + n); return this; }
               sub(i, n) { return $sub(this.s, i, n); }
+              at(i) { if (i < 0 || i >= this.s.length) throw new Error("Index was outside the bounds of the array."); return this.s[i]; }
+              put(i, c) { if (i < 0 || i >= this.s.length) throw new Error("Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')"); this.s = this.s.slice(0, i) + c + this.s.slice(i + 1); }
               $js() { return this.s; }
             };
             const $Deque = class {
