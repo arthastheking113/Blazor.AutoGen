@@ -24,7 +24,7 @@ namespace Blazor.AutoGen.Generator
             var level = Level(m);
             var overloaded = m.ContainingType.GetMembers(m.Name).OfType<IMethodSymbol>()
                 .Any(x => x.MethodKind == MethodKind.Ordinary && !x.IsGenericMethod && Level(x) >= level && !SymbolEqualityComparer.Default.Equals(x, m) && !IsOtherPart(x, m));
-            return overloaded ? m.Name + "$" + string.Join("$", m.Parameters.Select(p => Plain(TypeKey(p.Type)))) : m.Name;
+            return overloaded ? m.Name + "$" + string.Join("$", m.Parameters.Select(p => Plain(TypeKey(p.Type)) + (p.RefKind == RefKind.None ? "" : "_r"))) : m.Name;
 
             static int Level(IMethodSymbol m) => m.DeclaredAccessibility switch { Accessibility.Public => 2, Accessibility.Internal => 1, _ => 0 };
             static bool IsOtherPart(IMethodSymbol a, IMethodSymbol b) =>
@@ -84,7 +84,7 @@ namespace Blazor.AutoGen.Generator
                         if (model.GetSymbolInfo(name, ct).Symbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ReducedExtension, IsGenericMethod: true } m || !IsClientOnly(m.ContainingType)) continue;
                         m = m.ReducedFrom is null ? m : m.GetConstructedReducedFrom() ?? m;
                         var key = InstanceKey(m);
-                        if (found.Count >= MaxInstances || found.ContainsKey(key) || m.TypeArguments.Any(HasNoName)) continue;
+                        if (found.Count >= MaxInstances || found.ContainsKey(key) || m.TypeArguments.Any(HasNoName) || m.TypeArguments.Any(t => Depth(t) > 10)) continue;
                         if (m.OriginalDefinition.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<MethodDeclarationSyntax>()
                             .FirstOrDefault(d => d.Body is not null || d.ExpressionBody is not null) is not { } declaration) continue;
                         var made = new Instance
@@ -103,6 +103,9 @@ namespace Blazor.AutoGen.Generator
             }
             return (compilation, found);
         }
+
+        // How deep types are in types: a method that calls itself with a List<T> of its T has no last one.
+        private static int Depth(ITypeSymbol t) => t is IArrayTypeSymbol a ? 1 + Depth(a.ElementType) : t is INamedTypeSymbol { TypeArguments.Length: > 0 } n ? 1 + n.TypeArguments.Max(Depth) : 0;
 
         // An anonymous type, or one that holds one (or a type parameter), can't be written in C#.
         private static bool HasNoName(ITypeSymbol t) => t switch
@@ -156,6 +159,21 @@ namespace Blazor.AutoGen.Generator
             public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node) =>
                 Argument(node) is { } t ? SyntaxFactory.ParseTypeName(TypeText(t)).WithTriviaFrom(node) : base.VisitIdentifierName(node);
 
+            private bool NoValue(ExpressionSyntax e) => _model.GetConstantValue(e, _ct) is { HasValue: true, Value: null } || e.IsKind(SyntaxKind.DefaultLiteralExpression);
+
+            // a == b of T's compares references, whatever == the type defines: C# chose it by T.
+            public override SyntaxNode? VisitBinaryExpression(BinaryExpressionSyntax node)
+            {
+                var visited = base.VisitBinaryExpression(node);
+                if (visited is not BinaryExpressionSyntax b || !(node.IsKind(SyntaxKind.EqualsExpression) || node.IsKind(SyntaxKind.NotEqualsExpression)) || NoValue(node.Left) || NoValue(node.Right)) return visited;
+                if (_model.GetTypeInfo(node.Left, _ct).Type is not ITypeParameterSymbol && _model.GetTypeInfo(node.Right, _ct).Type is not ITypeParameterSymbol) return visited;
+                if (_model.GetSymbolInfo(node, _ct).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }) return visited;
+                var call = (InvocationExpressionSyntax)SyntaxFactory.ParseExpression("object.ReferenceEquals(a, b)");
+                call = call.WithArgumentList(SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(new[] { SyntaxFactory.Argument(b.Left.WithoutTrivia()), SyntaxFactory.Argument(b.Right.WithoutTrivia()) })));
+                ExpressionSyntax made = node.IsKind(SyntaxKind.EqualsExpression) ? call : SyntaxFactory.PrefixUnaryExpression(SyntaxKind.LogicalNotExpression, call);
+                return SyntaxFactory.ParenthesizedExpression(made).WithTriviaFrom(node);
+            }
+
             // T? of a T without 'struct' is T itself for a value type: int, not int?.
             public override SyntaxNode? VisitNullableType(NullableTypeSyntax node)
             {
@@ -176,6 +194,13 @@ namespace Blazor.AutoGen.Generator
                     ? visited.WithAdditionalAnnotations(new SyntaxAnnotation(OriginKind, node.SpanStart.ToString(CultureInfo.InvariantCulture) + "," + node.Span.Length.ToString(CultureInfo.InvariantCulture)))
                     : visited;
             }
+        }
+
+        // The method an override overrides, first of all.
+        private static IMethodSymbol First(IMethodSymbol m)
+        {
+            while (m.OverriddenMethod is { } up) m = up;
+            return m;
         }
 
         private Instance? InstanceOf(SyntaxTree tree) => _instances.Count == 0 ? null : _instances.Values.FirstOrDefault(i => i.Tree == tree);
@@ -210,8 +235,10 @@ namespace Blazor.AutoGen.Generator
                     if (call.GetAnnotations(OriginKind).Select(a => a.Data).FirstOrDefault()?.Split(',') is not { Length: 2 } at) continue;
                     var written = original.FindNode(new Microsoft.CodeAnalysis.Text.TextSpan(int.Parse(at[0], CultureInfo.InvariantCulture), int.Parse(at[1], CultureInfo.InvariantCulture)), getInnermostNodeForTie: false)
                         .DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault();
-                    if (written is not null && _model.GetSymbolInfo(call, _ct).Symbol is IMethodSymbol now && originalModel.GetSymbolInfo(written, _ct).Symbol is IMethodSymbol then
-                        && IsClientOnly(then.ContainingType) && !SymbolEqualityComparer.Default.Equals((now.ReducedFrom ?? now).OriginalDefinition, (then.ReducedFrom ?? then).OriginalDefinition))
+                    if (written is null || _model.GetSymbolInfo(call, _ct).Symbol is not IMethodSymbol now || originalModel.GetSymbolInfo(written, _ct).Symbol is not IMethodSymbol then) continue;
+                    if (!then.IsStatic && then.ContainingType.TypeKind == TypeKind.Class && IsAppCode(then.ContainingType) && !SymbolEqualityComparer.Default.Equals(First(now).OriginalDefinition, First(then).OriginalDefinition))
+                        Error(call, $"C# calls '{then.ContainingType.Name}.{then.Name}', chosen for the type parameter, and '{now.ContainingType.Name}' hides it with its own; give them different names");
+                    if (IsClientOnly(then.ContainingType) && !SymbolEqualityComparer.Default.Equals((now.ReducedFrom ?? now).OriginalDefinition, (then.ReducedFrom ?? then).OriginalDefinition))
                         Error(call, "C# calls the overload chosen for a type parameter, not for the type it stands for; give the overloads different names");
                 }
                 if (_model.GetDeclaredSymbol(declaration, _ct) is { } m) Method(m, body, i.Js);

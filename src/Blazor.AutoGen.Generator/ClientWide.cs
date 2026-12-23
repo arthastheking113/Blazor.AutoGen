@@ -18,18 +18,21 @@ namespace Blazor.AutoGen.Generator
               : /^(Value was either too large or too small|Arithmetic operation resulted in an overflow|Negating the minimum value|TimeSpan overflowed|The duration cannot be returned)/.test(m) ? "OverflowException"
               : /^(The JSON value could not be converted|JSON deserialization for type)/.test(m) || e instanceof SyntaxError ? "System.Text.Json.JsonException" : /^(Sequence contains|Collection was modified|Nullable object must have a value|Queue empty|Stack empty|Unable to sort|Each parameter in the deserialization)/.test(m) ? "InvalidOperationException"
               : /^Non-exhaustive switch expression/.test(m) ? "System.Runtime.CompilerServices.SwitchExpressionException" : /^(HTTP \d+$|Failed to fetch|NetworkError|Load failed)/.test(m) ? "System.Net.Http.HttpRequestException"
-              : /^(An item with the same key|Offset and length were out of bounds|'[^]*' cannot be greater than|\.NET number values|TimeSpan does not accept|The string being searched|String cannot be of zero length|Value of flags)/.test(m) || /\(Parameter '(options|oldValue|offset)'\)$/.test(m) ? "ArgumentException"
+              : /^(An item with the same key|Offset and length were out of bounds|'[^]*' cannot be greater than|\.NET number values|TimeSpan does not accept|The string being searched|String cannot be of zero length|Value of flags)/.test(m) || /\(Parameter '(options|oldValue|offset)'\)$/.test(m) && !/^(Offset must be within|The UTC time)/.test(m) ? "ArgumentException"
               : /\(Parameter '\w*'\)/.test(m) || /un-representable DateTime/.test(m) ? "ArgumentOutOfRangeException" : "Exception")($message(e) ?? "");
             const $isx = (e, types) => types.includes($xt(e));
             // ---- text by a culture's rules, which are ICU's in .NET and in Intl. how: 0 the browser's language, 1 ignoring case, 2 and 3 the invariant
             // culture's (the root order, which English has).
             const $colls = [];
             const $coll = how => $colls[how] ??= new Intl.Collator(how & 2 ? "en" : void 0, how & 1 ? { sensitivity: "accent" } : {});
-            const $collate = (a, b, how = 0) => a == null || b == null ? (b == null) - (a == null) : a === b ? 0 : Math.sign($coll(how).compare(a, b));
+            // (Ignoring case, .NET still tells hiragana from katakana, and wide letters from narrow ones, which ICU ignores with it.)
+            const $wide = /[\u3000-\u30ff\uff00-\uffee]/;
+            const $cmp = (a, b, how) => $coll(how).compare(a, b) || (how & 1 && ($wide.test(a) || $wide.test(b)) ? $coll(how & 2).compare(a.toLowerCase(), b.toLowerCase()) : 0);
+            const $collate = (a, b, how = 0) => a == null || b == null ? (b == null) - (a == null) : a === b ? 0 : Math.sign($cmp(a, b, how));
             // IndexOf (0), LastIndexOf (1), StartsWith (2) and EndsWith (3): a match is a slice the culture finds equal; it neither starts nor
             // ends before an accent of the letter before, and starts after what it ignores (a soft hyphen).
             const $cfind = (s, v, way, how, from) => {
-              const l = s.length; $notNull(v, "value"); const c = $coll(how), eq = (x, y) => c.compare(x, y) === 0;
+              const l = s.length; $notNull(v, "value"); const eq = (x, y) => $cmp(x, y, how) === 0;
               if (from !== undefined) { if (from < 0 || from > l) throw new Error("Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'startIndex')"); const r = $cfind(s.slice(from), v, way, how); return r < 0 ? r : r + from; }
               if (eq(v, "")) return way > 1 ? true : way ? l : 0;
               const edge = i => i === 0 || i === l || !/^\p{M}/u.test(s.slice(i)), ends = i => { for (let j = i; j <= l; j++) if (edge(j) && eq(s.slice(i, j), v)) return true; return false; };
@@ -64,7 +67,7 @@ namespace Blazor.AutoGen.Generator
               return n;
             };
             const $ldec = (x, n, inv) => x == null ? "" : (x < 0 ? $culture(inv).m : "") + (x < 0 ? -x : x).toString().padStart(n, "0");
-            const $lhex = (x, n, up) => { if (x == null) return ""; const t = $u64(x).toString(16).padStart(n, "0"); return up ? t.toUpperCase() : t; };
+            const $lhex = (x, n, up, base = 16) => { if (x == null) return ""; const t = $u64(x).toString(base).padStart(n, "0"); return up ? t.toUpperCase() : t; };
             // ---- decimal: m / 10^s, m a BigInt of 96 bits, s from 0 to 28. (n: a zero with a minus sign.)
             const $Dec = class { constructor(m, s, n) { this.m = m; this.s = s; if (n && !m) this.n = 1; } $js() { return $d2dbl(this); } };
             const $dmax = (BigInt(1) << BigInt(96)) - BigInt(1);
@@ -85,10 +88,14 @@ namespace Blazor.AutoGen.Generator
             const $dneg = d => d == null ? d : new $Dec(-d.m, d.s, !d.m && !d.n);
             const $dadd = (a, b) => { const s = Math.max(a.s, b.s); return $dfit(a.m * $p10(s - a.s) + b.m * $p10(s - b.s), s); };
             const $dsub = (a, b) => $dadd(a, $dneg(b));
-            const $dmul = (a, b) => $dfit(a.m * b.m, a.s + b.s);
+            const $dmul = (a, b) => {
+              // .NET has a short way for two of 32 bits, whose zero keeps its scale (and sign); the long one's is a plain 0.
+              const m = a.m * b.m, s = a.s + b.s, small = x => $babs(x) >> BigInt(32) === BigInt(0);
+              return (small(a.m) && small(b.m) ? s > 47 : !m) ? new $Dec(m * BigInt(0), 0) : $dfit(m, s, (a.m < 0 || !!a.n) !== (b.m < 0 || !!b.n));
+            };
             const $ddiv = (a, b) => {
               if (!b.m) throw new Error("Attempted to divide by zero.");
-              const neg = a.m < 0 !== b.m < 0, d = $babs(b.m); let n = $babs(a.m), s = a.s - b.s;
+              const neg = (a.m < 0 || !!a.n) !== b.m < 0, d = $babs(b.m); let n = $babs(a.m), s = a.s - b.s;
               if (s < 0) { n *= $p10(-s); s = 0; }
               if (n / d > $dmax) throw $tooBig("Decimal");
               if (n % d) {
@@ -99,7 +106,7 @@ namespace Blazor.AutoGen.Generator
                 while (s && !(q % BigInt(10))) { q /= BigInt(10); s--; }
                 return new $Dec(neg ? -q : q, s);
               }
-              const q = n / d; return new $Dec(neg ? -q : q, s);
+              const q = n / d; return new $Dec(neg ? -q : q, s, neg);
             };
             const $drem = (a, b) => {
               if (!b.m) throw new Error("Attempted to divide by zero.");
@@ -112,8 +119,9 @@ namespace Blazor.AutoGen.Generator
             const $dkey = d => { if (d == null) return null; let m = d.m, s = d.s; while (s && !(m % BigInt(10))) { m /= BigInt(10); s--; } return m + "/" + s; };
             // mode: MidpointRounding's; the scale never grows.
             const $dround = (d, n = 0, mode = 0) => {
-              if (d == null || d.s <= n && n >= 0) return d;
+              if (d == null) return d;
               if (n < 0 || n > 28) throw new Error("Decimal can only round to between 0 and 28 digits of precision. (Parameter 'decimals')");
+              if (d.s <= n) return d;
               const p = $p10(d.s - n), a = $babs(d.m), q = a / p, r = a % p, t = r * BigInt(2), one = BigInt(1), neg = d.m < 0;
               const up = !r ? false : mode === 0 ? t > p || t === p && q % BigInt(2) : mode === 1 ? t >= p : mode === 2 ? false : mode === 3 ? neg : !neg;
               const m = up ? q + one : q; return new $Dec(neg ? -m : m, n, neg || d.n);
@@ -121,6 +129,7 @@ namespace Blazor.AutoGen.Generator
             const $dabs = d => new $Dec($babs(d.m), d.s);
             // From an integer, a long or its own text (a constant's); from a double or float (f) by .NET's 15 (or 7) digits.
             const $d = x => { if (x == null) return x; if (typeof x !== "string") return new $Dec(BigInt(x), 0); const [i, f = ""] = x.split("."); return new $Dec(BigInt(i.replace("-", "") + f) * BigInt(x[0] === "-" ? -1 : 1), f.length, x[0] === "-"); };
+            const $e10 = n => Number("1e" + n); // (10 ** 23 is another double)
             const $dbl2d = (x, f) => {
               if (x == null) return x;
               const over = () => $tooBig("Decimal"), digits = f ? 7 : 15;
@@ -130,7 +139,7 @@ namespace Blazor.AutoGen.Generator
               if (!v || e < -94) return new $Dec(BigInt(0), 0);
               if (e > 96) throw over();
               let p = digits - 1 - (e * 19728 >> 16);
-              if (p >= 0) { p = Math.min(p, 28); v *= 10 ** p; } else if (p !== -1 || v >= 10 ** digits) v /= 10 ** -p; else p = 0;
+              if (p >= 0) { p = Math.min(p, 28); v *= $e10(p); } else if (p !== -1 || v >= 10 ** digits) v /= 10 ** -p; else p = 0;
               if (v < 10 ** (digits - 1) && p < 28) { v *= 10; p++; }
               let m = Math.floor(v); const r = v - m;
               if (r > 0.5 || r === 0.5 && m % 2) m++;
@@ -140,7 +149,7 @@ namespace Blazor.AutoGen.Generator
               else for (let k = Math.min(p, digits - 1); k > 0 && !(b % BigInt(10)); k--) { b /= BigInt(10); p--; }
               return new $Dec(x < 0 ? -b : b, p);
             };
-            const $d2dbl = d => { if (d == null) return d; const a = $babs(d.m), l = BigInt(64), v = ($bn(a & (BigInt(1) << l) - BigInt(1)) + $bn(a >> l) * 18446744073709551616) / 10 ** d.s; return d.m < 0 || d.n ? -v : v; };
+            const $d2dbl = d => { if (d == null) return d; const a = $babs(d.m), l = BigInt(64), v = ($bn(a & (BigInt(1) << l) - BigInt(1)) + $bn(a >> l) * 18446744073709551616) / $e10(d.s); return d.m < 0 || d.n ? -v : v; };
             // To an integer: its whole part, which must fit (bits, u: unsigned).
             const $d2int = (d, type, bits, u, big) => { if (d == null) return d; const t = d.m / $p10(d.s); if (t !== (u ? BigInt.asUintN(bits, t) : BigInt.asIntN(bits, t))) throw $tooBig(type); return big ? t : Number(t); };
             const $dtext = d => { const a = $babs(d.m).toString().padStart(d.s + 1, "0"); return d.s ? a.slice(0, -d.s) + "." + a.slice(-d.s) : a; };
@@ -151,7 +160,7 @@ namespace Blazor.AutoGen.Generator
               if (/[\d.]\s*[+-]$/.test(t) && !/^[+-]/.test(t)) t = t.slice(-1) + t.slice(0, -1).replace($ws, "");
               const k = t.indexOf(c.d); let i = k < 0 ? t : t.slice(0, k); const f = k < 0 ? "" : t.slice(k + c.d.length);
               if (c.d !== "." && c.g !== "." && t.includes(".") || i.replace(/^[+-]/, "").startsWith(c.g)) throw $bad(s);
-              i = i.split(c.g).join(""); if (c.g === "\u00a0") i = i.replace(/ /g, "");
+              i = i.split(c.g).join(""); if (c.g === "\u00a0") i = i.replace(/(\d) /g, "$1");
               if (!/^[+-]?\d*$/.test(i) || !/^\d*$/.test(f) || !/\d/.test(i + f)) throw $bad(s);
               const neg = i[0] === "-"; return $dfit(BigInt((i.replace(/^[+-]/, "") + f) || "0") * BigInt(neg ? -1 : 1), f.length, neg);
             };
@@ -189,6 +198,12 @@ namespace Blazor.AutoGen.Generator
               const q = $cut(a, s - n - (f === "P" ? 2 : 0), real), neg = neg0 && (real || q > 0), t = q.toString().padStart(n + 1, "0"), i = n ? t.slice(0, -n) : t;
               const body = (f === "F" ? i : $group(i, c)) + (n ? c.d + t.slice(-n) : "");
               return f === "P" ? $percent(inv)(body, neg ? c.m : "") : f === "C" ? neg ? "(\u00a4" + body + ")" : "\u00a4" + body : (neg ? c.m : "") + body;
+            };
+            // G with n digits: the shorter of the plain and the scientific form (e: how to write its E).
+            const $ng = (x, n, e, inv, k) => {
+              const c = $culture(inv), m = /^(-?)(\d)\.?(\d*)E(.)(\d+)$/.exec($nf(x, "E", n - 1, true, k)); if (!m) return $nf(x, "E", 0, inv, k);
+              const d = (m[2] + m[3]).replace(/0+$/, ""), p = m[4] === "-" ? -m[5] : +m[5], sep = (a, b) => a + (b && c.d + b);
+              return (m[1] && c.m) + (p >= n || p < -4 ? sep(d[0], d.slice(1)) + e + (p < 0 ? c.m : c.p) + $pad2(Math.abs(p)) : p < 0 ? sep("0", "0".repeat(-p - 1) + d) : sep(d.slice(0, p + 1).padEnd(p + 1, "0"), d.slice(p + 1)));
             };
             // A custom format ("#,##0.00;(0)"), by .NET's steps (NumberToStringFormat): its section for the value, the places its 0s and
             // #s give, the value rounded to them, then what it says written in turn.
@@ -265,7 +280,7 @@ namespace Blazor.AutoGen.Generator
               $js() { return this.s; }
             };
             const $Deque = class {
-              constructor(st, items) { this.st = st; this.a = items ? [...items] : []; this.h = 0; this[$ver] = 0; }
+              constructor(st, items, copy) { this.st = st; this.a = items ? [...items] : []; if (copy) this.a = this.a.map(copy); this.h = 0; this[$ver] = 0; }
               get length() { return this.a.length - this.h; }
               add(x) { this.a.push(x); this[$ver]++; }
               peek() { if (!this.length) throw new Error((this.st ? "Stack" : "Queue") + " empty."); return this.st ? this.a[this.a.length - 1] : this.a[this.h]; }
@@ -273,7 +288,7 @@ namespace Blazor.AutoGen.Generator
               tryTake(keep, set, d) { const ok = this.length > 0, x = ok ? keep ? this.peek() : this.take() : d; if (set) set(x); return ok; }
               clear() { this.a = []; this.h = 0; this[$ver]++; }
               $js() { return [...this]; }
-              [Symbol.iterator]() { const v = this[$ver]; let i = 0; return { next: () => { if (this[$ver] !== v) throw new Error("Collection was modified after the enumerator was instantiated."); return i < this.length ? { value: this.st ? this.a[this.a.length - 1 - i++] : this.a[this.h + i++], done: false } : { value: undefined, done: true }; } }; }
+              [Symbol.iterator]() { const v = this[$ver]; let i = 0; return { next: () => { if (this[$ver] !== v) throw new Error(this.st ? "Collection was modified after the enumerator was instantiated." : "Collection was modified; enumeration operation may not execute."); return i < this.length ? { value: this.st ? this.a[this.a.length - 1 - i++] : this.a[this.h + i++], done: false } : { value: undefined, done: true }; } }; }
             };
             const $qFromEnd = (s, n, skip) => { s = $qSrc(s); n = Math.max(n, 0); return $qLazy(() => { const a = [...$each(s)], k = Math.max(a.length - n, 0); return (skip ? a.slice(0, k) : a.slice(k))[Symbol.iterator](); }); };
             // ---- LINQ's sums, and the order of decimals

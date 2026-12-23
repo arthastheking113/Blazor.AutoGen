@@ -1049,7 +1049,7 @@ public sealed class ClientOnlyTests
 
     // What the script's Run() gives in node; null without node. Its Intl has the current culture's collation only: the text of numbers
     // and dates is the invariant culture's in these tests, as it is without Intl.
-    private static string? InNode(string bundle, string type)
+    internal static string? InNode(string bundle, string type, string? timeZone = null)
     {
         var file = Path.Combine(Path.GetTempPath(), "bag-same-" + Guid.NewGuid().ToString("N") + ".js");
         var culture = CultureInfo.CurrentCulture.Name is { Length: > 0 } name ? JsLiteral.String(name) : "'en'";
@@ -1058,7 +1058,9 @@ public sealed class ClientOnlyTests
         try
         {
             System.Diagnostics.Process? node;
-            try { node = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("node", "\"" + file + "\"") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false }); }
+            var start = new System.Diagnostics.ProcessStartInfo("node", "\"" + file + "\"") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            if (timeZone is not null) start.Environment["TZ"] = timeZone;
+            try { node = System.Diagnostics.Process.Start(start); }
             catch (System.ComponentModel.Win32Exception) { return null; }
             var errors = node!.StandardError.ReadToEndAsync();
             var written = node.StandardOutput.ReadToEnd();
@@ -2038,7 +2040,7 @@ public sealed class ClientOnlyTests
     [InlineData("can only be called, not passed around", "public static class Server { public static void Save() { } } [ClientOnly] public static partial class Ui { private static void M() => Window.SetTimeout(Server.Save, 10); }")]
     [InlineData("has no JavaScript equivalent", "public static class Config { public static string Url { get; set; } = \"\"; } [ClientOnly] public static partial class Ui { private static string M() => Config.Url; }")]
     [InlineData("only constants and properties", "public static class Config { public static string Url = \"\"; } [ClientOnly] public static partial class Ui { private static string M() => Config.Url; }")]
-    [InlineData("has no JavaScript equivalent", "public class Db { public static Db Instance { get; } = new(); public List<string> Items { get; } = new(); } [ClientOnly] public static partial class Ui { private static int M() => Db.Instance.Items.Count; }")]
+    [InlineData("one for the whole app", "public class Db { public static Db Instance { get; } = new(); public List<string> Items { get; } = new(); } [ClientOnly] public static partial class Ui { private static int M() => Db.Instance.Items.Count; }")]
     [InlineData("has no JavaScript equivalent", "[ClientOnly] public static partial class Ui { private static Task<string> M(System.Net.Http.HttpClient h) => h.GetStringAsync(\"x\"); }")]
     [InlineData("has no JavaScript equivalent", "[ClientOnly] public static partial class Ui { private static ValueTask<object> M(Microsoft.JSInterop.IJSRuntime js) => js.InvokeAsync<object>(\"alert\", new object[0]); }")]
     [InlineData("has no JavaScript equivalent", "[ClientOnly] public static partial class Ui { private static void M() => System.IO.File.WriteAllText(\"a\", \"b\"); }")]
@@ -2395,7 +2397,6 @@ public sealed class ClientOnlyTests
     [InlineData("aren't equal in .NET", "public record R(int X); public record D(int X) : R(X); [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a == b; }")]
     [InlineData("is a field", "public record struct R(int X) { public int F = 1; } [ClientOnly] public static partial class Ui { private static bool M(R a, R b) => a != b; }")]
     [InlineData("MachineName", "public record R(int X) { public override string ToString() => Environment.MachineName; } [ClientOnly] public static partial class Ui { private static string M(R a) => $\"{a}\"; }")]
-    [InlineData("doesn't carry its type", "public class A { } public class B : A { } [ClientOnly] public static partial class Ui { private static string M(A a) => a.ToString()!; }")]
     [InlineData("members of one value", "public enum E { A, B = 0 } [ClientOnly] public static partial class Ui { private static string M(E[] e) => string.Join(\",\", e); }")]
     public void Values_javascript_cant_show_as_dotnet_does_fail_the_build(string reason, string source)
     {

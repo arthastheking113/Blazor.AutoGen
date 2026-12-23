@@ -134,10 +134,40 @@ namespace Blazor.AutoGen.Generator
             if (self is null) self = _self;
             if (self is null) return Error(node, "the object can't be resolved");
             if (self.Length > 0 && self[0] == Binding) { _guard = true; self = self.Substring(1); }
-            var target = type.IsValueType ? self : "$self(" + self + ")";
+            var target = !type.IsValueType ? "$self(" + self + ")" : OnCopy(node, m) ? Copy(type, self) : self;
             var all = new[] { target }.Concat(args);
-            if (Overriding(m, node) is not { } table) return OwnMethod(m, node) is { } own ? own + "(" + string.Join(", ", all) + ")" : "undefined";
+            // base.M() is the base's own, whatever the object is.
+            var atBase = node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } };
+            if (atBase || Overriding(m, node) is not { } table) return OwnMethod(m, node) is { } own ? own + "(" + string.Join(", ", all) + ")" : "undefined";
             return table.Length == 0 ? "undefined" : "$virtual(" + table + ", " + string.Join(", ", all) + ")";
+        }
+
+        // Whether a struct's method that may change it is called on a copy: of what a property or an indexer gives, not on a variable
+        // or an array's element. (What a call gives is a copy already.)
+        private bool OnCopy(SyntaxNode call, IMethodSymbol m)
+        {
+            if (m.IsReadOnly || m.ContainingType.IsReadOnly) return false;
+            var receiver = call is InvocationExpressionSyntax inv ? inv.Expression switch
+            {
+                MemberAccessExpressionSyntax ma => ma.Expression,
+                MemberBindingExpressionSyntax => call.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault()?.Expression,
+                _ => null,
+            } : null;
+            if (receiver is null || Fresh(receiver)) return false;
+            return call is InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax } || !IsVariable(receiver);
+
+            bool IsVariable(ExpressionSyntax e)
+            {
+                e = UnwrapParens(e);
+                if (e is ThisExpressionSyntax or BaseExpressionSyntax) return true;
+                if (e is ElementAccessExpressionSyntax ea && _model.GetTypeInfo(ea.Expression, _ct).Type is IArrayTypeSymbol) return true;
+                return _model.GetSymbolInfo(e, _ct).Symbol switch
+                {
+                    ILocalSymbol { IsForEach: false, IsUsing: false } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
+                    IFieldSymbol f => e is not MemberAccessExpressionSyntax ma || f.ContainingType.IsReferenceType || IsVariable(ma.Expression),
+                    _ => false,
+                };
+            }
         }
 
         // { "Circle": $C.$m0, ... }: the method each type has, for one that's overridden (or an interface's). Null when there's only
@@ -153,11 +183,32 @@ namespace Blazor.AutoGen.Generator
             var entries = new List<string>();
             foreach (var (t, method) in methods)
             {
-                if (method is null || !IsDto(method.ContainingType)) { Error(node, $"'{t.Name}' has '{m.Name}' from .NET code that can't be translated"); return ""; }
+                if (method is null || !IsDto(method.ContainingType) && !(method.ContainingType.TypeKind == TypeKind.Interface && IsAppCode(method.ContainingType) && !method.IsAbstract)) { Error(node, $"'{t.Name}' has '{m.Name}' from .NET code that can't be translated"); return ""; }
                 if (OwnMethod(method, node) is not { } own) return "";
                 entries.Add(Str(Tag(t)) + ": " + own);
             }
             return "{ " + string.Join(", ", entries) + " }";
+        }
+
+        // item.Id, of an interface of the app's: the property of the object's own type.
+        private string Through(IPropertySymbol p, string self, bool write, SyntaxNode node)
+        {
+            if (write) return Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set through the interface here; set it on the object's own type");
+            var types = Tagged(p.ContainingType).Where(t => !t.IsAbstract).ToList();
+            if (types.Count == 0) return Error(node, $"no type here implements '{p.ContainingType.Name}'");
+            if (self[0] == Binding) { _guard = true; self = self.Substring(1); }
+            var reads = new List<(string Tag, string Read)>();
+            foreach (var t in types)
+            {
+                if (t.FindImplementationForInterfaceMember(p) is not IPropertySymbol own) return Error(node, $"'{t.Name}' has '{p.Name}' from code that can't be translated");
+                if (own.IsVirtual || own.IsAbstract || own.IsOverride)
+                    own = Bases(t).SelectMany(b => b.GetMembers(own.Name).OfType<IPropertySymbol>()).FirstOrDefault(x => x.IsOverride) ?? own;
+                var read = own.ContainingType.TypeKind != TypeKind.Interface && (IsData(own) || Getter(own)) ? "$o => $o" + Access(own) : Computed(own, node);
+                if (read is null) return "undefined";
+                reads.Add((Str(Tag(t)), read));
+            }
+            return reads.All(r => r.Read == reads[0].Read) && reads[0].Read.StartsWith("$o => $o", StringComparison.Ordinal) ? self + reads[0].Read.Substring(8)
+                : "$virtual({ " + string.Join(", ", reads.Select(r => r.Tag + ": " + r.Read)) + " }, " + self + ")";
         }
 
         private static IMethodSymbol? Override(INamedTypeSymbol type, IMethodSymbol m)
@@ -177,6 +228,32 @@ namespace Blazor.AutoGen.Generator
         // A user-defined operator or conversion: the function of its operands. Null when it isn't a data type's.
         private string? OwnOperator(ISymbol? symbol, SyntaxNode node, params string[] operands) =>
             IsOwnOperator(symbol) && symbol is IMethodSymbol m ? OwnMethod(m, node) is { } own ? own + "(" + string.Join(", ", operands) + ")" : "undefined" : null;
+
+        // A value converted by an operator the app defines: to what the operator takes first, and from what it gives to what's asked
+        // for (long x = money, whose operator gives an int). A null of a nullable type stays null.
+        private string OwnConversion(IMethodSymbol conversion, string code, ITypeSymbol? from, ITypeSymbol? to, SyntaxNode node)
+        {
+            var takes = conversion.Parameters[0].Type;
+            var lifted = IsNullable(from) && !IsNullable(takes) && takes.IsValueType;
+            var value = lifted ? "$a" : code;
+            var given = lifted ? Underlying(from) : from;
+            var operand = Numeric(value, given, takes);
+            if (OwnOperator(conversion, node, operand) is not { } made) return UserOperator(node, conversion) ?? "undefined";
+            var result = Numeric(made, conversion.ReturnType, to);
+            return !lifted ? result : IsNullable(to) || to is { IsReferenceType: true } ? "(($a) => $a == null ? null : " + result + ")(" + code + ")" : "(($a) => " + result + ")($value(" + code + "))";
+
+            // (A standard conversion, explicit in a cast: (long)money, (Money)1.5.)
+            string Numeric(string x, ITypeSymbol? a, ITypeSymbol? b) =>
+                a is null || b is null || SymbolEqualityComparer.Default.Equals(a, b) || !(IsNumeric(a) || IsWide(Underlying(a)) || IsChar(a) || Underlying(a)?.TypeKind == TypeKind.Enum) || !b.IsValueType ? Converted(x, a, b)
+                : _compilation.ClassifyConversion(a, b).IsImplicit ? Converted(x, a, b) : CastValue(node, x, a, b);
+        }
+
+        // The type an operand has once C# has converted it by an operator the app defines; else its own.
+        private ITypeSymbol? TypeOf(ExpressionSyntax e)
+        {
+            var info = _model.GetTypeInfo(e, _ct);
+            return _model.GetConversion(e, _ct) is { IsUserDefined: true, MethodSymbol: { } conversion } && IsAppCode(conversion.ContainingType) ? info.ConvertedType : info.Type;
+        }
 
         // ---------------------------------------------------------------- which type an object is
 
@@ -238,7 +315,16 @@ namespace Blazor.AutoGen.Generator
             "System.IndexOutOfRangeException", "System.InvalidCastException", "System.InvalidOperationException", "System.NullReferenceException", "System.NotSupportedException", "System.NotImplementedException", "System.ObjectDisposedException",
             "System.Collections.Generic.KeyNotFoundException", "System.TimeoutException", "System.UnauthorizedAccessException", "System.OperationCanceledException", "System.Threading.Tasks.TaskCanceledException", "System.ApplicationException",
             "System.IO.IOException", "System.IO.FileNotFoundException", "System.Net.Http.HttpRequestException", "System.Text.Json.JsonException", "System.ComponentModel.DataAnnotations.ValidationException", "System.Runtime.CompilerServices.SwitchExpressionException",
+            "System.IO.DirectoryNotFoundException", "System.IO.EndOfStreamException", "System.IO.PathTooLongException", "System.IO.DriveNotFoundException", "System.IO.FileLoadException", "System.IO.InvalidDataException",
+            "System.Net.WebException", "System.Net.ProtocolViolationException", "System.NotFiniteNumberException", "System.Globalization.CultureNotFoundException", "System.PlatformNotSupportedException", "System.UriFormatException",
+            "System.RankException", "System.ArrayTypeMismatchException", "System.DuplicateWaitObjectException", "System.MissingMemberException", "System.MissingMethodException", "System.MissingFieldException", "System.Security.SecurityException",
         };
+
+        // e.Message == "x" && retry, retries < 3
+        private static bool CantThrow(ExpressionSyntax filter) => filter.DescendantNodesAndSelf().OfType<ExpressionSyntax>().All(n =>
+            n is IdentifierNameSyntax or LiteralExpressionSyntax or ParenthesizedExpressionSyntax or PrefixUnaryExpressionSyntax
+            || n is BinaryExpressionSyntax && !n.IsKind(SyntaxKind.DivideExpression) && !n.IsKind(SyntaxKind.ModuloExpression)
+            || n is MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax, Name.Identifier.ValueText: "Message" });
 
         // try with catches by type or with filters: the first whose type and filter fit; else the error goes on.
         private void Catches(TryStatementSyntax t, Writer w)
@@ -260,7 +346,8 @@ namespace Blazor.AutoGen.Generator
                 var any = type is null || type.ToDisplayString() == "System.Exception";
                 var tests = new List<string>();
                 if (!any) tests.Add("$isx(" + error + ", [" + string.Join(", ", ExceptionTypes(type!).Select(ShortName).Select(Str)) + "])");
-                if (c.Filter is not null) tests.Add(Wrap(Expr(c.Filter.FilterExpression)));
+                // (A filter that throws doesn't fit: the error it was asked about goes on.)
+                if (c.Filter is not null) tests.Add(CantThrow(c.Filter.FilterExpression) ? Wrap(Expr(c.Filter.FilterExpression)) : "(() => { try { return " + Expr(c.Filter.FilterExpression) + "; } catch { return false; } })()");
                 w.Line((i == 0 ? "" : "} else ") + (tests.Count == 0 ? i == 0 ? "{" : "{" : "if (" + string.Join(" && ", tests) + ") {"));
                 _catches.Push(raw);
                 Embedded(c.Block, w);

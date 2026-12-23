@@ -53,8 +53,13 @@ namespace Blazor.AutoGen.Generator
                 Problem(type, $"[ClientOnly] class '{name}' can't be named Js: the generator adds a Js class to it. Rename it.");
 
             var methods = new List<IMethodSymbol>();
+            // (C# 14's extension(string s) { ... }, which the Roslyn this is built with has no name for.)
+            static bool IsExtensionBlock(SyntaxNode n) => n.GetType().Name is "ExtensionBlockDeclarationSyntax" or "ExtensionDeclarationSyntax";
+            foreach (var block in type.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<TypeDeclarationSyntax>().SelectMany(d => d.Members).Where(IsExtensionBlock))
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidClientOnly.Id, new LocationInfo(block.SyntaxTree.FilePath, block.Span, block.SyntaxTree.GetLineSpan(block.Span).Span), new EquatableArray<string>(new[] { $"[ClientOnly] class '{name}': extension blocks aren't supported; write the extension methods with a 'this' parameter." })));
             foreach (var member in type.GetMembers())
             {
+                if (member.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct).AncestorsAndSelf().Any(IsExtensionBlock)) || member is INamedTypeSymbol { Name: "" }) continue;
                 switch (member)
                 {
                     case IMethodSymbol { MethodKind: MethodKind.Ordinary } m:
@@ -216,7 +221,7 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         public static IEnumerable<ClientDefaultModel> ReadDefault(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
         {
-            if (syntax is TypeDeclarationSyntax { ParameterList: null, BaseList: null }) return Array.Empty<ClientDefaultModel>(); // (only shows that the project has data types)
+            if (syntax is TypeDeclarationSyntax { ParameterList: null, BaseList: null } and not (RecordDeclarationSyntax or StructDeclarationSyntax)) return Array.Empty<ClientDefaultModel>(); // (only shows that the project has data types)
             try { return ReadValues(syntax, model, ct).Concat(ReadHiddenJson(syntax, model, ct)).ToList(); }
             catch (Exception e) when (e is not OperationCanceledException) { return new[] { NotRecorded }; } // (see Read)
         }
@@ -237,6 +242,16 @@ namespace Blazor.AutoGen.Generator
         }
 
         private static ClientDefaultModel[] ReadValues(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
+        {
+            var values = ReadValuesCore(syntax, model, ct);
+            // What a record's or a struct's equality compares that another project doesn't see (once, from its first declaration).
+            return syntax is TypeDeclarationSyntax && model.GetDeclaredSymbol(syntax, ct) is INamedTypeSymbol type && (type.IsRecord || type.TypeKind == TypeKind.Struct)
+                && type.DeclaringSyntaxReferences[0] is var first && first.SyntaxTree == syntax.SyntaxTree && first.Span == syntax.Span && IsRecordedType(type)
+                && JsTranslator.RecordedEqualityScript(type, syntax.SyntaxTree, model.Compilation, ct) is { } equality
+                    ? values.Concat(new[] { new ClientDefaultModel(JsTranslator.MetadataName(type), JsTranslator.EqualityRecordKey, equality) }).ToArray() : values;
+        }
+
+        private static ClientDefaultModel[] ReadValuesCore(SyntaxNode syntax, SemanticModel model, CancellationToken ct)
         {
             var none = Array.Empty<ClientDefaultModel>();
             // A constructor that runs code (see JsTranslator.Plain): its body, as a function, or why it can't be one.
@@ -499,7 +514,7 @@ namespace Blazor.AutoGen.Generator
             "const $ver = Symbol(\"version\");\n" +
             "const $bump = l => { l[$ver] = (l[$ver] | 0) + 1; return l; };\n" +
             // copy: of a struct item.
-            "const $addRange = (l, v, copy) => { let a = [...$chars(l.length >= 0 && $notNull(v, \"collection\"))]; if (copy) a = a.map(copy); if (a.length) { $bump(l); for (const x of a) l.push(x); } };\n" +
+            "const $addRange = (l, v, copy) => { if (v?.[$qIs] && !v.$qView && l.length >= 0) { for (const x of v) $bump(l).push(copy ? copy(x) : x); return; } let a = [...$chars(l.length >= 0 && $notNull(v, \"collection\"))]; if (copy) a = a.map(copy); if (a.length) { $bump(l); for (const x of a) l.push(x); } };\n" +
             "const $chars = v => typeof v === \"string\" ? v.split(\"\") : v;\n" +
             // The index is checked first: a call that throws hasn't changed the list.
             "const $removeAt = (l, i) => { $range(i, l.length, 1); $bump(l).splice(i, 1); };\n" +
@@ -749,7 +764,7 @@ namespace Blazor.AutoGen.Generator
             "const $qCount = (s, f) => { s = $qSrc(s); if (f === undefined && Array.isArray(s)) return s.length; if (f !== undefined) $notNull(f, \"predicate\"); let n = 0; for (const x of $each(s)) if (f === undefined || f(x)) n++; return n; };\n" +
             "const $qAny = (s, f) => { s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\"); for (const x of $each(s)) if (f === undefined || f(x)) return true; return false; };\n" +
             "const $qAll = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); for (const x of $each(s)) if (!f(x)) return false; return true; };\n" +
-            "const $qContains = (s, v, key) => { s = $qSrc(s); v = $qKey(v, key); for (const x of $each(s)) if ($qSame($qKey(x, key), v)) return true; return false; };\n" +
+            "const $qContains = (s, v, key, own) => { s = $qSrc(s); if (own && s.has && (s.s || !(s instanceof $Hash))) return s.has(v); v = $qKey(v, key); for (const x of $each(s)) if ($qSame($qKey(x, key), v)) return true; return false; };\n" +
             "const $qSequenceEqual = (s, t, key) => {\n" +
             "  s = $qSrc(s, \"first\"); t = $qSrc(t, \"second\");\n" +
             "  if (Array.isArray(s) && Array.isArray(t) && s.length !== t.length) return false;\n" +
@@ -856,7 +871,7 @@ namespace Blazor.AutoGen.Generator
             "  [Symbol.iterator]() { return this.s ? this.walk(i => this.k[i]) : this.walk(i => ({ key: this.k[i], value: this.v[i] })); }\n" +
             // (As a library takes it: a dictionary as an object, a set as an array.)
             "  $js() { if (this.s) return [...this]; const o = {}; for (const p of this) o[p.key] = p.value; return o; }\n" +
-            "  view(w) { const d = this; return { get length() { return d.length; }, [Symbol.iterator]: () => d.walk(i => (w ? d.v : d.k)[i]) }; }\n" +
+            "  view(w) { const d = this; return { has: w ? undefined : k => d.has(k), get length() { return d.length; }, [Symbol.iterator]: () => d.walk(i => (w ? d.v : d.k)[i]) }; }\n" +
             "};\n" +
             // d[k] written: compound assignments read it, then write it.
             "const $hashRef = (d, k) => ({ get v() { return d.get(k); }, set v(x) { d.put(k, x, 0); } });\n" +
@@ -1175,7 +1190,7 @@ namespace Blazor.AutoGen.Generator
             const $format = (x, f, n, inv, h) => {
               if (x == null) return "";
               const c = $culture(inv);
-              if (f === "X" || f === "x") { const s = (x < 0 ? x + 2 ** (4 * h) : x).toString(16).padStart(n, "0"); return f === "X" ? s.toUpperCase() : s; }
+              if (f === "X" || f === "x" || f === "B") { const s = (x < 0 ? x + 2 ** (4 * h) : x).toString(f === "B" ? 2 : 16).padStart(n, "0"); return f === "X" ? s.toUpperCase() : s; }
               if (f === "D") return (x < 0 ? c.m : "") + String(Math.abs(x)).padStart(n, "0");
               if (Number.isNaN(x)) return c.nan;
               const neg = x < 0 || !h && Object.is(x, -0), a = Math.abs(x);

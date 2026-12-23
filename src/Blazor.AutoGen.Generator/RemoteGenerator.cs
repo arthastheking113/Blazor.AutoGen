@@ -298,7 +298,7 @@ namespace Blazor.AutoGen.Generator
                         : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null }
                                  or ClassDeclarationSyntax { BaseList: not null } or RecordDeclarationSyntax { BaseList: not null }
                           // (Data types with nothing to record: the file then says they were looked at.)
-                          || node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax && ((TypeDeclarationSyntax)node).Members.Any(m => m is PropertyDeclarationSyntax)
+                          || node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax && ((TypeDeclarationSyntax)node).Members.Any(m => m is PropertyDeclarationSyntax || m is FieldDeclarationSyntax && node is RecordDeclarationSyntax or StructDeclarationSyntax)
                           || node is FieldDeclarationSyntax { Parent: TypeDeclarationSyntax } f && HasJsonAttribute(f.AttributeLists),
                     static (ctx, _) => (Path: ctx.Node.SyntaxTree.FilePath, ctx.Node.Span))
                 .Collect();

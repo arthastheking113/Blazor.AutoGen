@@ -8,7 +8,7 @@ namespace Blazor.AutoGen.Generator
         internal const string Script = """
             const $tk = { ms: BigInt(10000), s: BigInt(10000000), m: BigInt(600000000), h: BigInt(36000000000), d: BigInt(864000000000) };
             const $dtMax = BigInt("3155378975999999999"), $dtUnix = BigInt("621355968000000000");
-            const $Dt = class { constructor(t, k) { this.t = t; this.k = k | 0; } $js() { return $dtJson(this); } };
+            const $Dt = class { constructor(t, k, a) { this.t = t; this.k = k | 0; if (a) this.a = a; } $js() { return $dtJson(this); } };
             const $Do = class { constructor(u, o) { this.u = u; this.o = o; } $js() { return $doJson(this); } };
             const $leap = y => { if (y < 1 || y > 9999) throw new Error("Year must be between 1 and 9999. (Parameter 'year')"); return y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0); };
             const $dim = (y, m) => { if (m < 1 || m > 12) throw new Error("Month must be between one and twelve. (Parameter 'month')\nActual value was " + $numI(m) + "."); return m === 2 ? $leap(y) ? 29 : 28 : ($leap(y), m === 4 || m === 6 || m === 9 || m === 11 ? 30 : 31); };
@@ -20,23 +20,24 @@ namespace Blazor.AutoGen.Generator
             const $sub1 = (x, p) => { if (x < 0 || x > 999) throw new Error("Valid values are between 0 and 999, inclusive. (Parameter '" + p + "')"); return x; };
             const $dt = (y, mo, d, h = 0, m = 0, s = 0, ms = 0, k = 0, us = 0) => new $Dt(BigInt($days(y, mo, d)) * $tk.d + $hms(h, m, s) + BigInt($sub1(ms, "millisecond")) * $tk.ms + BigInt($sub1(us, "microsecond") * 10), k);
             const $dtOf = (t, k) => { if (t < 0 || t > $dtMax) throw new Error("Ticks must be between DateTime.MinValue.Ticks and DateTime.MaxValue.Ticks. (Parameter 'ticks')"); return new $Dt(t, k); };
-            // The time zone's offset, in minutes, at a UTC time in ticks; and of a local time: one that comes twice, or never, has the standard one.
+            // The time zone's offset, in minutes, at a UTC time in ticks; and of a local time: one that comes twice, or never, has the standard one
+            // (a: made from a UTC time that has the daylight one, which .NET remembers too).
             const $utcMs = t => Number((t - $dtUnix) / $tk.ms);
             const $zone = t => -new Date($utcMs(t)).getTimezoneOffset();
-            const $zoneOf = l => { const at = o => l - BigInt(o) * $tk.m, a = $zone(l - $tk.d), b = $zone(l + $tk.d); if (a === b) return a; const x = $zone(at(a)) === a, y = $zone(at(b)) === b; return x !== y ? x ? a : b : Math.min(a, b); };
+            const $zoneOf = (l, dst) => { const at = o => l - BigInt(o) * $tk.m, a = $zone(l - $tk.d), b = $zone(l + $tk.d); if (a === b) return a; const x = $zone(at(a)) === a, y = $zone(at(b)) === b; return x !== y ? x ? a : b : x && dst ? Math.max(a, b) : Math.min(a, b); };
             const $clampT = t => t < 0 ? BigInt(0) : t > $dtMax ? $dtMax : t;
-            const $toLocal = d => d.k === 2 ? d : new $Dt($clampT(d.t + BigInt($zone(d.t)) * $tk.m), 2);
-            const $toUtc = d => d.k === 1 ? d : new $Dt($clampT(d.t - BigInt($zoneOf(d.t)) * $tk.m), 1);
+            const $toLocal = d => { if (d.k === 2) return d; const o = $zone(d.t), l = $clampT(d.t + BigInt(o) * $tk.m); return new $Dt(l, 2, o !== $zoneOf(l)); };
+            const $toUtc = d => d.k === 1 ? d : new $Dt($clampT(d.t - BigInt($zoneOf(d.t, d.a)) * $tk.m), 1);
             const $utcNow = () => new $Dt($dtUnix + BigInt(Date.now()) * $tk.ms, 1);
             const $dtNow = () => $toLocal($utcNow());
-            const $dtDate = d => new $Dt(d.t - d.t % $tk.d, d.k);
+            const $dtDate = d => new $Dt(d.t - d.t % $tk.d, d.k, d.a);
             const $part = (t, unit, n) => Number(t / $tk[unit] % BigInt(n));
             const $us = t => Number(t / BigInt(10) % BigInt(1000));
             const $dtGet = (d, i) => $ymd($dtDays(d.t))[i];
             const $dow = n => (n + 1) % 7;
-            const $dtAdd = (d, n) => { const t = d.t + n; if (t < 0 || t > $dtMax) throw new Error("The added or subtracted value results in an un-representable DateTime. (Parameter 'value')"); return new $Dt(t, d.k); };
+            const $dtAdd = (d, n, name = "value") => { const t = d.t + n; if (t < 0 || t > $dtMax) throw new Error("The added or subtracted value results in an un-representable DateTime. (Parameter '" + name + "')"); return new $Dt(t, d.k, d.a); };
             // A double of days, hours...: its whole part, then the rest, each in ticks.
-            const $units = (x, unit, max) => { if (!(Math.abs(x) <= max)) throw new Error("Value to add was out of range. (Parameter 'value')"); const w = Math.trunc(x); return $nb(w) * $tk[unit] + $nb(Math.trunc((x - w) * Number($tk[unit]))); };
+            const $units = (x, unit, max) => { if (x !== x) return BigInt(0); if (Math.abs(x) > max) throw new Error("Value to add was out of range. (Parameter 'value')"); const w = Math.trunc(x); return $nb(w) * $tk[unit] + $nb(Math.trunc((x - w) * Number($tk[unit]))); };
             const $dtUnit = (d, x, unit) => $dtAdd(d, $units(x, unit, { d: 3652059, h: 87649416, m: 5258964960, s: 315537897600, ms: 315537897600000 }[unit]));
             const $months = (t, n) => {
               if (n < -120000 || n > 120000) throw new Error("Months value must be between +/-120000. (Parameter 'months')");
@@ -44,15 +45,15 @@ namespace Blazor.AutoGen.Generator
               if (y2 < 1 || y2 > 9999) throw new Error("The added or subtracted value results in an un-representable DateTime. (Parameter 'months')");
               return BigInt($days(y2, m2, Math.min(d, $dim(y2, m2)))) * $tk.d + t % $tk.d;
             };
-            const $dtMonths = (d, n) => new $Dt($months(d.t, n), d.k);
-            const $dtYears = (d, n) => { if (n < -10000 || n > 10000) throw new Error("Years value must be between +/-10000. (Parameter 'years')"); const [y] = $ymd($dtDays(d.t)); if (y + n < 1 || y + n > 9999) throw new Error("The added or subtracted value results in an un-representable DateTime. (Parameter 'value')"); return $dtMonths(d, n * 12); };
+            const $dtMonths = (d, n) => new $Dt($months(d.t, n), d.k, d.a);
+            const $dtYears = (d, n) => { if (n < -10000 || n > 10000) throw new Error("Years value must be between +/-10000. (Parameter 'value')"); const [y] = $ymd($dtDays(d.t)); if (y + n < 1 || y + n > 9999) throw new Error("The added or subtracted value results in an un-representable DateTime. (Parameter 'value')"); return $dtMonths(d, n * 12); };
             const $dtCmp = (a, b) => a == null || b == null ? (b == null) - (a == null) : a.t < b.t ? -1 : a.t > b.t ? 1 : 0;
             const $doCmp = (a, b) => a == null || b == null ? (b == null) - (a == null) : a.u < b.u ? -1 : a.u > b.u ? 1 : 0;
             const $dtKey = d => d == null ? null : d.t, $doKey = d => d == null ? null : d.u;
             // ---- TimeSpan
             const $tsLong = () => new Error("TimeSpan overflowed because the duration is too long.");
             const $ts64 = t => { if (t !== BigInt.asIntN(64, t)) throw $tsLong(); return t; };
-            const $ts = (d, h, m, s, ms = 0, us = 0) => { const t = (((BigInt(d) * BigInt(24) + BigInt(h)) * BigInt(60) + BigInt(m)) * BigInt(60) + BigInt(s)) * $tk.s + BigInt(ms) * $tk.ms + BigInt(us) * BigInt(10); if (t !== BigInt.asIntN(64, t)) throw $tsLong(); return t; };
+            const $ts = (d, h, m, s, ms = 0, us = 0) => { const t = (((BigInt(d) * BigInt(24) + BigInt(h)) * BigInt(60) + BigInt(m)) * BigInt(60) + BigInt(s)) * $tk.s + BigInt(ms) * $tk.ms + BigInt(us) * BigInt(10); if (t !== BigInt.asIntN(64, t)) throw $ex("ArgumentOutOfRangeException", $tsLong()); return t; };
             const $tsDbl = x => { if (x !== x) throw new Error("TimeSpan does not accept floating point Not-a-Number values."); if (x > 9223372036854775807 || x < -9223372036854775808) throw $tsLong(); return x >= 9223372036854775807 ? (BigInt(1) << BigInt(63)) - BigInt(1) : $nb(Math.trunc(x)); };
             const $tsFrom = (x, unit) => $tsDbl(x * Number($tk[unit]));
             const $tsOf = (n, unit) => $ts64(n * $tk[unit]);
@@ -113,7 +114,7 @@ namespace Blazor.AutoGen.Generator
             // x: { t: the clock's ticks, k: its kind, o: a DateTimeOffset's offset }, what: 1 a DateOnly, 2 a TimeOnly, which have only their own letters.
             const $dtCustom = (x, f, c, what) => {
               const bad = () => new Error("Input string was not in a correct format."), n0 = $dtDays(x.t), [y, mo, d] = $ymd(n0), h = $part(x.t, "h", 24), frac = $pad2(x.t % $tk.s, 7), dated = /(^|[^d])d{1,2}([^d]|$)/.test(f.replace(/\\.|'[^']*'|"[^"]*"/g, ""));
-              const off = () => x.o ?? (x.k === 1 ? 0 : $zoneOf(x.t));
+              const off = () => x.o ?? (x.k === 1 ? 0 : $zoneOf(x.t, x.a));
               let out = "";
               for (let i = 0; i < f.length;) {
                 const l = f[i]; let n = 1; while (f[i + n] === l) n++;
@@ -131,7 +132,7 @@ namespace Blazor.AutoGen.Generator
                   case "t": { const p = h < 12 ? c.am : c.pm; out += n === 1 ? p.slice(0, 1) : p; break; }
                   case "g": out += "A.D."; break;
                   case "z": out += $offText(off(), n); break;
-                  case "K": n = 1; out += x.o !== undefined ? $offText(x.o, 3) : x.k === 1 ? "Z" : x.k === 2 ? $offText($zoneOf(x.t), 3) : ""; break;
+                  case "K": n = 1; out += x.o !== undefined ? $offText(x.o, 3) : x.k === 1 ? "Z" : x.k === 2 ? $offText($zoneOf(x.t, x.a), 3) : ""; break;
                   case ":": n = 1; out += c.ts; break;
                   case "/": n = 1; out += c.ds; break;
                   case "'": case "\"": { let j = i + 1; for (; j < f.length && f[j] !== l; j++) { if (f[j] === "\\") { j++; if (j >= f.length) throw bad(); } out += f[j]; } if (j >= f.length) throw bad(); n = j - i + 1; break; }
@@ -168,7 +169,7 @@ namespace Blazor.AutoGen.Generator
             const $exact = (s, f, inv, type) => {
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
               let c = $dates(inv); const whole = f, no = () => new Error("String '" + s + "' was not recognized as a valid " + type + "."), out = () => type !== "DateTime" ? no() : new Error("The DateTime represented by the string '" + s + "' is not supported in calendar 'System.Globalization.GregorianCalendar'.");
-              if (f.length === 1) { const std = { O: "yyyy-MM-ddTHH:mm:ss.fffffffK", s: "yyyy-MM-ddTHH:mm:ss", u: "yyyy-MM-dd HH:mm:ss'Z'", R: "ddd, dd MMM yyyy HH:mm:ss 'GMT'", g: c.d + " " + c.t, G: c.d + " " + c.T, f: c.D + " " + c.t, F: c.D + " " + c.T, M: c.M, Y: c.Y, d: c.d, D: c.D, t: c.t, T: c.T }; const k = f === "o" ? "O" : f === "r" ? "R" : f; if (/[OsuR]/.test(k)) c = $dfi; f = type === "DateOnly" && k === "O" ? "yyyy-MM-dd" : type === "TimeOnly" && k === "O" ? "HH:mm:ss.fffffff" : std[k]; if (!f) throw no(); }
+              if (f.length === 1) { const std = { O: "yyyy-MM-ddTHH:mm:ss.fffffffK", s: "yyyy-MM-ddTHH:mm:ss", u: "yyyy-MM-dd HH:mm:ss'Z'", R: "ddd, dd MMM yyyy HH:mm:ss 'GMT'", g: c.d + " " + c.t, G: c.d + " " + c.T, f: c.D + " " + c.t, F: c.D + " " + c.T, M: c.M, Y: c.Y, d: c.d, D: c.D, t: c.t, T: c.T }; const k = /[ormy]/.test(f) ? f.toUpperCase() : f; if (/[OsuR]/.test(k)) c = $dfi; f = type === "DateOnly" && k === "O" ? "yyyy-MM-dd" : type === "TimeOnly" && k === "O" ? "HH:mm:ss.fffffff" : type !== "DateTime" && k === "R" ? type === "TimeOnly" ? "HH:mm:ss" : "ddd, dd MMM yyyy" : std[k]; if (!f) throw no(); }
               let at = 0, y, mo, d, h, h12, m, sec, frac = 0, pm, week, off, z = false;
               const num = (a, b) => { let n = 0; while (n < b && /\d/.test(s[at + n] ?? "")) n++; if (n < a) throw no(); at += n; return Number(s.slice(at - n, at)); };
               const lit = t => { if (s.substr(at, t.length) !== t) throw no(); at += t.length; };
@@ -179,8 +180,8 @@ namespace Blazor.AutoGen.Generator
                 switch (l) {
                   case "d": if (n < 3) d = set(d, num(n, 2)); else week = set(week, word(n === 3 ? c.day3 : c.days)); break;
                   case "M": mo = set(mo, n < 3 ? num(n, 2) : word(...(n === 3 ? [c.mon, c.mgen] : [c.months, c.gen])) + 1); break;
-                  case "y": if (n < 3) { const v = num(n, 2); y = set(y, v + (v < 50 ? 2000 : 1900)); } else y = set(y, num(n, Math.max(n, 4))); break;
-                  case "h": h12 = set(h12, num(Math.min(n, 2), 2)); if (h12 < 1 || h12 > 12) throw no(); break;
+                  case "y": if (n < 3) { const v = num(n, 2); y = set(y, v + (v < 50 ? 2000 : 1900)); } else y = set(y, num(n, n)); break;
+                  case "h": h12 = set(h12, num(Math.min(n, 2), 2)); if (h12 > 12) throw no(); break;
                   case "H": h = set(h, num(Math.min(n, 2), 2)); break;
                   case "m": m = set(m, num(Math.min(n, 2), 2)); break;
                   case "s": sec = set(sec, num(Math.min(n, 2), 2)); break;
@@ -201,36 +202,39 @@ namespace Blazor.AutoGen.Generator
                 i += n;
               }
               if (at !== s.length) throw no(); if (h > 23 || m > 59 || sec > 59) throw out(); if (h !== undefined && h12 !== undefined && h % 12 !== h12 % 12) throw no();
-              if (h12 !== undefined && h === undefined) h = pm === undefined ? h12 === 12 && f.includes("t") ? 0 : h12 : h12 % 12 + (pm ? 12 : 0); else if (pm !== undefined && h !== undefined && (h >= 12 ? 1 : 0) !== pm) throw no();
+              if (h12 !== undefined && h === undefined) h = h12 % 12 + (pm ? 12 : 0); else if (pm !== undefined && h !== undefined && (h >= 12 ? 1 : 0) !== pm) throw no();
               const time = BigInt((h ?? 0) * 3600 + (m ?? 0) * 60 + (sec ?? 0)) * $tk.s + BigInt(frac);
-              if (type === "TimeOnly") return { time };
-              const today = y === undefined ? type === "DateTime" && mo === undefined && d === undefined ? $ymd($dtDays($dtNow().t)) : [$ymd($dtDays($dtNow().t))[0], 1, 1] : [y, 1, 1];
+              // (A DateOnly's format may have a time, and a TimeOnly's a date, which .NET reads and leaves, but no offset.)
+              if (type !== "DateTime" && (off !== undefined || whole === "u")) throw new Error("String '" + s + "' contains parts which are not specific to the " + type + ".");
+              const today = y === undefined ? mo === undefined && d === undefined ? $ymd($dtDays($dtNow().t)) : [$ymd($dtDays($dtNow().t))[0], 1, 1] : [y, 1, 1];
               let n; try { n = $days(y ?? today[0], mo ?? today[1], d ?? today[2]); } catch (e) { throw out(); }
-              if (week !== undefined && $dow(n) !== week) throw new Error("String '" + s + "' was not recognized as a valid " + type + " because the day of week was incorrect.");
-              return { days: n, t: BigInt(n) * $tk.d + time, off, z, u: whole === "u" || whole === "R" || whole === "r" };
+              if (week !== undefined && $dow(n) !== week) throw type !== "DateTime" ? no() : new Error("String '" + s + "' was not recognized as a valid " + type + " because the day of week was incorrect.");
+              return { time, days: n, t: BigInt(n) * $tk.d + time, off, z, u: whole === "u" || whole === "R" || whole === "r" };
             };
             // A text with an offset is made local; "Z" too, but for the O format, which keeps each kind.
             const $dtExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"); if (r.off === undefined) return new $Dt(r.t, 0); const u = new $Dt(r.t - BigInt(r.off) * $tk.m, 1); return $toLocal(u); };
             const $doExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"), o = r.off ?? (r.u ? 0 : $zoneOf(r.t)); return new $Do(r.t - BigInt(o) * $tk.m, o); };
             const $tryExact = (parse, zero, set) => { let v = zero, ok = true; try { v = parse(); } catch (e) { ok = false; } if (set) set(v); return ok; };
             // ---- DateTimeOffset
+            const $doMin = o => { if (o % $tk.m || $babs(o) > BigInt(14) * $tk.h) throw new Error(o % $tk.m ? "Offset must be specified in whole minutes. (Parameter 'offset')" : "Offset must be within plus or minus 14 hours. (Parameter 'offset')"); return Number(o / $tk.m); };
+            const $doAt = (u, m) => { if (u < 0 || u > $dtMax) throw new Error("The UTC time represented when the offset is applied must be between year 0 and 10,000. (Parameter 'offset')"); return new $Do(u, m); };
             const $doOf = (d, o) => {
-              const m = o === undefined ? d.k === 1 ? 0 : $zoneOf(d.t) : Number(o / $tk.m);
-              if (o !== undefined && (o % $tk.m || Math.abs(m) > 840)) throw new Error(o % $tk.m ? "Offset must be specified in whole minutes. (Parameter 'offset')" : "Offset must be within plus or minus 14 hours. (Parameter 'offset')");
-              if (o !== undefined && (d.k === 1 && m || d.k === 2 && m !== $zoneOf(d.t))) throw new Error(d.k === 1 ? "The UTC Offset for Utc DateTime instances must be 0. (Parameter 'offset')" : "The UTC Offset of the local dateTime parameter does not match the offset argument. (Parameter 'offset')");
-              const u = d.t - BigInt(m) * $tk.m; if (u < 0 || u > $dtMax) throw new Error("The UTC time represented when the offset is applied must be between year 0 and 10,000. (Parameter 'offset')"); return new $Do(u, m);
+              const m = o === undefined ? d.k === 1 ? 0 : $zoneOf(d.t, d.a) : $doMin(o);
+              if (o !== undefined && (d.k === 1 && m || d.k === 2 && m !== $zoneOf(d.t, d.a))) throw new Error(d.k === 1 ? "The UTC Offset for Utc DateTime instances must be 0. (Parameter 'offset')" : "The UTC Offset of the local dateTime parameter does not match the offset argument. (Parameter 'offset')");
+              return $doAt(d.t - BigInt(m) * $tk.m, m);
             };
             const $doClock = x => new $Dt(x.u + BigInt(x.o) * $tk.m, 0);
-            const $doWith = (x, f) => { const c = f($doClock(x)); return new $Do(c.t - BigInt(x.o) * $tk.m, x.o); };
-            const $doTo = (x, o) => { const m = Number(o / $tk.m); return new $Do(x.u, m); };
-            const $unix = (n, unit) => new $Do($dtUnix + n * $tk[unit], 0);
+            const $doWith = (x, f) => { return $doAt(f($doClock(x)).t - BigInt(x.o) * $tk.m, x.o); };
+            const $doTo = (x, o) => { const m = $doMin(o), t = x.u + o; if (t < 0 || t > $dtMax) throw new Error("The UTC time represented when the offset is applied must be between year 0 and 10,000. (Parameter 'offset')"); return new $Do(x.u, m); };
+            const $unix = (n, unit) => { const a = -$dtUnix / $tk[unit], b = ($dtMax - $dtUnix) / $tk[unit]; if (n < a || n > b) throw new Error("Valid values are between " + a + " and " + b + ", inclusive. (Parameter '" + (unit === "s" ? "seconds" : "milliseconds") + "')\nActual value was " + n + "."); return new $Do($dtUnix + n * $tk[unit], 0); };
             // ---- TimeOnly and DateOnly
             const $time = (h, m, s = 0, ms = 0, us = 0) => { if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) throw new Error("Hour, Minute, and Second parameters describe an un-representable DateTime."); return $hms(h, m, s) + BigInt($sub1(ms, "millisecond")) * $tk.ms + BigInt($sub1(us, "microsecond") * 10); };
+            const $timeOf = (t, name = "ticks") => { if (t < 0 || t >= $tk.d) throw new Error("Ticks must be between 0 and and TimeOnly.MaxValue.Ticks. (Parameter '" + name + "')"); return t; };
             const $timeAdd = (t, n) => { const d = $tk.d; return ((t + n) % d + d) % d; };
             const $dayAdd = (n, k) => { const r = n + k; if (r < 0 || r > 3652058) throw new Error("Value to add was out of range. (Parameter 'value')"); return r; };
             // ---- JSON, as System.Text.Json reads and writes them
             const $jdate = (v, type, path) => {
-              const m = typeof v === "string" ? /^(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,16}))?)?(Z|[+-]\d\d(?::\d\d)?)?)?$/.exec(v) : null, bad = $jsonNull(type, path); if (!m) throw bad;
+              const m = typeof v === "string" ? /^(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{0,16}))?)?(Z|[+-]\d\d(?::[0-5]\d)?)?)?$/.exec(v) : null, bad = $jsonNull(type, path); if (!m) throw bad;
               const [, y, mo, d, h = 0, mi = 0, s = 0, f = "", z] = m; let t; try { t = $dt(+y, +mo, +d, +h, +mi, +s).t + BigInt(f.padEnd(7, "0").slice(0, 7)); } catch (e) { throw bad; }
               const o = z === undefined ? undefined : z === "Z" ? 0 : (z[0] === "-" ? -1 : 1) * (Number(z.slice(1, 3)) * 60 + Number(z.slice(4, 6) || 0)); if (Math.abs(o) > 840) throw bad;
               return { t, o, z };

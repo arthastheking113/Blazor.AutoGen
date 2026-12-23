@@ -1493,7 +1493,7 @@ Under a prefix, `app.MapGroup("/api").MapRemoteServices()`, the script is there 
 **What you can write.** Ordinary C#: locals, `if`, `switch`, loops, `foreach` (with `var (key, value)` too), `try` with several
 `catch`es by type, `when` filters and `finally`, `throw`, `lock`, `async`/`await`, iterators (`yield return`), lambdas, local
 functions, overloads, generic and extension methods, `out` and `ref` parameters, tuples and deconstruction, every pattern
-(type, property, positional, relational, list, `and`/`or`/`not`, `var`, `when`), switch expressions, query syntax
+(type, property, positional, relational, list with `.. var rest`, `and`/`or`/`not`, `var`, `when`), switch expressions, query syntax
 (`from x in xs where ... select ...`), string interpolation with formats and alignment, ranges and `^`, object and collection
 initializers (nested ones too), records and `with`, constants, enums, and calls between `[ClientOnly]` methods, also across
 classes. It behaves as .NET 10 does, and where JavaScript would differ the generated code does what .NET does:
@@ -1508,8 +1508,9 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
 * **Text** is ordered, compared and searched by the culture's rules where .NET does it (`OrderBy(x => x.Name)`, `Sort`,
   `CompareTo`, `StartsWith(string)`), in the browser's language: both use ICU. `StringComparison` and `StringComparer` choose
   others.
-* **Generic methods** are written out for each set of types they're called with, so a `T` is what it is there.
-* **Format strings.** Every standard one (`F`, `N`, `D`, `X`, `E`, `P`, `G`, `R`, and `C` in the invariant culture) and custom
+* **Generic methods** are written out for each set of types they're called with, so a `T` is what it is there. They are for other
+  `[ClientOnly]` methods of the project to call: `Ui.Js` has no helper for one.
+* **Format strings.** Every standard one (`F`, `N`, `D`, `X`, `B`, `E`, `P`, `G`, `R`, and `C` in the invariant culture) and custom
   ones (`#,##0.00;(0.00)`), as .NET writes them: the number's exact value rounded, a tie to the even digit (`0.125` is `0.12`)
   but for `decimal` and custom formats, which round it up. `F`, `N` and `P` without digits write three decimals in a language's
   culture and two in the invariant one, as .NET's ICU cultures do.
@@ -1547,8 +1548,8 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
     of the properties of the same names, or their defaults, and whose body runs. Then the JSON
     sets the properties with a public setter. Others (get-only, private setters,
     `[JsonIgnore]`) keep what the constructor made. A type with methods beside its data is read the same way,
-    and another data type's initializer can make it (`Contact Contact { get; set; } = new();`), though a `[ClientOnly]`
-    method can't `new` it or call its methods.
+    and another data type's initializer can make it (`Contact Contact { get; set; } = new();`). One that implements
+    `IJsonOnDeserialized` or its like is a build error: the browser's JSON doesn't call it.
   * Names match ignoring case. When a name appears twice, the last one wins, and both are
     checked. A property may be named like a JavaScript built-in (`Constructor`, `ValueOf`).
   * A number may come as a string (`"5"`), but not with a sign for an unsigned type, and not
@@ -1610,6 +1611,7 @@ Where that can't reach:
   .NET's `Object reference not set to an instance of an object.` (what a library called through `JsObject`
   throws keeps its own message); one that reaches
   `BlazorAutoGen.onError` or the console is the browser's own `TypeError`.
+* **An exception filter (`when`) around an inner `finally`.** .NET runs the filter first; here the `finally` has run by then.
 * **The last digit of `Math` functions.** `Math.Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`,
   `Exp`, `Log`, `Log10`, `Log2`, `Pow` and `Cbrt` are the browser's, which may round the last bit of a
   result another way than .NET (as .NET itself does from one OS to another): `Math.Cbrt(-0.002513314158429072)`
@@ -1627,7 +1629,7 @@ Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5
 For text a machine reads, such as CSS values, data attributes or URLs, ask for the invariant
 culture: `FormattableString.Invariant($"{width}px")`, `string.Create(CultureInfo.InvariantCulture, $"...")`,
 `x.ToString(CultureInfo.InvariantCulture)`, `double.Parse(s, CultureInfo.InvariantCulture)`.
-`CultureInfo.CurrentCulture` works too; other cultures and format strings (`{x:F2}`) don't.
+`CultureInfo.CurrentCulture` works too; other cultures don't.
 
 The browser comes through the types in `Blazor.AutoGen.Browser`:
 
@@ -1670,7 +1672,7 @@ Of .NET's own members, these work:
 * **`Uri.EscapeDataString`**, `Guid.NewGuid`, `Environment.NewLine` (`\n`, as in the browser's .NET).
 
 **Your data types** bring what they do along: computed properties (`Total => Qty * Price`), methods, operators and conversions,
-virtual and interface calls, `ToString`. An object of a class that derives from another, or that another derives from, knows its
+virtual and interface calls (properties and default methods too), `ToString`. An object of a class that derives from another, or that another derives from, knows its
 type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:` and overrides work. A computed property of a type in another
 project works too (that project records it); a method of one doesn't: put it in a `[ClientOnly]` class there.
 
@@ -1695,6 +1697,7 @@ compiles runs:
   data type: they aren't in its JSON; make them properties.
 * **What a value held as `object`, or as an interface of .NET's, is.** `o is string`, unboxing, `==` between them: a boxed `5` isn't
   `5.0` in .NET, and here both are numbers. Type tests work between your own classes, and on exceptions.
+* **Your own collections.** A class with its own `GetEnumerator` isn't enumerated; give it a method that returns an `IEnumerable<T>`.
 * **Your own `Equals`** for keys and searches, comparers other than `StringComparer`'s, and `==` between delegates.
 * **Parsing without a format:** `DateTime.Parse` takes texts in many forms; `ParseExact` says which.
 * **A currency:** a browser's language doesn't say its currency, so `C` is for the invariant culture; write `$"${price:N2}"`.
@@ -1892,7 +1895,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
 | BAG029 | Warning | `[Remote]` on a method of a class or struct, where it has no effect: it belongs on an interface or an interface method |
 | BAG030 | Error | A `[RemoteException]` type the client can't create again: it must derive from `Exception`, be public (and so must any type it is nested in), not be abstract or generic, have a public constructor that takes only the message (`string`) and sets any `required` members, and have a `StatusCode` from 400 to 599 |
-| BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` with only methods and constants, no overloads, no generic or extension methods, and no member named `Js` |
+| BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` with only methods and constants, and no member named `Js` |
 | BAG032 | Error | Code in a `[ClientOnly]` method has a JavaScript translation: the message names the expression and why it can't run in the browser |
 | BAG033 | Warning | A public `[ClientOnly]` method whose parameters can't all be written in an HTML attribute gets no `Js` helper |
 | BAG034 | Warning | A server project that has `[ClientOnly]` scripts calls `MapRemoteServices()`, which serves them (a library or a test project doesn't have to) |

@@ -53,8 +53,8 @@ namespace Blazor.AutoGen.Generator
             }
             var code = (l, kind, r) switch
             {
-                (Time.DateTime, SyntaxKind.AddExpression, Time.Span) => "$dtAdd($a, $b)",
-                (Time.DateTime, SyntaxKind.SubtractExpression, Time.Span) => "$dtAdd($a, -$b)",
+                (Time.DateTime, SyntaxKind.AddExpression, Time.Span) => "$dtAdd($a, $b, \"t\")",
+                (Time.DateTime, SyntaxKind.SubtractExpression, Time.Span) => "$dtAdd($a, -$b, \"t\")",
                 (Time.DateTime, SyntaxKind.SubtractExpression, Time.DateTime) => "$a.t - $b.t",
                 (Time.Offset, SyntaxKind.AddExpression, Time.Span) => "$doWith($a, $c => $dtAdd($c, $b))",
                 (Time.Offset, SyntaxKind.SubtractExpression, Time.Span) => "$doWith($a, $c => $dtAdd($c, -$b))",
@@ -96,7 +96,7 @@ namespace Blazor.AutoGen.Generator
                 (Time.Span, "Int32,Int32,Int32,Int32" or "Int32,Int32,Int32,Int32,Int32" or "Int32,Int32,Int32,Int32,Int32,Int32") => "$ts(" + All() + ")",
                 (Time.Day, "Int32,Int32,Int32") => "$days(" + All() + ")",
                 (Time.Clock, "Int32,Int32" or "Int32,Int32,Int32" or "Int32,Int32,Int32,Int32" or "Int32,Int32,Int32,Int32,Int32") => "$time(" + All() + ")",
-                (Time.Clock, "Int64") => args[0],
+                (Time.Clock, "Int64") => "$timeOf(" + args[0] + ")",
                 _ => null,
             };
             return made ?? Error(node, $"this constructor of {type.Name} isn't supported (a calendar, for one, is .NET code)");
@@ -115,6 +115,7 @@ namespace Blazor.AutoGen.Generator
                 return self is null ? Error(inv, "the value can't be resolved") : TimeText(t, self, Argument("format") is { } f ? (MayBeNull(f) ? Wrap(Expr(f)) + " ?? \"\"" : Expr(f)) : "\"\"", m.Parameters.Any(p => p.Name is "provider" or "formatProvider") ? Inv(m.Parameters.Any(p => p.Name == "provider") ? "provider" : "formatProvider") : "false");
             }
             var name = m.ContainingType.Name;
+            if (m.Name is "Parse" or "TryParse" && t == Time.Span) return Error(inv, $"TimeSpan.{m.Name} isn't supported; read its numbers, and make it with new TimeSpan(...)");
             if (m.Name is "Parse" or "TryParse")
                 return Error(inv, $"{name}.{m.Name} takes a text in many forms, which JavaScript can't read as .NET does; say its format: {name}.{m.Name}Exact(s, \"yyyy-MM-dd\", CultureInfo.InvariantCulture{(m.Name == "TryParse" ? ", DateTimeStyles.None, out var d" : "")})");
             if (m.Name is not ("ParseExact" or "TryParseExact")) return null;
@@ -160,7 +161,7 @@ namespace Blazor.AutoGen.Generator
                 ("ToLocalTime()", "$toLocal({this})"), ("ToUniversalTime()", "$toUtc({this})"), ("SpecifyKind(System.DateTime, System.DateTimeKind)", "new $Dt({0}.t, {1})"),
                 ("DaysInMonth(int, int)", "$dim({0}, {1})"), ("IsLeapYear(int)", "$leap({0})"), ("CompareTo(System.DateTime)", "$dtCmp({this}, {0})"), ("Compare(System.DateTime, System.DateTime)", "$dtCmp({0}, {1})"),
                 ("Equals(System.DateTime)", "({this}.t === {0}.t)"), ("Equals(System.DateTime, System.DateTime)", "({0}.t === {1}.t)"), ("ToShortDateString()", "$dtFormat({this}, \"d\", false)"), ("ToLongDateString()", "$dtFormat({this}, \"D\", false)"),
-                ("ToShortTimeString()", "$dtFormat({this}, \"t\", false)"), ("ToLongTimeString()", "$dtFormat({this}, \"T\", false)"), ("IsDaylightSavingTime()", "($d => $d.k !== 1 && $zoneOf($d.t) !== Math.min($zoneOf($dt($dtGet($d, 0), 1, 1).t), $zoneOf($dt($dtGet($d, 0), 7, 1).t)))({this})"));
+                ("ToShortTimeString()", "$dtFormat({this}, \"t\", false)"), ("ToLongTimeString()", "$dtFormat({this}, \"T\", false)"), ("IsDaylightSavingTime()", "($d => $d.k !== 1 && $zoneOf($d.t, $d.a) !== Math.min($zoneOf($dt($dtGet($d, 0), 1, 1).t), $zoneOf($dt($dtGet($d, 0), 7, 1).t)))({this})"));
             Of("DateTimeOffset",
                 ("Now", "$doOf($dtNow())"), ("UtcNow", "$doOf($utcNow())"), ("DateTime", "$doClock({this})"), ("UtcDateTime", "new $Dt({this}.u, 1)"), ("LocalDateTime", "$toLocal(new $Dt({this}.u, 1))"), ("Offset", "(BigInt({this}.o) * $tk.m)"),
                 ("TotalOffsetMinutes", "{this}.o"), ("Ticks", "$doClock({this}).t"), ("UtcTicks", "{this}.u"), ("Date", "$dtDate($doClock({this}))"), ("TimeOfDay", "($doClock({this}).t % $tk.d)"), ("DayOfWeek", "$dow($dtDays($doClock({this}).t))"),
@@ -188,7 +189,7 @@ namespace Blazor.AutoGen.Generator
                 ("CompareTo(System.DateOnly)", "$compare({this}, {0})"), ("Equals(System.DateOnly)", "({this} === {0})"));
             Of("TimeOnly",
                 ("MinValue", "0n"), ("MaxValue", "863999999999n"), ("Hour", "$part({this}, \"h\", 24)"), ("Minute", "$part({this}, \"m\", 60)"), ("Second", "$part({this}, \"s\", 60)"), ("Millisecond", "$part({this}, \"ms\", 1000)"), ("Ticks", "{this}"),
-                ("FromDateTime(System.DateTime)", "({0}.t % $tk.d)"), ("FromTimeSpan(System.TimeSpan)", "{0}"), ("ToTimeSpan()", "{this}"), ("Add(System.TimeSpan)", "$timeAdd({this}, {0})"), ("AddHours(double)", "$timeAdd({this}, $tsFrom({0}, \"h\"))"), ("AddMinutes(double)", "$timeAdd({this}, $tsFrom({0}, \"m\"))"),
+                ("FromDateTime(System.DateTime)", "({0}.t % $tk.d)"), ("FromTimeSpan(System.TimeSpan)", "$timeOf({0})"), ("ToTimeSpan()", "{this}"), ("Add(System.TimeSpan)", "$timeAdd({this}, {0})"), ("AddHours(double)", "$timeAdd({this}, $tsFrom({0}, \"h\"))"), ("AddMinutes(double)", "$timeAdd({this}, $tsFrom({0}, \"m\"))"),
                 ("IsBetween(System.TimeOnly, System.TimeOnly)", "(($x, $a, $b) => $a <= $b ? $x >= $a && $x < $b : $x >= $a || $x < $b)({this}, {0}, {1})"), ("CompareTo(System.TimeOnly)", "$compare({this}, {0})"), ("Equals(System.TimeOnly)", "({this} === {0})"));
             Of("Guid", ("NewGuid()", "$newGuid()"), ("ToString()", "{this}"), ("Equals(System.Guid)", "({this} === {0})"));
             return d;

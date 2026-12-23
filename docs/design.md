@@ -491,9 +491,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 
 19. **`[ClientOnly]` translates a C# subset instead of taking JavaScript in a string.** A raw
     JavaScript string would have needed no translator, but nothing in it would be checked: a typo
-    shows up as a console error in production. The subset is small on purpose: what it can't
-    translate faithfully (`long`, `decimal`, type tests, .NET exception types) is a build error, not
-    an approximation. LINQ was on that list until its deferred execution was translated as such: each
+    shows up as a console error in production. What it can't translate faithfully (a value's type
+    behind `object`, .NET's own types that aren't listed) is a build error, not
+    an approximation. `long`, `decimal`, dates, type tests between the app's classes and exception types were on that
+    list until they were translated exactly (`BigInt`, decimals as .NET calculates them, objects that say their type), and LINQ until its deferred execution was translated as such: each
     operator that returns a sequence is an iterable whose iterator pulls from its source when read
     (written by hand, not as generator functions, which Jint runs only as an experimental feature),
     so a query runs again each time it is enumerated and sees the list as it is then, as in .NET.

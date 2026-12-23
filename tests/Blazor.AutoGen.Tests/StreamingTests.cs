@@ -68,7 +68,7 @@ public class StreamingService : IStreamingService
 
     public async IAsyncEnumerable<int> FailsFirstAsync()
     {
-        await Task.Delay(10);
+        await Task.Yield(); // (not a timer: on a busy machine the endpoint's own of a second, after which it answers 200, could come first)
         throw new InvalidOperationException("no items for you");
 #pragma warning disable CS0162
         yield break;

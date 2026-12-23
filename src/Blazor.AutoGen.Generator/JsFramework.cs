@@ -146,13 +146,13 @@ namespace Blazor.AutoGen.Generator
             var given = ctor?.Parameters.FirstOrDefault();
             if (given is null) return "new $Deque(" + stack + ")";
             if (given.Type.SpecialType == SpecialType.System_Int32) return "($cap(" + args[0] + "), new $Deque(" + stack + "))";
-            return "new $Deque(" + stack + ", " + Items(oc.ArgumentList is { } list ? _model.GetTypeInfo(list.Arguments[0].Expression, _ct).Type : null, "$notNull(" + args[0] + ", \"collection\")") + ")";
+            return "new $Deque(" + stack + ", " + Items(oc.ArgumentList is { } list ? _model.GetTypeInfo(list.Arguments[0].Expression, _ct).Type : null, "$notNull(" + args[0] + ", \"collection\")") + (IsStructDto(type.TypeArguments[0]) ? ", $v => " + Copy(type.TypeArguments[0], "$v") : "") + ")";
         }
 
         // q.TryDequeue(out var x), TryPeek, s.TryPop: x is the item, or T's default. Null for another method.
         private string? DequeTry(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv) =>
             IsDeque(m.ContainingType) && m.Name is "TryDequeue" or "TryPeek" or "TryPop" && inv.Expression is MemberAccessExpressionSyntax ma
-                ? Wrap(Expr(ma.Expression)) + ".tryTake(" + (m.Name == "TryPeek" ? "true" : "false") + ", " + (OutTarget(ArgumentSyntaxFor(operation, 0), inv) is { Length: > 0 } set ? set.Substring(2) : "null") + ", " + Default(m.ContainingType.TypeArguments[0], inv) + ")"
+                ? Wrap(Expr(ma.Expression)) + ".tryTake(" + (m.Name == "TryPeek" ? "true" : "false") + ", " + (OutTarget(ArgumentSyntaxFor(operation, 0), inv) is { Length: > 0 } set ? m.Name == "TryPeek" && IsStructDto(m.ContainingType.TypeArguments[0]) ? "$x => (" + set.Substring(2) + ")(" + Copy(m.ContainingType.TypeArguments[0], "$x") + ")" : set.Substring(2) : "null") + ", " + Default(m.ContainingType.TypeArguments[0], inv) + ")"
                 : null;
 
         // ---------------------------------------------------------------- iterators
@@ -171,7 +171,7 @@ namespace Blazor.AutoGen.Generator
             w.Indent++;
             foreach (var s in body.Statements) Statement(s, w);
             w.Indent--;
-            w.Line("})(" + names + "));");
+            w.Line("})(" + string.Join(", ", m.Parameters.Select(p => IsStructDto(p.Type) ? Copy(p.Type, Name(p.Name)) : Name(p.Name))) + "));");
         }
 
         private static readonly Dictionary<string, string> Collections = MakeCollections();

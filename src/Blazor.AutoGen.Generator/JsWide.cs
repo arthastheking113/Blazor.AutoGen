@@ -16,7 +16,7 @@ namespace Blazor.AutoGen.Generator
         private static string Zero(ITypeSymbol t) => t.SpecialType == SpecialType.System_Decimal ? "$d(\"0\")" : "0n";
         private static string One(ITypeSymbol? t) => IsDecimalType(t) ? "$d(\"1\")" : IsWide(Underlying(t)) ? "1n" : "1";
 
-        private static string WideText(object value) => value is decimal d ? "$d(" + Str(d.ToString(CultureInfo.InvariantCulture)) + ")" : ((IFormattable)value).ToString(null, CultureInfo.InvariantCulture) + "n";
+        private static string WideText(object value) => value is decimal d ? "$d(" + Str((d == 0 && decimal.GetBits(d)[3] is < 0 and not int.MinValue ? "-" : "") + d.ToString(CultureInfo.InvariantCulture)) + ")" : ((IFormattable)value).ToString(null, CultureInfo.InvariantCulture) + "n";
 
         // A constant converted to a type (long l = 5, decimal m = 'a', double d = 5L), as its literal; null when C# has no such constant.
         private string? WideLiteral(object constant, ITypeSymbol to)
