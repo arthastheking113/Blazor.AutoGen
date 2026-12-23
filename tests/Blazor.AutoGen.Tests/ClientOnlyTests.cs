@@ -92,10 +92,11 @@ public sealed class ClientOnlyTests
         globalThis.localStorage = { m: {}, getItem(k) { return k in this.m ? this.m[k] : null; }, setItem(k, v) { this.m[k] = String(v); }, removeItem(k) { delete this.m[k]; }, clear() { this.m = {}; } };
         globalThis.requests = [];
         globalThis.responses = {};
+        globalThis.texts = {}; // a response's text, when it isn't what JSON.stringify gives
         globalThis.fetch = (url, init) => {
           requests.push({ url, init });
           const body = responses[url];
-          return Promise.resolve({ ok: body !== undefined, status: body === undefined ? 404 : 200, json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body)) });
+          return Promise.resolve({ ok: body !== undefined, status: body === undefined ? 404 : 200, json: () => Promise.resolve(body), text: () => Promise.resolve(texts[url] ?? JSON.stringify(body)) });
         };
         """;
 
@@ -1442,7 +1443,7 @@ public sealed class ClientOnlyTests
                 expected = sends ? "read " + System.Text.Json.JsonSerializer.Serialize(value, clr, web) : "read";
             }
             catch (System.Text.Json.JsonException e) { expected = e.Message.Split(" | ")[0].TrimEnd('.'); }
-            js.Execute("requests.length = 0; responses.a = " + text);
+            js.Execute("requests.length = 0; responses.a = " + text + "; texts.a = " + System.Text.Json.JsonSerializer.Serialize(text));
             var read = Call(js, "BlazorAutoGen['Ops'].Run('a')").AsString();
             if (read == "read" && sends) read += " " + js.Evaluate("requests[1].init.body").AsString();
             Assert.Equal(text + " " + expected, text + " " + read.TrimEnd('.'));
@@ -1484,10 +1485,10 @@ public sealed class ClientOnlyTests
     [InlineData("DateTime V", false, true)]
     [InlineData("DateOnly? V", false, true)]
     [InlineData("TimeSpan V", false, true)]
-    [InlineData("long V", false, true)]
-    [InlineData("List<decimal> V", false, true)]
-    [InlineData("Dictionary<string, string> V", false, true)]
-    [InlineData("IReadOnlyDictionary<string, string> V", false, true)]
+    [InlineData("long V", false, false)]
+    [InlineData("List<decimal> V", false, false)]
+    [InlineData("Dictionary<string, string> V", false, false)]
+    [InlineData("IReadOnlyDictionary<string, string> V", false, false)]
     [InlineData("System.Text.Json.JsonElement V", false, true)]
     [InlineData("byte[] V", true, true)]
     [InlineData("List<byte[]> V", true, true)]
@@ -1871,9 +1872,11 @@ public sealed class ClientOnlyTests
                 public static Wide Initializer(char c) => new Wide { L = c, N = Next(), M = (c) };
                 public static Wide Assigned(char c, char? none) { var w = new Wide { N = 1 }; w.L = c; w.N = none; w.M = none ?? c; return w; }
                 public static Made Constructor(char c) => new Made(c, c);
+                public static string Show(Wide w) => $"{{\"l\":{w.L},\"n\":{(w.N is null ? "null" : w.N.ToString())},\"m\":{w.M}}}";
+                public static string Show2(Made m) => $"{{\"id\":{m.Id},\"m\":{m.M}}}";
             }
             """);
-        string Json(string call) => Call(js, $"JSON.stringify(BlazorAutoGen['Ops'].{call})").AsString();
+        string Json(string call) => Call(js, $"BlazorAutoGen['Ops'].{(call[0] == 'C' ? "Show2" : "Show")}(BlazorAutoGen['Ops'].{call})").AsString();
         Assert.Equal("""{"l":97,"n":100,"m":97}""", Json("Initializer('a')"));
         Assert.Equal("""{"l":97,"n":null,"m":97}""", Json("Assigned('a', null)"));
         Assert.Equal("""{"id":97,"m":97}""", Json("Constructor('a')"));
@@ -1965,7 +1968,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static int Count { get; set; } }")]
     [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static void M() { } public static void M(Element e) { } }")] // both Js.M()
     [InlineData("BAG031", "public static class Outer { [ClientOnly] public static partial class Ui { public static void M() { } } }")]
-    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(long id) { } }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(nint id) { } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.OfType<int>(a).Count(); }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M() => System.DateTime.Now.ToString(); }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(object o) { if (o is string s) { } } }")]
@@ -1973,7 +1976,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { using var x = new System.IO.MemoryStream(); } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { try { } catch (InvalidOperationException) { } } }")]
     [InlineData("BAG032", "public enum E { A, B = 0 } [ClientOnly] public static partial class Ui { public static string M(E e) => $\"{e}\"; }")]
-    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(double d) => $\"{d:0.00}\"; }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(double d) => $\"{d:C}\"; }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(string s) { var r = 1..2; return s[r]; } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static char M(char c) { c += (char)1; return c; } }")]
     [InlineData("BAG032", "public class A { } public class B : A { } [ClientOnly] public static partial class Ui { private static B? M(A a) => a as B; }")]

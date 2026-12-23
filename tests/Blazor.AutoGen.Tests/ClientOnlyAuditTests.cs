@@ -37,7 +37,7 @@ public sealed class ClientOnlyAuditTests
     [Theory]
     [InlineData("parameter order", "private static string Lg(List<string> l, string s) { l.Add(s); return s; } private static string Two(string a, string b) => a + b; public static string M(List<string> l) => Two(b: Lg(l, \"b\")!, a: Lg(l, \"a\")!);")]
     [InlineData("its branches have none in common", "public class A1 { public int X { get; set; } } public class B1 { public int Y { get; set; } } public static Task M(bool b) => Http.PostJson(\"u\", b ? new A1() : new B1());")]
-    [InlineData("can't be sent", "public class A1 { public decimal X { get; set; } } public static Task M(A1? a) => Http.PostJson(\"u\", a!);")]
+    [InlineData("can't be sent", "public class A1 { public DateTime X { get; set; } } public static Task M(A1? a) => Http.PostJson(\"u\", a!);")]
     [InlineData("an arm awaits", "private static async Task<int> F() { await Task.Delay(1); return 1; } public static async Task<int> M(int n) => (n % 2) switch { 0 => await F(), _ => 2 };")]
     [InlineData("current culture's rules", "public static void M(List<string> l) => l.Sort();")]
     [InlineData("current culture's rules", "public static int M(string a, string b) => a.CompareTo(b);")]
@@ -887,10 +887,10 @@ public sealed class ClientOnlyAuditTests
     [Theory]
     [InlineData("private static readonly string[] Names = [\"a\"]; public static void X() { }", "holds only methods and constants")]
     [InlineData("static Ui() { } public static void X() { }", "can't have a static constructor")]
-    [InlineData("public static string X(double d) => d.ToString(\"0.00\");", "custom formats such as")]
-    [InlineData("public static string X(int d) => d.ToString(\"C\");", "use F, N, D or X")]
+    [InlineData("public static string X(double d) => d.ToString(\"D\");", "is for integers")]
+    [InlineData("public static string X(int d) => d.ToString(\"C\");", "doesn't say its currency")]
     [InlineData("public static bool X(string s) => double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d);", "'double.TryParse' has no JavaScript equivalent with these parameters")]
-    [InlineData("public static bool X(string s) => long.TryParse(s, out var d);", "'long.TryParse' has no JavaScript equivalent")]
+    [InlineData("public static bool X(string s) => byte.TryParse(s, out var d);", "'byte.TryParse' has no JavaScript equivalent")]
     public void An_unsupported_member_is_one_clear_error(string code, string message)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "[ClientOnly] public static partial class Ui { " + code + " }", ProjectKind.BlazorWasm), out _, out var diagnostics);

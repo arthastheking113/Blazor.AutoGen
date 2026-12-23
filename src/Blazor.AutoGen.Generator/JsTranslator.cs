@@ -148,18 +148,10 @@ namespace Blazor.AutoGen.Generator
         // too). A long's or a decimal's, which only a data type's constructor has: a method's parameter can't be one.
         private string DefaultArgument(IParameterSymbol p, SyntaxNode? node) =>
             p.ExplicitDefaultValue is null && !IsNullable(p.Type) && (IsStructDto(p.Type) || IsWide(p.Type) || TextDefault(p.Type) is not null) ? Default(p.Type, node)
-            : IsWide(Underlying(p.Type)) && WideNumber(p.ExplicitDefaultValue) is { } wide ? wide
+            : IsWide(Underlying(p.Type)) && p.ExplicitDefaultValue is { } given && WideLiteral(given, Underlying(p.Type)!) is { } wide ? wide
             : Literal(p.ExplicitDefaultValue, node);
 
         private static bool IsWide(ITypeSymbol? t) => t?.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Decimal;
-
-        // A constant long, ulong or decimal, for a data type's property the methods can't use (nor JSON send).
-        private static string? WideNumber(object? value) => value switch
-        {
-            char c => ((int)c).ToString(CultureInfo.InvariantCulture),
-            sbyte or byte or short or ushort or int or uint or long or ulong or decimal => ((IFormattable)value).ToString(null, CultureInfo.InvariantCulture),
-            _ => null,
-        };
 
         // A method's, local function's or lambda's body. An expression body returns its value unless there is none.
         private void Body(IMethodSymbol m, BlockSyntax? block, ExpressionSyntax? expression, Writer w)
@@ -503,7 +495,8 @@ namespace Blazor.AutoGen.Generator
                 })).Where(o => _outs.Add(o)).Select(o => { OutName(o, apart: false); return o; })).ToList();
             // Cases with patterns or 'when': switch (true), each case the test of the subject, held once. Their variables are
             // each section's own in C#: declared before the switch, by names of their own.
-            var patterned = sw.Sections.SelectMany(x => x.Labels).Any(l => l is CasePatternSwitchLabelSyntax c && !(c.Pattern is ConstantPatternSyntax && c.WhenClause is null));
+            var patterned = sw.Sections.SelectMany(x => x.Labels).Any(l => l is CasePatternSwitchLabelSyntax c && !(c.Pattern is ConstantPatternSyntax && c.WhenClause is null))
+                || IsDecimalType(_model.GetTypeInfo(sw.Expression, _ct).Type);
             if (patterned)
                 locals.AddRange(sw.Sections.SelectMany(x => x.Labels).OfType<CasePatternSwitchLabelSyntax>()
                     .SelectMany(l => l.Pattern.DescendantNodesAndSelf().OfType<SingleVariableDesignationSyntax>())
@@ -532,7 +525,7 @@ namespace Blazor.AutoGen.Generator
                     switch (label)
                     {
                         case CaseSwitchLabelSyntax c when subject is not null:
-                            w.Line("case " + (IsNullLiteral(c.Value) ? subject + " == null" : IsNaN(c.Value) ? "Number.isNaN(" + subject + ")" : subject + " === " + Wrap(Expr(c.Value))) + ":");
+                            w.Line("case " + (IsNullLiteral(c.Value) ? subject + " == null" : IsNaN(c.Value) ? "Number.isNaN(" + subject + ")" : IsDecimalType(_model.GetTypeInfo(sw.Expression, _ct).Type) ? "$deq(" + subject + ", " + Expr(c.Value) + ")" : subject + " === " + Wrap(Expr(c.Value))) + ":");
                             break;
                         case CasePatternSwitchLabelSyntax p when subject is not null:
                             w.Line("case " + Test(subject, p.Pattern, nullableSubject) + (p.WhenClause is null ? "" : " && " + Wrap(Expr(p.WhenClause.Condition))) + ":");
@@ -582,7 +575,13 @@ namespace Blazor.AutoGen.Generator
                 return Error(e, "an array used as an array of a base type (covariance) isn't supported: .NET checks the type of what's written to it");
             // A char used as a number (int code = s[0]; c >= 48; counts[c]) is its UTF-16 code, as C# converts it (for a data
             // type's long or decimal property too).
-            if (IsChar(info.Type) && !IsChar(info.ConvertedType) && (IsNumeric(info.ConvertedType) || IsWide(Underlying(info.ConvertedType))))
+            if (IsWide(Underlying(info.ConvertedType)) || IsWide(Underlying(info.Type)))
+            {
+                // A constant is its converted value's literal; anything else is converted as Converted does it.
+                if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: { } wide } && info.ConvertedType is { } asWide && WideLiteral(wide, Underlying(asWide)!) is { } literal) return literal;
+                return Converted(ExprCore(e, statement), info.Type, info.ConvertedType);
+            }
+            if (IsChar(info.Type) && !IsChar(info.ConvertedType) && IsNumeric(info.ConvertedType))
             {
                 if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: char constantChar }) return ((int)constantChar).ToString(CultureInfo.InvariantCulture);
                 var code0 = ExprCore(e, statement);
@@ -803,8 +802,34 @@ namespace Blazor.AutoGen.Generator
             var type = info.Type ?? info.ConvertedType; // (c ? point : null, given to a Point?, has no type of its own)
             // A value given to a browser API (JsObject.Call, Set...) that may hold a query, there or in its properties or items,
             // gets them as arrays, as a library expects ($qJs).
-            if (type is not null && ToBrowser(e) && MayHoldQuery(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default))) return "$qJs(" + code + ")";
+            if (type is not null && ToBrowser(e) && (MayHoldQuery(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default)) || !JsonBody(e) && HoldsOwn(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default)))) return "$qJs(" + code + ")";
             return IsStructDto(type) && !Fresh(e) ? Copy(type!, code) : code;
+        }
+
+        // What Http.PostJson sends, which JsonWrite writes (exactly).
+        private bool JsonBody(ExpressionSyntax e) => e.Parent?.Parent?.Parent is InvocationExpressionSyntax call
+            && _model.GetSymbolInfo(call, _ct).Symbol is IMethodSymbol { Name: "PostJson" } m && m.ContainingType.ToDisplayString() == "Blazor.AutoGen.Browser.Http";
+
+        // Whether a value of this type is or holds what the script keeps in a form of its own: a long (BigInt), a decimal, a
+        // dictionary or a set. Given to a library they become numbers, objects and arrays ($qJs); coming back, they are made again.
+        private bool HoldsOwn(ITypeSymbol type, HashSet<ITypeSymbol> seen)
+        {
+            var t = Underlying(type);
+            if (t is null || IsString(t) || IsBrowserType(t) || IsDelegate(t) || !seen.Add(t)) return false;
+            if (IsWide(t) || IsHash(t) || IsDictionary(t)) return true;
+            if (IsTuple(t)) return Elements(t).Any(f => HoldsOwn(f.Type, seen));
+            if (ElementType(t) is { } item) return HoldsOwn(item, seen);
+            return t is INamedTypeSymbol n && (n.IsAnonymousType || IsDto(n)) && Members(n).Any(p => HoldsOwn(p.Type, seen));
+        }
+
+        // What a browser type's member gives (code), as the script holds a value of its type.
+        private string FromBrowser(string code, IMethodSymbol m, SyntaxNode node)
+        {
+            if (!IsBrowserType(m.ContainingType) && Attribute(m.OriginalDefinition, TemplateAttributeName) is null || JsonRead(m) is not null || m.ReturnsVoid) return code;
+            var task = IsTask(m.ReturnType);
+            var type = task ? (m.ReturnType as INamedTypeSymbol)?.TypeArguments.FirstOrDefault() : m.ReturnType;
+            if (type is null || !HoldsOwn(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default)) || JsonShape(type, node) is not { } shape) return code;
+            return task ? "$json(" + code + ", " + shape + ")" : "(" + shape + ")(" + code + ", \"$\")";
         }
 
         // Whether a value of this type may be or hold a LINQ query: a sequence that isn't a list or an array, something held
@@ -1065,7 +1090,6 @@ namespace Blazor.AutoGen.Generator
                         && owner.GetMembers(p.Name).OfType<IPropertySymbol>().Any(x => x.IsOverride))
                         return Error(node, $"'base.{p.Name}' is the base's own value, which .NET keeps apart from the override's and a JavaScript object can't");
                     if (IsDto(p.ContainingType) && AccessorCode(p) is { } accessorCode) return Error(node, accessorCode);
-                    if (IsDto(p.ContainingType) && JsonKeyed(p) is { } keyed) return Error(node, keyed);
                     if (IsDto(p.ContainingType) && (IsData(p) || Dispatched(p)))
                     {
                         // A JSON name that isn't an identifier ("my-prop", "größe") is read with brackets. A float read from
@@ -1107,6 +1131,7 @@ namespace Blazor.AutoGen.Generator
         // position .NET adds aren't in a parsed value.
         private string? JsonShape(ITypeSymbol root, SyntaxNode node)
         {
+            _wide = false;
             var definitions = new List<string>();
             var types = new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
             var reads = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1129,12 +1154,13 @@ namespace Blazor.AutoGen.Generator
                 // $rd(check, kind, type, null allowed, inner, min, max), trailing defaults left out.
                 var args = new List<string>
                 {
-                    kind is null ? "0" : kind is "i" or "u" or "e" ? "$jvInt" : kind is "d" or "f" or "m" ? "$jvReal" : kind is "g" ? "$jvGuid" : "$jv",
+                    kind is null ? "0" : IsWide(Underlying(type)) ? kind == "m" ? "$jvDec" : "$jvBig" : kind is "i" or "u" or "e" ? "$jvInt" : kind is "d" or "f" or "m" ? "$jvReal" : kind is "g" ? "$jvGuid" : "$jv",
                     kind is null ? "0" : "\"" + kind + "\"", Str(name), nullable ? "1" : "0", inner ?? "0",
                 };
+                if (IsWide(Underlying(type))) _wide = true;
                 if (range is { } b && b != (int.MinValue, int.MaxValue))
-                    args.AddRange(new[] { b.Item1.ToString(CultureInfo.InvariantCulture), b.Item2.ToString(CultureInfo.InvariantCulture) });
-                if (Underlying(type)?.SpecialType == SpecialType.System_UInt64) args.AddRange(new[] { "0", "18446744073709551615" });
+                    args.AddRange(IsWide(Underlying(type)) ? new[] { "\"" + b.Item1.ToString(CultureInfo.InvariantCulture) + "\"", "\"" + b.Item2.ToString(CultureInfo.InvariantCulture) + "\"" } : new[] { b.Item1.ToString(CultureInfo.InvariantCulture), b.Item2.ToString(CultureInfo.InvariantCulture) });
+                if (Underlying(type)?.SpecialType == SpecialType.System_UInt64) args.AddRange(new[] { "0", "\"18446744073709551615\"" });
                 while (args.Count > 3 && args[args.Count - 1] == "0") args.RemoveAt(args.Count - 1);
                 var code = "$rd(" + string.Join(", ", args) + ")";
                 if (!reads.TryGetValue(code, out var fn))
@@ -1158,9 +1184,15 @@ namespace Blazor.AutoGen.Generator
                 // .NET can't make an interface (it throws), and makes a JsonElement of object.
                 if (Untyped(t) && ElementType(t) is null && !IsDictionary(t!))
                     return Error(node, $"'{t!.ToDisplayString()}' can't be read in the browser: .NET doesn't read JSON as an interface (it throws) and reads object as a JsonElement; read a class");
-                // A dictionary of string keys: its values read, in a $Hash. (Others stay as JSON has them: the methods can't use them.)
-                if (t is INamedTypeSymbol { TypeArguments.Length: 2 } map && IsDictionary(map) && IsString(map.TypeArguments[0]))
-                    return "$hashOf(" + (Read(map.TypeArguments[1]) ?? "0") + ")";
+                // A dictionary: its keys and values read, in a $Hash, in the order of the JSON's text.
+                if (t is INamedTypeSymbol { TypeArguments.Length: 2 } map && IsDictionary(map) && UnreadDictionary(map) is null)
+                {
+                    if (JsonKeyed(map) is { } unread) return Error(node, unread);
+                    _wide = true;
+                    var key = map.TypeArguments[0];
+                    var readKey = IsString(key) ? "0" : "$keyInt(" + Str(ClrTypeName(key)) + ", " + (IsWide(key) ? key.SpecialType == SpecialType.System_UInt64 ? "0, \"18446744073709551615\", true" : "\"-9223372036854775808\", \"9223372036854775807\", true" : IntRange(key)!.Value.Min + ", " + IntRange(key)!.Value.Max) + ")";
+                    return "$hashOf(" + (Read(map.TypeArguments[1]) ?? "0") + ", " + readKey + ", false, " + (KeyText(key) ?? "undefined") + ")";
+                }
                 if (t is not INamedTypeSymbol dto || !IsDto(dto)) return null;
                 // Written: by name. Being written (a type inside itself): through a function, as the name isn't defined yet.
                 if (types.TryGetValue(dto, out var known)) return done.Contains(known) ? known : "(($v, $p) => " + known + "($v, $p))";
@@ -1226,7 +1258,7 @@ namespace Blazor.AutoGen.Generator
 
             var rootRead = Read(root);
             if (rootRead is null) return null;
-            return "(() => { " + string.Join(" ", definitions) + " return " + rootRead + "; })()";
+            return "(() => { " + (_wide ? string.Join(" ", definitions).Replace(" = $rd(", " = $rdW(") : string.Join(" ", definitions)) + " return " + rootRead + "; })()";
         }
 
         private const int MaxTypes = 200;
@@ -1350,6 +1382,7 @@ namespace Blazor.AutoGen.Generator
                 if (IsTuple(t)) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: .NET's JSON leaves out a tuple's items (they are fields); use a class or a record"); return null; }
                 if ((JsonEnum(t) ?? JsonCollection(t)) is { } issue) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: {issue}"); return null; }
                 if (t.SpecialType == SpecialType.System_Double) return "$fin";
+                if (IsWide(t)) { _wide = true; return t.SpecialType == SpecialType.System_Decimal ? "$wdec" : "$wbig"; }
                 if (t.SpecialType == SpecialType.System_Single) return "$f32";
                 if (t.SpecialType is SpecialType.System_String or SpecialType.System_Char) return "$wstr";
                 if ((t is IArrayTypeSymbol || IsListLike(t) || t.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.IEnumerable<T>")
@@ -1359,6 +1392,12 @@ namespace Blazor.AutoGen.Generator
                     // An IEnumerable<T> may be a query, which JSON enumerates: its items, as an array, whatever they are.
                     if (!IsListLike(t) && t is not IArrayTypeSymbol) return "(($x) => $x == null ? $x : [...$chars($x)]" + (each is null ? "" : ".map(" + each + ")") + ")";
                     return each is not null ? "(($x) => $x == null ? $x : " + (IsChar(element) ? "$chars($x)" : "$x") + ".map(" + each + "))" : null;
+                }
+                if (t is INamedTypeSymbol { TypeArguments.Length: 2 } map && IsDictionary(map) && UnreadDictionary(map) is null)
+                {
+                    if (JsonKeyed(map) is { } unwritten) { Error(node, unwritten); return null; }
+                    _wide = true;
+                    return "$wdict(" + (Write(map.TypeArguments[1]) ?? "0") + (IsString(map.TypeArguments[0]) ? "" : ", String") + ")";
                 }
                 // .NET writes a value held as object by its own type, and one held as an interface or a base class by
                 // the properties of that type: a JavaScript value doesn't carry its type, nor which properties are whose.
@@ -1377,7 +1416,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     // Numbers, bools and enums are written as they are, a Guid and a Uri as the text they were read as.
                     if (IntRange(t) is null && !IsBool(t) && t.TypeKind != TypeKind.Enum && ClrTypeName(t) is not ("System.Guid" or "System.Uri"))
-                        Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: a JavaScript value doesn't keep it as .NET writes it (a long's or a decimal's digits, a date's format, a dictionary's order); leave it out of what you send, or send it as a string");
+                        Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: a JavaScript value doesn't keep it as .NET writes it (a date's format); leave it out of what you send, or send it as a string");
                     return null;
                 }
                 if (types.TryGetValue(dto, out var known)) return known;
@@ -1419,6 +1458,7 @@ namespace Blazor.AutoGen.Generator
                 if (Underlying(type) is INamedTypeSymbol s && IsStructDto(s))
                     return Properties(s).Where(IsData).Select(p => "(" + IsDefault(p.Type, value + Access(p)) + ")")
                         .DefaultIfEmpty("true").Aggregate((a, b) => a + " && " + b);
+                if (IsWide(type)) return type.SpecialType == SpecialType.System_Decimal ? "$deq(" + value + ", " + Zero(type) + ")" : value + " === " + Zero(type);
                 return value + " === 0"; // -0 too, not NaN
             }
 
@@ -1656,7 +1696,7 @@ namespace Blazor.AutoGen.Generator
                             args[1] = "[" + string.Join(", ", inv.ArgumentList.Arguments.Skip(1).Where(x => x.NameColon is null).Select(x => Text(x.Expression))) + "]";
                             break;
                         }
-                        if (!IsNumeric(joined) && !IsBool(joined) && joined.SpecialType != SpecialType.System_Object)
+                        if (!IsNumeric(joined) && !IsWide(Underlying(joined)) && !IsBool(joined) && joined.SpecialType != SpecialType.System_Object)
                         {
                             if (TextOf(joined) is not { Write: { } writeItem }) return Error(inv, TextOf(joined).Why!);
                             template = "$join({0}, {1}, " + Str(symbol.Parameters[1].Name) + ", " + writeItem + ")";
@@ -1666,13 +1706,17 @@ namespace Blazor.AutoGen.Generator
                         // .NET writes it (1.1f as "1.1", Color.Red as "Red").
                         if (joined.SpecialType == SpecialType.System_Object)
                             return Error(inv, "joining object items isn't supported: a float or an enum in them is only a number in JavaScript; join typed items, or write the items in the call");
-                        template = "$join({0}, {1}, " + Str(symbol.Parameters[1].Name) + ", " + (IsFloat(joined) ? "$numF" : "$text") + ")";
+                        template = "$join({0}, {1}, " + Str(symbol.Parameters[1].Name) + ", " + (IsFloat(joined) || IsWide(Underlying(joined)) ? NumberText(joined) : "$text") + ")";
                         break;
                     // .NET finds structs and records by value; JavaScript's includes and indexOf, by reference.
                     case "System.Collections.Generic.List<T>.Sort()":
                         var sorted = symbol.ContainingType.TypeArguments[0];
                         if (IsString(sorted)) return Error(inv, "Sort() orders text by the current culture's rules (ICU's), which JavaScript doesn't have; pass string.CompareOrdinal, or (a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase)");
-                        if (IsWide(Underlying(sorted))) return Error(inv, WideSort(sorted));
+                        if (IsWide(Underlying(sorted)))
+                        {
+                            if (IsDecimalType(sorted)) template = "$sort({this}, $dcmp)";
+                            break;
+                        }
                         if (!IsNumeric(sorted) && !IsBool(sorted) && !IsChar(sorted) && Underlying(sorted)?.TypeKind != TypeKind.Enum)
                             return Error(inv, $"Sort() orders '{sorted.ToDisplayString()}' by its own .NET code; pass a comparison: (a, b) => a.X.CompareTo(b.X)");
                         if (IsFloatingPoint(sorted)) template = "$sort({this}, $compare, undefined, false, true)";
@@ -1710,11 +1754,14 @@ namespace Blazor.AutoGen.Generator
                 {
                     // (Without its type, what's sent can't be checked: a [JsonIgnore]d property would go out.)
                     if (_model.GetTypeInfo(body, _ct).Type is not { } bodyType) return Error(body, "assign it to a local of its type first: its branches have none in common, and JSON is written by type");
+                    _wide = false;
                     if (JsonWrite(bodyType, body) is { } writer) args[1] = writer + "(" + args[1] + ")";
+                    if (_wide) template = template.Replace("JSON.stringify(", "$stringify(");
                 }
                 var call = CallTemplate(template, self, args, inv);
                 // JSON read as T (see JsonShape).
-                return JsonRead(symbol) is { } read && JsonShape(read, inv) is { } shape ? "$json(" + call + ", " + shape + ")" : call;
+                // (With a long or a decimal in it, from the text: JSON.parse would round it.)
+                return JsonRead(symbol) is { } read && JsonShape(read, inv) is { } shape ? "$json(" + (_wide ? Regex.Replace(call, @"([$\w.()]+)\.json\(\)", "$1.text().then($$raw)") : call) + ", " + shape + ")" : FromBrowser(call, symbol, inv);
             }
             if ((symbol.IsStatic || symbol.ReducedFrom is not null) && IsClientOnly(symbol.ContainingType))
             {
@@ -1722,7 +1769,7 @@ namespace Blazor.AutoGen.Generator
                 return Ref(symbol, inv) + "(" + string.Join(", ", args) + ")";
             }
             if (!symbol.IsStatic && IsBrowserType(symbol.ContainingType) && self is not null)
-                return CallTemplate("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv);
+                return FromBrowser(CallTemplate("{this}." + Camel(symbol.Name) + "(" + string.Join(", ", args.Select((_, i) => "{" + i + "}")) + ")", self, args, inv), symbol, inv);
             return Error(inv, NotInBrowser(symbol));
         }
 
@@ -1820,7 +1867,8 @@ namespace Blazor.AutoGen.Generator
             ITypeSymbol? Returned(int? i) => i is { } at ? Invoke(ps[at].Type)?.ReturnType : null;
             string OrDefault() => name.EndsWith("OrDefault", StringComparison.Ordinal) ? "[" + (value is { } v ? Arg(v) : Default(source, inv)) + "]" : "undefined";
             string Flag(bool b) => b ? "true" : "false";
-            string Order() => comparer switch { "" => "$ordinal", "ci" => "($a, $b) => $ordinal($a, $b, true)", _ => "undefined" };
+            ITypeSymbol? ordered = null; // what the operator orders by: decimals have an order of their own
+            string Order() => comparer switch { "" => "$ordinal", "ci" => "($a, $b) => $ordinal($a, $b, true)", _ => IsDecimalType(ordered) ? "$dcmp" : "undefined" };
             string? Equality() => source is null ? null : ByValue(source);
             string Key() => KeyOf(source);
             string KeyOf(ITypeSymbol? type) => comparer == "ci" ? "$ci" : EqualityKey(type) ?? "undefined"; // (what two equal values share)
@@ -1838,9 +1886,8 @@ namespace Blazor.AutoGen.Generator
                     if (ps.Length > 1 && Invoke(ps[1].Type) is not null)
                         return "$sort(" + Arg(0) + ", $notNull(" + Arg(1) + ", \"comparison\"), " + Str(ClrTypeName(sorted)) + ", true)";
                     if (comparer is null && ps.Length > 1) return Error(inv, "only StringComparer.Ordinal and StringComparer.OrdinalIgnoreCase can be passed here: another comparer is .NET code");
-                    if (IsWide(Underlying(sorted))) return Error(inv, WideSort(sorted));
                     if (Ordered(sorted, comparer is not null) is { } why) return Error(inv, why + "; or pass a comparison: (a, b) => ...");
-                    return "$sort(" + Arg(0) + ", " + (comparer is null ? "$compare" : Order()) + ", undefined, true" + (comparer is null && IsFloatingPoint(sorted) ? ", true)" : ")");
+                    return "$sort(" + Arg(0) + ", " + (comparer is null ? IsDecimalType(sorted) ? "$dcmp" : "$compare" : Order()) + ", undefined, true" + (comparer is null && IsFloatingPoint(sorted) ? ", true)" : ")");
                 }
                 if (Equality() is { } byValue) return Error(inv, byValue);
                 var how = name switch { "IndexOf" => "0", "LastIndexOf" => "1", "StartsWith" => "2", _ => "3" };
@@ -1881,6 +1928,7 @@ namespace Blazor.AutoGen.Generator
                     {
                         var key = name.StartsWith("Order", StringComparison.Ordinal) && !name.StartsWith("OrderBy", StringComparison.Ordinal) ? source : Returned(fn);
                         if (key is not null && Ordered(key, comparer is not null) is { } why) return Error(inv, why);
+                        ordered = key;
                         var selector = fn is null ? "$v => $v" : Arg(fn.Value);
                         return Call(name.StartsWith("Then", StringComparison.Ordinal) ? "$qThenBy" : "$qOrderBy", Arg(0), selector, Flag(name.EndsWith("Descending", StringComparison.Ordinal)), Order());
                     }
@@ -1896,6 +1944,8 @@ namespace Blazor.AutoGen.Generator
                     case "Sum": case "Average":
                     {
                         var of = fn is null ? source : Returned(fn);
+                        if (Underlying(of)?.SpecialType is SpecialType.System_Int64 or SpecialType.System_Decimal)
+                            return Call("$wsum", Arg(0), fn is { } w ? Arg(w) : "undefined", Flag(IsDecimalType(of)), Flag(IsNullable(of)), Flag(name == "Average"));
                         var kind = Underlying(of)?.SpecialType switch { SpecialType.System_Int32 => "1", SpecialType.System_Single => "2", SpecialType.System_Double => "0", _ => null };
                         if (kind is null) return Error(inv, $"{name} of '{of?.ToDisplayString()}' isn't supported: JavaScript numbers can't hold long or decimal exactly; use int or double");
                         return name == "Sum" ? Call("$qSum", Arg(0), fn is { } s ? Arg(s) : "undefined", kind)
@@ -1909,6 +1959,7 @@ namespace Blazor.AutoGen.Generator
                         if (fn is not null && IsString(of) && comparer is null)
                             return Error(inv, $"text is ordered by the current culture's rules (ICU's), which JavaScript doesn't have; select it, then pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase: .Select(x => ...).{name}(StringComparer.Ordinal)");
                         if (Ordered(of, comparer is not null) is { } why) return Error(inv, why);
+                        ordered = of;
                         return Call("$qMinMax", Arg(0), fn is { } s ? Arg(s) : "undefined", Flag(name == "Max"), Flag(IsNullable(of) || of.IsReferenceType), Order());
                     }
                     case "Aggregate":
@@ -1951,6 +2002,7 @@ namespace Blazor.AutoGen.Generator
                         var keyType = Returned(fn);
                         if (keyType is null) return Error(inv, "the key's type can't be resolved");
                         if (Ordered(keyType, comparer is not null) is { } why) return Error(inv, why);
+                        ordered = keyType;
                         return Call("$qMinBy", Arg(0), Arg(fn!.Value), Flag(name == "MaxBy"), Flag(source is { } item && (item.IsReferenceType || IsNullable(item))), Flag(keyType.IsReferenceType || IsNullable(keyType)), Order());
                     }
                     case "Join": case "GroupJoin": case "LeftJoin": case "RightJoin":
@@ -1979,15 +2031,13 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
-        private static string WideSort(ITypeSymbol t) => $"Sort() of '{t.ToDisplayString()}' isn't supported: JavaScript numbers can't hold long or decimal exactly; use int or double";
-
         // Why values of this type can't be ordered here as .NET orders them (Comparer<T>.Default, or the comparer passed);
         // null when they can.
         private static string? Ordered(ITypeSymbol t, bool comparer)
         {
             if (IsString(t)) return comparer ? null : "text is ordered by the current culture's rules (ICU's), which JavaScript doesn't have; pass StringComparer.Ordinal or StringComparer.OrdinalIgnoreCase";
             if (IsNumeric(t) || IsBool(t) || IsChar(t) || Underlying(t)?.TypeKind == TypeKind.Enum) return null;
-            if (IsWide(Underlying(t))) return null; // (long and decimal: reported as values JavaScript can't hold)
+            if (IsWide(Underlying(t))) return null;
             if (Underlying(t)?.ToDisplayString() is "System.DateTime" or "System.DateTimeOffset" or "System.DateOnly" or "System.TimeOnly" or "System.TimeSpan")
                 return $"'{Underlying(t)!.Name}' values are JSON text in the browser, which doesn't order as .NET orders them; order by a number the server sends with it (such as Unix milliseconds)";
             return $"'{t.ToDisplayString()}' is ordered by its own .NET code (IComparable), which isn't in the browser; order by one of its properties";
@@ -2016,17 +2066,31 @@ namespace Blazor.AutoGen.Generator
             }
             switch (key)
             {
-                case "int.Parse(string, System.IFormatProvider)":
-                case "double.Parse(string, System.IFormatProvider)":
-                    return (d.ContainingType.SpecialType == SpecialType.System_Int32 ? "$parseInt(" : "$parseDouble(")
-                           + (Argument(0) is { } value ? Expr(value) : Error(inv, "unsupported argument")) + ", " + Invariant(1) + ")";
+                case "int.Parse(string, System.IFormatProvider)": case "long.Parse(string, System.IFormatProvider)": case "ulong.Parse(string, System.IFormatProvider)":
+                case "double.Parse(string, System.IFormatProvider)": case "decimal.Parse(string, System.IFormatProvider)":
+                case "long.Parse(string)": case "ulong.Parse(string)": case "decimal.Parse(string)":
+                {
+                    var parse = Parser(d.ContainingType);
+                    var from = Argument(0) is { } value ? Expr(value) : Error(inv, "unsupported argument");
+                    var culture = d.Parameters.Length == 2 ? Invariant(1) : "false";
+                    return parse == "$parseULong" ? "$parseLong(" + from + ", " + culture + ", true)" : parse + "(" + from + (culture == "false" && d.Parameters.Length == 1 ? "" : ", " + culture) + ")";
+                }
+                case "long.TryParse(string, long)": case "ulong.TryParse(string, ulong)": case "decimal.TryParse(string, decimal)":
+                case "long.TryParse(string, System.IFormatProvider, long)": case "ulong.TryParse(string, System.IFormatProvider, ulong)": case "decimal.TryParse(string, System.IFormatProvider, decimal)":
                 case "int.TryParse(string, int)":
                 case "double.TryParse(string, double)":
                 case "int.TryParse(string, System.IFormatProvider, int)":
                 case "double.TryParse(string, System.IFormatProvider, double)":
                 {
                     var last = d.Parameters.Length - 1;
-                    var parse = d.ContainingType.SpecialType == SpecialType.System_Int32 ? "$parseInt" : "$parseDouble";
+                    var parse = Parser(d.ContainingType) is var parser && parser == "$parseULong" ? "(($s, $i) => $parseLong($s, $i, true))" : parser;
+                    if (IsWide(d.ContainingType))
+                    {
+                        // (Zero of its own kind when it isn't one.)
+                        var set = OutTarget(Argument(last), inv);
+                        return "$tryParse(" + parse + ", " + (Argument(0) is { } text0 ? Expr(text0) : Error(inv, "unsupported argument")) + ", " + (last == 2 ? Invariant(1) : "false")
+                               + (set.Length == 0 ? "" : ", $x => (" + set.Substring(2) + ")($x === 0 ? " + Default(d.ContainingType, inv) + " : $x)") + ")";
+                    }
                     return "$tryParse(" + parse + ", " + (Argument(0) is { } input ? Expr(input) : Error(inv, "unsupported argument")) + ", " + (last == 2 ? Invariant(1) : "false") + OutTarget(Argument(last), inv) + ")";
                 }
                 case "System.FormattableString.Invariant(System.FormattableString)":
@@ -2038,13 +2102,13 @@ namespace Blazor.AutoGen.Generator
             }
             // x.ToString("F2"), x.ToString("N0", CultureInfo.InvariantCulture): a constant standard format.
             if (d.Name == "ToString" && d.Parameters.Length is 1 or 2 && IsString(d.Parameters[0].Type) && (d.Parameters.Length == 1 || TypeKey(d.Parameters[1].Type) == "System.IFormatProvider")
-                && IsNumeric(symbol.ReceiverType) && inv.Expression is MemberAccessExpressionSyntax formatted)
+                && (IsNumeric(symbol.ReceiverType) || IsWide(Underlying(symbol.ReceiverType))) && inv.Expression is MemberAccessExpressionSyntax formatted)
             {
                 if (Argument(0) is not { } spec || _model.GetConstantValue(spec, _ct) is not { HasValue: true, Value: var given } || given is not (string or null))
                     return Error(inv, "the format must be a constant string, such as \"F2\"");
                 return FormatNumber(formatted.Expression, (string?)given ?? "", d.Parameters.Length == 2 ? Invariant(1) : "false", inv);
             }
-            if (d.Name == "ToString" && d.Parameters.Length == 1 && TypeKey(d.Parameters[0].Type) == "System.IFormatProvider" && IsNumeric(symbol.ReceiverType))
+            if (d.Name == "ToString" && d.Parameters.Length == 1 && TypeKey(d.Parameters[0].Type) == "System.IFormatProvider" && (IsNumeric(symbol.ReceiverType) || IsWide(Underlying(symbol.ReceiverType))))
             {
                 var self = inv.Expression switch
                 {
@@ -2057,34 +2121,53 @@ namespace Blazor.AutoGen.Generator
             return null;
         }
 
-        // A number written in a standard format: F, N (n decimals, 2 by default), D (n digits at least) and X (hex) of
-        // integers, G and R (and none) as ToString() writes it. inv: "true" for the invariant culture.
+        // A number written in a format. D and X, and F and N with their digits, of an int or a double have a small helper of their
+        // own ($format); every other standard format ($nf) and custom ones ($custom) share the exact decimal digits of the value.
+        // inv: "true" for the invariant culture.
         private string FormatNumber(ExpressionSyntax value, string spec, string inv, SyntaxNode node)
         {
             var type = _model.GetTypeInfo(value, _ct).Type;
-            if (!IsNumeric(type) || Underlying(type)!.TypeKind == TypeKind.Enum)
-                return Error(node, "format strings are supported for numbers only (int, double, float...)");
-            var m = Regex.Match(spec, "^([FfNnDdXxGgRr])([0-9]{0,2})$");
-            if (spec.Length > 0 && !m.Success)
-                return Error(node, $"the format \"{spec}\" isn't supported: use F, N, D or X, with up to 99 digits (custom formats such as \"0.00\" aren't)");
-            var letter = spec.Length == 0 ? 'G' : char.ToUpperInvariant(spec[0]);
-            var digits = m.Success && m.Groups[2].Length > 0 ? int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : (int?)null;
+            var wide = IsWide(Underlying(type));
+            if (Underlying(type) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e)
+                return spec switch
+                {
+                    "" or "G" or "g" or "F" or "f" when e is not null => TextOf(type!) is { Write: { } name } ? name + "(" + Expr(value) + ")" : Error(node, TextOf(type!).Why!),
+                    "D" or "d" when IntRange(e) is not null => "$numI(" + Expr(value) + ", true)",
+                    _ => Error(node, $"the format \"{spec}\" of an enum isn't supported; use G or D"),
+                };
+            if (!IsNumeric(type) && !wide) return Error(node, "format strings are supported for numbers and enums only");
             var code = Expr(value);
-            var integral = IntRange(type) is not null;
+            var integral = IntRange(type) is not null || wide && !IsDecimalType(type);
+            var kind = IsFloat(type) ? "\"f\"" : integral || wide ? "\"\"" : "\"d\"";
+            var m = Regex.Match(spec, "^([A-Za-z])([0-9]{0,2})$");
+            if (spec.Length == 0) return NumberText(type) + "(" + code + ", " + inv + ")";
+            if (!m.Success) return Regex.IsMatch(spec, "^[A-Za-z][0-9]*$") ? Error(node, $"\"{spec}\" isn't supported: up to 99 digits are") : "$custom(" + code + ", " + Str(spec) + ", " + inv + ", " + kind + ")";
+            var letter = char.ToUpperInvariant(spec[0]);
+            var digits = m.Groups[2].Length > 0 ? int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : (int?)null;
             switch (letter)
             {
                 case 'G' or 'R':
-                    if (digits is not null) return Error(node, $"\"{spec}\" isn't supported: G and R without digits write the number as ToString() does");
+                    if (letter == 'R' && (integral || wide)) return Error(node, $"\"{spec}\" is for double and float: .NET throws for {type!.ToDisplayString()}");
+                    if (digits is not null and not 0) return Error(node, $"\"{spec}\" isn't supported: G and R without digits write the number as ToString() does");
                     return NumberText(type) + "(" + code + ", " + inv + ")";
                 case 'D' or 'X' when !integral:
                     return Error(node, $"\"{spec}\" is for integers: .NET throws for {type!.ToDisplayString()}");
-                default:
+                case 'C' when inv != "true":
+                    return Error(node, "a browser's language doesn't say its currency, which .NET's C writes; write the symbol yourself: $\"${price:N2}\"");
+                case 'D' or 'X' or 'F' or 'N' when !wide && (letter is 'D' or 'X' || digits is not null):
+                {
                     // h: an integer's hex digits, for a negative one's two's complement (none for double and float).
-                    var range = IntRange(type);
-                    var h = range is { } r ? (r.Item2 > 65535 ? 8 : r.Item2 > 255 ? 4 : 2) : 0;
-                    var f = letter == 'X' ? spec[0].ToString() : letter.ToString();
-                    var n = digits ?? (letter is 'F' or 'N' ? 2 : 0);
-                    return "$format(" + code + ", \"" + f + "\", " + n.ToString(CultureInfo.InvariantCulture) + ", " + inv + ", " + h.ToString(CultureInfo.InvariantCulture) + ")";
+                    var h = IntRange(type) is { } r ? (r.Item2 > 65535 ? 8 : r.Item2 > 255 ? 4 : 2) : 0;
+                    return "$format(" + code + ", \"" + (letter == 'X' ? spec[0] : letter) + "\", " + (digits ?? 0).ToString(CultureInfo.InvariantCulture) + ", " + inv + ", " + h.ToString(CultureInfo.InvariantCulture) + ")";
+                }
+                case 'D':
+                    return "$ldec(" + code + ", " + (digits ?? 0).ToString(CultureInfo.InvariantCulture) + ", " + inv + ")";
+                case 'X':
+                    return "$lhex(" + code + ", " + (digits ?? 0).ToString(CultureInfo.InvariantCulture) + (spec[0] == 'X' ? ", true)" : ")");
+                case 'F' or 'N' or 'P' or 'E' or 'C':
+                    return "$nf(" + code + ", \"" + (letter == 'E' ? spec[0] : letter) + "\", " + (digits ?? -1).ToString(CultureInfo.InvariantCulture) + ", " + inv + ", " + kind + ")";
+                default:
+                    return Error(node, $"\"{spec}\" isn't a numeric format: .NET throws a FormatException");
             }
         }
 
@@ -2112,6 +2195,8 @@ namespace Blazor.AutoGen.Generator
             {
                 "System.Globalization.CultureInfo.InvariantCulture" or "System.Globalization.NumberFormatInfo.InvariantInfo" => "true",
                 "System.Globalization.CultureInfo.CurrentCulture" or "System.Globalization.CultureInfo.CurrentUICulture" or "System.Globalization.NumberFormatInfo.CurrentInfo" => "false",
+                // Held in a variable or a parameter: true for the invariant culture (see Builtins).
+                null when _model.GetSymbolInfo(e, _ct).Symbol is ILocalSymbol or IParameterSymbol => Expr(e),
                 _ => Error(e, "only CultureInfo.InvariantCulture and CultureInfo.CurrentCulture (the browser's language) can be used here"),
             };
         }
@@ -2325,6 +2410,8 @@ namespace Blazor.AutoGen.Generator
                     var loose = IsNullLiteral(b.Left) || IsNullLiteral(b.Right); // == null also matches undefined
                     op = kind == SyntaxKind.EqualsExpression ? (loose ? "==" : "===") : (loose ? "!=" : "!==");
                     if (loose) return Wrap(NullTested(b.Left)) + " " + op + " " + Wrap(NullTested(b.Right));
+                    if (IsDecimalType(_model.GetTypeInfo(b.Left, _ct).ConvertedType) || IsDecimalType(_model.GetTypeInfo(b.Right, _ct).ConvertedType))
+                        return (kind == SyntaxKind.EqualsExpression ? "" : "!") + "$deq(" + Expr(b.Left) + ", " + Expr(b.Right) + ")";
                     // Both may be null: one may be undefined instead (a missing data-* value, a ?. that stopped), which ===
                     // tells apart from null. ?? null makes them the same, as .NET's one null.
                     if (!loose && MayBeNull(b.Left) && MayBeNull(b.Right))
@@ -2349,6 +2436,9 @@ namespace Blazor.AutoGen.Generator
                 case SyntaxKind.LessThanOrEqualExpression:
                 case SyntaxKind.GreaterThanExpression:
                 case SyntaxKind.GreaterThanOrEqualExpression:
+                    if (IsDecimalType(_model.GetTypeInfo(b.Left, _ct).ConvertedType) || IsDecimalType(_model.GetTypeInfo(b.Right, _ct).ConvertedType))
+                        return IsNullable(left) || IsNullable(right) ? "(($a, $b) => $a != null && $b != null && $dcmp($a, $b) " + op + " 0)(" + Expr(b.Left) + ", " + Expr(b.Right) + ")"
+                            : "$dcmp(" + Expr(b.Left) + ", " + Expr(b.Right) + ") " + op + " 0";
                     // Lifted: false when either side is null (JavaScript has null >= 0).
                     if (IsNullable(left) || IsNullable(right))
                         return "(($a, $b) => $a != null && $b != null && $a " + op + " $b)(" + Expr(b.Left) + ", " + Expr(b.Right) + ")";
@@ -2385,6 +2475,7 @@ namespace Blazor.AutoGen.Generator
             string Core(string x, string y)
             {
                 var op = Operators[kind];
+                if (IsWide(Underlying(type))) return WideArithmetic(kind, Underlying(type)!, x, y);
                 if (IsFloat(type)) return "Math.fround(" + Wrap(x) + " " + op + " " + Wrap(y) + ")"; // computed as a double, then rounded: as exact as .NET's float
                 if (IntRange(type) is null) return Wrap(x) + " " + op + " " + Wrap(y); // integers and enums (by their underlying type) wrap
                 var unsigned = IntRange(type) == (uint.MinValue, uint.MaxValue);
@@ -2429,11 +2520,11 @@ namespace Blazor.AutoGen.Generator
             if (UserOperator(node, _model.GetSymbolInfo(node, _ct).Symbol) is { } refused) return refused;
             var target = Target(operand);
             var op = increment ? "++" : "--";
-            if (IntRange(type) is null && !IsFloat(type) && !IsNullable(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
+            if (IntRange(type) is null && !IsFloat(type) && !IsNullable(type) && !IsWide(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
             var kind = increment ? SyntaxKind.AddExpression : SyntaxKind.SubtractExpression;
             return ReadWrite(operand, target, null, node, (t, read) => postfix
-                       ? "(($o) => (" + t + " = " + Arithmetic(kind, type, "$o", "1") + ", $o))(" + read + ")"
-                       : "(" + t + " = " + Arithmetic(kind, type, read, "1") + ")")
+                       ? "(($o) => (" + t + " = " + Arithmetic(kind, type, "$o", One(type)) + ", $o))(" + read + ")"
+                       : "(" + t + " = " + Arithmetic(kind, type, read, One(type)) + ")")
                    ?? Error(node, "assign it to a local first: ++ and -- on integers read it twice");
         }
 
@@ -2530,7 +2621,7 @@ namespace Blazor.AutoGen.Generator
                 && ElementAccess((ElementAccessExpressionSyntax)UnwrapParens(a.Left), write: true, byRef: true) is { } element
                 && element.StartsWith("$ref(", StringComparison.Ordinal) && element.EndsWith(").v", StringComparison.Ordinal))
                 return "$set(" + element.Substring(5, element.Length - 8) + ", " + value + ")";
-            if (Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType)))
+            if (Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsWide(leftType) || IsNullable(leftType) && !IsBool(leftType)))
                 return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = " + Arithmetic(binary, leftType, r, value))
                        ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
             return target + " " + a.OperatorToken.Text + " " + value;
@@ -2588,7 +2679,7 @@ namespace Blazor.AutoGen.Generator
                 value = Value(a.Right);
                 result = Compound.TryGetValue(a.Kind(), out var binary) && IsBool(leftType) && binary is SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression or SyntaxKind.ExclusiveOrExpression
                     ? BoolOp(binary, IsNullable(leftType), "$o", "$x")
-                    : Compound.TryGetValue(a.Kind(), out binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsNullable(leftType) && !IsBool(leftType))
+                    : Compound.TryGetValue(a.Kind(), out binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsWide(leftType) || IsNullable(leftType) && !IsBool(leftType))
                     ? Arithmetic(binary, leftType, "$o", "$x") : "$o " + a.OperatorToken.Text.TrimEnd('=') + " $x";
             }
             return "(($e) => (($o, $x) => " + write + " = " + result + ")(" + Member(member, member.Expression, write: false, receiverCode: "$e()") + ", " + value + "))(" + slot + ")";
@@ -2641,6 +2732,7 @@ namespace Blazor.AutoGen.Generator
                     var type = _model.GetTypeInfo(u, _ct).Type;
                     // -int.MinValue and ~ on a uint wrap; a null operand gives null (JavaScript has -null === -0, !null === true).
                     string Core(string x) => u.IsKind(SyntaxKind.UnaryPlusExpression) ? x
+                        : IsWide(Underlying(type)) ? Underlying(type)!.SpecialType == SpecialType.System_Decimal ? "$dneg(" + x + ")" : Wrap64(Underlying(type)!, u.OperatorToken.Text + Wrap(x))
                         : u.IsKind(SyntaxKind.LogicalNotExpression) || IntRange(type) == (int.MinValue, int.MaxValue) && u.IsKind(SyntaxKind.BitwiseNotExpression)
                             ? u.OperatorToken.Text + Wrap(x) : Fit(type, u.OperatorToken.Text + Wrap(x));
                     var operand = Expr(u.Operand);
@@ -2663,6 +2755,9 @@ namespace Blazor.AutoGen.Generator
             var value = Expr(c.Expression);
             // (int)x of a null int? throws, as reading .Value does; to a nullable type, null stays null.
             if (IsNullable(from) && !IsNullable(to) && to?.IsValueType == true) value = "$value(" + value + ")";
+            if (IsWide(Underlying(from)) || IsWide(Underlying(to)))
+                return _model.GetConstantValue(c, _ct) is { HasValue: true, Value: { } cast } && WideLiteral(cast, Underlying(to)!) is { } known ? known
+                    : WideCast(value, from!, to!) ?? Error(c, $"a cast from '{from?.ToDisplayString()}' to '{to?.ToDisplayString()}' isn't supported; cast through int");
             var nullSafe = IsNullable(to);
             if (IsFloat(to) && !IsFloat(from) && IsNumeric(from)) return (nullSafe ? "$fround(" : "Math.fround(") + value + ")";
             // A char is a one-letter string: (int)c is its UTF-16 code, (char)n the letter of that code (cut to 16 bits).
@@ -2835,6 +2930,10 @@ namespace Blazor.AutoGen.Generator
                     return Error(pattern, UntypedReason);
                 case ConstantPatternSyntax c when IsNaN(c.Expression):
                     return "Number.isNaN(" + subject + ")"; // NaN matches NaN in a pattern, never with ===
+                case ConstantPatternSyntax c when IsDecimalPattern(pattern):
+                    return "$deq(" + subject + ", " + Expr(c.Expression) + ")";
+                case RelationalPatternSyntax r when IsDecimalPattern(pattern):
+                    return "(" + subject + " != null && $dcmp(" + subject + ", " + Expr(r.Expression) + ") " + r.OperatorToken.Text + " 0)";
                 case ConstantPatternSyntax c:
                     return subject + " === " + Wrap(Expr(c.Expression));
                 case UnaryPatternSyntax { Pattern: ConstantPatternSyntax c } when IsNullLiteral(c.Expression):
@@ -3061,8 +3160,8 @@ namespace Blazor.AutoGen.Generator
             var code = Expr(e);
             var number = NumberText(type) + "(" + code + (invariant ? ", true" : "") + ")"; // the culture's decimal separator and minus sign
             if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool } constant)
-                return IsNumeric(type) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
-            if (IsNumeric(type)) return number;
+                return (IsNumeric(type) || IsWide(Underlying(type))) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
+            if (IsNumeric(type) || IsWide(Underlying(type))) return number;
             if (IsBool(type)) return IsNullable(type) ? "$text(" + code + ")" : Wrap(code) + " ? \"True\" : \"False\""; // a null bool? is ""
             if (IsString(type) || IsChar(type) || IsNumeric(type)) return MayBeNull(e) ? Wrap(code) + " ?? \"\"" : code;
             return TextOf(type) is { Write: { } write } ? write + "(" + code + ")" : Error(e, TextOf(type).Why!);
@@ -3960,6 +4059,7 @@ namespace Blazor.AutoGen.Generator
         private static string Converted(string code, ITypeSymbol? from, ITypeSymbol? to)
         {
             if (from is null || to is null) return code;
+            if (WideConversion(code, from, to) is { } wide) return wide;
             if (IsChar(from) && !IsChar(to) && IsNumeric(to))
                 return IsNullable(from) ? "$code(" + code + ")" : Wrap(code) + ".charCodeAt(0)";
             if (IsFloat(to) && !IsFloat(from) && IsNumeric(from))
@@ -4069,6 +4169,7 @@ namespace Blazor.AutoGen.Generator
                 // Where .NET throws, or gives another value: Abs(int.MinValue) overflows, Sign(NaN) throws, Sign(-0.0) is 0,
                 // and Clamp throws when min > max.
                 var first = d.Parameters.FirstOrDefault()?.Type;
+                if (IsWide(first)) return WideMath(d, first!);
                 if (d.Name == "Abs" && d.Parameters.Length == 1 && IntRange(first) is { } abs)
                     return "$abs({0}, " + abs.Min.ToString(CultureInfo.InvariantCulture) + ")";
                 if (d.Name == "Sign" && d.Parameters.Length == 1 && first?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
@@ -4083,6 +4184,7 @@ namespace Blazor.AutoGen.Generator
                     return js + "(" + string.Join(", ", d.Parameters.Select((_, i) => "{" + i + "}")) + ")";
                return null;
             }
+            if (containing.SpecialType == SpecialType.System_Decimal && d.IsStatic && WideMath(d, containing) is { } decimals) return decimals;
             if (containing.ToDisplayString() == "System.Console" && d.Name == "WriteLine" && d.Parameters.Length <= 1)
                 return d.Parameters.Length == 0 ? "console.log(\"\")" : "console.log({0})";
             // a.CompareTo(b): the small integers and char give their difference, as .NET's do.
@@ -4091,6 +4193,10 @@ namespace Blazor.AutoGen.Generator
                 {
                     case SpecialType.System_Int32: case SpecialType.System_UInt32: case SpecialType.System_Double: case SpecialType.System_Single: case SpecialType.System_Boolean:
                         return "$compare({this}, {0})";
+                    case SpecialType.System_Int64: case SpecialType.System_UInt64:
+                        return "$compare({this}, {0})";
+                    case SpecialType.System_Decimal:
+                        return "$dcmp({this}, {0})";
                     case SpecialType.System_Byte: case SpecialType.System_SByte: case SpecialType.System_Int16: case SpecialType.System_UInt16:
                         return "({this} - {0})";
                     case SpecialType.System_Char:
@@ -4104,7 +4210,7 @@ namespace Blazor.AutoGen.Generator
                 if (IsBool(receiver)) return nullable ? "(($v) => $v == null ? \"\" : $v ? \"True\" : \"False\")({this})" : "{this} ? \"True\" : \"False\"";
                 if (IsString(receiver)) return "$self({this})"; // (null.ToString() throws)
                 if (IsChar(receiver)) return nullable ? "({this} ?? \"\")" : "{this}";
-                if (IsNumeric(receiver)) return NumberText(receiver) + "({this})"; // the current culture; null is ""
+                if (IsNumeric(receiver) || IsWide(Underlying(receiver))) return NumberText(receiver) + "({this})"; // the current culture; null is ""
             }
             return null;
         }
@@ -4243,6 +4349,12 @@ namespace Blazor.AutoGen.Generator
             ["char.IsAsciiHexDigit(char)"] = "/^[0-9A-Fa-f]$/.test({0})",
             ["char.IsAsciiHexDigitLower(char)"] = "/^[0-9a-f]$/.test({0})",
             ["char.IsAsciiHexDigitUpper(char)"] = "/^[0-9A-F]$/.test({0})",
+            // A culture is whether it's the invariant one, else the browser's.
+            ["System.Globalization.CultureInfo.InvariantCulture"] = "true",
+            ["System.Globalization.NumberFormatInfo.InvariantInfo"] = "true",
+            ["System.Globalization.CultureInfo.CurrentCulture"] = "false",
+            ["System.Globalization.CultureInfo.CurrentUICulture"] = "false",
+            ["System.Globalization.NumberFormatInfo.CurrentInfo"] = "false",
             ["char.IsBetween(char, char, char)"] = "(($c, $a, $b) => $c >= $a && $c <= $b)({0}, {1}, {2})",
             ["char.ToUpper(char)"] = "$case({0}, true)",
             ["char.ToLower(char)"] = "$case({0}, false)",
@@ -4406,11 +4518,10 @@ namespace Blazor.AutoGen.Generator
             return null;
         }
 
-        // A data type's dictionary property of keys other than string: JSON's object as it is (see Of), not a dictionary.
-        private static string? JsonKeyed(IPropertySymbol p) =>
-            p.Type is INamedTypeSymbol { TypeArguments.Length: 2 } map && IsDictionary(map) && !IsString(map.TypeArguments[0])
-                ? $"'{p.Name}' is a dictionary of {map.TypeArguments[0].ToDisplayString()} keys, which JSON writes as text and the browser doesn't convert as .NET does; use string keys"
-                : null;
+        // Why a dictionary's keys can't be read from or written to JSON; null when they can: strings and integers.
+        private static string? JsonKeyed(INamedTypeSymbol map) =>
+            IsString(map.TypeArguments[0]) || (IntRange(map.TypeArguments[0]) is not null || IsWide(map.TypeArguments[0]) && !IsDecimalType(map.TypeArguments[0])) && !IsNullable(map.TypeArguments[0]) && map.TypeArguments[0].TypeKind != TypeKind.Enum ? null
+                : $"a dictionary of {map.TypeArguments[0].ToDisplayString()} keys isn't read from JSON or written to it here; use string or integer keys";
 
         private static bool IsDictionary(ITypeSymbol t) =>
             t.AllInterfaces.Concat(t is INamedTypeSymbol self ? new[] { self } : Array.Empty<INamedTypeSymbol>())
@@ -4613,19 +4724,9 @@ namespace Blazor.AutoGen.Generator
             return UnusedValue(p.Type, value) ?? Value(init.Value);
         }
 
-        // A read of a data object's long, ulong or decimal property, where only the value as a whole matters (given to
-        // another such property, or compared with null); null for anything else.
-        private string? WideProperty(ExpressionSyntax e)
-        {
-            e = UnwrapParens(e);
-            return e is MemberAccessExpressionSyntax ma && _model.GetSymbolInfo(ma, _ct).Symbol is IPropertySymbol { IsStatic: false } p
-                   && IsWide(Underlying(p.Type)) && IsDto(p.ContainingType) && IsData(p) ? Member(ma, ma.Expression, write: false) : null;
-        }
-
-        // An expression compared with null: a long? property too.
+        // An expression compared with null.
         private string NullTested(ExpressionSyntax e)
         {
-            if (WideProperty(e) is { } property) return property;
             // a?.Total, a?.B.Total: the types on the way to the property are only looked through.
             if (UnwrapParens(e) is not ConditionalAccessExpressionSyntax ca) return Expr(e);
             for (ExpressionSyntax last = ca; ; last = ((ConditionalAccessExpressionSyntax)last).WhenNotNull)
@@ -4647,25 +4748,14 @@ namespace Blazor.AutoGen.Generator
         private string? UnusedValue(ITypeSymbol property, ExpressionSyntax value)
         {
             var t = Underlying(property)!;
-            var known = IsWide(t) || TextDefault(t) is not null;
-            // (long)a.Count for a long: what's cast is what matters. (A negative one cast to ulong isn't.)
-            while (value is ParenthesizedExpressionSyntax || value is CastExpressionSyntax cast && IsWide(t) && t.SpecialType != SpecialType.System_UInt64
-                   && SymbolEqualityComparer.Default.Equals(Underlying(_model.GetTypeInfo(cast, _ct).Type), t))
-                value = value is CastExpressionSyntax wide ? wide.Expression : ((ParenthesizedExpressionSyntax)value).Expression;
+            var known = TextDefault(t) is not null;
+            while (value is ParenthesizedExpressionSyntax inside) value = inside.Expression;
             // (Of its own type: for x ??= default, a decimal? x's is 0, not null.)
             if (known && value.IsKind(SyntaxKind.DefaultLiteralExpression)) return Default(_model.GetTypeInfo(value, _ct).ConvertedType ?? property, null);
             if (known && value is DefaultExpressionSyntax) return Default(_model.GetTypeInfo(value, _ct).Type, null);
-            if ((IsWide(t) || TextDefault(t) is not null) && value is IdentifierNameSyntax && _model.GetSymbolInfo(value, _ct).Symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } } given
-                && (SymbolEqualityComparer.Default.Equals(Underlying(given.Type), t) || IsWide(t) && (IsWide(Underlying(given.Type)) || IntRange(given.Type) is not null)))
+            if (known && value is IdentifierNameSyntax && _model.GetSymbolInfo(value, _ct).Symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } } given
+                && SymbolEqualityComparer.Default.Equals(Underlying(given.Type), t))
                 return Name(given.Name);
-            if (IsWide(t))
-            {
-                if (IsNullLiteral(value)) return "null";
-                if (_model.GetConstantValue(value, _ct) is { HasValue: true, Value: { } constant }) return WideNumber(constant);
-                if (_model.GetTypeInfo(value, _ct).Type is not { } from) return null;
-                if (IsChar(from) || IntRange(from) is not null && Underlying(from)!.TypeKind != TypeKind.Enum) return Value(value);
-                return MayRunCode(value) ? null : WideProperty(value);
-            }
             if (IsDictionary(t) && IsFramework(t.ContainingNamespace?.ToDisplayString()))
                 return value is CollectionExpressionSyntax { Elements.Count: 0 }
                        || value is BaseObjectCreationExpressionSyntax { Initializer: null or { Expressions.Count: 0 } } made && (made.ArgumentList?.Arguments ?? default).All(a =>
@@ -4826,7 +4916,7 @@ namespace Blazor.AutoGen.Generator
             if (IsTuple(t)) return "{ " + string.Join(", ", Elements(t).Select(f => ItemName(f) + ": " + Default(f.Type, node))) + " }";
             // A property's, which the methods can't use but JSON (and a JsObject) shows.
             if (TextDefault(t) is { } text) return Str(text);
-            if (t.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Decimal) return "0";
+            if (IsWide(t)) return Zero(t);
             // (Any JSON: a method can't use it, only hold it.)
             if (t.ToDisplayString() == "System.Text.Json.JsonElement") return "null";
             return node is null ? "null" : Error(node, $"'{t.ToDisplayString()}' has no default in JavaScript");
@@ -4835,8 +4925,8 @@ namespace Blazor.AutoGen.Generator
         private void CheckType(ITypeSymbol type, SyntaxNode node, string? what)
         {
             var t = type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? ((INamedTypeSymbol)type).TypeArguments[0] : type;
-            if (t.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Decimal or SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
-                Error(node, $"{what ?? "the value"} is {t.ToDisplayString()}, which JavaScript numbers can't hold exactly; use int or double");
+            if (t.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
+                Error(node, $"{what ?? "the value"} is {t.ToDisplayString()}, whose size is the machine's; use int or long");
             else if (t.ToDisplayString() is "System.Half" or "System.Int128" or "System.UInt128" or "System.Numerics.BigInteger" or "System.Numerics.Complex")
                 Error(node, $"{what ?? "the value"} is {t.ToDisplayString()}, which JavaScript numbers don't hold as .NET does; use int or double");
             else if (IsTask(t) && t is INamedTypeSymbol { TypeArguments.Length: 1 } outer && IsTask(outer.TypeArguments[0]))
@@ -4861,7 +4951,7 @@ namespace Blazor.AutoGen.Generator
         // The runtime function that writes a number as .NET does: a float has fewer digits (0.1f is "0.1").
         // An integer's text needs only the culture's minus sign: not $num's NaN, infinity and E+ forms (a smaller script).
         private static string NumberText(ITypeSymbol? t) =>
-            IsFloat(t) ? "$numF" : IntRange(t) is not null && Underlying(t)?.TypeKind != TypeKind.Enum ? "$numI" : "$num";
+            IsDecimalType(t) ? "$numD" : IsWide(Underlying(t)) ? "$numI" : IsFloat(t) ? "$numF" : IntRange(t) is not null && Underlying(t)?.TypeKind != TypeKind.Enum ? "$numI" : "$num";
 
         private static bool IsChar(ITypeSymbol? t) => Underlying(t)?.SpecialType == SpecialType.System_Char;
 
@@ -4922,7 +5012,7 @@ namespace Blazor.AutoGen.Generator
             bool b => b ? "true" : "false",
             double d => Number(d),
             float f => Number(f), // its exact value, 0.10000000149011612 for 0.1f, so arithmetic rounds as .NET's does; $numF writes "0.1"
-            decimal or long or ulong => node is null ? "0" : Error(node, "long, ulong and decimal can't be held exactly by JavaScript numbers"),
+            decimal or long or ulong => WideText(value),
             IFormattable n => n.ToString(null, CultureInfo.InvariantCulture),
             _ => node is null ? "null" : Error(node, "unsupported constant"),
         };

@@ -140,6 +140,7 @@ namespace Blazor.AutoGen.Generator
                 SpecialType.System_Boolean => Literal + "Bool({v})",
                 SpecialType.System_Int32 or SpecialType.System_Int16 or SpecialType.System_SByte or SpecialType.System_Byte
                     or SpecialType.System_UInt16 or SpecialType.System_UInt32 => Literal + "Number((long?){v})",
+                SpecialType.System_Int64 or SpecialType.System_UInt64 => Literal + "BigInt({v})",
                 SpecialType.System_Double or SpecialType.System_Single => Literal + "Number((double?){v})",
                 _ => null,
             };
@@ -853,6 +854,8 @@ namespace Blazor.AutoGen.Generator
             "  clear() { if (this.n) { this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m.clear(); } }\n" +
             "  walk(f) { const v = this[$ver]; let i = 0; return { next: () => { if (this[$ver] !== v) throw new Error(\"Collection was modified; enumeration operation may not execute.\"); while (i < this.n && !this.u[i]) i++; return i < this.n ? { value: f(i++), done: false } : { value: undefined, done: true }; }, [Symbol.iterator]() { return this; } }; }\n" +
             "  [Symbol.iterator]() { return this.s ? this.walk(i => this.k[i]) : this.walk(i => ({ key: this.k[i], value: this.v[i] })); }\n" +
+            // (As a library takes it: a dictionary as an object, a set as an array.)
+            "  $js() { if (this.s) return [...this]; const o = {}; for (const p of this) o[p.key] = p.value; return o; }\n" +
             "  view(w) { const d = this; return { get length() { return d.length; }, [Symbol.iterator]: () => d.walk(i => (w ? d.v : d.k)[i]) }; }\n" +
             "};\n" +
             // d[k] written: compound assignments read it, then write it.
@@ -891,8 +894,6 @@ namespace Blazor.AutoGen.Generator
             "  return how === 2 ? all(d, other) : all(other, d);\n" +
             "};\n" +
             "const $removeWhere = (d, f) => { $notNull(f, \"match\"); let n = 0; for (let i = 0; i < d.n; i++) if (d.u[i] && f(d.k[i])) { d.del(d.k[i]); n++; } return n; };\n" +
-            // JSON's object read as a Dictionary<string, T>: each value read by read (at its path), in the object's order.
-            "const $hashOf = read => (v, p) => { if (v == null || Array.isArray(v) || typeof v !== \"object\") return v; const d = new $Hash(false); for (const k of Object.keys(v)) d.put(k, read ? read(v[k], p + \".\" + k) : v[k], 0); return d; };\n" +
             // LINQ's: ToDictionary (a key twice throws), ToHashSet, GroupBy (lazy: groups in the order of their keys' first
             // items, a group an array with its Key), DistinctBy, MinBy and MaxBy, Union, Intersect and Except (and By), Chunk.
             "const $qToDictionary = (s, k, e, ci, t) => { s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); const d = new $Hash(ci, 0, t); for (const x of $each(s)) { const key = k(x); d.put(key, e === undefined ? x : e(x), 1); } return d; };\n" +
@@ -956,7 +957,9 @@ namespace Blazor.AutoGen.Generator
             // A value given to a browser API (JsObject.Call, Set...): its queries, wherever they are in it (an argument, an array,
             // an object's property), as arrays, which a library expects. An array or a plain object is copied only if it holds one.
             "const $qJs = (v, seen = new Set()) => {\n" +
+            "  if (typeof v === \"bigint\") return Number(v.toString());\n" +
             "  if (v == null || typeof v !== \"object\" || seen.has(v)) return v;\n" +
+            "  if (v.$js) return $qJs(v.$js(), seen);\n" +
             "  if (v[$qIs]) return [...v].map(x => $qJs(x, seen));\n" +
             "  const list = Array.isArray(v), proto = Object.getPrototypeOf(v);\n" +
             "  if (!list && proto !== Object.prototype && proto !== null) return v;\n" +
@@ -1114,7 +1117,7 @@ namespace Blazor.AutoGen.Generator
             "      .then(() => { if (--left === 0) first >= 0 ? fail(failure) : ok(out); }));\n" +
             "  }));\n" +
             "};\n" +
-            Numbers;
+            Numbers + "\n" + ClientWide.Script;
 
         // The simple case mappings (one code point for one) of .NET 10 in the browser, which cases through the ICU it bundles,
         // ICU 68 (Unicode 13.0): written from .NET 10 on Windows (ICU 64, Unicode 12.1) and the three pairs Unicode 13 added

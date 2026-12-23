@@ -1,0 +1,263 @@
+namespace Blazor.AutoGen.Generator
+{
+    // The runtime of what a JavaScript number can't hold: long and ulong (BigInt, wrapped to 64 bits) and decimal ($Dec), by
+    // .NET's own steps, exactly. Carried only by scripts that use them, as every helper is.
+    internal static class ClientWide
+    {
+        internal const string Script = """
+            // ---- long and ulong
+            const $big = x => x == null ? x : BigInt(x);
+            // A BigInt as the nearest double (by its text: an engine may go through 64 bits), and a whole double as a BigInt.
+            const $bn = x => Number(x.toString());
+            const $nb = x => { if (Math.abs(x) <= 9007199254740991) return BigInt(x); const [m, e] = $bits(Math.abs(x)), a = m << BigInt(e); return x < 0 ? -a : a; };
+            const $l64 = x => BigInt.asIntN(64, x), $u64 = x => BigInt.asUintN(64, x);
+            const $lint = (a, b) => { if (b === BigInt(0)) throw new Error("Attempted to divide by zero."); if (b === BigInt(-1) && a === -(BigInt(1) << BigInt(63))) throw new Error("Arithmetic operation resulted in an overflow."); };
+            const $ldiv = (a, b) => { $lint(a, b); return a / b; };
+            const $lmod = (a, b) => { $lint(a, b); return a % b; };
+            const $lsh = (a, n, how, u) => { n = BigInt(n & 63); return how ? how === 2 && !u ? $l64($u64(a) >> n) : a >> n : u ? $u64(a << n) : $l64(a << n); };
+            // To an integer of a smaller size (wrapped), to a double and a float (each rounded once), from a double (saturated).
+            const $lnum = (x, bits, u) => x == null ? x : Number(u ? BigInt.asUintN(bits, x) : BigInt.asIntN(bits, x));
+            const $ldbl = x => x == null ? x : $bn(x);
+            const $lflt = x => { if (x == null) return x; const a = x < 0 ? -x : x, l = BigInt(11), k = a >> BigInt(53) ? a >> l << l | (a & BigInt(2047) ? BigInt(1024) : BigInt(0)) : a; return Math.fround($bn(x < 0 ? -k : k)); };
+            const $dblL = (x, u) => { if (x == null) return x; if (x !== x) return BigInt(0); const m = BigInt(1) << BigInt(u ? 64 : 63), t = Math.trunc(x); return u && t <= 0 ? BigInt(0) : t >= $bn(m) ? m - BigInt(1) : t <= -$bn(m) ? -m : $nb(t); };
+            const $labs = x => { if (x === -(BigInt(1) << BigInt(63))) throw new Error("Negating the minimum value of a twos complement number is invalid."); return x < 0 ? -x : x; };
+            const $tooBig = (type, u) => new Error("Value was either too large or too small for " + ({ Byte: "an unsigned byte", SByte: "a signed byte", Char: "a character" }[type] ?? (type[0] === "I" ? "an " : "a ") + type) + ".");
+            const $parseLong = (s, inv, u) => {
+              if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
+              const t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), $culture(inv));
+              if (!/^[+-]?\d+$/.test(t)) throw $bad(s);
+              const n = BigInt(t.replace("+", ""));
+              if (n !== (u ? $u64(n) : $l64(n))) throw $tooBig(u ? "UInt64" : "Int64");
+              return n;
+            };
+            const $ldec = (x, n, inv) => x == null ? "" : (x < 0 ? $culture(inv).m : "") + (x < 0 ? -x : x).toString().padStart(n, "0");
+            const $lhex = (x, n, up) => { if (x == null) return ""; const t = $u64(x).toString(16).padStart(n, "0"); return up ? t.toUpperCase() : t; };
+            // ---- decimal: m / 10^s, m a BigInt of 96 bits, s from 0 to 28. (n: a zero with a minus sign.)
+            const $Dec = class { constructor(m, s, n) { this.m = m; this.s = s; if (n && !m) this.n = 1; } $js() { return $d2dbl(this); } };
+            const $dmax = (BigInt(1) << BigInt(96)) - BigInt(1);
+            const $p10 = n => BigInt(10) ** BigInt(n);
+            const $babs = x => x < 0 ? -x : x;
+            // a / b rounded to the nearest, halfway to the even one (a >= 0).
+            const $half = (a, b) => { const q = a / b, r = (a % b) * BigInt(2); return r > b || r === b && q % BigInt(2) ? q + BigInt(1) : q; };
+            // A result brought into 96 bits and 28 decimals, rounded once.
+            const $dfit = (m, s, n) => {
+              const neg = m < 0 || !m && n; let a = $babs(m), k = Math.max(0, s - 28);
+              if (k || a > $dmax) {
+                while (k <= s && $half(a, $p10(k)) > $dmax) k++;
+                if (k > s) throw $tooBig("Decimal");
+                a = $half(a, $p10(k)); s -= k;
+              }
+              return new $Dec(neg ? -a : a, s, neg);
+            };
+            const $dneg = d => d == null ? d : new $Dec(-d.m, d.s, !d.m && !d.n);
+            const $dadd = (a, b) => { const s = Math.max(a.s, b.s); return $dfit(a.m * $p10(s - a.s) + b.m * $p10(s - b.s), s); };
+            const $dsub = (a, b) => $dadd(a, $dneg(b));
+            const $dmul = (a, b) => $dfit(a.m * b.m, a.s + b.s);
+            const $ddiv = (a, b) => {
+              if (!b.m) throw new Error("Attempted to divide by zero.");
+              const neg = a.m < 0 !== b.m < 0, d = $babs(b.m); let n = $babs(a.m), s = a.s - b.s;
+              if (s < 0) { n *= $p10(-s); s = 0; }
+              if (n / d > $dmax) throw $tooBig("Decimal");
+              if (n % d) {
+                // As many decimals as fit, the last one rounded; then the zeros at the end go.
+                let k = 28 - s; while (k > 0 && n * $p10(k) / d > $dmax) k--;
+                let q = $half(n * $p10(k), d); s += k;
+                if (q > $dmax) { if (!s) throw $tooBig("Decimal"); q = $half(n * $p10(k - 1), d); s--; }
+                while (s && !(q % BigInt(10))) { q /= BigInt(10); s--; }
+                return new $Dec(neg ? -q : q, s);
+              }
+              const q = n / d; return new $Dec(neg ? -q : q, s);
+            };
+            const $drem = (a, b) => {
+              if (!b.m) throw new Error("Attempted to divide by zero.");
+              const s = Math.max(a.s, b.s), x = a.m * $p10(s - a.s), y = b.m * $p10(s - b.s);
+              return $babs(x) < $babs(y) ? a : $dfit(x % y, s);
+            };
+            const $dcmp = (a, b) => { if (a == null || b == null) return (b == null) - (a == null); const s = Math.max(a.s, b.s), x = a.m * $p10(s - a.s), y = b.m * $p10(s - b.s); return x < y ? -1 : x > y ? 1 : 0; };
+            const $deq = (a, b) => a == null || b == null ? a == b : !$dcmp(a, b);
+            // Equal ones' one text: without the zeros at the end.
+            const $dkey = d => { if (d == null) return null; let m = d.m, s = d.s; while (s && !(m % BigInt(10))) { m /= BigInt(10); s--; } return m + "/" + s; };
+            // mode: MidpointRounding's; the scale never grows.
+            const $dround = (d, n = 0, mode = 0) => {
+              if (d == null || d.s <= n && n >= 0) return d;
+              if (n < 0 || n > 28) throw new Error("Decimal can only round to between 0 and 28 digits of precision. (Parameter 'decimals')");
+              const p = $p10(d.s - n), a = $babs(d.m), q = a / p, r = a % p, t = r * BigInt(2), one = BigInt(1), neg = d.m < 0;
+              const up = !r ? false : mode === 0 ? t > p || t === p && q % BigInt(2) : mode === 1 ? t >= p : mode === 2 ? false : mode === 3 ? neg : !neg;
+              const m = up ? q + one : q; return new $Dec(neg ? -m : m, n, neg || d.n);
+            };
+            const $dabs = d => new $Dec($babs(d.m), d.s);
+            // From an integer, a long or its own text (a constant's); from a double or float (f) by .NET's 15 (or 7) digits.
+            const $d = x => { if (x == null) return x; if (typeof x !== "string") return new $Dec(BigInt(x), 0); const [i, f = ""] = x.split("."); return new $Dec(BigInt(i.replace("-", "") + f) * BigInt(x[0] === "-" ? -1 : 1), f.length, x[0] === "-"); };
+            const $dbl2d = (x, f) => {
+              if (x == null) return x;
+              const over = () => $tooBig("Decimal"), digits = f ? 7 : 15;
+              if (!Number.isFinite(x)) throw over();
+              let v = Math.abs(x), e = 0;
+              if (v) { e = Math.floor(Math.log2(v)) + 1; if (2 ** (e - 1) > v) e--; else if (2 ** e <= v) e++; }
+              if (!v || e < -94) return new $Dec(BigInt(0), 0);
+              if (e > 96) throw over();
+              let p = digits - 1 - (e * 19728 >> 16);
+              if (p >= 0) { p = Math.min(p, 28); v *= 10 ** p; } else if (p !== -1 || v >= 10 ** digits) v /= 10 ** -p; else p = 0;
+              if (v < 10 ** (digits - 1) && p < 28) { v *= 10; p++; }
+              let m = Math.floor(v); const r = v - m;
+              if (r > 0.5 || r === 0.5 && m % 2) m++;
+              if (!m) return new $Dec(BigInt(0), 0);
+              let b = BigInt(m);
+              if (p < 0) { b *= $p10(-p); p = 0; if (b > $dmax) throw over(); }
+              else for (let k = Math.min(p, digits - 1); k > 0 && !(b % BigInt(10)); k--) { b /= BigInt(10); p--; }
+              return new $Dec(x < 0 ? -b : b, p);
+            };
+            const $d2dbl = d => { if (d == null) return d; const a = $babs(d.m), l = BigInt(64), v = ($bn(a & (BigInt(1) << l) - BigInt(1)) + $bn(a >> l) * 18446744073709551616) / 10 ** d.s; return d.m < 0 || d.n ? -v : v; };
+            // To an integer: its whole part, which must fit (bits, u: unsigned).
+            const $d2int = (d, type, bits, u, big) => { if (d == null) return d; const t = d.m / $p10(d.s); if (t !== (u ? BigInt.asUintN(bits, t) : BigInt.asIntN(bits, t))) throw $tooBig(type); return big ? t : Number(t); };
+            const $dtext = d => { const a = $babs(d.m).toString().padStart(d.s + 1, "0"); return d.s ? a.slice(0, -d.s) + "." + a.slice(-d.s) : a; };
+            const $numD = (d, inv) => { if (d == null) return ""; const c = $culture(inv); return (d.m < 0 ? c.m : "") + $dtext(d).replace(".", c.d); };
+            const $parseDec = (s, inv) => {
+              if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
+              const c = $culture(inv); let t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), c);
+              if (/[\d.]\s*[+-]$/.test(t) && !/^[+-]/.test(t)) t = t.slice(-1) + t.slice(0, -1).replace($ws, "");
+              const k = t.indexOf(c.d); let i = k < 0 ? t : t.slice(0, k); const f = k < 0 ? "" : t.slice(k + c.d.length);
+              if (c.d !== "." && c.g !== "." && t.includes(".") || i.replace(/^[+-]/, "").startsWith(c.g)) throw $bad(s);
+              i = i.split(c.g).join(""); if (c.g === "\u00a0") i = i.replace(/ /g, "");
+              if (!/^[+-]?\d*$/.test(i) || !/^\d*$/.test(f) || !/\d/.test(i + f)) throw $bad(s);
+              const neg = i[0] === "-"; return $dfit(BigInt((i.replace(/^[+-]/, "") + f) || "0") * BigInt(neg ? -1 : 1), f.length, neg);
+            };
+            const $clampW = (x, a, b, cmp, text) => { if (cmp(a, b) > 0) throw new Error("'" + text(a) + "' cannot be greater than " + text(b) + "."); return cmp(x, a) < 0 ? a : cmp(x, b) > 0 ? b : x; };
+            // ---- any standard or custom format, of any number
+            // A number as a whole one of decimals: { a / 10^s }, exactly, and its sign. k: "d" a double, "f" a float; else an integer, a long or a decimal.
+            const $parts = (x, k) => {
+              if (x instanceof $Dec) return [$babs(x.m), x.s, x.m < 0];
+              if (typeof x === "bigint" || !k) return [$babs(BigInt(x)), 0, x < 0];
+              const neg = x < 0 || Object.is(x, -0); if (!x) return [BigInt(0), 0, neg];
+              const [m, e] = $bits(Math.abs(x)); return e >= 0 ? [m << BigInt(e), 0, neg] : [m * BigInt(5) ** BigInt(-e), -e, neg];
+            };
+            // a without its last n digits (n below 0: with zeros added), rounded: a double's and a float's tie to even, any other's up.
+            const $cut = (a, n, even) => { if (n <= 0) return a * $p10(-n); const p = $p10(n); return even ? $half(a, p) : a / p + (a % p * BigInt(2) >= p ? BigInt(1) : BigInt(0)); };
+            const $digits = inv => inv ? 2 : 3; // of F, N and P when none are given: 2 in the invariant culture, 3 in a language's (ICU's)
+            const $percent = inv => {
+              if (inv) return (s, m) => m + s + " %";
+              let p; try { p = new Intl.NumberFormat(void 0, { style: "percent" }).formatToParts(0.5); } catch (e) { return (s, m) => m + s + " %"; }
+              const at = p.findIndex(x => x.type === "percentSign"), n = p.findIndex(x => x.type === "integer"), mark = p[at + 1]?.type === "literal" && /^[\u061c\u200e\u200f]$/.test(p[at + 1].value) ? p[at + 1].value : "";
+              const sign = p[at].value + mark, gap = p.some((x, i) => x.type === "literal" && i > Math.min(at, n) && i < Math.max(at, n)) ? " " : "";
+              return (s, m) => at > n ? m + s + gap + sign : m + sign + gap + s;
+            };
+            const $nf = (x, f, n, inv, k) => {
+              if (x == null) return "";
+              const c = $culture(inv), real = k === "d" || k === "f";
+              if (real && !Number.isFinite(x)) return Number.isNaN(x) ? c.nan : (x < 0 ? c.m : "") + c.inf;
+              const [a, s, neg0] = $parts(x, k), sep = (t, d) => d ? t.slice(0, -d) + c.d + t.slice(-d) : t;
+              if (n < 0) n = f === "C" ? 2 : f === "E" || f === "e" ? 6 : $digits(inv);
+              if (f === "E" || f === "e") {
+                let len = a ? a.toString().length : 0, q = $cut(a, len - n - 1, real), e = a ? len - 1 - s : 0;
+                if (q.toString().length > n + 1 && a) { q /= BigInt(10); e++; }
+                const t = q.toString().padStart(n + 1, "0");
+                return (neg0 && (a || real) ? c.m : "") + t[0] + (n ? c.d + t.slice(1) : "") + f + (e < 0 ? c.m : c.p) + String(Math.abs(e)).padStart(3, "0");
+              }
+              const q = $cut(a, s - n - (f === "P" ? 2 : 0), real), neg = neg0 && (real || q > 0), t = q.toString().padStart(n + 1, "0"), i = n ? t.slice(0, -n) : t;
+              const body = (f === "F" ? i : $group(i, c)) + (n ? c.d + t.slice(-n) : "");
+              return f === "P" ? $percent(inv)(body, neg ? c.m : "") : f === "C" ? neg ? "(\u00a4" + body + ")" : "\u00a4" + body : (neg ? c.m : "") + body;
+            };
+            // A custom format ("#,##0.00;(0)"), by .NET's steps (NumberToStringFormat): its section for the value, the places its 0s and
+            // #s give, the value rounded to them, then what it says written in turn.
+            const $custom = (x, format, inv, k) => {
+              if (x == null) return "";
+              const c = $culture(inv), real = k === "d" || k === "f";
+              if (real && !Number.isFinite(x)) return Number.isNaN(x) ? c.nan : (x < 0 ? c.m : "") + c.inf;
+              let [a, s, neg] = $parts(x, k);
+              if (real && a) { const n = a.toString().length - (k === "f" ? 7 : 15); if (n > 0) { a = $cut(a, n, true); s -= n; } }
+              const sections = []; { let at = 0, i = 0; for (; i < format.length; i++) { const h = format[i]; if (h === "\\") i++; else if (h === "'" || h === "\"") { while (++i < format.length && format[i] !== h); } else if (h === ";") { sections.push(format.slice(at, i)); at = i + 1; } } sections.push(format.slice(at)); }
+              const pick = n => sections[n] ? n : 0;
+              let dig = a.toString().replace(/0+$/, ""), scale = a ? a.toString().length - s : 0, part = pick(!a ? 2 : neg ? 1 : 0), p, count, point, first, last, commas, science, shift;
+              for (;;) {
+                p = sections[part]; count = 0; point = -1; first = Infinity; last = 0; commas = false; science = false; shift = 0; let comma = -1, commaCount = 0;
+                for (let i = 0; i < p.length; i++) {
+                  const h = p[i];
+                  if (h === "#") count++; else if (h === "0") { if (first === Infinity) first = count; count++; last = count; }
+                  else if (h === ".") { if (point < 0) point = count; }
+                  else if (h === ",") { if (count > 0 && point < 0) { if (comma >= 0) { if (comma === count) { commaCount++; continue; } commas = true; } comma = count; commaCount = 1; } }
+                  else if (h === "%") shift += 2; else if (h === "\u2030") shift += 3;
+                  else if (h === "'" || h === "\"") { while (++i < p.length && p[i] !== h); }
+                  else if (h === "\\") i++;
+                  else if (/[Ee]/.test(h) && /^[+-]?0/.test(p.slice(i + 1))) { while (p[++i + 1] === "0"); science = true; }
+                }
+                if (point < 0) point = count;
+                if (comma >= 0) { if (comma === point) shift -= commaCount * 3; else commas = true; }
+                if (!dig) { if (!real) neg = false; scale = 0; break; }
+                scale += shift;
+                const keep = science ? count : scale + count - point;
+                if (keep < dig.length) {
+                  if (keep < 0) dig = ""; else { const up = dig[keep] >= "5"; dig = dig.slice(0, keep); if (up) { const t = (BigInt(dig || "0") + BigInt(1)).toString().padStart(dig.length, "0"); if (t.length > dig.length) scale++; dig = t; } dig = dig.replace(/0+$/, ""); }
+                  if (!dig) { if (!real) neg = false; scale = 0; }
+                }
+                if (dig) break;
+                const zero = pick(2); if (zero === part) break;
+                part = zero; a = BigInt(0);
+              }
+              first = first < point ? point - first : 0; last = last > point ? point - last : 0;
+              let place = science ? point : Math.max(scale, point), adjust = science ? 0 : scale - point, cur = 0, out = "", dotted = false, exp = science;
+              const [g1, g2 = g1] = commas ? ($group("1", c), c.gs) : [0];
+              const mark = () => { const n = place - 1; if (commas && n > 0 && (n === g1 || n > g1 && (n - g1) % g2 === 0)) out += c.g; };
+              if (commas && !c.gs) $group("1234", c);
+              if (neg && part === 0 && scale !== 0) out += c.m;
+              for (let i = 0; i < p.length; i++) {
+                const h = p[i];
+                if (adjust > 0 && /[#0.]/.test(h)) while (adjust > 0) { out += dig[cur] ?? "0"; cur++; mark(); place--; adjust--; }
+                if (h === "#" || h === "0") {
+                  let w; if (adjust < 0) { adjust++; w = place <= first ? "0" : ""; } else if (cur < dig.length) w = dig[cur++]; else w = place > last ? "0" : "";
+                  if (w) { out += w; mark(); } place--;
+                } else if (h === ".") { if (place !== 0 || dotted) continue; if (last < 0 || point < count && cur < dig.length) { out += c.d; dotted = true; } }
+                else if (h === "\u2030") out += h; else if (h === "%") out += inv ? "%" : $percent(false)("", "").trim();
+                else if (h === ",") continue;
+                else if (h === "'" || h === "\"") { while (++i < p.length && p[i] !== h) out += p[i]; }
+                else if (h === "\\") { if (++i < p.length) out += p[i]; }
+                else if (/[Ee]/.test(h)) {
+                  const m = /^([+-]?)(0+)/.exec(p.slice(i + 1));
+                  if (!exp || !m) { out += h; continue; }
+                  const e = dig ? scale - point : 0; out += h + (e < 0 ? c.m : m[1] === "+" ? c.p : "") + String(Math.abs(e)).padStart(Math.min(m[2].length, 10), "0"); i += m[0].length; exp = false;
+                } else out += h;
+              }
+              return neg && part === 0 && scale === 0 && out ? c.m + out : out;
+            };
+            // ---- LINQ's sums, and the order of decimals
+            const $wsum = (s, f, dec, nullable, avg) => {
+              s = $qSrc(s); if (f !== undefined) $notNull(f, "selector");
+              let t = dec ? $d(0) : BigInt(0), n = 0;
+              for (const x of $each(s)) { const v = f === undefined ? x : f(x); if (v == null) continue; n++; if (dec) t = $dadd(t, v); else { t += v; if (t !== $l64(t)) throw new Error("Arithmetic operation resulted in an overflow."); } }
+              if (!avg) return t;
+              if (!n) { if (nullable) return null; throw new Error("Sequence contains no elements"); }
+              return dec ? $ddiv(t, $d(n)) : $bn(t) / n;
+            };
+            // ---- JSON: numbers read from their text, and written back as it is
+            const $Raw = class { constructor(t) { this.t = t; } };
+            const $tag = "\ue000" + Math.random().toString(36).slice(2) + ":";
+            // ($kt marks a key that's a number, which a JavaScript object would move before the others.)
+            const $kt = "\ue001" + $tag;
+            const $raw = text => JSON.parse(text.replace(/"(\d+)"(?=\s*:)|"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (t, key) => key ? JSON.stringify($kt + key) : t[0] === "\"" || String(Number(t)) === t ? t : JSON.stringify($tag + t)), (_, v) => typeof v === "string" && v.startsWith($tag) ? new $Raw(v.slice($tag.length)) : v);
+            const $rdW = (check, k, type, n, inner, min, max) => { const rd = $rd(check, k, type, n, inner, min, max); return (x, q) => { if (x instanceof $Raw && check !== $jvBig && check !== $jvDec) { if (check && /[^\d-]/.test(x.t) && /^[iue]$/.test(k)) throw $jsonNull(type, q); x = Number(x.t); } return rd(x, q); }; };
+            const $jvBig = (v, k, type, path, min, max) => {
+              if (v == null) return v;
+              const t = v instanceof $Raw ? v.t : typeof v === "string" || typeof v === "number" ? String(v) : "";
+              if (!(k === "u" ? /^\d+$/ : /^[+-]?\d+$/).test(t)) throw $jsonNull(type, path);
+              const n = BigInt(t.replace("+", "")); if (n < BigInt(min) || n > BigInt(max)) throw $jsonNull(type, path);
+              return n;
+            };
+            const $jvDec = (v, k, type, path) => {
+              if (v == null) return v;
+              const t = v instanceof $Raw ? v.t : typeof v === "string" || typeof v === "number" ? String(v) : "", x = /^([+-]?)(\d*)\.?(\d*)(?:[eE]([+-]?\d+))?$/.exec(t);
+              if (!x || !(x[2] + x[3])) throw $jsonNull(type, path);
+              const e = Number(x[4] ?? 0) - x[3].length; let m = BigInt(x[2] + x[3]);
+              if (e > 0) m = m && e > 40 ? $dmax * BigInt(10) : m * $p10(e);
+              try { return m && e < -200 || !m && e < -28 ? new $Dec(BigInt(0), 28) : $dfit(x[1] === "-" ? -m : m, Math.max(0, -e), x[1] === "-"); } catch (_) { throw $jsonNull(type, path); }
+            };
+            const $wbig = x => x == null ? x : $tag + x;
+            const $wdec = d => d == null ? d : $tag + (d.m < 0 ? "-" : "") + $dtext(d);
+            const $stringify = v => JSON.stringify(v).split("\"" + JSON.stringify($kt).slice(1, -1)).join("\"").split("\"" + JSON.stringify($tag).slice(1, -1)).map((p, i) => i ? p.replace("\"", "") : p).join("");
+            // A dictionary as JSON writes it: in its order. text: a key's.
+            const $wdict = (write, text) => d => { if (d == null) return d; const o = {}; for (const p of d) o[(/^\d+$/.test(text ? text(p.key) : p.key) ? $kt : "") + (text ? text(p.key) : p.key)] = write ? write(p.value) : p.value; return o; };
+            // JSON's object read as a dictionary, in its text's order: each value read by read (at its path), each key by key.
+            const $hashOf = (read, key, ci, t) => (v, p) => { if (v == null || Array.isArray(v) || typeof v !== "object") return v; const d = new $Hash(ci, 0, t); for (const n of Object.keys(v)) { const k = n.startsWith($kt) ? n.slice($kt.length) : n, q = p + $pk(k); d.put(key ? key(k, q) : k, read ? read(v[n], q) : v[n], 0); } return d; };
+            // A key that's an integer (min to max, big: a long), as .NET reads one from a name.
+            const $keyInt = (type, min, max, big) => (k, p) => { const n = /^-?\d+$/.test(k) ? BigInt(k) : null; if (n === null || n < BigInt(min) || n > BigInt(max)) throw $jsonNull(type, p); return big ? n : Number(n); };
+            """;
+    }
+}

@@ -388,14 +388,11 @@ public sealed class ClientOnlyLinqTests
     [InlineData("tests each item's .NET type", "public static int M(object[] a) => a.OfType<string>().Count();")]
     [InlineData("Zip of three", "public static int M(int[] a, int[] b) => a.Zip(b, a).Count();")]
     [InlineData("isn't supported. The LINQ methods", "public static int M(int[] a) => a.UnionBy(a, x => x).TakeLast(2).Count();")]
-    [InlineData("long or decimal", "public static long M(long[] a) => a.Sum();")]
     [InlineData("only Dictionary<TKey, TValue>", "public static int M(SortedDictionary<string, int> d) => d.Count();")]
     [InlineData("members of one value", "public enum Dup { A = 1, B = 1 } public static int M() => new Dictionary<Dup, int>().Count;")]
     [InlineData("order by a number the server sends", "public class Ev { public DateTime When { get; set; } } private static IEnumerable<Ev> M(List<Ev> es) => es.OrderBy(e => e.When);")]
     [InlineData("select it, then pass StringComparer.Ordinal", "public class It { public string Name { get; set; } = \"\"; } private static string? M(List<It> i) => i.Max(x => x.Name);")]
     [InlineData("current culture's rules", "public static void M(string[] a) => MemoryExtensions.Sort<string>(a);")]
-    [InlineData("can't hold long or decimal exactly", "public static void M(long[] a) => MemoryExtensions.Sort<long>(a);")]
-    [InlineData("can't hold long or decimal exactly", "public static void M(List<long> a) => a.Sort();")]
     [InlineData("sorting keys and items together", "public static void M(int[] k, string[] v) => MemoryExtensions.Sort<int, string>(k, v);")]
     [InlineData("finds it by value", "public class R : IEquatable<R> { public bool Equals(R? o) => true; } private static int M(R[] a, R r) => MemoryExtensions.IndexOf<R>(a, r);")]
     [InlineData("another type than the items", "public static int M(object[] a) => (from string x in a select x).Count();")]
@@ -406,16 +403,6 @@ public sealed class ClientOnlyLinqTests
         var source = Usings + members[..at] + "[ClientOnly] public static partial class Ui { " + members[at..] + " }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out _, out var diagnostics);
         Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains(reason));
-    }
-
-    // long and decimal are refused for what they are, not as types that order themselves by .NET code.
-    [Fact]
-    public void A_long_is_refused_as_a_long()
-    {
-        var source = Usings + "[ClientOnly] public static partial class Ui { private static double M(long[] a) => a.Max(); }";
-        Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out _, out var diagnostics);
-        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("can't hold exactly"));
-        Assert.DoesNotContain(diagnostics, d => d.GetMessage().Contains("its own .NET code"));
     }
 
     // A list of pairs is a list: its own errors (p.Value), not one about dictionaries.

@@ -700,4 +700,177 @@ public sealed class ClientOnlyMoreTests
             """);
         SameAsDotnet(js, output, "M.Vals");
     }
+
+    [Fact]
+    public void Longs_and_decimals_calculate_as_in_dotnet()
+    {
+        var (js, output) = Run("""
+            using System.Globalization;
+            namespace M
+            {
+                public class Line { public long Id { get; set; } = 7; public decimal Price { get; set; } = 1.10m; public decimal? Off { get; set; } public ulong U { get; set; } public int Qty { get; set; } }
+                public record Money(decimal Amount, long Ref);
+                [ClientOnly]
+                public static partial class Wide
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static long L(long x) => x; private static double F(double x) => x;
+                    private static decimal D(decimal x) => x;
+                    private static string Tier(decimal d) => d switch { < 0 => "neg", 0 => "zero", 1.5m => "1.5", > 100 and <= 1000m => "big", _ => "mid" };
+                    private static string Case(long n) { switch (n) { case 5: return "five"; case long.MaxValue: return "max"; default: return "other"; } }
+                    private static string CaseD(decimal n) { switch (n) { case 5: return "five"; case 1.10m: return "1.1"; default: return "other"; } }
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        long a = 5, b = long.MaxValue, c = -7; int i = 3; ulong u = ulong.MaxValue; long? n = null; var mixed = a + i;
+                        r.Add(a + b + "," + (a * c) + "," + (c / 2) + "," + (c % 3) + "," + (a - b * 2) + "," + mixed + "," + (u + 2) + "," + (i * a) + "," + -c + "," + ~a + "," + (a & 4 | 8 ^ c) + "," + (a << 62) + "," + (c >> 1) + "," + (c >>> 60) + "," + (u >> 63) + "," + (a << 65));
+                        r.Add(M(() => (a / L(0)).ToString()) + M(() => (long.MinValue / L(-1)).ToString()) + M(() => Math.Abs(long.MinValue).ToString()));
+                        a++; ++a; a += 10; a *= 2; a -= i; a /= 3; a <<= 2; a %= 7; n ??= 4; n += 1; n++; var post = n++; r.Add(a + "," + n + "," + post + "," + (n > 3) + "," + (a == 5) + "," + (a < i) + "," + (b > 1.5) + "," + (L(5) == 5));
+                        r.Add((int)b + "," + (byte)L(300) + "," + (double)b + "," + (float)b + "," + (short)L(70000) + "," + (long)F(1e30) + "," + (long)F(double.NaN) + "," + (ulong)F(-5) + "," + (long)F(-1e30) + "," + (long)-2.9 + "," + (ulong)3.7 + "," + (ulong)L(-1) + "," + (uint)L(-1) + "," + (char)L(65) + "," + (long)'a' + "," + (float)L(9007199791611905) + "," + (a + 0.5));
+                        r.Add(b.ToString("N0", CultureInfo.InvariantCulture) + "," + b.ToString("X", CultureInfo.InvariantCulture) + "," + L(-1).ToString("x") + "," + c.ToString("D5") + "," + FormattableString.Invariant($"{b:F2}|{c,5}|{u:N0}"));
+                        r.Add(long.Parse("-9223372036854775808") + "," + M(() => long.Parse("9223372036854775808").ToString()) + "," + M(() => long.Parse("1.5").ToString()) + "," + (long.TryParse("12", out var p) ? p : -1) + "," + (long.TryParse("x", out var q) ? "y" : "n" + q) + "," + ulong.Parse("18446744073709551615") + "," + M(() => ulong.Parse("-1").ToString()));
+                        r.Add(Math.Max(a, b) + "," + Math.Min(a, 2) + "," + Math.Sign(c) + "," + Math.Clamp(b, 1, 9) + "," + a.CompareTo(b) + "," + a.Equals(a) + "," + Case(5) + Case(long.MaxValue) + Case(1));
+                        decimal x = 1.10m, y = 3, z = 0.1m + 0.2m; decimal? dn = null; decimal t = 0;
+                        r.Add(x + "," + z + "," + (z == 0.3m) + "," + (x * y) + "," + (x / y) + "," + (10m / 4) + "," + (1.00m / 2) + "," + (x % 0.3m) + "," + (x - 1.10m) + "," + -x + "," + (x + i) + "," + (y / 7) + "," + (2m / 3) + "," + 1.0m + "," + 100m / 3m * 3m + "," + (1.10m == 1.1m) + "," + 79228162514264337593543950335m);
+                        r.Add(M(() => (D(decimal.MaxValue) + 1).ToString()) + M(() => (D(1) / D(0)).ToString()) + M(() => ((int)D(3e9m)).ToString()) + M(() => ((decimal)double.Parse("1E+30", CultureInfo.InvariantCulture)).ToString()) + M(() => ((byte)D(300)).ToString()));
+                        t += x; t *= 2; t -= 1; t /= 4; t++; dn = t; dn += 1; dn = dn * null; r.Add(t + "," + (dn is null) + "," + (dn == null) + "," + (dn > 1) + "," + (dn ?? 9.50m) + "," + (dn == 1m));
+                        r.Add((int)D(-3.9m) + "," + (long)D(3.9m) + "," + (double)x + "," + (float)D(0.1m) + "," + (decimal)0.1 + "," + (decimal)1.1f + "," + (decimal)123456789012345678.0 + "," + (decimal)(1.0 / 3) + "," + (decimal)L(5) + "," + (decimal)'a' + "," + (char)D(66) + "," + (decimal)1e-20 + "," + (decimal)100.0);
+                        r.Add(Math.Round(2.345m, 2) + "," + Math.Round(2.5m) + "," + Math.Round(-2.5m, MidpointRounding.AwayFromZero) + "," + Math.Round(1.005m, 2, MidpointRounding.AwayFromZero) + "," + Math.Floor(-1.5m) + "," + Math.Ceiling(1.2m) + "," + Math.Truncate(-1.9m) + "," + Math.Abs(-1.50m) + "," + Math.Max(1.0m, 1.00m) + "," + Math.Min(1.0m, 1.00m) + "," + Math.Sign(-2m) + "," + decimal.Round(1.55m, 1) + "," + decimal.Floor(1.9m) + "," + Math.Round(1.1m, 5) + "," + Math.Clamp(5m, 1, 2.50m));
+                        r.Add(x.ToString("F1", CultureInfo.InvariantCulture) + "," + 1234567.895m.ToString("N2", CultureInfo.InvariantCulture) + "," + FormattableString.Invariant($"{-0.005m:F2}|{0.125m:F2}|{x,8:F3}|{1e20m:N0}|{12345678901234567890.123456789m:N5}") + "," + D(-0.0m) + "," + (0m * -1));
+                        r.Add(decimal.Parse("1,234.50", CultureInfo.InvariantCulture) + "," + decimal.Parse(" -0.10 ", CultureInfo.InvariantCulture) + "," + M(() => decimal.Parse("x").ToString()) + "," + (decimal.TryParse("1.23", CultureInfo.InvariantCulture, out var dp) ? dp : 0) + "," + (decimal.TryParse("", out var dq) ? "y" : "n" + dq) + "," + decimal.Parse("0.12345678901234567890123456785", CultureInfo.InvariantCulture) + "," + M(() => decimal.Parse("99999999999999999999999999999").ToString()));
+                        r.Add(Tier(-1) + Tier(0.0m) + Tier(1.50m) + Tier(1000) + Tier(2) + "," + CaseD(5.0m) + CaseD(1.1m) + CaseD(2));
+                        var ls = new List<Line> { new Line { Id = 3, Price = 2.50m, Qty = 2 }, new Line { Id = 9007199254740993, Price = 0.1m, Qty = 3, Off = 0.05m }, new Line() };
+                        r.Add(ls.Sum(l => l.Price * l.Qty) + "," + ls.Sum(l => l.Id) + "," + ls.Average(l => l.Price) + "," + ls.Max(l => l.Price) + "," + ls.Min(l => l.Id) + "," + ls.Sum(l => l.Off) + "," + string.Join(";", ls.OrderBy(l => l.Price).Select(l => l.Id)) + "," + ls.MaxBy(l => l.Id)!.Id + "," + new[] { 1L, 2 }.Average() + "," + M(() => new[] { long.MaxValue, 1 }.Sum().ToString()));
+                        var ds = new List<decimal> { 1.10m, 0.5m, 1.1m, -2 }; ds.Sort(); r.Add(string.Join(",", ds) + "|" + ds.Contains(1.10m) + "," + ds.IndexOf(0.50m) + "," + ds.Distinct().Count() + "|" + new HashSet<decimal> { 1.0m, 1.00m }.Count + "|" + string.Join(",", new[] { 5L, 1, 3 }.OrderDescending()));
+                        var byId = new Dictionary<long, string> { [5] = "a" }; byId[5L] += "b"; var byD = new Dictionary<decimal, int> { [1.0m] = 1 }; r.Add(byId[5] + "," + M(() => byId[6]) + "," + byD[1.00m] + "," + M(() => byD[2.50m].ToString()) + "," + (new Money(1.0m, 2) == new Money(1.00m, 2)) + "," + new Money(1.50m, 2) + "," + ((1.0m, 2L) == (1.00m, 2L)));
+                        int[] arr = { 1, 2 }; long total = 0; foreach (var v in arr) total += v; foreach (long w in arr) total += w; r.Add(total + "," + default(long) + "," + default(decimal) + "," + (L(3) is 3) + "," + (D(3) is 3.0m or 4) + "," + $"{total}|{x}" + "," + string.Join(",", new[] { 1.50m, 2 }) + "," + new Line().Price + new Line().Id);
+                        // The same pseudo-random numbers on both sides.
+                        long seed = 12345; long Next() { seed = seed * 6364136223846793005 + 1442695040888963407; return seed; }
+                        decimal Rnd() { var m = (decimal)(Next() >> (int)((Next() & 31) + 8)); var k = (int)(Next() >>> 60); for (var j = 0; j < k; j++) m /= 10; if ((Next() & 7) == 0) m *= 1234567890123456789m; return m; }
+                        for (var k = 0; k < 250; k++)
+                        {
+                            var d1 = Rnd(); var d2 = Rnd(); long l1 = Next() >> (int)(Next() & 63), l2 = Next() >> (int)(Next() & 63);
+                            r.Add(M(() => (d1 + d2).ToString()) + " " + M(() => (d1 - d2).ToString()) + " " + M(() => (d1 * d2).ToString()) + " " + M(() => (d1 / d2).ToString()) + " " + M(() => (d1 % d2).ToString()) + " " + Math.Round(d1, k % 6) + " " + ((double)d1).ToString("E16", CultureInfo.InvariantCulture) + " " + (float)d2 + " " + M(() => ((decimal)((double)d1 / 3)).ToString()) + " " + M(() => ((decimal)((float)l1 / 7)).ToString()) + " " + (d1 < d2)
+                                + " " + (l1 + l2) + " " + l1 * l2 + " " + (l2 == 0 ? 0 : l1 / l2) + " " + (l2 == 0 ? 0 : l1 % l2) + " " + (l1 ^ l2) + " " + ((double)l1).ToString("E16", CultureInfo.InvariantCulture) + " " + (float)l1 + " " + (long)((double)l1 * 3) + " " + (int)l1);
+                        }
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Wide");
+    }
+
+    [Fact]
+    public void Custom_and_other_standard_formats_write_as_dotnet_does()
+    {
+        var (js, output) = Run("""
+            using System.Globalization;
+            namespace M
+            {
+                public enum Hue { Red, Blue = 4 }
+                [ClientOnly]
+                public static partial class Custom
+                {
+                    public static string Run()
+                    {
+                        var r = new List<string>(); var c = CultureInfo.InvariantCulture;
+                        double[] ds = [0, -0.0, 1, 0.125, -0.125, 2.5, 1.005, -0.004, 1234567.891, 0.00012345, 1e21, -1e-9, 999.995, 123456789012345678, double.NaN, double.NegativeInfinity, 0.5, 9.99];
+                        foreach (var d in ds)
+                            r.Add(d.ToString("0.00", c) + "|" + d.ToString("#,##0.##", c) + "|" + d.ToString("0", c) + "|" + d.ToString("#", c) + "|" + d.ToString("000.0", c) + "|" + d.ToString("#.##%", c) + "|" + d.ToString("0.0#;(0.0#);zero", c) + "|" + d.ToString("0.###E+0", c) + "|" + d.ToString("00.0e-000", c) + "|" + d.ToString("#,##0,.0K", c) + "|" + d.ToString("$#,##0.00;-$#,##0.00", c)
+                                + "|" + d.ToString("E", c) + "|" + d.ToString("e2", c) + "|" + d.ToString("E0", c) + "|" + d.ToString("P", c) + "|" + d.ToString("P0", c) + "|" + d.ToString("C", CultureInfo.InvariantCulture) + "|" + d.ToString("C0", CultureInfo.InvariantCulture) + "|" + d.ToString("N", c) + "|" + d.ToString("F", c) + "|" + d.ToString("'x'0\"y\"\\z", c) + "|" + d.ToString("0.0\u2030", c) + "|" + d.ToString("0;;", c) + "|" + d.ToString("(###) ###-####", c));
+                        decimal[] ms = [0, 1.10m, -0.005m, 0.125m, 1234567.895m, -99.999m, 0.00m, 79228162514264337593543950335m, 1e-28m, -2.5m];
+                        foreach (var d in ms)
+                            r.Add(d.ToString("0.00", c) + "|" + d.ToString("#,##0.##", c) + "|" + d.ToString("0", c) + "|" + d.ToString("#.#", c) + "|" + d.ToString("0.0;(0.0);zero", c) + "|" + d.ToString("0.00E+00", c) + "|" + d.ToString("E3", c) + "|" + d.ToString("P1", c) + "|" + d.ToString("C", CultureInfo.InvariantCulture) + "|" + d.ToString("N", c) + "|" + d.ToString("G", c) + "|" + d.ToString("0.0000", c) + "|" + d.ToString("F0", c));
+                        int[] ns = [0, 7, -7, 1234567, int.MinValue]; long[] ls = [0, -5, long.MaxValue, long.MinValue]; float[] fs = [0.1f, 1.005f, -2.5f, 16777217f, 1e-10f];
+                        foreach (var n in ns) r.Add(n.ToString("0000", c) + "|" + n.ToString("#,#", c) + "|" + n.ToString("0.0", c) + "|" + n.ToString("P0", c) + "|" + n.ToString("E2", c) + "|" + n.ToString("C2", CultureInfo.InvariantCulture) + "|" + n.ToString("+0;-0;0", c));
+                        foreach (var n in ls) r.Add(n.ToString("N0", c) + "|" + n.ToString("#,##0", c) + "|" + n.ToString("D3", c) + "|" + n.ToString("X", c) + "|" + n.ToString("x20", c) + "|" + n.ToString("E4", c) + "|" + n.ToString("0,,.00M", c));
+                        foreach (var f in fs) r.Add(f.ToString("0.00", c) + "|" + f.ToString("0.0000000000", c) + "|" + f.ToString("E3", c) + "|" + f.ToString("P2", c) + "|" + f.ToString("F3", c));
+                        double? none = null; r.Add(FormattableString.Invariant($"[{none:0.0}]{1.5:0.00}{2m:C}{Hue.Blue:D}{Hue.Red:G}{(Hue)9:D}{1234.5,10:#,##0.0}|"));
+                        // A language's own digits: three for F, N and P when none are given.
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Custom");
+    }
+
+    // A long's and a decimal's digits come and go through JSON as they are: compared with System.Text.Json reading and
+    // writing the same text.
+    [Fact]
+    public void Longs_and_decimals_are_read_from_and_written_to_json_as_dotnet_does()
+    {
+        var (js, output) = Run("""
+            using System.Text.Json;
+            namespace M
+            {
+                public class Sub { public decimal Amount { get; set; } = 9.90m; public List<long> Ids { get; set; } = new(); }
+                public class Row
+                {
+                    public long Id { get; set; } = -1; public decimal Price { get; set; } public ulong Big { get; set; } public long? Opt { get; set; } public decimal? Off { get; set; } = 2.50m;
+                    public double D { get; set; } public int N { get; set; } public float F { get; set; } public string? S { get; set; } public Sub? Sub { get; set; } public Dictionary<string, decimal>? Map { get; set; } public Dictionary<int, long>? Ks { get; set; } public List<decimal>? Ds { get; set; }
+                }
+                [ClientOnly]
+                public static partial class Js1
+                {
+                    public static string Show(Row? r) => r is null ? "null" : string.Join("|", new[] { r.Id + "", r.Price + "", r.Big + "", r.Opt + "", r.Off + "", r.D + "", r.N + "", r.F + "", r.S ?? "-", r.Sub is null ? "-" : r.Sub.Amount + ":" + string.Join(",", r.Sub.Ids), r.Map is null ? "-" : string.Join(",", r.Map.Select(p => p.Key + p.Value)), r.Ds is null ? "-" : string.Join(",", r.Ds), r.Ks is null ? "-" : string.Join(",", r.Ks.Select(p => p.Key + "=" + p.Value)), (r.Price * 2 + r.Id) + "" });
+                    public static async Task<string> Read(string url) { try { return Show(await Http.GetJson<Row>(url)); } catch (Exception e) { return "!" + e.Message; } }
+                    public static async Task<string> ReadLong(string url) { try { return await Http.GetJson<long>(url) + ""; } catch (Exception e) { return "!" + e.Message; } }
+                    public static async Task Send(string url) { var r = await Http.GetJson<Row>(url); await Http.PostJson("post", r!); await Http.PostJson("post", new[] { 1L, long.MaxValue }); await Http.PostJson("post", new { A = 1.10m, B = "1.10" }); }
+                }
+                public static class Net
+                {
+                    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { var i = e.Message.IndexOf(" | LineNumber"); return "!" + (i < 0 ? e.Message : e.Message[..i] + "."); } }
+                    public static string Read(string json) => M(() => Js1.Show(JsonSerializer.Deserialize<Row>(json, Web)));
+                    public static string ReadLong(string json) => M(() => JsonSerializer.Deserialize<long>(json, Web) + "");
+                    public static string Send(string json) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Row>(json, Web), Web) + "\n" + JsonSerializer.Serialize(new[] { 1L, long.MaxValue }, Web) + "\n" + JsonSerializer.Serialize(new { A = 1.10m, B = "1.10" }, Web);
+                }
+            }
+            """);
+        js.Execute("""globalThis.bodies = []; globalThis.fetch = (url, init) => { if (url === "post") bodies.push(init.body); return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(url)), text: () => Promise.resolve(url) }); };""");
+        using var stream = new System.IO.MemoryStream();
+        Assert.True(output.Emit(stream).Success);
+        var net = System.Reflection.Assembly.Load(stream.ToArray()).GetType("M.Net")!;
+        InCulture("", () =>
+        {
+            foreach (var json in new[]
+            {
+                """{"id":9007199254740993,"price":1.10,"big":18446744073709551615,"opt":null,"off":null,"d":1.10,"n":5,"f":0.1,"s":"1.10 \"9007199254740993\" x","sub":{"amount":0.10,"ids":[1,9223372036854775807]},"map":{"a":1.0,"b":2},"ds":[1.50,2e2,1E-3]}""",
+                """{}""", """{"id":"12","price":"1.50","big":"7","opt":5}""", """{"price":79228162514264337593543950335}""", """{"price":79228162514264337593543950336}""", """{"id":1.5}""", """{"id":9223372036854775808}""", """{"big":-1}""",
+                """{"price":true}""", """{"price":0.12345678901234567890123456789012345}""", """{"price":-0.0,"id":-5}""", """{"id":1e2}""", """{"price":1e400}""", """{"map":{"a":"x"}}""", """{"map":{"10":1,"b":2,"2":3,"b":4.0},"ks":{"7":1,"-1":2,"3":9007199254740993}}""", """{"ks":{"x":1}}""", """{"ks":{"1.0":1}}""", """{"ks":{"99999999999":1}}""", """{"ks":{"05":1," 1":2}}""", """{"map":{"a b":true}}""", """{"ds":[1,null]}""", """{"n":1.0}""", """{"d":123456789012345678901,"f":1e-3}""", """{"price":1e2,"off":-1.5e-3}""", """{"price":100000000000000000000.10}""", "null",
+            })
+                Assert.Equal(json + "\n" + net.GetMethod("Read")!.Invoke(null, new object[] { json }), json + "\n" + Call(js, "BlazorAutoGen['M.Js1'].Read(" + System.Text.Json.JsonSerializer.Serialize(json) + ")").AsString());
+            foreach (var json in new[] { "9007199254740993", "-1", "null", "\"5\"", "1.0", "true" })
+                Assert.Equal(json + net.GetMethod("ReadLong")!.Invoke(null, new object[] { json }), json + Call(js, "BlazorAutoGen['M.Js1'].ReadLong('" + json + "')").AsString());
+            var sent = """{"id":9007199254740993,"price":1.10,"big":18446744073709551615,"off":-0.50,"s":"\u0001 5","sub":{"ids":[3]},"map":{"10":1.0,"b":2,"2":3},"ks":{"5":1,"1":2},"ds":[1.50]}""";
+            Call(js, "BlazorAutoGen['M.Js1'].Send(" + System.Text.Json.JsonSerializer.Serialize(sent) + ")");
+            Assert.Equal((string)net.GetMethod("Send")!.Invoke(null, new object[] { sent })!, js.Evaluate("bodies.join('\\n')").AsString());
+        });
+    }
+
+    // A library gets plain numbers, objects and arrays, not the script's own BigInt, decimals and dictionaries; what it gives is
+    // made into them again.
+    [Fact]
+    public void A_library_gets_and_gives_plain_values_for_longs_decimals_and_dictionaries()
+    {
+        var (js, _) = Run("""
+            public class Row { public long Id { get; set; } public decimal Price { get; set; } public Dictionary<string, long> Map { get; set; } = new(); }
+            [ClientOnly]
+            public static partial class Lib
+            {
+                public static async Task<string> Go()
+                {
+                    var lib = JsObject.Global("lib");
+                    long id = 5; var row = new Row { Id = 7, Price = 1.50m, Map = { ["a"] = 1 } };
+                    var seen = lib.Call<string>("show", id, 1.25m, row, new Dictionary<string, decimal> { ["k"] = 2.50m }, new HashSet<int> { 1, 2 }, new[] { 1L, 2 });
+                    long back = lib.Call<long>("echo", id); decimal d = lib.Get<decimal>("price"); var r = await lib.CallAsync<Row>("later", row); long? none = lib.Get<long?>("nothing");
+                    return seen + "|" + (back + 1) + "|" + (d * 2) + "|" + (r.Id + r.Map["a"]) + "|" + (none is null);
+                }
+            }
+            """);
+        js.Execute("globalThis.lib = { show: (...a) => JSON.stringify(a), echo: x => x, price: 0.5, later: r => Promise.resolve(r) };");
+        Assert.Equal("""[5,1.25,{"id":7,"price":1.5,"map":{"a":1}},{"k":2.5},[1,2],[1,2]]|6|1.0|8|True""", Call(js, "BlazorAutoGen['Lib'].Go()").AsString());
+    }
 }
