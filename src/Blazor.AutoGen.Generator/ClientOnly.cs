@@ -1004,7 +1004,7 @@ namespace Blazor.AutoGen.Generator
         // browser's language (read once from Intl), or the invariant culture when the code asks for it. Text is .NET's
         // shortest round-trip form: "1.5" (or "1,5"), "1E+17", "1E-05", "-0", "∞" or "Infinity", "NaN".
         private const string Numbers = """
-            const $invariant = { d: ".", g: ",", m: "-", p: "+", inf: "Infinity", nan: "NaN" };
+            const $invariant = { d: ".", g: ",", m: "-", p: "+", inf: "Infinity", nan: "NaN", gs: [3] };
             let $current;
             const $culture = inv => inv ? $invariant : $current ??= (() => {
               try {
@@ -1013,6 +1013,9 @@ namespace Blazor.AutoGen.Generator
                   if (p.type === "decimal") c.d = p.value;
                   else if (p.type === "group") c.g = p.value === "\u202f" ? "\u00a0" : p.value; // as .NET has it (French)
                 }
+                // The sizes of the digit groups, from the right (India's 3 then 2).
+                const groups = f.formatToParts(123456789012).filter(p => p.type === "integer").map(p => p.value.length);
+                if (groups.length > 1) c.gs = [groups[groups.length - 1], groups[groups.length - 2]];
                 c.m = f.format(-1).replace(f.format(1), ""); // with the direction mark of Hebrew's, Arabic's and Persian's signs
                 c.p = c.m.replace(/[-\u2212]/, "+");
                 c.inf = f.format(Infinity);
@@ -1035,6 +1038,34 @@ namespace Blazor.AutoGen.Generator
               return (x < 0 || Object.is(x, -0) ? c.m : "") + s;
             };
             const $num = (x, inv) => $fmt(x, inv, 1e17);
+            // Standard formats: F and N (grouped) with n decimals, D (n digits at least), X and x (hex, a negative one as its
+            // two's complement in h hex digits: its type's), as .NET writes them: the exact value rounded, half away from zero.
+            const $format = (x, f, n, inv, h) => {
+              if (x == null) return "";
+              const c = $culture(inv);
+              if (f === "X" || f === "x") { const s = (x < 0 ? x + 2 ** (4 * h) : x).toString(16).padStart(n, "0"); return f === "X" ? s.toUpperCase() : s; }
+              if (f === "D") return (x < 0 ? c.m : "") + String(Math.abs(x)).padStart(n, "0");
+              if (Number.isNaN(x)) return c.nan;
+              const neg = x < 0 || !h && Object.is(x, -0), a = Math.abs(x);
+              if (a === Infinity) return (neg ? c.m : "") + c.inf;
+              const [i, d] = (a < 1e21 ? a.toFixed(n) : $whole(a) + (n ? "." + "0".repeat(n) : "")).split(".");
+              return (neg ? c.m : "") + (f === "N" ? $group(i, c) : i) + (d ? c.d + d : "");
+            };
+            // A double of 1e21 or more (a whole number), all its digits: its significand shifted by its exponent.
+            const $whole = a => {
+              const v = new DataView(new ArrayBuffer(8)); v.setFloat64(0, a);
+              const hi = v.getUint32(0);
+              return ((BigInt(hi & 0xfffff | 0x100000) << BigInt(32) | BigInt(v.getUint32(4))) << BigInt((hi >>> 20 & 0x7ff) - 1075)).toString();
+            };
+            const $group = (i, c) => {
+              const [a, b = a] = c.gs;
+              if (i.length <= a) return i;
+              let r = i.slice(-a);
+              for (i = i.slice(0, -a); i.length > b; i = i.slice(0, -b)) r = i.slice(-b) + c.g + r;
+              return i + c.g + r;
+            };
+            // {x,w}: padded with spaces to w, on the left (or the right, for a negative w).
+            const $align = (s, w) => w < 0 ? s.padEnd(-w) : s.padStart(w);
             const $numI = (x, inv) => x == null ? "" : x < 0 ? $culture(inv).m + String(x).slice(1) : String(x); // not -x: an engine may keep -2147483648 as an int32, whose negation overflows
             // A positive float's fewest digits that read back as it (0.1, not 0.100000001). Halfway between two (3333333.25),
             // .NET takes the even digit and toPrecision the larger one.

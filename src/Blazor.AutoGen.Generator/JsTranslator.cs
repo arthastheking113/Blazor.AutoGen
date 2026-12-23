@@ -1838,6 +1838,14 @@ namespace Blazor.AutoGen.Generator
                 case "string.Create(System.IFormatProvider, System.Runtime.CompilerServices.DefaultInterpolatedStringHandler)":
                     return Formatted(1);
             }
+            // x.ToString("F2"), x.ToString("N0", CultureInfo.InvariantCulture): a constant standard format.
+            if (d.Name == "ToString" && d.Parameters.Length is 1 or 2 && IsString(d.Parameters[0].Type) && (d.Parameters.Length == 1 || TypeKey(d.Parameters[1].Type) == "System.IFormatProvider")
+                && IsNumeric(symbol.ReceiverType) && inv.Expression is MemberAccessExpressionSyntax formatted)
+            {
+                if (Argument(0) is not { } spec || _model.GetConstantValue(spec, _ct) is not { HasValue: true, Value: var given } || given is not (string or null))
+                    return Error(inv, "the format must be a constant string, such as \"F2\"");
+                return FormatNumber(formatted.Expression, (string?)given ?? "", d.Parameters.Length == 2 ? Invariant(1) : "false", inv);
+            }
             if (d.Name == "ToString" && d.Parameters.Length == 1 && TypeKey(d.Parameters[0].Type) == "System.IFormatProvider" && IsNumeric(symbol.ReceiverType))
             {
                 var self = inv.Expression switch
@@ -1849,6 +1857,37 @@ namespace Blazor.AutoGen.Generator
                 return Substitute(NumberText(symbol.ReceiverType) + "({this}, " + Invariant(0) + ")", self, new List<string>(), inv);
             }
             return null;
+        }
+
+        // A number written in a standard format: F, N (n decimals, 2 by default), D (n digits at least) and X (hex) of
+        // integers, G and R (and none) as ToString() writes it. inv: "true" for the invariant culture.
+        private string FormatNumber(ExpressionSyntax value, string spec, string inv, SyntaxNode node)
+        {
+            var type = _model.GetTypeInfo(value, _ct).Type;
+            if (!IsNumeric(type) || Underlying(type)!.TypeKind == TypeKind.Enum)
+                return Error(node, "format strings are supported for numbers only (int, double, float...)");
+            var m = Regex.Match(spec, "^([FfNnDdXxGgRr])([0-9]{0,2})$");
+            if (spec.Length > 0 && !m.Success)
+                return Error(node, $"the format \"{spec}\" isn't supported: use F, N, D or X, with up to 99 digits (custom formats such as \"0.00\" aren't)");
+            var letter = spec.Length == 0 ? 'G' : char.ToUpperInvariant(spec[0]);
+            var digits = m.Success && m.Groups[2].Length > 0 ? int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : (int?)null;
+            var code = Expr(value);
+            var integral = IntRange(type) is not null;
+            switch (letter)
+            {
+                case 'G' or 'R':
+                    if (digits is not null) return Error(node, $"\"{spec}\" isn't supported: G and R without digits write the number as ToString() does");
+                    return NumberText(type) + "(" + code + ", " + inv + ")";
+                case 'D' or 'X' when !integral:
+                    return Error(node, $"\"{spec}\" is for integers: .NET throws for {type!.ToDisplayString()}");
+                default:
+                    // h: an integer's hex digits, for a negative one's two's complement (none for double and float).
+                    var range = IntRange(type);
+                    var h = range is { } r ? (r.Item2 > 65535 ? 8 : r.Item2 > 255 ? 4 : 2) : 0;
+                    var f = letter == 'X' ? spec[0].ToString() : letter.ToString();
+                    var n = digits ?? (letter is 'F' or 'N' ? 2 : 0);
+                    return "$format(" + code + ", \"" + f + "\", " + n.ToString(CultureInfo.InvariantCulture) + ", " + inv + ", " + h.ToString(CultureInfo.InvariantCulture) + ")";
+            }
         }
 
         // What sets an out argument's variable, ", $v => n = $v"; nothing for a discard.
@@ -2759,9 +2798,14 @@ namespace Blazor.AutoGen.Generator
                     sb.Append(Surrogates((raw ? text.TextToken.ValueText : text.TextToken.ValueText.Replace("{{", "{").Replace("}}", "}")).Replace("\\", "\\\\").Replace("`", "\\`").Replace("${", "\\${").Replace("\r", "\\r").Replace("\n", "\\n")));
                 else if (part is InterpolationSyntax hole)
                 {
-                    if (hole.AlignmentClause is not null || hole.FormatClause is not null)
-                        Error(hole, "alignment and format strings aren't supported in interpolations");
-                    sb.Append("${").Append(Text(hole.Expression, invariant)).Append('}');
+                    var shown = hole.FormatClause is { } format
+                        ? FormatNumber(hole.Expression, format.FormatStringToken.ValueText, invariant ? "true" : "false", format)
+                        : Text(hole.Expression, invariant);
+                    if (hole.AlignmentClause is { } align)
+                        shown = _model.GetConstantValue(align.Value, _ct) is { HasValue: true, Value: int width }
+                            ? "$align(" + shown + ", " + width.ToString(CultureInfo.InvariantCulture) + ")"
+                            : Error(align, "the alignment must be a constant");
+                    sb.Append("${").Append(shown).Append('}');
                 }
             }
             return sb.Append('`').ToString();

@@ -285,4 +285,36 @@ public sealed class ClientOnlyMoreTests
             """);
         SameAsDotnet(js, output, "M.Pats");
     }
+    [Fact]
+    public void Format_strings_write_numbers_as_dotnet_does()
+    {
+        var (js, output) = Run("""
+            using System.Globalization;
+            namespace M
+            {
+                [ClientOnly]
+                public static partial class Fmt
+                {
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        double[] ds = [0, -0.0, 1.005, 0.125, -0.125, 2.5, -2.5, 1234567.891, -0.001, 1e21, 1.7976931348623157e308, 5e-324, 123.456, double.NaN, double.PositiveInfinity, double.NegativeInfinity, 0.1 + 0.2, 999.995, 1e15 + 0.3];
+                        foreach (var d in ds)
+                            r.Add(d.ToString("F2", CultureInfo.InvariantCulture) + "|" + d.ToString("N0", CultureInfo.InvariantCulture) + "|" + FormattableString.Invariant($"{d:F}|{d:N3}|{d:f0}|{d:n}|{d:G}|{d:R}|{d,12:F1}|{d,-9:F0}|{d:F20}"));
+                        float[] fs = [0.1f, 1.005f, -2.5f, 16777217f, 3.4028235e38f, -0.0f];
+                        foreach (var f in fs) r.Add(FormattableString.Invariant($"{f:F2}|{f:N1}|{f:F10}|{f}"));
+                        int[] ns = [0, 5, -5, 255, -1, int.MinValue, int.MaxValue, 1234567];
+                        foreach (var n in ns) r.Add(FormattableString.Invariant($"{n:D}|{n:D5}|{n:X}|{n:x8}|{n:F1}|{n:N}|{n,6}|{n,-6}|")+ n.ToString("X4") + n.ToString("D3", CultureInfo.InvariantCulture));
+                        short sh = -2; byte by = 200; sbyte sb = -128; uint ui = 4000000000; ushort us = 65535;
+                        r.Add(FormattableString.Invariant($"{sh:X}|{by:X}|{sb:x}|{ui:X}|{us:D7}|{ui:N0}"));
+                        int? none = null; double? some = 2.5;
+                        r.Add(FormattableString.Invariant($"[{none:F2}][{some:F2}][{none,4}]"));
+                        r.Add($"{"ab",5}|{"ab",-5}|{true,6}|{'c',3}");
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Fmt");
+    }
 }
