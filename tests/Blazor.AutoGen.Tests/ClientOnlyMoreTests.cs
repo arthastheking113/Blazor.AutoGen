@@ -435,4 +435,56 @@ public sealed class ClientOnlyMoreTests
             """);
         SameAsDotnet(js, output, "M.Groups");
     }
+    // What an audit found: struct copies in Array.Fill, Array.Sort, TryGetValue and GetValueOrDefault; a null in the middle
+    // of { A.B.C: p }; a set copied from a set keeps its gaps as .NET's does (when its capacity is enough), and one
+    // intersected with nothing is cleared; keys in messages as .NET writes them; a 'var' arm is the switch's last.
+    [Fact]
+    public void Audit_round_two_cases_give_what_dotnet_gives()
+    {
+        var (js, output) = Run("""
+            namespace M
+            {
+                public struct Pt { public int X { get; set; } }
+                public class K { }
+                public enum Color { Red, Green }
+                public class Node { public string? Name { get; set; } public Node? Next { get; set; } }
+                [ClientOnly]
+                public static partial class Round2
+                {
+                    private static string M(Func<string> f) { try { return f(); } catch (Exception e) { return "!" + e.Message; } }
+                    private static string Deep(Node n) => n switch { { Next.Next.Name: "deep" } => "deep", { Next.Name: "one" } => "one", _ => "none" };
+                    private static string Kind(object? o) => o switch { null => "null", var other => "other" };
+                    private static string Kind2(object? o) => o switch { null => "null", { } x => "some" };
+                    public static string Run()
+                    {
+                        var r = new List<string>();
+                        var ps = new Pt[2]; Array.Fill(ps, new Pt { X = 4 }); ps[0].X = 5; r.Add(ps[0].X + "," + ps[1].X);
+                        var a = new[] { new Pt { X = 2 }, new Pt { X = 1 } }; Array.Sort(a, (x, y) => x.X.CompareTo(y.X)); r.Add(a[0].X + "," + a[1].X);
+                        var d = new Dictionary<string, Pt> { ["a"] = new Pt { X = 1 } };
+                        d.TryGetValue("a", out var v); v.X = 9; var g = d.GetValueOrDefault("a"); g.X = 8; r.Add(d["a"].X.ToString());
+                        r.Add(Deep(new Node()) + Deep(new Node { Next = new Node { Name = "one" } }) + Deep(new Node { Next = new Node { Next = new Node { Name = "deep" } } }));
+                        foreach (var n in new[] { 1, 2, 3, 5, 8, 20, 40 })
+                        {
+                            var h = new HashSet<int>(); for (var i = 0; i < n; i++) h.Add(i);
+                            h.Remove(1); h.Remove(0);
+                            var c = new HashSet<int>(h); c.Add(90); c.Add(91); c.Add(92);
+                            var t = h.ToHashSet(); t.Add(93);
+                            var from = new HashSet<int>(new List<int> { 5, 5, 5, 6 }); from.Remove(5); from.Add(7);
+                            var big = new HashSet<int>(100); big.Add(1); big.Add(2); big.Remove(1); var bc = new HashSet<int>(big); bc.Add(3); bc.Add(4);
+                            r.Add(string.Join(",", c) + "|" + string.Join(",", t) + "|" + string.Join(",", from) + "|" + string.Join(",", bc));
+                        }
+                        var s = new HashSet<int> { 1, 2, 3 }; s.IntersectWith(new int[0]); s.Add(7); s.Add(8); r.Add(string.Join(",", s));
+                        var byClass = new Dictionary<K, int>(); var k = new K(); byClass[k] = 1;
+                        var byFloat = new Dictionary<float, int> { [0.1f] = 1 };
+                        var byColor = new Dictionary<Color, int> { [Color.Green] = 1 };
+                        r.Add(M(() => byClass[new K()].ToString()) + "|" + M(() => { byClass.Add(k, 2); return ""; }) + "|" + M(() => byFloat[0.2f].ToString()) + "|" + M(() => { byFloat.Add(0.1f, 2); return ""; }) + "|" + M(() => byColor[Color.Red].ToString()) + "|" + M(() => { byColor.Add(Color.Green, 2); return ""; }) + "|" + M(() => { byColor.Add((Color)7, 2); return byColor[(Color)9].ToString(); }));
+                        var counted = new Dictionary<string, int>(); r.Add(Kind(null) + Kind("x") + Kind(3) + Kind2(null) + Kind2(1));
+                        var ss = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "a", "b", "c" }; ss.Remove("b"); var sc = new HashSet<string>(ss, StringComparer.OrdinalIgnoreCase); sc.Add("z"); r.Add(string.Join(",", sc));
+                        return string.Join("\n", r);
+                    }
+                }
+            }
+            """);
+        SameAsDotnet(js, output, "M.Round2");
+    }
 }

@@ -676,6 +676,7 @@ namespace Blazor.AutoGen.Generator
             "};\n" +
             "const $insert = (l, i, x) => { if (!(i <= l.length && i >= 0)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
+            "const $hashCap = n => ($cap(n), n);\n" +
             "const $newArray = (n, f) => { if (n < 0) throw new Error(\"Arithmetic operation resulted in an overflow.\"); return Array.from(Array(n), f); };\n" +
             // A list's items, throwing as .NET's enumerator does when the list is changed meanwhile (its version or length).
             "const $each = l => !Array.isArray(l) ? l : { [Symbol.iterator]() {\n" +
@@ -812,21 +813,23 @@ namespace Blazor.AutoGen.Generator
             "  }\n" +
             "  if (found) return m; if (nullable) return null; throw new Error(\"Sequence contains no elements\");\n" +
             "};\n" +
+            // .NET's sizes for a set's slots (HashHelpers.GetPrime), which decide when copying a set keeps its gaps.
+            "const $prime = n => { for (const p of [3,7,11,17,23,29,37,47,59,71,89,107,131,163,197,239,293,353,431,521,631,761,919,1103,1327,1597,1931,2333,2801,3371,4049,4861,5839,7013,8419,10103,12143,14591,17519,21023,25229,30293,36353,43627,52361,62851,75431,90523,108631,130363,156437,187751,225307,270371,324449,389357,467237,560689,672827,807403,968897,1162687,1395263,1674319,2009191,2411033,2893249,3471899,4166287,4999559,5999471,7199369]) if (p >= n) return p; for (let i = n | 1; ; i += 2) if ((i - 1) % 101) { let ok = true; for (let j = 3; j * j <= i; j += 2) if (i % j === 0) { ok = false; break; } if (ok) return i; } };\n" +
             // Dictionary<TKey, TValue> and HashSet<T> (s) as .NET keeps them: entries in slots, a removed one's slot taken again
             // by the next add (the latest removed first), which is the order foreach gives. ci: keys equal ignoring case
             // (OrdinalIgnoreCase). Adding a key moves the version, which a foreach checks; removing and clearing don't. A pair is
             // { key, value }, as .NET's JSON (web defaults) writes a KeyValuePair.
             "const $Hash = class {\n" +
-            "  constructor(ci, s) { this.ci = ci; this.s = s; this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m = new Map(); this[$ver] = 0; }\n" +
+            "  constructor(ci, s, t, c) { this.ci = ci; this.s = s; this.t = t; this.c = c ? $prime(c) : 0; this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m = new Map(); this[$ver] = 0; }\n" +
             "  at(k) { if (!this.s) $notNull(k, \"key\"); return this.m.get(this.ci && k != null ? $ci(k) : k); }\n" +
             "  get length() { return this.n - this.f.length; }\n" +
             "  put(k, x, how) {\n" +
             "    const i = this.at(k);\n" +
-            "    if (i !== undefined) { if (how === 1) throw new Error(\"An item with the same key has already been added. Key: \" + $text(k)); if (!how) this.v[i] = x; return false; }\n" +
-            "    const j = this.f.length ? this.f.pop() : this.n++;\n" +
+            "    if (i !== undefined) { if (how === 1) throw new Error(\"An item with the same key has already been added. Key: \" + (this.t ?? $text)(k)); if (!how) this.v[i] = x; return false; }\n" +
+            "    if (!this.f.length && this.n === this.c) this.c = this.c ? $prime(2 * this.n) : 3; const j = this.f.length ? this.f.pop() : this.n++;\n" +
             "    this.k[j] = k; this.v[j] = x; this.u[j] = 1; this.m.set(this.ci && k != null ? $ci(k) : k, j); this[$ver]++; return true;\n" +
             "  }\n" +
-            "  get(k) { const i = this.at(k); if (i === undefined) throw new Error(\"The given key '\" + $text(k) + \"' was not present in the dictionary.\"); return this.v[i]; }\n" +
+            "  get(k) { const i = this.at(k); if (i === undefined) throw new Error(\"The given key '\" + (this.t ?? $text)(k) + \"' was not present in the dictionary.\"); return this.v[i]; }\n" +
             "  has(k) { return this.at(k) !== undefined; }\n" +
             "  hasValue(x) { for (let i = 0; i < this.n; i++) if (this.u[i] && $qSame(this.v[i], x)) return true; return false; }\n" +
             "  tryGet(k, set, d) { const i = this.at(k); if (set) set(i === undefined ? d : this.v[i]); return i !== undefined; }\n" +
@@ -840,13 +843,27 @@ namespace Blazor.AutoGen.Generator
             // d[k] written: compound assignments read it, then write it.
             "const $hashRef = (d, k) => ({ get v() { return d.get(k); }, set v(x) { d.put(k, x, 0); } });\n" +
             // new Dictionary(source) and new HashSet(source): a dictionary's pairs added (a key twice throws), a set's items.
-            "const $hashFill = (d, src, p) => { for (const x of $chars($notNull(src, p))) d.s ? d.put(x, undefined, 2) : d.put(x.key, x.value, 1); return d; };\n" +
+            "const $hashFill = (d, src, p) => {\n" +
+            "  $notNull(src, p);\n" +
+            "  if (!d.s) { for (const x of src) d.put(x.key, x.value, 1); return d; }\n" +
+            "  // (From a set of the same comparer, .NET takes its slots as they are, when its capacity is enough; then from a\n" +
+            "  // collection with a count, makes room for it first, and trims what's far too much.)\n" +
+            "  if (src instanceof $Hash && src.s && src.ci === d.ci) {\n" +
+            "    if (!src.length) return d;\n" +
+            "    if ($prime(2 * (src.length + 1)) >= src.c) { d.k = [...src.k]; d.v = [...src.v]; d.u = [...src.u]; d.f = [...src.f]; d.n = src.n; d.c = src.c; d.m = new Map(src.m); return d; }\n" +
+            "    d.c = $prime(src.length);\n" +
+            "  } else if ((Array.isArray(src) || src instanceof $Hash) && src.length) d.c = $prime(src.length);\n" +
+            "  for (const x of $chars(src)) d.put(x, undefined, 2);\n" +
+            "  if (d.length && Math.floor(d.c / d.length) > 3) d.c = $prime(d.length);\n" +
+            "  return d;\n" +
+            "};\n" +
             // HashSet's set operations, by .NET's steps (IntersectWith removes in the slots' order).
             "const $setWith = (d, o, how) => {\n" +
             "  $notNull(o, \"other\");\n" +
             "  if (how === 0) { for (const x of $chars(o)) d.put(x, undefined, 2); return; }\n" +
             "  if (how === 1) { if (o === d) d.clear(); else for (const x of $chars(o)) d.del(x); return; }\n" +
             "  if (!d.length || o === d) return;\n" +
+            "  if ((Array.isArray(o) || o instanceof $Hash) && !o.length) { d.clear(); return; }\n" +
             "  const keep = new Set(); for (const x of $chars(o)) { const i = d.at(x); if (i !== undefined) keep.add(i); }\n" +
             "  for (let i = 0; i < d.n; i++) if (d.u[i] && !keep.has(i)) d.del(d.k[i]);\n" +
             "};\n" +
@@ -863,7 +880,7 @@ namespace Blazor.AutoGen.Generator
             "const $hashOf = read => (v, p) => { if (v == null || Array.isArray(v) || typeof v !== \"object\") return v; const d = new $Hash(false); for (const k of Object.keys(v)) d.put(k, read ? read(v[k], p + \".\" + k) : v[k], 0); return d; };\n" +
             // LINQ's: ToDictionary (a key twice throws), ToHashSet, GroupBy (lazy: groups in the order of their keys' first
             // items, a group an array with its Key), DistinctBy, MinBy and MaxBy, Union, Intersect and Except (and By), Chunk.
-            "const $qToDictionary = (s, k, e, ci) => { s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); const d = new $Hash(ci); for (const x of $each(s)) { const key = k(x); d.put(key, e === undefined ? x : e(x), 1); } return d; };\n" +
+            "const $qToDictionary = (s, k, e, ci, t) => { s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); const d = new $Hash(ci, 0, t); for (const x of $each(s)) { const key = k(x); d.put(key, e === undefined ? x : e(x), 1); } return d; };\n" +
             "const $qToHashSet = (s, ci) => $hashFill(new $Hash(ci, 1), $qSrc(s), \"source\");\n" +
             "const $qGroupBy = (s, k, e, r, ci) => {\n" +
             "  s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); if (r !== undefined) $notNull(r, \"resultSelector\");\n" +

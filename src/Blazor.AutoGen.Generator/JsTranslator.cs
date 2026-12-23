@@ -830,8 +830,7 @@ namespace Blazor.AutoGen.Generator
             if (ByValue(key) is { } byValue) return Error(oc, byValue);
             if (!set && ByValue(type.TypeArguments[1]) is null) { } // (values are compared by ContainsValue only: checked there)
             var ci = "false";
-            string? source = null;
-            var steps = new List<string>();
+            string? source = null, capacity = null;
             foreach (var a in operation?.Arguments ?? ImmutableArray<IArgumentOperation>.Empty)
             {
                 if (a.Parameter is not { } p || Written(a) is not { } e) continue;
@@ -842,10 +841,10 @@ namespace Blazor.AutoGen.Generator
                     if (property == "System.StringComparer.OrdinalIgnoreCase") ci = "true";
                     else if (property != "System.StringComparer.Ordinal") return Error(e, "only StringComparer.Ordinal and StringComparer.OrdinalIgnoreCase can be passed here: another comparer is .NET code");
                 }
-                else if (p.Type.SpecialType == SpecialType.System_Int32) steps.Add("$cap(" + Expr(e) + ")");
+                else if (p.Type.SpecialType == SpecialType.System_Int32) capacity = Expr(e);
                 else source = "(" + Value(e) + "), " + Str(p.Name);
             }
-            var made = "new $Hash(" + ci + (set ? ", 1)" : ")");
+            var made = "new $Hash(" + ci + ", " + (set ? "1" : "0") + ", " + (KeyText(key) ?? "undefined") + (capacity is null ? ")" : ", $hashCap(" + capacity + "))");
             if (source is not null) made = "$hashFill(" + made + ", " + source + ")";
             var adds = new List<string>();
             foreach (var x in oc.Initializer?.Expressions ?? default)
@@ -859,9 +858,15 @@ namespace Blazor.AutoGen.Generator
                 else adds.Add(Error(x, "this initializer isn't supported; write { key, value }, [key] = value, or the set's items"));
             }
             if (oc.Initializer is { } init && HasAwait(init)) return Error(init, "assign the awaited values to locals first: an initializer here can't await");
-            if (steps.Count > 0) made = "(" + string.Join(", ", steps) + ", " + made + ")";
             return adds.Count == 0 ? made : "(($h) => (" + string.Join(", ", adds) + ", $h))(" + made + ")";
         }
+
+        // How a dictionary's messages write a key, when not as $text does: a float's own digits, an enum's name, a class's
+        // type name (its ToString).
+        private static string? KeyText(ITypeSymbol k) =>
+            IsFloat(k) ? "$numF"
+            : Underlying(k) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e ? "($v => " + EnumNames(e) + "[$v] ?? $numI($v))"
+            : k.IsReferenceType && !IsString(k) ? "(() => " + Str(ClrTypeName(k)) + ")" : null;
 
         // A list's or array's items, each copied when they are structs: what C# copies when it copies a collection.
         private string Items(ITypeSymbol? collection, string code)
@@ -1489,7 +1494,7 @@ namespace Blazor.AutoGen.Generator
             if (symbol.Name == "TryGetValue" && symbol.Parameters.Length == 2 && symbol.Parameters[1].RefKind == RefKind.Out && symbol.ContainingType is { TypeArguments.Length: 2 } held
                 && held.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.Dictionary<TKey, TValue>" or "System.Collections.Generic.IDictionary<TKey, TValue>" or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>"
                 && inv.Expression is MemberAccessExpressionSyntax tried)
-                return Wrap(Expr(tried.Expression)) + ".tryGet(" + (ArgumentSyntaxFor(operation, 0) is { } k ? Expr(k) : Error(inv, "unsupported argument")) + (OutTarget(ArgumentSyntaxFor(operation, 1), inv) is { Length: > 0 } outTo ? outTo : ", undefined") + ", " + Default(held.TypeArguments[1], inv) + ")";
+                return Wrap(Expr(tried.Expression)) + ".tryGet(" + (ArgumentSyntaxFor(operation, 0) is { } k ? Expr(k) : Error(inv, "unsupported argument")) + (OutTarget(ArgumentSyntaxFor(operation, 1), inv) is { Length: > 0 } outTo ? (IsStructDto(held.TypeArguments[1]) ? outTo.Substring(0, outTo.Length - 2) + Copy(held.TypeArguments[1], "$v") : outTo) : ", undefined") + ", " + Default(held.TypeArguments[1], inv) + ")";
             // One error, not another for each argument (the out variable, a NumberStyles).
             if (symbol.Parameters.Any(p => p.RefKind is RefKind.Out or RefKind.Ref) && IsFramework(symbol.ContainingType.ContainingNamespace?.ToDisplayString())) return Error(inv, NotInBrowser(symbol));
 
@@ -1530,6 +1535,15 @@ namespace Blazor.AutoGen.Generator
                     template = template.Replace("{vdefault}", Default(((INamedTypeSymbol)(symbol.ReducedFrom is not null ? symbol.ReceiverType! : symbol.Parameters[0].Type)).TypeArguments[1], inv));
                 switch (Key((symbol.ReducedFrom ?? symbol).OriginalDefinition))
                 {
+                    // A struct is copied into each place.
+                    case "System.Array.Fill(T[], T)" when ElementType(symbol.Parameters[0].Type) is { } filled && IsStructDto(filled):
+                        template = "(($a, $x) => { for (let $i = 0; $i < $a.length; $i++) $a[$i] = " + Copy(filled, "$x") + "; })($notNull({0}, \"array\"), {1})";
+                        break;
+                    // A struct value comes out as a copy.
+                    case var got when got.StartsWith("System.Collections.Generic.CollectionExtensions.GetValueOrDefault(", StringComparison.Ordinal)
+                                      && ((INamedTypeSymbol)(symbol.ReducedFrom is not null ? symbol.ReceiverType! : symbol.Parameters[0].Type)).TypeArguments[1] is { } gotType && IsStructDto(gotType):
+                        template = Copy(gotType, template);
+                        break;
                     // .NET finds values with their default equality.
                     case "System.Collections.Generic.Dictionary<TKey, TValue>.ContainsValue(TValue)":
                         if (ByValue(symbol.ContainingType.TypeArguments[1]) is { } valued) return Error(inv, valued);
@@ -1540,7 +1554,6 @@ namespace Blazor.AutoGen.Generator
                     // A list's T, or an Array method's array's items: a struct's are copies, given to the predicate and returned.
                     var item = (symbol.IsStatic ? ElementType(symbol.Parameters[0].Type) : symbol.ContainingType.TypeArguments[0])!;
                     var copy = IsStructDto(item) ? "$v => " + Copy(item, "$v") : "undefined";
-                    if (symbol.Name == "Fill" && IsStructDto(item)) return Error(inv, "Array.Fill with a struct would put one object in every place; fill it in a loop with copies");
                     template = template.Replace("{copy}", copy).Replace("{copies}", IsStructDto(item) ? ".map(" + copy + ")" : "").Replace("{default}", Default(item, inv));
                     if (symbol.Name is "Find" or "FindLast" && IsStructDto(item)) template = Copy(item, template);
                 }
@@ -1709,7 +1722,7 @@ namespace Blazor.AutoGen.Generator
             for (var i = 0; i < ps.Length; i++)
             {
                 if (code[i] is null) continue;
-                if (IsSequence(ps[i].Type) && ItemType(ps[i].Type) is { } item && IsStructDto(item) && !(returnsItem && i == 0))
+                if (IsSequence(ps[i].Type) && ItemType(ps[i].Type) is { } item && IsStructDto(item) && !(returnsItem && i == 0) && !(arraySort && i == 0))
                     code[i] = "$qCopies(" + code[i] + ", $v => " + Copy(item, "$v") + ")";
                 else if (Invoke(ps[i].Type) is { } invoke && invoke.Parameters.Any(x => IsStructDto(x.Type)))
                     code[i] = "$qCopying(" + code[i] + ", [" + string.Join(", ", invoke.Parameters.Select(x => IsStructDto(x.Type) ? "$v => " + Copy(x.Type, "$v") : "null")) + "])";
@@ -1848,7 +1861,7 @@ namespace Blazor.AutoGen.Generator
                         var ci = Flag(comparer == "ci");
                         return name switch
                         {
-                            "ToDictionary" => Call("$qToDictionary", Arg(0), Named("keySelector")!, Named("elementSelector") ?? "undefined", ci),
+                            "ToDictionary" => Call("$qToDictionary", Arg(0), Named("keySelector")!, Named("elementSelector") ?? "undefined", ci, keyType is null ? "undefined" : KeyText(keyType) ?? "undefined"),
                             "ToHashSet" => Call("$qToHashSet", Arg(0), ci),
                             "GroupBy" => Call("$qGroupBy", Arg(0), Named("keySelector")!, Named("elementSelector") ?? "undefined", Named("resultSelector") ?? "undefined", ci),
                             "DistinctBy" => Call("$qDistinctBy", Arg(0), Named("keySelector")!, ci),
@@ -2796,18 +2809,27 @@ namespace Blazor.AutoGen.Generator
         private string Subpattern(string subject, ExpressionSyntax? member, PatternSyntax pattern)
         {
             if (member is null) return Error(pattern, "name the property: { X: ... }");
-            if (member is MemberAccessExpressionSyntax chain)
+            if (member is MemberAccessExpressionSyntax)
             {
-                // A.B: p is A: { B: p }.
-                var held = "$q" + _temp++;
-                return "((" + held + ") => " + held + " != null && " + Subpattern(held, chain.Name, pattern) + ")(" + Read(subject, chain.Expression) + ")";
+                // A.B.C: p is A: { B: { C: p } }: each step tested for null.
+                var names = new List<SimpleNameSyntax>();
+                for (var e = member; ; )
+                {
+                    if (e is MemberAccessExpressionSyntax step) { names.Insert(0, step.Name); e = step.Expression; }
+                    else if (e is SimpleNameSyntax first) { names.Insert(0, first); break; }
+                    else return Error(e, "name the properties: { A.B: ... }");
+                }
+                string Chain(string from, int i)
+                {
+                    if (i == names.Count - 1) return Subpattern(from, names[i], pattern);
+                    var held = "$q" + _temp++;
+                    return "((" + held + ") => " + held + " != null && " + Chain(held, i + 1) + ")(" + Member(names[i], null, write: false, receiverCode: from) + ")";
+                }
+                return Chain(subject, 0);
             }
             if (_model.GetSymbolInfo(member, _ct).Symbol is not IPropertySymbol p) return Error(member, "only properties can be matched");
             return Held(Member(member, null, write: false, receiverCode: subject), pattern, IsNullable(p.Type));
 
-            string Read(string from, ExpressionSyntax e) => e is MemberAccessExpressionSyntax inner
-                ? Member(inner.Name, null, write: false, receiverCode: "(" + Read(from, inner.Expression) + ")")
-                : Member(e, null, write: false, receiverCode: from);
         }
 
         // A pattern on a value read once: held by a parameter when the pattern reads it more than once.
@@ -2878,8 +2900,10 @@ namespace Blazor.AutoGen.Generator
             // (null and not null leave nothing to match.)
             var typed = Underlying(governing);
             if (fallback.StartsWith("$throw($noMatch(", StringComparison.Ordinal) && !(IsNumeric(typed) || IsBool(typed) || IsChar(typed) || IsString(typed) || typed?.TypeKind == TypeKind.Enum)
+                && !se.Arms.Any(a => a.WhenClause is null && a.Pattern is VarPatternSyntax)
                 && !(se.Arms.Any(a => a.Pattern is ConstantPatternSyntax c && IsNullLiteral(c.Expression))
-                     && se.Arms.Any(a => a.Pattern is UnaryPatternSyntax { Pattern: ConstantPatternSyntax n } && IsNullLiteral(n.Expression))))
+                     && se.Arms.Any(a => a.WhenClause is null && (a.Pattern is UnaryPatternSyntax { Pattern: ConstantPatternSyntax n } && IsNullLiteral(n.Expression)
+                                                                 || a.Pattern is RecursivePatternSyntax { Type: null, PositionalPatternClause: null } r && (r.PropertyPatternClause?.Subpatterns.Count ?? 0) == 0))))
                 return Error(se, "add a '_ =>' arm: .NET's message for a value no arm matches names an object by its type, which a JavaScript object doesn't carry");
             var result = fallback;
             for (var i = arms.Count - 1; i >= 0; i--) result = "(" + arms[i].Test + " ? " + arms[i].Value + " : " + result + ")";

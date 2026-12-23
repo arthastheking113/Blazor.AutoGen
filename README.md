@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,384 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,387 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1553,7 +1553,8 @@ would differ the generated code does what .NET does:
   * An explicit `null` stays `null`.
   * Lists are lists (a change during their `foreach` throws) and arrays are arrays.
   * A DTO may have properties the methods can't use: `long`, `ulong`, `decimal`, `Guid`, `Uri`, dates and
-    times, dictionaries of keys other than strings (one of string keys is a dictionary the methods use). They are read, a value of the wrong kind throws, and a missing one gets .NET's default
+    times, dictionaries of keys other than strings (a method that reads one is a build error; one of string keys is a
+    dictionary the methods use). They are read, a value of the wrong kind throws, and a missing one gets .NET's default
     or its initializer: a constant, `Guid.Empty`, `Guid.NewGuid()`, `DateTime.MinValue`, `DateTime.UtcNow` or `Now`,
     `TimeSpan.Zero`, `new()` and an empty dictionary are known, in a constructor and where a method sets such a
     property (`order.Id = Guid.NewGuid();`, `new Order { ... }`) too. Another object's property (`a.Total = b.Total`) and,
