@@ -845,7 +845,8 @@ public class GeneratorTests
 
         // ClientDefaults: the sample has a data type. It says the project's data types were looked at, though nothing in
         // them needs recording (BAG035 is for the projects without it).
-        string[] files = expected is null ? ["Blazor.AutoGen.ClientDefaults.g.cs"] : ["Blazor.AutoGen.ClientDefaults.g.cs", $"Blazor.AutoGen.{expected}"];
+        // ClientSources: its code, for [ClientOnly] methods elsewhere.
+        string[] files = expected is null ? ["Blazor.AutoGen.ClientDefaults.g.cs", "Blazor.AutoGen.ClientSources.g.cs"] : ["Blazor.AutoGen.ClientDefaults.g.cs", "Blazor.AutoGen.ClientSources.g.cs", $"Blazor.AutoGen.{expected}"];
         Assert.Equal(files, generated);
         Assert.DoesNotContain("ClientDefaultAttribute(", Generated(output, "ClientDefaults.g.cs"));
 

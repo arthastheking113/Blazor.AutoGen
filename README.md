@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,807 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,824 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1585,6 +1585,11 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   records only that it is off, and `[ClientOnly]` code elsewhere that makes, reads or sends its types
   is a build error. So is a project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`.
 
+  Their methods, operators, indexers and static fields work too: the project's DLL carries the C# of its data types and `[ClientOnly]`
+  classes, without comments, and the constants of its other static classes (`Blazor.AutoGen.Generated.ClientSources`). Keep that in mind
+  for a DLL you hand out: a decompiler shows much the same, but not the names of local variables. Only what your methods
+  use gets into the script. The same setting turns it off.
+
 Where that can't reach:
 * **Projects and packages without Blazor.AutoGen.** Reference the package in every project that holds data types these
   methods use, a shared class library too. A type compiled without it gives a missing property its type's default (`0`,
@@ -1689,11 +1694,10 @@ Of .NET's own members, these work:
 **Your data types** bring what they do along: fields and a primary constructor's parameters (kept in the object, private ones too,
 and never in its JSON), computed properties (`Total => Qty * Price`), methods, indexers, operators and conversions, virtual and interface calls
 (properties and default methods too), `ToString`, `Deconstruct`, and the order of an `IComparable<T>`. Generic ones (`Cache<T>`,
-`Result<T>.Map<U>(...)`) are written out for each set of types they're used with; a struct of yours or a tuple as their `T` is a build error where
-a method of theirs is called. An object of a class that derives from another, or that another derives from, knows its
-type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfType<Circle>()`, `shape.GetType().Name` and overrides work. A computed property of a type in another
-project works too (that project records it), unless it uses the `T` of a generic type or reads itself on another object; a method, an
-operator, an indexer or a `static readonly` field of one doesn't: put it in a `[ClientOnly]` class there. Build that project with the same version of Blazor.AutoGen:
+`Result<T>.Map<U>(...)`) are written out for each set of types they're used with, structs and tuples too. An object of a class that derives from another, or that another derives from, knows its
+type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfType<Circle>()`, `shape.GetType().Name` and overrides work. Types of another
+project work the same, its internal and private members included: that project's DLL carries its data types' code for this (see below), unless
+integers there throw when they overflow (`<CheckForOverflowUnderflow>`). Build that project with the same version of Blazor.AutoGen:
 what an older one recorded is used where it still means the same, and is a build error where it doesn't.
 
 Your own exceptions carry their auto-properties (`catch (OrderException e) when (e.Code == 5)`), when their constructors only pass a
@@ -1730,7 +1734,7 @@ compiles runs:
 * **Parsing without a format:** `DateTime.Parse` takes texts in many forms; `ParseExact` says which (with `DateTimeStyles.None`).
 * **A currency:** a browser's language doesn't say its currency, so `C` is for the invariant culture; write `$"${price:N2}"`.
 * **Statements and types:** `goto`, `using`, `checked` (and a project with `<CheckForOverflowUnderflow>`: write `unchecked(...)`), `await
-  foreach`, `yield` in a `try` with a `finally`, generic local functions, generic methods of another project or called with an
+  foreach`, `yield` in a `try` with a `finally`, generic local functions, generic methods called with an
   anonymous type, arrays of more than one dimension, an array used as an array of its base type, `Index` and `Range` values held
   in variables, `Half`, `Int128`, `BigInteger`, combined delegates.
 * **Data types** whose settable properties run code, whose property hides another (`new`), or that have two properties of one JSON
@@ -1842,6 +1846,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run; a `[ClientOnly]` class keeps its `Js` helpers and script (your markup calls them); with public data types that need records (below), one `[ClientDefault]` record saying they aren't recorded |
 | Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[ClientScript]` attributes of a type it adds; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
 | Any project with data types, but for a server app | `Blazor.AutoGen.Generated.ClientDefaults`, a type that says so, with their property initializers and the constructors that run code, translated, as `[ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: then one record saying so, and `[ClientOnly]` code elsewhere that uses the types is BAG032) |
+| The same projects | `Blazor.AutoGen.Generated.ClientSources`, a type that carries the C# of their data types and `[ClientOnly]` classes, without comments, as attributes, for the methods, operators and static fields `[ClientOnly]` methods elsewhere use (off with the same setting) |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 

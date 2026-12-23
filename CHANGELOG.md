@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows
   - **Your data types' own code**: fields, private ones too, primary constructors' parameters, computed properties, methods, indexers, generic types'
     and generic methods too, operators, overrides, `ToString`, `Deconstruct`, `IComparable<T>`; type tests and casts between classes that
     derive from one another, `OfType<T>`, `GetType().Name`.
+  - **All of this for other projects' data types too**, and structs and tuples as the `T` of your generic types.
   - **`static readonly` fields** and `static T X { get; } = ...`, static computed properties and nested types in a `[ClientOnly]` class.
   - **Your own exceptions' properties** (`catch (OrderException e) when (e.Code == 5)`).
   - **Everyday members**: the `ThrowIfNull` family, `Enum.GetValues<T>()`, `TryParse<T>` and `HasFlag`, `GetValueOrDefault`, `string.Insert`,
@@ -33,6 +34,9 @@ All notable changes to this project are documented here. The format follows
 - **Changed: computed properties are recorded for other projects**, in every project with data types but the server app: a build, and an
   edit outside a method's body, takes up to twice the time 1.2.0's generator took where types have many (with 2,000 types and 3,000 such
   properties, 1.8 s instead of 1.1 s). `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` turns it off.
+- **Changed: a project's DLL carries its data types' C#**, without comments, in every project with data types but the server app
+  (`Blazor.AutoGen.Generated.ClientSources`): `[ClientOnly]` methods elsewhere can then use their methods, operators, indexers and static
+  fields. The same setting turns it off.
 - **Fixed: `List<double>.Sort()` and `List<float>.Sort()` ordered `0` and `-0` differently from .NET**, which moves
   the NaNs to the front before sorting the rest.
 

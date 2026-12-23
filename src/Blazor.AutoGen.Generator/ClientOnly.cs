@@ -91,6 +91,21 @@ namespace Blazor.AutoGen.Generator
             methods = methods.OrderBy(m => m.Locations.FirstOrDefault()?.SourceTree?.FilePath, System.StringComparer.Ordinal)
                 .ThenBy(m => m.Locations.FirstOrDefault()?.SourceSpan.Start ?? 0).ToList();
             var (script, translation) = JsTranslator.Translate(type, methods, compilation, ct);
+            // It uses code of another project's data types: again, with that code (see ClientSources).
+            if (translation.Any(d => d.Id == Diagnostics.NotTranslatable.Id))
+            foreach (var merged in ClientSources.With(compilation, ct))
+            {
+                if (!translation.Any(d => d.Id == Diagnostics.NotTranslatable.Id)) break;
+                var here = methods.SelectMany(m => m.DeclaringSyntaxReferences).Select(r => r.GetSyntax(ct)).Select(s => merged.GetSemanticModel(s.SyntaxTree).GetDeclaredSymbol(s, ct)).OfType<IMethodSymbol>()
+                    .Where(m => m.PartialImplementationPart is null).ToList();
+                if (here.Count > 0)
+                {
+                    var again = JsTranslator.Translate(here[0].ContainingType, here, merged, ct);
+                    static int Errors(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id);
+                    // (As many: the first's say what the project recorded, unless one is that it doesn't record this.)
+                    if (Errors(again.Diagnostics) < Errors(translation) || Errors(again.Diagnostics) == Errors(translation) && translation.Any(d => d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere)))) (script, translation) = again;
+                }
+            }
             diagnostics.AddRange(translation);
 
             var helpers = new List<HelperModel>();
@@ -352,7 +367,7 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         internal const string ScriptsType = "ClientScripts", DefaultsType = "ClientDefaults", CarrierNamespace = "Blazor.AutoGen.Generated";
 
-        private static void Carrier(StringBuilder sb, string type, string holds, IEnumerable<string> attributes, string body = "")
+        internal static void Carrier(StringBuilder sb, string type, string holds, IEnumerable<string> attributes, string body = "")
         {
             sb.Append("namespace ").Append(CarrierNamespace).Append("\n{\n    /// <summary>Generated: ").Append(holds).Append(", for the projects that reference it. Not for your code.</summary>\n");
             foreach (var a in attributes) sb.Append("    [").Append(a).Append("]\n");

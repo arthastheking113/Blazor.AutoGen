@@ -49,6 +49,9 @@ namespace Blazor.AutoGen.Generator
         private INamedTypeSymbol? _class;       // the [ClientOnly] class being translated (Translate), whose object is $C
         private bool _recording;                // translating a constructor for its project to record (RecordedConstructorScript)
 
+        internal const string Elsewhere = "is compiled in another project";
+        private SyntaxNode? _asked;             // this project's code that asks for what's being translated of another's (see ClientSources)
+
         private JsTranslator(Compilation compilation, CancellationToken ct)
         {
             _compilation = compilation;
@@ -585,6 +588,7 @@ namespace Blazor.AutoGen.Generator
         private string Expr(ExpressionSyntax e, bool statement = false)
         {
             System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack(); // (see TooDeep)
+            if (ClientSources.ProjectOf(e.SyntaxTree) is null) _asked = e;
             var info = _model.GetTypeInfo(e, _ct);
             // object[] o = strings (or an IList<object>, ICollection<object> of them): .NET checks each write's type
             // (ArrayTypeMismatchException), a JavaScript array doesn't. Passed to the browser (a JsObject call's params
@@ -951,7 +955,7 @@ namespace Blazor.AutoGen.Generator
 
         private static bool IsStringEmpty(IFieldSymbol f) => f is { Name: "Empty", ContainingType.SpecialType: SpecialType.System_String };
 
-        private bool IsStructDto(ITypeSymbol? t) => IsTuple(t) || Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && IsDto(n);
+        private bool IsStructDto(ITypeSymbol? t) => t is ITypeParameterSymbol or INamedTypeSymbol { TypeArguments.Length: 1, OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } && Closed(t) is var closed && !SymbolEqualityComparer.Default.Equals(closed, t) ? IsStructDto(closed) : IsTuple(t) || Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && IsDto(n);
 
         // What a computed property is read of: a null throws, also where the getter doesn't read it (Kind => "circle").
         private string Present(IPropertySymbol p, string self) =>
@@ -987,6 +991,7 @@ namespace Blazor.AutoGen.Generator
         // A copy of a data object, null as it is: its properties, and copies of the structs among them.
         private string Copy(ITypeSymbol type, string code)
         {
+            type = Closed(type); // (the T of a generic type)
             if (IsTuple(type))
             {
                 var structs = Elements(type).Where(f => IsStructDto(f.Type)).ToList();
@@ -5555,6 +5560,14 @@ namespace Blazor.AutoGen.Generator
             if (text.Length > 60) text = text.Substring(0, 57) + "...";
             var location = node.GetLocation();
             if (InstanceOf(node.SyntaxTree) is { } instance) reason += " (with " + instance.With + ")";
+            if (ClientSources.ProjectOf(node.SyntaxTree) is { } project && _asked is not null)
+            {
+                var member = node.AncestorsAndSelf().OfType<MemberDeclarationSyntax>().FirstOrDefault(m => m is not BaseTypeDeclarationSyntax);
+                reason = "in '" + project + "', " + (member is null ? "" : "'" + _model.GetDeclaredSymbol(member is BaseFieldDeclarationSyntax f ? f.Declaration.Variables[0] : member, _ct)?.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat) + "': ") + (reason.StartsWith("'" + text, StringComparison.Ordinal) ? "" : "'" + text + "' ") + reason;
+                text = _asked.ToString().Replace("\r", "").Replace("\n", " ");
+                if (text.Length > 60) text = text.Substring(0, 57) + "...";
+                (node, location) = (_asked, _asked.GetLocation());
+            }
             // Some code is translated twice (as a value, then as text): its problems are reported once.
             if (!_reported.Add((node.SyntaxTree.FilePath, location.SourceSpan, reason))) return "undefined";
             _diagnostics.Add(new DiagnosticInfo(Diagnostics.NotTranslatable.Id,

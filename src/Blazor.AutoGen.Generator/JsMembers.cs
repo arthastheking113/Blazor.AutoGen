@@ -25,8 +25,8 @@ namespace Blazor.AutoGen.Generator
             if (!_own.TryGetValue(key, out var name))
             {
                 _own[key] = name = "$m" + _own.Count;
-                var own = name;
-                _ownPending.Enqueue(sb => write(own, sb));
+                var (own, asked) = (name, _asked);
+                _ownPending.Enqueue(sb => { _asked = asked; write(own, sb); });
             }
             return "$C." + name;
         }
@@ -216,8 +216,8 @@ namespace Blazor.AutoGen.Generator
         {
             if (m.IsReadOnly || m.ContainingType.IsReadOnly) return false;
             // (A getter: only one that may change something.)
-            if (m.MethodKind == MethodKind.PropertyGet && !(m.AssociatedSymbol is IPropertySymbol got && Source(got).SelectMany(r => r.GetSyntax(_ct).DescendantNodes())
-                    .Any(n => n is AssignmentExpressionSyntax or InvocationExpressionSyntax || n.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression or SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression))) return false;
+            if (m.MethodKind == MethodKind.PropertyGet && !(m.AssociatedSymbol is IPropertySymbol got && (Source(got).Length == 0 || Source(got).SelectMany(r => r.GetSyntax(_ct).DescendantNodes())
+                    .Any(n => n is AssignmentExpressionSyntax or InvocationExpressionSyntax || n.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression or SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression)))) return false;
             var receiver = call is InvocationExpressionSyntax inv ? inv.Expression switch
             {
                 MemberAccessExpressionSyntax ma => ma.Expression,
@@ -395,7 +395,9 @@ namespace Blazor.AutoGen.Generator
         // compiled assembly's are looked up once: its symbol is the same for every keystroke.
         private List<INamedTypeSymbol> AppTypes() => _appTypes ??= new[] { _compilation.Assembly }.Concat(_compilation.SourceModule.ReferencedAssemblySymbols
                 .Where(a => !a.Name.StartsWith("System", StringComparison.Ordinal) && !a.Name.StartsWith("Microsoft", StringComparison.Ordinal) && a.Name is not ("mscorlib" or "netstandard")))
-            .SelectMany(a => AssemblyTypes.GetValue(a, x => AllTypes(x.GlobalNamespace).Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && (t.Interfaces.Length > 0 || t.BaseType is { SpecialType: SpecialType.None })).ToList())).ToList();
+            .SelectMany((a, i) => AssemblyTypes.GetValue(a, x => AllTypes(x.GlobalNamespace).Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && (t.Interfaces.Length > 0 || t.BaseType is { SpecialType: SpecialType.None })).ToList())
+                // (One whose code is here too is that one: see ClientSources.)
+                .Where(t => i == 0 || _compilation.Assembly.GetTypeByMetadataName(MetadataName(t)) is not { } here || ClientSources.ProjectOf(here.DeclaringSyntaxReferences[0].SyntaxTree) is null)).ToList();
 
         private List<INamedTypeSymbol>? _appTypes;
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, List<INamedTypeSymbol>> AssemblyTypes = new();

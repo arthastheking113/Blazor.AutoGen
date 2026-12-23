@@ -67,8 +67,6 @@ namespace Blazor.AutoGen.Generator
             for (var t = m.ContainingType; t is not null; t = t.ContainingType) given.AddRange(t.TypeArguments);
             if (m.IsGenericMethod) given.AddRange(m.TypeArguments);
             var name = $"'{m.ContainingType.Name}.{m.Name}'";
-            // (Its code would have to copy each value it hands on, and is written not knowing that it's a struct.)
-            if (given.FirstOrDefault(IsStructDto) is { } copied) return $"{name} is generic and '{copied.ToDisplayString()}' is a struct, which .NET copies wherever it's passed; use a class or a record";
             if (given.Any(t => Depth(t) > 10)) return $"{name} calls itself with ever more types; JavaScript would need one of each";
             return null;
         }

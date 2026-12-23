@@ -344,6 +344,19 @@ namespace Blazor.AutoGen.Generator
                 if (defaults.Write) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.Records.ToList()));
             });
 
+            // The code of its data types, for the methods, operators and static fields [ClientOnly] methods elsewhere use. From the
+            // syntax alone: an edit reads its own file again.
+            var clientSources = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => ClientSources.IsRecorded(node), static (ctx, ct) => ClientSources.Read(ctx.Node, ct)).Collect();
+            var globalUsings = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => node is UsingDirectiveSyntax u && u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword), static (ctx, _) => ClientSources.GlobalUsing((UsingDirectiveSyntax)ctx.Node)).Collect();
+            var compiles = context.CompilationProvider.Select(static (c, _) => (Known: c.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is not null, Nullable: c.Options.NullableContextOptions != NullableContextOptions.Disable, c.Options.CheckOverflow));
+            context.RegisterSourceOutput(clientSources.Combine(globalUsings).Combine(compiles).Combine(enabled.Combine(recordClientData)).Combine(isServerApp), static (spc, x) =>
+            {
+                var ((((sources, usings), options), (on, record)), serverApp) = x;
+                if (serverApp || !on || !record || !options.Known || !sources.Any(s => s.IsData)) return;
+                spc.AddSource("Blazor.AutoGen.ClientSources.g.cs", ClientSources.Emit(sources.OrderBy(s => s.Type, System.StringComparer.Ordinal).ThenBy(s => s.Code, System.StringComparer.Ordinal),
+                    string.Concat(usings.Distinct().OrderBy(u => u, System.StringComparer.Ordinal)), options.Nullable, options.CheckOverflow));
+            });
+
             context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default })))
                     .Combine(capabilities.Select(static (c, _) => c.IsServer)).Combine(servesNoPages),
                 static (spc, x) =>

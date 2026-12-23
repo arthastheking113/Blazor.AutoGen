@@ -411,7 +411,6 @@ public sealed partial class ClientOnlySameTests
     [InlineData("holds types of itself without end", "public record G<T>(T V, G<List<T>>? N);", "public static string M() => \"\" + new G<int>(1, null);")]
     [InlineData("write x = x + 1", "public record Eur(decimal A) { public static implicit operator Eur(decimal d) => new(d); public static implicit operator decimal(Eur e) => e.A; public static implicit operator int(Eur e) => 1; }", "public static void M() { Eur e = 2.5m; e++; }")]
     [InlineData("only DateTimeStyles.None", "", "public static DateTimeOffset M(string s) => DateTimeOffset.ParseExact(s, \"yyyy-MM-dd\", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);")]
-    [InlineData("is a struct, which .NET copies", "public struct Sv { public int X { get; set; } } public class Hd<T> { public T V { get; set; } = default!; public T Get() => V; }", "public static int M() => new Hd<Sv>().Get().X;")]
     [InlineData("a field that can be set", "public class Db { public static int N; public int Get() => N; }", "public static int M() => new Db().Get();")]
     [InlineData("the types deriving from it too", "public record Ra(int X); public record Rb(int X, int Y) : Ra(X) { public override string ToString() => \"b\" + base.ToString(); }", "public static string M() => \"\" + new Rb(1, 2);")]
     [InlineData("the name of the object's own type", "public class Ka { public override string ToString() => \"a\" + base.ToString(); } public class Kb : Ka;", "public static string M() => \"\" + new Kb();")]

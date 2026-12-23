@@ -128,6 +128,7 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | neither | nothing |
 | a `[ClientOnly]` class, in any project | its `Js` helpers and a `[ClientScript]` attribute on a generated type holding its script (`ClientOnly.g.cs`); a server project also serves every script it sees |
 | a public data type with property initializers or constructors that run code, in any project | a `[ClientDefault("Ns.Type", "Property", "<JavaScript>")]` attribute per translatable initializer, and one per such constructor (`".ctor(System.Int32)"`, a function `($this, ...parameters)`, or `"!"` and why it can't be translated) (`ClientDefaults.g.cs`): compiled code doesn't keep them, so a `[ClientOnly]` method in another project makes the type, and reads it from JSON, as .NET does. `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` (or `BlazorAutoGenEnabled` false) leaves one `ClientDefault("", "", "!not recorded")` instead, and a `[ClientOnly]` method elsewhere that makes, reads or sends the types is BAG032 |
+| a data type or a `[ClientOnly]` class, in any project but a server app | a `[ClientDefault("Ns.Type", "<usings>", "<its C#>")]` attribute on `ClientSources` (`ClientSources.g.cs`), read from the syntax alone. Off with the same settings |
 | the client case, in a library project (`OutputType` `Library`) that never calls `AddRemoteClients()` | nothing: the proxies are internal, so only that call could use them; the apps that reference the library generate their own |
 | any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only), but a `[ClientOnly]` class's helpers and script, which the project's markup calls, and one `ClientDefault` record saying the data types aren't recorded |
 | any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121). Unless it declares `[Remote]` interfaces of its own: then it generates, so they get code, and reports BAG022 at each of them |
@@ -322,6 +323,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   `DeclarationsComparer`; one inside costs a few ms, whatever their number): about 40 ms for 100 plain
   DTOs, 0.3 s for 1,000, and up to four times that for classes with constructors, bases and computed properties. A server app skips it (nothing
   references its types), and `BlazorAutoGenRecordClientData` turns it off elsewhere.
+- **Other projects' methods are translated from their C#** (`ClientSources`). A class is translated as before; only when something can't
+  be, it is again in a compilation that has the recorded types as its own (then once more with the projects' compiled types out of sight, since
+  an extension method found twice is ambiguous), and the result with the fewest errors is kept. An error in recorded code is
+  reported at the code of this project that uses it. An edit reads its own file again.
 - **Records say how they're written** (`ClientDefault("", "format", "2")`): a library may be built with another version than the app. Raise
   `ClientOnly.Format` when a type's JavaScript value changes or a helper the records call goes. A record of another format is used only
   where it plainly means the same (`ReadsAlike`), and is a build error otherwise.
@@ -677,7 +682,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 1,807 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 1,824 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

@@ -3124,6 +3124,15 @@ public sealed class ClientOnlyTests
     internal static Engine Elsewhere(string types, string code, bool live = false)
     {
         if (!live) Elsewhere(types, code, live: true);
+        var js = new Engine();
+        js.Execute(FakeBrowser);
+        js.Execute(ElsewhereBundle(types, code, live));
+        return js;
+    }
+
+    // The script of code whose types another project has: compiled, or (live) as an IDE references it.
+    internal static string ElsewhereBundle(string types, string code, bool live)
+    {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
         using var image = new MemoryStream();
         var emitted = compiled.Emit(image);
@@ -3131,10 +3140,7 @@ public sealed class ClientOnlyTests
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + code, ProjectKind.Server, extra: [live ? compiled.ToMetadataReference() : MetadataReference.CreateFromImage(image.ToArray())]), out var output, out var diagnostics);
         Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error || d.Id == "CS8785"); // CS8785: the generator threw
         Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
-        var js = new Engine();
-        js.Execute(FakeBrowser);
-        js.Execute(Bundle(output));
-        return js;
+        return Bundle(output);
     }
 
     [Theory]

@@ -735,4 +735,104 @@ public sealed partial class ClientOnlySameTests
         var l = new List<int> { 3, 1, 2 }; bool desc = l.Count > 2; var q = l.AsEnumerable(); q = desc ? q.OrderByDescending(x => x) : q.OrderBy(x => x); l.Add(9); L(string.Join(",", q)); L("" + new[] { 1, 2 }.AsEnumerable().Sum());
         """)]
     public void Empty_dictionaries_and_AsEnumerable_run_as_in_dotnet(string name, string body) => Same(name, Empty_dictionaries_and_AsEnumerableTypes, body);
+
+    // The types in another project, compiled and (as an IDE has it) with its source: the same as here.
+    private static void SameElsewhere(string name, string types, string body)
+    {
+        if (Environment.Version.Major < 10) return;
+        var expected = Same(name, types, body);
+        foreach (var live in new[] { false, true })
+            if (ClientOnlyTests.InNode(ClientOnlyTests.ElsewhereBundle(Head + types, Head + Class(body), live), "C") is { } text) Assert.Equal(expected, text);
+    }
+
+    // Methods, operators, indexers, static fields, generic types and exceptions of another project's data types.
+    private const string Types_of_another_projectTypes = """
+        public class Money { public decimal A { get; set; } public Money(decimal a) { A = a; } public Money Add(Money o) => new(A + o.A); /* note */ public static Money operator *(Money m, int n) => new(m.A * n); public static readonly Money Zero = new(0); public override string ToString() => $"{A:0.00} EUR"; public static Money Of(int i) => new(i); }
+        public abstract class Shape { public abstract double Area(); public virtual string Name() => "shape"; } public class Sq(double s) : Shape { public override double Area() => s * s; public override string Name() => "sq " + base.Name(); } public class Ci : Shape { public double R; public override double Area() => R * 3; }
+        public class Grid { private readonly Dictionary<int, string> _c = new(); public string this[int i] { get => _c.TryGetValue(i, out var v) ? v : "-"; set => _c[i] = value; } }
+        public class Res<T> { public T? V { get; init; } public Res<U> Map<U>(Func<T, U> f) => new() { V = f(V!) }; public string Show => "[" + V + "]"; }
+        public record struct Vec(int X, int Y) { public static Vec operator +(Vec a, Vec b) => new(a.X + b.X, a.Y + b.Y); public int Len() => X * X + Y * Y; }
+        public class Color { static readonly Dictionary<string, Color> _all = new(); public string N; public static readonly Color Red = new("red"); public static Color Blue { get; } = new("blue"); Color(string n) { N = n; _all[n] = this; } public static int Count => _all.Count; public static Color Get(string n) => _all[n]; }
+        public class OrdEx : Exception { public int Code { get; } public OrdEx(int c) : base("code " + c) { Code = c; } }
+        public interface IHas { int Id { get; } string Hi() => "hi " + Id; } public class H1 : IHas { public int Id { get; set; } = 4; }
+        internal static class Lim { public const int Max = 7; } public class Cart { private readonly List<int> _i = new(); public bool Try(int x) { if (_i.Count >= Lim.Max) return false; _i.Add(x); return true; } public int Total() => _i.Sum(); }
+        """;
+
+    [Theory]
+    [InlineData("money", """
+        var m = new Money(2.5m).Add(Money.Of(3)) * 2; L("" + m + Money.Zero.A + m.ToString());
+        """)]
+    [InlineData("shapes", """
+        foreach (var s in new Shape[] { new Sq(2), new Ci { R = 1 } }) L(s.Name() + s.Area() + (s is Sq));
+        """)]
+    [InlineData("grid", """
+        var g = new Grid(); g[1] = "a"; g[1] += "b"; L(g[1] + g[2]);
+        """)]
+    [InlineData("gen", """
+        L(new Res<int> { V = 3 }.Map(x => "v" + x).Show);
+        """)]
+    [InlineData("vec", """
+        var v = new Vec(1, 2) + new Vec(3, 4); L("" + v + v.Len() + (v == new Vec(4, 6)));
+        """)]
+    [InlineData("color", """
+        L("" + Color.Count + Color.Get("blue").N + Color.Red.N);
+        """)]
+    [InlineData("ex", """
+        try { throw new OrdEx(5); } catch (OrdEx e) when (e.Code == 5) { L(e.Message + e.Code); }
+        """)]
+    [InlineData("iface", """
+        IHas h = new H1(); L(h.Hi() + h.Id);
+        """)]
+    [InlineData("cart", """
+        var c = new Cart(); for (var i = 0; i < 9; i++) c.Try(i); L("" + c.Total());
+        """)]
+    [InlineData("group", """
+        var m = new Money(1); L(string.Join(",", new[] { new Money(2), new Money(3) }.Select(m.Add)));
+        """)]
+    public void Types_of_another_project_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Types_of_another_projectTypes, body);
+
+    // A struct or a tuple as the T of a generic data type: copied wherever .NET copies it.
+    private const string Structs_in_generic_typesTypes = """
+        public struct P { public int X; public int Y { get; set; } public P(int x) { X = x; } public void Up() => X++; public int Next => ++X; }
+        public class Lru<K, V> where K : notnull { private readonly Dictionary<K, V> _d = new(); private readonly List<K> _o = new(); public int Cap = 2; public V? Last { get; set; } public void Put(K k, V v) { if (!_d.ContainsKey(k)) _o.Add(k); _d[k] = v; Last = v; if (_o.Count > Cap) { _d.Remove(_o[0]); _o.RemoveAt(0); } } public V? Get(K k) => _d.TryGetValue(k, out var v) ? v : default; public List<V> All() => _o.Select(k => _d[k]).ToList(); }
+        public class Box<T> { public T V = default!; public T[] A = new T[2]; public List<T> L = new(); private T _p = default!; public Box() { } public Box(T v) { V = v; _p = v; } public T Id(T t) { var u = t; A[0] = u; L.Add(u); return u; } public T Prev => _p; public void Swap(ref T a, ref T b) { var t = a; a = b; b = t; } public (T, T) Two() => (V, V); public U Map<U>(Func<T, U> f) => f(V); public IEnumerable<T> Rep(int n) { for (var i = 0; i < n; i++) yield return V; } }
+        public class Stk<T> { private readonly Stack<T> _s = new(); private T? _top; public void Push(T t) { _s.Push(t); _top = t; } public T Peek() => _s.Peek(); public T? Top => _top; public bool Same(T a, T b) => EqualityComparer<T>.Default.Equals(a, b); public int Find(T t) => _s.ToList().IndexOf(t); }
+        """;
+
+    [Theory]
+    [InlineData("lru", """
+        var m = new Lru<(int, int), string>(); m.Put((1, 2), "x"); m.Put((3, 4), "y"); m.Put((5, 6), "z"); L("" + m.Get((1, 2)) + m.Get((3, 4)) + string.Join("", m.All())); var n = new Lru<string, P>(); n.Put("a", new P(1)); var g = n.Get("a"); g.X = 9; L("" + n.Get("a").X + n.Last.X + n.Get("q").X); var al = n.All(); L("" + al.Count + al[0].X);
+        """)]
+    [InlineData("box", """
+        var p = new P(1); var b = new Box<P>(p); p.X = 5; L("" + b.V.X + b.Prev.X); b.V.X = 7; L("" + b.V.X + b.Prev.X); var r = b.Id(p); r.X = 8; p.X = 6; L("" + b.A[0].X + b.L[0].X + b.A[1].X + r.X); b.A[0].X = 3; L("" + b.L[0].X); var q = new P(2); b.Swap(ref p, ref q); L("" + p.X + q.X); var t = b.Two(); t.Item1.X = 44; L("" + t.Item2.X + b.V.X); L("" + b.Map(z => { z.X = 90; return z.X; }) + b.V.X); foreach (var z in b.Rep(2)) { var y = z; y.X++; L("" + y.X); } L("" + b.V.X);
+        """)]
+    [InlineData("box2", """
+        var b = new Box<(int A, string B)>((1, "q")); var c = b.V; c.A = 5; L("" + b.V.A + b.Prev + b.Map(x => x.B)); var n = new Box<P?>(new P(3)); L("" + n.V!.Value.X + (n.A[0] is null)); var nb = new Box<Box<P>>(new Box<P>(new P(4))); nb.V.V.X = 6; L("" + nb.Prev.V.X); var d = new Box<P>(); d.V.Up(); L("" + d.V.X + d.Prev.X);
+        """)]
+    [InlineData("stk", """
+        var s = new Stk<P>(); var p = new P(1); s.Push(p); p.X = 2; L("" + s.Peek().X + s.Top.X + s.Same(p, new P(2)) + s.Find(new P(1)) + s.Find(p)); var w = s.Peek(); w.Up(); L("" + w.X + s.Peek().X);
+        """)]
+    public void Structs_in_generic_types_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Structs_in_generic_typesTypes, body);
+
+    // A [ClientOnly] class of another project: its generic and extension methods, beside its data types' code.
+    private const string Another_projects_ClientOnly_classTypes = """
+        [ClientOnly] public static partial class Lib { public static readonly int[] Ns = { 3, 4 }; public static T Pick<T>(List<T> l, Func<T, bool> f) { foreach (var x in l) if (f(x)) return x; return l[0]; } public static int Twice(this int n) => n * 2; public static string Title => "t"; private static int Hid(int n) => n + 1; public static int Via(int n) => Hid(n); }
+        public static class Mix { public const int Max = 9; public enum E { A, B } public static int No() => Environment.TickCount; }
+        public class Uses { public int N; public int Go() => Lib.Twice(N) + Lib.Via(1); }
+        """;
+
+    [Theory]
+    [InlineData("generic", """
+        L("" + Lib.Pick(new List<int> { 1, 2, 3 }, x => x > 1) + Lib.Pick(new List<string> { "a", "b" }, x => x == "b"));
+        """)]
+    [InlineData("plain", """
+        L("" + 4.Twice() + Lib.Title + Lib.Via(2) + new Uses { N = 3 }.Go());
+        """)]
+    [InlineData("const", """
+        L("" + Mix.Max + (int)Mix.E.B + 4.Twice() + new Uses { N = 3 }.Go());
+        """)]
+    [InlineData("field", """
+        L("" + Lib.Ns[1]);
+        """)]
+    public void Another_projects_ClientOnly_class_runs_as_in_dotnet(string name, string body) => SameElsewhere(name, Another_projects_ClientOnly_classTypes, body);
 }
