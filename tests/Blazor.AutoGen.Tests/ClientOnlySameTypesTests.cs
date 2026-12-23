@@ -721,4 +721,18 @@ public sealed partial class ClientOnlySameTests
         Dictionary<string, int>? d = new() { ["k"] = 3 }; L("" + d?["k"]); string? s = "hello"; L(s?[..2] + s?[^1]); List<int>? li = new() { 1, 2 }; L("" + li?[^1]); d = null; L("[" + d?["k"] + "]");
         """)]
     public void Char_arrays_pairs_and_null_receivers_run_as_in_dotnet(string name, string body) => Same(name, Char_arrays_pairs_and_null_receiversTypes, body);
+
+    // Dictionary<K, V> d = [], a field's too; AsEnumerable().
+    private const string Empty_dictionaries_and_AsEnumerableTypes = """
+        public class B1 { readonly Dictionary<string, int> _h = []; public Dictionary<int, string> P { get; } = []; public int Hit(string k) { _h[k] = _h.GetValueOrDefault(k) + 1; return _h[k]; } }
+        """;
+
+    [Theory]
+    [InlineData("dict", """
+        Dictionary<string, int> d = []; d["b"] = 2; d.Add("a", 1); L("" + d.Count + string.Join(",", d.Keys)); M(() => { d.Add("a", 3); return ""; }); M(() => "" + d["zz"]); var b = new B1(); b.Hit("x"); L("" + b.Hit("x") + b.P.Count); Dictionary<string, int> F() => []; L("" + F().Count);
+        """)]
+    [InlineData("asenum", """
+        var l = new List<int> { 3, 1, 2 }; bool desc = l.Count > 2; var q = l.AsEnumerable(); q = desc ? q.OrderByDescending(x => x) : q.OrderBy(x => x); l.Add(9); L(string.Join(",", q)); L("" + new[] { 1, 2 }.AsEnumerable().Sum());
+        """)]
+    public void Empty_dictionaries_and_AsEnumerable_run_as_in_dotnet(string name, string body) => Same(name, Empty_dictionaries_and_AsEnumerableTypes, body);
 }

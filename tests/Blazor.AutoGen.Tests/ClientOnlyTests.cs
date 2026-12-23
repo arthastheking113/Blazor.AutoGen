@@ -1046,14 +1046,56 @@ public sealed class ClientOnlyTests
     {
         using var image = new MemoryStream();
         Assert.True(output.Emit(image).Success);
-        var result = System.Reflection.Assembly.Load(image.ToArray()).GetType(type, throwOnError: true)!.GetMethod("Run")!.Invoke(null, null)!;
-        var expected = result is Task<string> running ? running.GetAwaiter().GetResult() : (string)result;
+        var run = System.Reflection.Assembly.Load(image.ToArray()).GetType(type, throwOnError: true)!.GetMethod("Run")!;
+        var expected = OneThread.Run(() => run.Invoke(null, null)!);
         expected = expected.Replace("\r\n", "\n"); // Environment.NewLine, "\n" in the browser
         if (jint) Assert.Equal(expected, Call(js, "BlazorAutoGen['" + type + "'].Run()").AsString());
         // Jint is .NET itself where it formats a number, matches a category or orders text, so it can agree by accident: the
         // script runs in node too (V8, a browser's engine), where there is one.
         if (InNode(Bundle(output), type) is { } real) Assert.Equal(expected, real);
         return expected;
+    }
+
+    // Runs code on one thread, what follows an await included, as Blazor WebAssembly and a browser do. On the thread pool a
+    // Task.Delay(1) could end, and the rest of its method run, between two statements of its caller.
+    private sealed class OneThread : SynchronizationContext
+    {
+        private readonly System.Collections.Concurrent.BlockingCollection<(SendOrPostCallback Do, object? State)> _next = new();
+
+        public override void Post(SendOrPostCallback d, object? state) => _next.Add((d, state));
+
+        public static string Run(Func<object> run)
+        {
+            var (saved, here) = (Current, new OneThread());
+            SetSynchronizationContext(here);
+            try
+            {
+                var result = run();
+                if (result is not Task<string> running) return (string)result;
+                running.ContinueWith(_ => here.Post(_ => { }, null), TaskScheduler.Default); // (wakes the loop)
+                while (!running.IsCompleted) { var (what, state) = here._next.Take(); what(state); }
+                return running.GetAwaiter().GetResult();
+            }
+            finally { SetSynchronizationContext(saved); }
+        }
+    }
+
+    // However long the caller takes, what follows the await waits for it.
+    [Fact]
+    public async Task Comparisons_run_dotnets_side_on_one_thread()
+    {
+        static async Task<string> Go()
+        {
+            var n = 1;
+            async Task Later() { await Task.Delay(1); n = 2; }
+            var later = Later();
+            Thread.Sleep(100);
+            var before = n;
+            await later;
+            return before + "," + n;
+        }
+        Assert.Equal("1,2", OneThread.Run(Go));
+        Assert.Equal("2,2", await Task.Run(Go)); // (the thread pool, as before)
     }
 
     // What the script's Run() gives in node; null without node. Its Intl has the current culture's collation only: the text of numbers

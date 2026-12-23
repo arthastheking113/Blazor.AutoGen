@@ -105,11 +105,12 @@ namespace Blazor.AutoGen.Generator
             var saved = _model;
             Use(init.SyntaxTree);
             var failed = false;
-            Closing(key.ContainingType, null, () => { Quietly(() => FieldCode(f, init) ?? "", _ => failed = true); return true; });
+            Closing(key.ContainingType, null, () => { Quietly(() => FieldCode(f, init) ?? "", why => { failed = true; if (why is not null) _whyNot[key] = why; }); return true; });
             _model = saved;
             return _untranslated[key] = failed;
         }
 
+        private readonly Dictionary<ISymbol, string> _whyNot = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, bool> _untranslated = new(SymbolEqualityComparer.Default);
 
         // obj.field, or field in the type's own code (self: the object).
@@ -117,7 +118,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (self is null) return Error(node, $"'{f.Name}' has no receiver");
             if (Unrecorded(f.ContainingType)) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is a field of a type compiled in '{f.ContainingAssembly.Name}', whose project doesn't record its data types");
-            if (!write && Untranslated(f)) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' has an initializer that can't run in the browser");
+            if (!write && Untranslated(f)) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' has an initializer that can't run in the browser" + (_whyNot.TryGetValue(AsClosed(f), out var why) ? ": " + why : ""));
             var access = Substitute("{this}" + SlotAccess(f), self, new List<string>(), node);
             // (An object made where the field isn't seen, a default struct of another project's, doesn't have it.)
             return _recording && !write && f.Type.IsValueType && !IsNullable(f.Type) ? "(" + access + " ?? " + Default(f.Type, null) + ")" : access;

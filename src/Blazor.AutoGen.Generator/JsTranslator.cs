@@ -1071,6 +1071,8 @@ namespace Blazor.AutoGen.Generator
         private static bool IsWritten(ExpressionSyntax e) => e.Parent is AssignmentExpressionSyntax a && a.Left == e || e.Parent is PostfixUnaryExpressionSyntax or ArgumentSyntax { RefKindKeyword.RawKind: not 0 }
             || e.Parent is PrefixUnaryExpressionSyntax p && p.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression;
 
+        private const string NoEvents = "events aren't supported; keep an Action? property or a List<Action> instead (for an element's events: Element.AddEventListener)";
+
         private string Identifier(IdentifierNameSyntax id)
         {
             var symbol = _model.GetSymbolInfo(id, _ct).Symbol;
@@ -1098,6 +1100,8 @@ namespace Blazor.AutoGen.Generator
                     return StaticField(f, id);
                 case IFieldSymbol f:
                     return Error(id, $"field '{f.Name}' has no JavaScript equivalent");
+                case IEventSymbol:
+                    return Error(id, NoEvents);
                 default:
                     return Error(id, $"'{id.Identifier.ValueText}' is unknown here");
             }
@@ -1214,11 +1218,11 @@ namespace Blazor.AutoGen.Generator
                 case IFieldSymbol f when IsOwnField(f):
                     return Field(f, node is MemberBindingExpressionSyntax ? Binding + _binding : receiverCode ?? (receiver is null ? _self : Wrap(Expr(receiver))), write, node);
                 case IFieldSymbol { IsStatic: true } f when IsAppCode(f.ContainingType):
-                    return write ? Error(node, $"'{f.ContainingType.Name}.{f.Name}' can't be set here") : StaticField(f, node);
+                    return write ? Error(node, $"'{f.ContainingType.Name}.{f.Name}' can't be set here: static state that changes isn't kept in the browser; for one made once, use static readonly {f.Name} = new()") : StaticField(f, node);
                 case IFieldSymbol f:
                     return Error(node, $"field '{f.ContainingType.ToDisplayString()}.{f.Name}' has no JavaScript equivalent");
                 case IEventSymbol:
-                    return Error(node, "events aren't supported; use Element.AddEventListener");
+                    return Error(node, NoEvents);
                 case IPropertySymbol p:
                 {
                     if (TypeName(p, receiver, node) is { } typeName) return typeName;
@@ -2163,6 +2167,8 @@ namespace Blazor.AutoGen.Generator
                         var selector = fn is null ? "$v => $v" : Arg(fn.Value);
                         return Call(name.StartsWith("Then", StringComparison.Ordinal) ? "$qThenBy" : "$qOrderBy", Arg(0), selector, Flag(name.EndsWith("Descending", StringComparison.Ordinal)), Order());
                     }
+                    case "AsEnumerable":
+                        return Arg(0);
                     case "ToList": case "ToArray":
                         return Call("$q" + name, Arg(0));
                     case "Count": case "Any":
@@ -2886,7 +2892,7 @@ namespace Blazor.AutoGen.Generator
             if (a.Left is TupleExpressionSyntax || a.Left is DeclarationExpressionSyntax) return Deconstruct(a);
             // e => _ = Refresh(): the value is evaluated and nothing kept (as a statement, see Translate).
             if (a.IsKind(SyntaxKind.SimpleAssignmentExpression) && _model.GetOperation(a.Left, _ct) is IDiscardOperation) return Wrap(Value(a.Right));
-            if (_model.GetSymbolInfo(a.Left, _ct).Symbol is IEventSymbol) return Error(a, "events aren't supported; use Element.AddEventListener");
+            if (_model.GetSymbolInfo(a.Left, _ct).Symbol is IEventSymbol) return Error(a, NoEvents);
             if (_model.GetOperation(a, _ct) is ICompoundAssignmentOperation { } compound && (compound.InConversion.IsUserDefined || compound.OutConversion.IsUserDefined)) return ConvertedCompound(a, compound);
             if (!a.IsKind(SyntaxKind.SimpleAssignmentExpression) && _model.GetSymbolInfo(a, _ct).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } combine && IsAppCode(combine.ContainingType) && IsDto(combine.ContainingType))
             {
@@ -4441,9 +4447,15 @@ namespace Blazor.AutoGen.Generator
                 var made = "new $Hash(" + (EqualityKey(held) ?? "false") + ", 1, undefined)";
                 return ce.Elements.Count == 0 ? made : "$hashFill(" + made + ", (" + Collection(ce, _compilation.CreateArrayTypeSymbol(hash.TypeArguments[0])) + "), \"collection\")";
             }
+            if (target is INamedTypeSymbol pairs && ce.Elements.Count == 0 && pairs.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.Dictionary<TKey, TValue>")
+            {
+                var by = ((INamedTypeSymbol)Closed(pairs)).TypeArguments[0];
+                if ((ByValue(by) ?? KeyEnum(by)) is { } unlike) return Error(ce, unlike);
+                return "new $Hash(" + (EqualityKey(by) ?? "false") + ", 0, " + (KeyText(by) ?? "undefined") + ")";
+            }
             // (A span is an array here: [1, 2] given to a span parameter, as C# 14 does for a.SequenceEqual([1, 2]).)
             if (target is not null && !IsListLike(target) && !(target is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>" or "System.ReadOnlySpan<T>" or "System.Span<T>"))
-                return Error(ce, "collection expressions work for arrays, lists and HashSets only");
+                return Error(ce, "collection expressions work for arrays, lists, HashSets and an empty Dictionary only; use new()");
             // Each item converted to the element type, as C# converts it (a char to its code, an int to a float).
             var element = ElementType(target);
             // When its spreads all have a count and the last is among its first three elements, C# evaluates everything up to

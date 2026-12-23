@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,801 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,807 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1615,6 +1615,8 @@ Where that can't reach:
 * **The arguments of a call on null, or of a write outside an array.** `order!.Add(Next())` on a null `order` throws before `Next()` runs,
   and .NET after it. `(a[9], b) = (F(), G())` runs `F` and `G` before it throws, and .NET throws first. The exception is the same.
 * **An exception filter (`when`) around an inner `finally`.** .NET runs the filter first; here the `finally` has run by then.
+* **A number or date changed by its own call's argument, through a lambda or a method.** `n.CompareTo(next())`, where `next` changes `n`, compares
+  the old `n`; .NET the new one. (`n.CompareTo(n++)` is a build error.)
 * **An `in` parameter whose variable changes during the call.** Here it keeps the value it was given, where .NET's `in` sees the change.
 * **The last digit of `Math` functions.** `Math.Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`,
   `Exp`, `Log`, `Log10`, `Log2`, `Pow` and `Cbrt` are the browser's, which may round the last bit of a
