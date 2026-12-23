@@ -304,6 +304,16 @@ public sealed partial class ClientOnlySameTests
         Assert.Equal(expected, Call(Elsewhere(Head + types, Head + Class(body)), "BlazorAutoGen['C'].Run()").AsString());
     }
 
+    // A listener that is a data type's method is removed by naming the method again, as in .NET.
+    [Fact]
+    public void A_data_types_method_is_removed_as_a_listener()
+    {
+        var (js, _) = Run(Head + "public class Kb { public int N; public void On(int x) { N += x; } public static void S(int x) { } }\n[ClientOnly] public static partial class C { public static int Run() { "
+            + "var t = JsObject.Global(\"T\"); var k = new Kb(); var o = new Kb(); Action<int> a = k.On, b = k.On, c = o.On, d = Kb.S, e = Kb.S; return (int)t.Call<double>(\"same\", a, b, c, d, e); } }");
+        js.Execute("globalThis.T = { same: (a, b, c, d, e) => (a === b ? 1 : 0) + (a !== c ? 2 : 0) + (d === e ? 4 : 0) };");
+        Assert.Equal(7, Call(js, "BlazorAutoGen['C'].Run()").AsNumber());
+    }
+
     // JSON binds a constructor's parameter to a public property of its name, one that computes its value too.
     [Fact]
     public void Json_binds_a_constructors_parameter_to_a_computed_property()
@@ -410,7 +420,9 @@ public sealed partial class ClientOnlySameTests
     [InlineData("writes two exponents", "", "public static string M(double d) => d.ToString(\"0e0 e00\");")]
     [InlineData("a slice's pattern can only be a variable", "", "public static bool M(int[] a) => a is [1, .. [2, 3]];")]
     [InlineData("one for the whole app", "public class Db { public static Db One { get; set; } = new(); public int N { get; set; } }", "public static int M() => Db.One.N;")]
-    [InlineData("which .NET sets after it", "public class Ord { public static readonly int A = B + 1; public static readonly int B = 2; }", "public static int M() => Ord.A;")]
+    [InlineData("an argument changes 'i'", "", "public static int M(int i) => i.CompareTo(i++);")]
+    [InlineData("an argument changes 'd'", "", "public static int M(DateTime d) => d.AddDays((d = new DateTime(2025, 1, 10)).Day).Year;")]
+    [InlineData("has a static constructor", "public class Sc { public static readonly Dictionary<string, int> D = new(); static Sc() { D[\"a\"] = 1; } }", "public static int M() => Sc.D.Count;")]
     [InlineData("can only be set where the exception is made", "public class Ex1 : Exception { public int Code { get; set; } }", "public static void M(Ex1 e) { e.Code = 1; }")]
     [InlineData("indexer is virtual", "public class Vi { public virtual int this[int i] => i; }", "public static int M(Vi v) => v[1];")]
     [InlineData("a Random with a seed", "", "public static int M() => new Random(5).Next();")]

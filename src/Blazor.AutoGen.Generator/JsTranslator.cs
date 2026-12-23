@@ -749,8 +749,19 @@ namespace Blazor.AutoGen.Generator
                 case MemberBindingExpressionSyntax mb:
                     return Member(mb, null, write: false);
                 case ElementBindingExpressionSyntax eb:
+                    if (eb.ArgumentList.Arguments.Count == 1 && _bindingType is { } bound && _binding is { } held)
+                    {
+                        var at = UnwrapParens(eb.ArgumentList.Arguments[0].Expression);
+                        if (at is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } or RangeExpressionSyntax) { _guard = true; return FromEnd(eb, at, Underlying(bound), false, held); }
+                        if (IsDictionary(bound))
+                        {
+                            if (UnreadDictionary(bound) is { } unread) return Error(eb, unread);
+                            _guard = true;
+                            return held + ".get(" + Expr(at) + ")";
+                        }
+                    }
                     if (eb.ArgumentList.Arguments.Count != 1 || _bindingType is null || !IsListLike(_bindingType))
-                        return Error(eb, "indexing works on strings, arrays and lists, with one index");
+                        return Error(eb, "?[ ] works on strings, arrays, lists and dictionaries, with one index; test the others for null first");
                     _guard = true; // a?[i] is $at(a, i): checked, inside the guard
                     return "$at(" + _binding + ", " + Expr(eb.ArgumentList.Arguments[0].Expression) + RangeKind(Underlying(_bindingType)!) + ")";
                 case InvocationExpressionSyntax inv:
@@ -941,6 +952,37 @@ namespace Blazor.AutoGen.Generator
         private static bool IsStringEmpty(IFieldSymbol f) => f is { Name: "Empty", ContainingType.SpecialType: SpecialType.System_String };
 
         private bool IsStructDto(ITypeSymbol? t) => IsTuple(t) || Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && IsDto(n);
+
+        // What a computed property is read of: a null throws, also where the getter doesn't read it (Kind => "circle").
+        private string Present(IPropertySymbol p, string self) =>
+            p.IsStatic || p.ContainingType.IsValueType || self == _self || self == _binding || self == "$this" || self == "this" || ReadsItself(p) ? self : "$self(" + self + ")";
+
+        // Whether the first thing a getter does is to read a property or field of its object.
+        private bool ReadsItself(IPropertySymbol p)
+        {
+            if (Source(p).Select(r => r.GetSyntax(_ct)).OfType<PropertyDeclarationSyntax>().FirstOrDefault() is not { } d) return false;
+            var get = d.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
+            SyntaxNode? body = d.ExpressionBody?.Expression ?? get?.ExpressionBody?.Expression ?? (get?.Body?.Statements.FirstOrDefault() as ReturnStatementSyntax)?.Expression;
+            while (true)
+                switch (body)
+                {
+                    case BinaryExpressionSyntax b: body = b.Left; break;
+                    case ParenthesizedExpressionSyntax q: body = q.Expression; break;
+                    case ConditionalExpressionSyntax c: body = c.Condition; break;
+                    case MemberAccessExpressionSyntax m when Model(m.SyntaxTree).GetSymbolInfo(m, _ct).Symbol is { IsStatic: false }: body = m.Expression; break;
+                    case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax m } i when Model(i.SyntaxTree).GetSymbolInfo(i, _ct).Symbol is IMethodSymbol { IsStatic: false, ReducedFrom: null }: body = m.Expression; break;
+                    case IdentifierNameSyntax n:
+                        return Model(n.SyntaxTree).GetSymbolInfo(n, _ct).Symbol is IPropertySymbol { IsStatic: false } or IFieldSymbol { IsStatic: false };
+                    default: return false;
+                }
+        }
+
+        private string CopyBound(ITypeSymbol type, string self)
+        {
+            if (self[0] != Binding) return Copy(type, self);
+            _guard = true;
+            return Copy(type, self.Substring(1));
+        }
 
         // A copy of a data object, null as it is: its properties, and copies of the structs among them.
         private string Copy(ITypeSymbol type, string code)
@@ -1182,8 +1224,8 @@ namespace Blazor.AutoGen.Generator
                     if (TypeName(p, receiver, node) is { } typeName) return typeName;
                     var self = p.IsStatic ? null : node is MemberBindingExpressionSyntax ? Binding + _binding : receiverCode ?? (receiver is null ? _self : Wrap(p.Name == "HasValue" && IsNullable(p.ContainingType) ? NullTested(receiver) : Expr(receiver)));
                     if (PropertyTemplate(p, write) is { } template) return write ? Substitute(template, self, new List<string>(), node) : CallTemplate(template, self, new List<string>(), node);
-                    if (p.IsStatic && !write && p.SetMethod is null && IsAppCode(p.ContainingType) && CanOwn && Source(p).Length > 0 && !RunsCode(p, _ct) && Initializer(p) is { } once)
-                        return p.ContainingType.IsGenericType ? Error(node, $"'{p.ContainingType.Name}.{p.Name}' is a generic type's, one for each type it's used with; put it in another class") : StaticValue(p, p.Type, once, node);
+                    if (p.IsStatic && !write && p.SetMethod is null && IsAppCode(p.ContainingType) && CanOwn && Source(p).Length > 0 && !RunsCode(p, _ct) && Initializer(p) is not null)
+                        return p.ContainingType.IsGenericType ? Error(node, $"'{p.ContainingType.Name}.{p.Name}' is a generic type's, one for each type it's used with; put it in another class") : StaticValue(p, node);
                     if (p.IsStatic && IsClientOnly(p.ContainingType) && (write || Source(p).Length == 0 || !RunsCode(p, _ct))) return Error(node, $"'{p.ContainingType.Name}.{p.Name}': a [ClientOnly] class keeps no state");
                     if (p.IsStatic && IsAppCode(p.ContainingType) && (IsDto(p.ContainingType) || IsClientOnly(p.ContainingType)))
                         return write || Source(p).Length > 0 && !RunsCode(p, _ct) ? Error(node, $"'{p.ContainingType.Name}.{p.Name}' is a value the type keeps, one for the whole app, which the browser and .NET wouldn't share; compute it (=> ...) or use a constant")
@@ -1224,7 +1266,7 @@ namespace Blazor.AutoGen.Generator
                         return IsFloat(p.Type) ? (IsNullable(p.Type) ? "$fround(" : "Math.fround(") + access + ")" : access; // a null float? stays null
                     }
                     if (IsDto(p.ContainingType))
-                        return write ? Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set here") : Computed(p, node) is { } computed ? computed + "(" + Substitute("{this}", p.ContainingType.IsValueType && self[0] != Binding && p.GetMethod is { } getting && OnCopy(node, getting) ? Copy(p.ContainingType, self) : self, new List<string>(), node) + ")" : "undefined";
+                        return write ? Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set here") : Computed(p, node) is { } computed ? computed + "(" + Present(p, Substitute("{this}", p.ContainingType.IsValueType && p.GetMethod is { } getting && OnCopy(node, getting) ? CopyBound(p.ContainingType, self) : self, new List<string>(), node)) + ")" : "undefined";
                     if (p.ContainingType.TypeKind == TypeKind.Interface && IsAppCode(p.ContainingType) && !p.IsIndexer) return Through(p, self, write, node);
                     return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
                 }
@@ -1708,6 +1750,12 @@ namespace Blazor.AutoGen.Generator
                     return Error(inv, $"references to '{valued.ToDisplayString()}' values can't be compared: JavaScript has only the values");
                 return "((" + Expr(one) + " ?? null) === (" + Expr(two) + " ?? null))";
             }
+            // n.CompareTo(n++): .NET passes where the number is, and reads it after the arguments; the script passes its value.
+            if (symbol is { IsStatic: false, ReducedFrom: null, ContainingType.IsValueType: true } && inv.Expression is MemberAccessExpressionSyntax { Expression: var valueOf } && inv.ArgumentList.Arguments.Count > 0
+                && (!IsAppCode(symbol.ContainingType) || symbol.IsImplicitlyDeclared) && _model.GetSymbolInfo(UnwrapParens(valueOf), _ct).Symbol is ILocalSymbol or IParameterSymbol or IFieldSymbol
+                && _model.GetSymbolInfo(UnwrapParens(valueOf), _ct).Symbol is { } changed && inv.ArgumentList.DescendantNodes().OfType<IdentifierNameSyntax>().Any(x => x.Identifier.ValueText == changed.Name
+                    && IsWritten(x.Parent is MemberAccessExpressionSyntax of && of.Name == x ? of : x) && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(x, _ct).Symbol, changed)))
+                return Error(inv, $"an argument changes '{changed.Name}', which {symbol.Name} is called on; assign the argument to a local first");
             if (TimeCall(symbol, operation, inv) is { } timed) return timed;
             if (Format(symbol, operation, inv) is { } formatted0) return formatted0;
             if (DequeTry(symbol, operation, inv) is { } tried0) return tried0;
@@ -2165,6 +2213,14 @@ namespace Blazor.AutoGen.Generator
                     {
                         // Keys found as .NET's default equality finds them (or OrdinalIgnoreCase's).
                         string? Named(string parameter) => dps.Select((x, i) => (x, i)).Where(x => x.x.Name == parameter).Select(x => code[x.i] ?? "undefined").FirstOrDefault();
+                        if (name == "ToDictionary" && dps.All(x => x.Name != "keySelector")) // of pairs or tuples
+                        {
+                            var key = m.TypeArguments[0];
+                            if (ByValue(key) is { } noKey) return Error(inv, noKey);
+                            if (KeyEnum(key) is { } enumKey) return Error(inv, enumKey);
+                            var (k, v) = source is { IsTupleType: true } ? (".Item1", ".Item2") : (".key", ".value");
+                            return Call("$qToDictionary", Arg(0), "$p => $p" + k, "$p => $p" + v, KeyOf(key), KeyText(key) ?? "undefined");
+                        }
                         var keyType = dps.Any(x => x.Name == "keySelector") ? Returned(dps.Select((x, i) => (x, i)).First(x => x.x.Name == "keySelector").i) : source;
                         if (keyType is not null && ByValue(keyType) is { } byKey) return Error(inv, byKey);
                         if (name == "ToDictionary" && keyType is not null && KeyEnum(keyType) is { } keyEnum) return Error(inv, keyEnum);
@@ -2463,7 +2519,7 @@ namespace Blazor.AutoGen.Generator
             if (ea.ArgumentList.Arguments.Count != 1) return Error(ea, "only one index is supported");
             var index = ea.ArgumentList.Arguments[0].Expression;
             if (UnwrapParens(index) is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } or RangeExpressionSyntax)
-                return FromEnd(ea, UnwrapParens(index), type, write);
+                return FromEnd(ea, UnwrapParens(index), type, write, Expr(ea.Expression));
             if (_model.GetSymbolInfo(ea, _ct).Symbol is IPropertySymbol { IsIndexer: true } indexer && Attribute(indexer, TemplateAttributeName) is { } template)
                 return Substitute(template, Wrap(Expr(ea.Expression)), new List<string> { Expr(index) }, ea);
             if (type?.OriginalDefinition.ToDisplayString() == "System.Linq.ILookup<TKey, TElement>") // no items for a key it doesn't have
@@ -2489,11 +2545,10 @@ namespace Blazor.AutoGen.Generator
 
         // a[^i], as C# reads it: a[a.Length - i] (no check of i itself); a[i..j], as C# makes it: Substring of a string,
         // GetSubArray of an array, Slice (GetRange) of a list. Index and Range values held in variables aren't supported.
-        private string FromEnd(ElementAccessExpressionSyntax ea, ExpressionSyntax index, ITypeSymbol? type, bool write)
+        private string FromEnd(ExpressionSyntax ea, ExpressionSyntax index, ITypeSymbol? type, bool write, string receiver)
         {
             if (type is null || !IsListLike(type) || type is not IArrayTypeSymbol && !IsString(type) && !IsList(type))
                 return Error(index, "^ indexes and ranges work on strings, arrays and lists");
-            var receiver = Expr(ea.Expression);
             if (index is PrefixUnaryExpressionSyntax end)
             {
                 var kind = RangeKind(type);
@@ -3053,6 +3108,7 @@ namespace Blazor.AutoGen.Generator
         // A value (code) cast from one type to another, neither checked nor converted by the app's code.
         private string CastValue(SyntaxNode c, string value, ITypeSymbol? from, ITypeSymbol? to)
         {
+            if (from is null && c is CastExpressionSyntax { Expression: var untyped }) from = _model.GetTypeInfo(untyped, _ct).ConvertedType ?? to; // (long?)(b ? 5 : null)
             if (to is { TypeKind: TypeKind.Interface } && from is { IsValueType: true }) return Converted(value, from, to);
             if (TimeOf(from) == Time.DateTime && TimeOf(to) == Time.Offset) return Converted(IsNullable(from) && !IsNullable(to) ? "$value(" + value + ")" : value, IsNullable(to) ? from : Underlying(from), to);
             // (int)x of a null int? throws, as reading .Value does; to a nullable type, null stays null.
@@ -3519,18 +3575,22 @@ namespace Blazor.AutoGen.Generator
                         return Error(oc, $"'{t.Name}' overrides Message with .NET code, which isn't in the browser; pass the message to the base constructor");
                 var values = operation is null ? new List<ITypeSymbol?>()
                     : args.Select((_, i) => operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == i) is { } a ? PassedType(a, null) : null).ToList();
-                var sets = _exceptionSets = new List<string>();
+                var (outer, sets) = (_exceptionSets, new List<string>());
+                _exceptionSets = sets;
                 // Each argument once, in order, whatever the constructors do with it (drop it, use it twice).
                 if (!args.All(a => IsSimple(a) || IsLiteralCode(a)) && (args.Count > 1 || IsAppCode(type)))
                 {
                     var names = args.Select((_, i) => "$x" + i).ToList();
                     var named = Typed(MetadataName(type), "new Error(" + ExceptionMessage(type, ctor, names, values, oc, 0) + ")");
-                    return Initialized("((" + string.Join(", ", names) + ") => " + With(named, sets) + ")(" + string.Join(", ", args) + ")");
+                    _exceptionSets = outer; // (this one may be made while another is)
+                    return Initialized("((" + string.Join(", ", names) + ") => " + With(named, Generic(sets)) + ")(" + string.Join(", ", args) + ")");
                 }
                 var made = Typed(MetadataName(type), "new Error(" + ExceptionMessage(type, ctor, args, values, oc, 0) + ")");
-                return Initialized(With(made, sets));
+                _exceptionSets = outer;
+                return Initialized(With(made, Generic(sets)));
 
-                static string With(string error, List<string> values) => values.Count == 0 ? error : "Object.assign(" + error + ", { " + string.Join(", ", values) + " })";
+                string With(string error, List<string> values) => values.Count == 0 ? error : "Object.assign(" + error + ", { " + string.Join(", ", values) + " })";
+                List<string> Generic(List<string> values) => Closed(type) is INamedTypeSymbol { IsGenericType: true } closed ? values.Prepend("$g: " + Str(GenericError(closed))).ToList() : values;
                 // new AppException("...") { Code = 5 }
                 string Initialized(string error)
                 {
@@ -4210,7 +4270,8 @@ namespace Blazor.AutoGen.Generator
                 var body = new Writer(0);
                 body.Line("{");
                 body.Indent++;
-                foreach (var s in block!.Statements) Statement(s, body);
+                if (Yields(block) && p.GetMethod is { } getter) Iterator(getter, block!, body);
+                else foreach (var s in block!.Statements) Statement(s, body);
                 body.Indent--;
                 body.Line("}");
                 return "() => " + body.ToString().TrimEnd('\n');
@@ -4762,7 +4823,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Globalization.CultureInfo.CurrentUICulture"] = "false",
             ["System.Globalization.NumberFormatInfo.CurrentInfo"] = "false",
             ["System.Environment.NewLine"] = "\"\\n\"",
-            ["char.IsBetween(char, char, char)"] = "(($c, $a, $b) => $c >= $a && $c <= $b)({0}, {1}, {2})",
+            ["char.IsBetween(char, char, char)"] = "(($c, $a, $b) => ($c.charCodeAt() - $a.charCodeAt() >>> 0) <= ($b.charCodeAt() - $a.charCodeAt() >>> 0))({0}, {1}, {2})",
             ["char.ToUpper(char)"] = "$case({0}, true)",
             ["char.ToLower(char)"] = "$case({0}, false)",
             ["char.ToUpperInvariant(char)"] = "$case({0}, true, true)",
@@ -5095,8 +5156,8 @@ namespace Blazor.AutoGen.Generator
             bool Unnamed(MethodDeclarationSyntax m, SemanticModel model) => m.ExplicitInterfaceSpecifier is not null || model.GetDeclaredSymbol(m, _ct) is IMethodSymbol s && CalledUnnamed(s);
         }
 
-        // A method that runs without code naming it: an override, or an interface's.
-        private static bool CalledUnnamed(IMethodSymbol m) => m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers(m.Name)).Any();
+        // A method that runs without code naming it: an override, an interface's, or one C# calls itself (var (a, b) = p; new Bag { 1, 2 }).
+        private static bool CalledUnnamed(IMethodSymbol m) => m.IsVirtual || m.IsAbstract || m.IsOverride || m.Name is "Deconstruct" or "Add" || m.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers(m.Name)).Any();
 
         private static bool ClientOnlyClass(TypeDeclarationSyntax c) =>
             c.AttributeLists.SelectMany(l => l.Attributes).Any(a => a.Name.ToString() is var n && (n.EndsWith("ClientOnly", StringComparison.Ordinal) || n.EndsWith("ClientOnlyAttribute", StringComparison.Ordinal)));

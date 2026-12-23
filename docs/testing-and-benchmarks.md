@@ -3,7 +3,7 @@
 **Contents:**
 * [Running](#running)
 * [How the tests are set up](#how-the-tests-are-set-up)
-* [What's covered](#whats-covered-1778-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-144-tests)
+* [What's covered](#whats-covered-1801-tests): [ported from the dotnet repos](#ported-from-the-dotnet-repos-144-tests)
 * [Benchmarks](#benchmarks): [generator](#generator-generatorbenchmarks) ·
   [generator on a real project](#generator-on-a-real-project) · [generated code](#generated-code-runtimebenchmarks) ·
   [download size](#download-size-benchmarkssizemeasureps1)
@@ -90,7 +90,7 @@ is built with `IsAotCompatible`, so any trim or AOT warning in the generated cli
 They read the script from the generated source (`BlazorAutoGenScripts.Script`, or a class's
 `[ClientScript]`), so what they run is exactly what the server serves.
 
-## What's covered: 1778 tests
+## What's covered: 1801 tests
 
 | Class | Tests | Covers |
 | --- | ---: | --- |

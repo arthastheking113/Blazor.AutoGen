@@ -125,11 +125,13 @@ namespace Blazor.AutoGen.Generator
             if (!IsBuilder(m.ContainingType) || self is null) return null;
             if (self.Length > 0 && self[0] == Binding) { _guard = true; self = self.Substring(1); }
             ExpressionSyntax? Given(int i) => ArgumentSyntaxFor(operation, i);
-            var types = string.Join(",", m.Parameters.Select(p => p.Type.Name));
+            var types = string.Join(",", m.Parameters.Select(p => p.Type is IArrayTypeSymbol a ? a.ElementType.Name + "[]" : p.Type.Name));
             string Shown(int i) => Given(i) is { } e ? Wrap(IsBuilder(_model.GetTypeInfo(e, _ct).Type) ? Wrap(Expr(e)) + "?.s ?? \"\"" : e is InterpolatedStringExpressionSyntax ? Expr(e) : Text(e)) : "\"\"";
             var code = (m.Name, m.Parameters.Length) switch
             {
                 ("Append", 1) when types is not ("Char[]" or "ReadOnlyMemory" or "ReadOnlySpan") => ".add(" + Shown(0) + ")",
+                ("Append", 1) when types == "Char[]" => ".add((" + args[0] + " ?? []).join(\"\"))",
+                ("Insert", 2) when types == "Int32,Char[]" => ".insert(" + args[0] + ", (" + args[1] + " ?? []).join(\"\"))",
                 ("Append", 2) when types == "Char,Int32" => ".add(" + args[0] + ".repeat($nonNeg(" + args[1] + ", \"repeatCount\")))",
                 ("Append", 3) when types == "String,Int32,Int32" => ".add($sub(" + args[0] + ", " + args[1] + ", " + args[2] + "))",
                 // (A line ends with \n, Environment.NewLine of .NET in the browser.)

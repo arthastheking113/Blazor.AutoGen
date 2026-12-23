@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -127,28 +128,90 @@ namespace Blazor.AutoGen.Generator
         {
             if (!f.IsReadOnly) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is a field that can be set, state the browser and .NET wouldn't share; make it readonly or a constant");
             if (Source(f).Length == 0 || !CanOwn) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is compiled in another project, which doesn't record its static fields; give it to the browser through a [ClientOnly] method there");
-            if (FieldInitializer(f) is not { } init) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' gets its value in a static constructor, which isn't translated; give it an initializer");
+            if (FieldInitializer(f) is null) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' gets its value in a static constructor, which isn't translated; give it an initializer");
             if (f.ContainingType.IsGenericType) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is a generic type's, one for each type it's used with; put it in another class");
-            return StaticValue(f, f.Type, init, node);
+            return StaticValue(f, node);
         }
 
-        // $once keeps it for the page, and what its initializer throws, as .NET does.
-        private string StaticValue(ISymbol s, ITypeSymbol type, EqualsValueClauseSyntax init, SyntaxNode node)
+        // The static state of a type this script reads: the fields (and static T X { get; } = ...) it names, and those made by the
+        // type's own code, which may read or fill the others.
+        private sealed class Statics
         {
-            // .NET sets a type's static fields in the order they're written: one read before that is still its type's zero.
-            foreach (var id in init.DescendantNodes(n => n is not AnonymousFunctionExpressionSyntax).OfType<IdentifierNameSyntax>())
-                if (Model(id.SyntaxTree).GetSymbolInfo(id, _ct).Symbol is { IsStatic: true } other and (IFieldSymbol { IsConst: false } or IPropertySymbol) && SymbolEqualityComparer.Default.Equals(other.ContainingType, s.ContainingType)
-                    && other.DeclaringSyntaxReferences.FirstOrDefault() is { } at && at.SyntaxTree == init.SyntaxTree && at.Span.Start >= init.Parent!.SpanStart && (other is IFieldSymbol || !RunsCode((IPropertySymbol)other, _ct)))
-                    return Error(node, $"'{s.ContainingType.Name}.{s.Name}' reads '{other.Name}', which .NET sets after it, and so reads as zero or null; write '{other.Name}' first");
-            var name = s.ContainingType.ToDisplayString() + "." + s.Name;
-            return OwnName("static " + name, (own, sb) => Apart(null, () =>
+            public INamedTypeSymbol Type = null!;
+            public string Name = "";
+            public readonly Dictionary<ISymbol, string?> Values = new(SymbolEqualityComparer.Default); // (null: not translated yet)
+        }
+
+        private readonly Dictionary<ISymbol, Statics> _statics = new(SymbolEqualityComparer.Default);
+
+        // $C.$m3().Red: .NET makes a type's static fields in the order they're written, all when one is first used, and so does $static,
+        // once for the page.
+        private string StaticValue(ISymbol s, SyntaxNode node)
+        {
+            var type = s.ContainingType;
+            if (type.StaticConstructors.Any(c => !c.IsImplicitlyDeclared)) return Error(node, $"'{type.Name}' has a static constructor, which isn't translated; give its static fields initializers");
+            _callsOwn = true;
+            if (!_statics.TryGetValue(type, out var state))
             {
-                Use(init.SyntaxTree);
-                var code = init.Value.IsKind(SyntaxKind.DefaultLiteralExpression) || init.Value is DefaultExpressionSyntax ? Default(type, null) : Value(init.Value);
-                sb.Append("  ").Append(own).Append(": () => $once(").Append(Str(name)).Append(", ").Append(Str(s.ContainingType.ContainingType is null ? s.ContainingType.ToDisplayString() : s.ContainingType.Name))
-                    .Append(", () => ").Append(Wrap(code)).Append("),\n");
-                return true;
-            })) + "()";
+                _statics[type] = state = new Statics { Type = type, Name = "$m" + _own.Count };
+                _own["statics of " + type.ToDisplayString()] = state.Name;
+                foreach (var x in type.GetMembers().Where(IsStaticValue))
+                    if (MadeByItself(type, StaticInitializer(x)!.Value)) state.Values[x] = null;
+            }
+            if (!state.Values.ContainsKey(s)) state.Values[s] = null;
+            return "$C." + state.Name + "()." + Name(s.Name);
+        }
+
+        private EqualsValueClauseSyntax? StaticInitializer(ISymbol s) => s switch
+        {
+            IFieldSymbol { IsConst: false, IsReadOnly: true, AssociatedSymbol: null } f => FieldInitializer(f),
+            IPropertySymbol { SetMethod: null, IsIndexer: false } p when !RunsCode(p, _ct) => Initializer(p),
+            _ => null,
+        };
+
+        private bool IsStaticValue(ISymbol s) => s.IsStatic && StaticInitializer(s) is not null;
+
+        // Whether an initializer runs code of the type itself (Red = new("red"), in Color), or of one deriving from it or nested in it.
+        private bool MadeByItself(INamedTypeSymbol type, ExpressionSyntax value)
+        {
+            return value.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax).OfType<ExpressionSyntax>().Any(e =>
+                e is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or IdentifierNameSyntax && Model(e.SyntaxTree).GetSymbolInfo(e, _ct).Symbol is { } called
+                && called is IMethodSymbol or IPropertySymbol { IsStatic: true } && !IsStaticValue(called) && (Within(called.ContainingType) || Bases(called.ContainingType).Any(b => SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, type.OriginalDefinition))));
+
+            bool Within(INamedTypeSymbol? t) => t is not null && (SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, type.OriginalDefinition) || Within(t.ContainingType));
+        }
+
+        // Translates the values asked for since it last did; whether there were any.
+        private bool TranslateStatics()
+        {
+            var any = false;
+            foreach (var state in _statics.Values.ToList())
+                foreach (var s in state.Values.Where(v => v.Value is null).Select(v => v.Key).ToList())
+                {
+                    any = true;
+                    var init = StaticInitializer(s)!;
+                    var type = s is IFieldSymbol f ? f.Type : ((IPropertySymbol)s).Type;
+                    state.Values[s] = Apart(null, () =>
+                    {
+                        Use(init.SyntaxTree);
+                        return init.Value.IsKind(SyntaxKind.DefaultLiteralExpression) || init.Value is DefaultExpressionSyntax ? Default(type, null) : Value(init.Value);
+                    });
+                }
+            return any;
+        }
+
+        private void WriteStatics(StringBuilder sb)
+        {
+            foreach (var state in _statics.Values)
+            {
+                var order = state.Type.GetMembers().Where(IsStaticValue).ToList();
+                var slot = "$s" + state.Name.Substring(2);
+                sb.Append("  ").Append(state.Name).Append(": () => $C.").Append(slot).Append(" ?? $static(").Append(Str(state.Type.ToDisplayString())).Append(", ")
+                    .Append(Str(state.Type.ContainingType is null ? state.Type.ToDisplayString() : state.Type.Name)).Append(", $C, ").Append(Str(slot)).Append(", () => [")
+                    .Append(string.Join(", ", state.Values.OrderBy(v => order.IndexOf(v.Key)).Select(v =>
+                        "[" + Str(Name(v.Key.Name)) + ", " + Default(v.Key is IFieldSymbol f ? f.Type : ((IPropertySymbol)v.Key).Type, null) + ", () => " + Wrap(v.Value!) + "]")))
+                    .Append("]),\n");
+            }
         }
     }
 }

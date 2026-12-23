@@ -628,4 +628,97 @@ public sealed partial class ClientOnlySameTests
         try { throw new NotFound("k"); } catch (NotFound e) { L(e.What + e.Message); } try { throw new Limit(); } catch (Limit e) { L($"{e.Max}"); } try { throw new Limit(2m); } catch (Exception e) when (e is Limit { Max: > 1 } l) { L($"{l.Max}"); }
         """)]
     public void Random_and_own_exceptions_run_as_in_dotnet(string name, string body) => Same(name, Random_and_own_exceptionsTypes, body);
+
+    // A type's static fields made together and in order; readonly structs in dictionaries; iterator getters; exceptions made by exceptions, and generic ones; Deconstruct's fields.
+    private const string Static_state_exceptions_and_gettersTypes = """
+        public readonly record struct Money(decimal Amt) { public Money Add(Money o) => new(Amt + o.Amt); public static Money Of(decimal d) => new(d); }
+        public readonly struct Rs(int n) { public int N => n; public int With(int o) => n + o; }
+        public class Color { static readonly Dictionary<string, Color> _all = new(); public string N; public static readonly Color Red = new("red"); public static Color Blue { get; } = new("blue"); Color(string n) { N = n; _all[n] = this; } public static int Count => _all.Count; public static Color Get(string n) => _all[n]; }
+        public class Calc { public static readonly int A = Go(); public static readonly int B = 5; static int Go() => B + 1; public static readonly int C = B + A; }
+        public class Solo { public static readonly Solo Inst = new(); private static readonly int Off = 3; public int V; Solo() { V = Off; } public static int Now => Off; }
+        public class Ca { public static readonly int X = Cb.Y + 1; } public class Cb { public static readonly int Y = Ca.X + 1; }
+        public class Bd { public static readonly int V = Mk(); public static readonly int W = 3; static int Mk() => int.Parse("x"); }
+        public class Itg { public int A = 4; public IEnumerable<int> It { get { yield return A; yield return A * 2; } } public static IEnumerable<string> Ss { get { yield return "s"; } } }
+        public struct Sig { public int N; public IEnumerable<int> It { get { N++; yield return N; } } public int Up { get { N++; return N; } } }
+        public class Mine : Exception { public string Field { get; } public int N { get; } public Mine(string? f, int n) : base("bad " + (f ?? throw new ArgumentNullException(nameof(f)))) { Field = f ?? throw new ArgumentException("no"); N = n; } }
+        public class Wrap : Exception { public Mine In { get; } public int Z { get; } public Wrap() { In = new Mine("i", 2); Z = 9; } }
+        public class P1 { private int _x = 7; public void Deconstruct(out int a, out int b) { a = _x; b = 1; } }
+        public class GEx<T>(T v) : Exception("g") { public T V { get; } = v; } public class Nf : GEx<string> { public Nf() : base("nf") { } }
+        public class Kb { public int H; public void On(int x) { H += x; } public static void S(int x) { } public Action<int> Self() => On; }
+        """;
+
+    [Theory]
+    [InlineData("ro", """
+        var t = new Dictionary<string, Money> { ["a"] = new(1) }; t["a"] = t["a"].Add(Money.Of(2.5m)); L("" + t["a"].Amt); var l = new List<Rs> { new(1) }; int Rep() { l[0] = new Rs(50); return 1; } L("" + l[0].With(Rep())); M(() => "" + l[4].With(Rep())); var a = new[] { new Rs(1) }; int Rp() { a[0] = new Rs(50); return 1; } L("" + a[0].With(Rp()));
+        """)]
+    [InlineData("statics", """
+        L("" + Color.Count + Color.Get("blue").N + Color.Red.N); L("" + Calc.A + Calc.B + Calc.C); L("" + Solo.Inst.V + Solo.Now); L("" + Ca.X + Cb.Y);
+        """)]
+    [InlineData("statics2", """
+        L("" + Cb.Y + Ca.X); M(() => "" + Bd.W); M(() => "" + Bd.V);
+        """)]
+    [InlineData("itget", """
+        L(string.Join(",", new Itg().It) + string.Join(",", Itg.Ss)); var s = new Sig { N = 1 }; L(string.Join(",", s.It) + s.N); Sig? n = new Sig { N = 5 }; L("" + n?.Up + n?.N);
+        """)]
+    [InlineData("exs", """
+        var m = new Mine("q", 3); L(m.Field + m.N + m.Message); M(() => { throw new Mine(null, 1); }); var w = new Wrap(); L(w.In.Field + w.In.N + w.Z);
+        """)]
+    [InlineData("dec", """
+        var (a, b) = new P1(); L("" + a + b + (a + 1));
+        """)]
+    [InlineData("gex", """
+        try { try { throw new GEx<int>(3); } catch (GEx<string>) { L("wrong"); } } catch (GEx<int> e) { L("int" + e.V + e.GetType().Name); } try { throw new Nf(); } catch (GEx<int>) { L("wrong"); } catch (GEx<string> e) { L("str" + e.V + e.GetType().Name + (e is Nf)); }
+        """)]
+    [InlineData("groups", """
+        var k = new Kb(); Action<int> f = k.On, g = k.On; f(1); g(2); k.Self()(3); L("" + k.H);
+        """)]
+    public void Static_state_exceptions_and_getters_run_as_in_dotnet(string name, string body) => Same(name, Static_state_exceptions_and_gettersTypes, body);
+
+    // Static state two [ClientOnly] classes read, each knowing some of it; and what a nested type's constructor fills.
+    private const string Static_state_of_two_scriptsTypes = """
+        public class Smart { private static readonly List<string> Rs = new(); private static readonly Rt R1 = new("a"); public static readonly Rt Two = new("b"); public class Rt { public string N; public Rt(string n) { N = n; Rs.Add(n); } } public static int Count => Rs.Count; }
+        public static class Lg { public static readonly int Base = 2; } public class Tb { public static readonly List<int> L = new() { 1 }; public static readonly int N = 7; public static readonly Tb One = new(); public static readonly Tb Two = Mk(); static Tb Mk() { L.Add(9); return new Tb(); } }
+        [ClientOnly] public static partial class Other { static int Hits { get; } = 4; private static readonly List<int> Mine = new() { Hits, N2() }; static int N2() => Mine == null ? 1 : 2; public static int Add(int x) { Tb.L.Add(x); Mine.Add(x); return Tb.L.Count + Tb.N; } public static string All() => string.Join(",", Mine) + ReferenceEquals(Tb.One, Tb.Two); }
+        """;
+
+    [Theory]
+    [InlineData("cross", """
+        L("" + Other.Add(5)); L(string.Join(",", Tb.L)); Tb.L.Add(6); L("" + Other.Add(1) + Other.All() + Tb.N);
+        """)]
+    [InlineData("nest", """
+        L(Smart.Count + Smart.Two.N);
+        """)]
+    public void Static_state_of_two_scripts_run_as_in_dotnet(string name, string body) => Same(name, Static_state_of_two_scriptsTypes, body);
+
+    // char[] in a StringBuilder, pairs to a dictionary, a cast of (b ? 5 : null), computed properties of null, keys .NET doesn't ask for, ?[ ].
+    private const string Char_arrays_pairs_and_null_receiversTypes = """
+        public record Rc(int X) { public string Kind => "circle"; public static string Z => "z"; } public class Ch { public int N; } public class Od { public Ch? C { get; set; } public string Tag => "t"; }
+        """;
+
+    [Theory]
+    [InlineData("sbchars", """
+        var sb = new StringBuilder(); sb.Append("ab".ToCharArray()); sb.Insert(1, new[] { 'x', 'y' }); L(sb.ToString());
+        """)]
+    [InlineData("todict", """
+        var d = new[] { ("a", 1), ("b", 2) }.ToDictionary(); L("" + d["b"] + d.Count); var e = new[] { 1, 2 }.Zip(new[] { "x", "y" }).ToDictionary(); L(e[2]); var f = d.Where(p => p.Value > 1).ToDictionary(); L("" + f.Count + f["b"]);
+        """)]
+    [InlineData("nullcast", """
+        int d2 = int.Parse("3"); bool b = d2 > 1; L("" + (long?)(b ? 5L : null)); decimal? m = (decimal?)(b ? 1.5m : null); L("" + m); var q = (int?)(d2 switch { 1 => 4, _ => null }); L("[" + q + "]"); L("" + (long?)(b ? 5 : null) + (double?)(b ? 1 : null) + ((decimal?)(d2 switch { 3 => 2, _ => null }) + 0.5m));
+        """)]
+    [InlineData("nullprop", """
+        Rc? r = null; M(() => r!.Kind); M(() => new List<Od>().FirstOrDefault()!.Tag); M(() => r?.Kind ?? "none"); L(new Rc(1).Kind + Rc.Z);
+        """)]
+    [InlineData("order1", """
+        var one = new[] { new Od() }; L("" + one.OrderBy(o => o.C!.N).ToList().Count); L("" + one.OrderByDescending(o => o.C!.N).ThenBy(o => o.C!.N).ToArray()[0].Tag); M(() => { foreach (var x in one.OrderBy(o => o.C!.N)) { } return "no"; }); var two = new[] { new Od(), new Od() }; L("" + two.OrderBy(o => o.C!.N).Count() + two.OrderBy(o => o.C!.N).Any()); M(() => "" + two.OrderBy(o => o.C!.N).ToList().Count);
+        """)]
+    [InlineData("joinempty", """
+        var one = new[] { new Od() }; L("" + one.Join(new List<Od>(), a => a.C!.N, b => b.C!.N, (a, b) => 1).Count());
+        """)]
+    [InlineData("small", """
+        var l = new List<int>(); l.AddRange(l.DefaultIfEmpty(1)); L("" + l.Count); foreach (var c in l.Chunk(5)) l.Add(c.Length); L("" + l.Count); L("" + char.IsBetween('m', 'z', 'a') + char.IsBetween('b', 'a', 'c'));
+        """)]
+    [InlineData("idx", """
+        Dictionary<string, int>? d = new() { ["k"] = 3 }; L("" + d?["k"]); string? s = "hello"; L(s?[..2] + s?[^1]); List<int>? li = new() { 1, 2 }; L("" + li?[^1]); d = null; L("[" + d?["k"] + "]");
+        """)]
+    public void Char_arrays_pairs_and_null_receivers_run_as_in_dotnet(string name, string body) => Same(name, Char_arrays_pairs_and_null_receiversTypes, body);
 }

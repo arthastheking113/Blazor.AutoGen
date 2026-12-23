@@ -270,12 +270,20 @@ namespace Blazor.AutoGen.Generator
             const $strInsert = (s, i, t) => { $notNull(t, "value"); if (i < 0 || i > s.length) throw $past("startIndex", i >>> 0, s.length); return s.slice(0, i) + t + s.slice(i); };
             const $past = (p, v, max) => new Error(p + " ('" + $numI(v) + "') must be less than or equal to '" + $numI(max) + "'. (Parameter '" + p + "')\nActual value was " + $numI(v) + ".");
             const $target = o => { if (o == null) throw new Error("Delegate to an instance method cannot have null 'this'."); return o; };
-            // A static readonly field: its value, or what its initializer threw, for the page.
-            const $once = (key, type, make) => {
-              const all = $B.$s ??= {}; let r = all[key];
-              if (!r) { try { r = { v: make() }; } catch { r = { e: $ex("TypeInitializationException", new Error("The type initializer for '" + type + "' threw an exception.")) }; } all[key] = r; }
-              if (r.e) throw r.e; return r.v;
+            // A type's static fields, made in their order when one is first read: rows of [name, zero, make]. What one of them throws, each read
+            // throws. (Another class's script may know of others: they're made when it asks.)
+            const $static = (key, type, to, slot, rows) => {
+              const all = $B.$s ??= {}, r = all[key] ??= { v: { __proto__: null }, n: 0 }; if (r.e) throw r.e;
+              const todo = rows().filter(([x]) => !(x in r.v)); for (const [x, zero] of todo) r.v[x] = zero;
+              r.n++;
+              try { for (const [x, , make] of todo) r.v[x] = make(); }
+              catch { throw r.e = $ex("TypeInitializationException", new Error("The type initializer for '" + type + "' threw an exception.")); }
+              finally { r.n--; }
+              if (!r.n) to[slot] = r.v; return r.v;
             };
+            // An object's method as a function: one for each, however often it's named.
+            const $handlers = new WeakMap();
+            const $handler = (o, key, f) => { let all = $handlers.get(o); if (!all) $handlers.set(o, all = {}); return all[key] ??= f; };
             const $indexed = (get, set, o, ...a) => ({ get v() { return get($self(o), ...a); }, set v(x) { set($self(o), ...a, x); } });
             const $arrCopy = (a, i, b, j, n, each, list) => {
               $notNull(a, "sourceArray"); const bad = m => $ex("ArgumentException", new Error(m)), short = (s, p) => bad(s + " array was not long enough. Check the " + s.toLowerCase() + " index, length, and the array's lower bounds. (Parameter '" + p + "')");

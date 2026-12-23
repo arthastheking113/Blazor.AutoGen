@@ -33,7 +33,10 @@ namespace Blazor.AutoGen.Generator
 
         private void OwnMembers(StringBuilder body)
         {
-            while (_ownPending.Count > 0) _ownPending.Dequeue()(body);
+            do
+                while (_ownPending.Count > 0) _ownPending.Dequeue()(body);
+            while (TranslateStatics() || _ownPending.Count > 0);
+            WriteStatics(body);
         }
 
         // Whether a data type's member can be a function of this script: it's written in one (not in what a project records for others).
@@ -161,7 +164,7 @@ namespace Blazor.AutoGen.Generator
             if (self.Length > 0 && self[0] == Binding) { _guard = true; self = self.Substring(1); }
             var target = !type.IsValueType ? "$self(" + self + ")" : OnCopy(node, m) ? Copy(type, self) : self;
             // p.F.Add(p.Next()): Next may put another struct where F is, and .NET calls Add on the one there then.
-            if (type.IsValueType && node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: var place } } called && !OnCopy(node, m) && called.ArgumentList.Arguments.Any(a => StructMayBeReplaced(place, a.Expression)))
+            if (type.IsValueType && node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: var place } } called && IsPlace(place) && called.ArgumentList.Arguments.Any(a => StructMayBeReplaced(place, a.Expression)))
                 return OwnMethod(m, node) is { } there ? "(($e, ...$x) => " + there + "($e(), ...$x))(" + string.Join(", ", new[] { Place(place) }.Concat(args)) + ")" : "undefined";
             var all = new[] { target }.Concat(args);
             // base.M() is the base's own, whatever the object is.
@@ -182,10 +185,12 @@ namespace Blazor.AutoGen.Generator
             var args = m.Parameters.Select((p, i) => IsStructDto(p.Type) ? Copy(p.Type, names[i]) : names[i]).ToList();
             if (OwnCall(m, m.IsStatic ? null : "$o", args, node) is not { } call) return null;
             var function = "(" + string.Join(", ", names) + ") => " + call;
-            if (m.IsStatic) return "(" + function + ")";
+            // (The same one each time it's named, which RemoveEventListener needs; a struct is boxed anew each time, in .NET too.)
+            var key = Str(Closed(m).ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + (m.IsGenericMethod ? "<" + string.Join(",", Closed(m).TypeArguments.Select(TypeText)) : ""));
+            if (m.IsStatic) return "$handler($B, " + key + ", " + function + ")";
             var self = receiver is null ? _self : Expr(receiver);
             if (self is null) return Error(node, "the object can't be resolved");
-            return "(($o) => " + function + ")(" + (m.ContainingType.IsValueType ? Copy(m.ContainingType, self) : "$target(" + self + ")") + ")";
+            return m.ContainingType.IsValueType ? "(($o) => " + function + ")(" + Copy(m.ContainingType, self) + ")" : "(($o) => $handler($o, " + key + ", " + function + "))($target(" + self + "))";
         }
 
         // obj[i] of a type with an indexer of its own.
@@ -193,6 +198,8 @@ namespace Blazor.AutoGen.Generator
         {
             if (Dispatched(p) || p.ContainingType.TypeKind == TypeKind.Interface) return Error(ea, $"'{p.ContainingType.Name}'s indexer is virtual or an interface's, which isn't supported; write a method");
             if (!IsDto(p.ContainingType) || _model.GetOperation(ea, _ct) is not IPropertyReferenceOperation operation) return Error(ea, "this indexer can't be translated");
+            if (write && p.ContainingType.IsValueType && ea.Parent is AssignmentExpressionSyntax { Right: var given } && StructMayBeReplaced(ea.Expression, given))
+                return Error(ea, "assign it to a local first: the value may replace the struct it's written to");
             var self = Expr(ea.Expression);
             if (p.ContainingType.IsValueType && !write && p.GetMethod is { } reads && OnCopy(ea, reads)) self = Copy(p.ContainingType, self);
             var args = string.Concat(Arguments(operation.Arguments, ea.ArgumentList).Select(a => ", " + a));
@@ -216,23 +223,24 @@ namespace Blazor.AutoGen.Generator
                 MemberAccessExpressionSyntax ma => ma.Expression,
                 MemberBindingExpressionSyntax => call.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault()?.Expression,
                 _ => null,
-            } : (call as MemberAccessExpressionSyntax)?.Expression ?? (call as ElementAccessExpressionSyntax)?.Expression;
+            } : (call is MemberBindingExpressionSyntax ? call.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault()?.Expression : (call as MemberAccessExpressionSyntax)?.Expression) ?? (call as ElementAccessExpressionSyntax)?.Expression;
             if (receiver is null || Fresh(receiver)) return false;
-            return call is InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax } || !IsVariable(receiver);
+            return call is MemberBindingExpressionSyntax or InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax } || !IsPlace(receiver);
+        }
 
-            bool IsVariable(ExpressionSyntax e)
+        // Whether an expression is a variable (a local, a field of one, an array's element), whose struct a method may change.
+        private bool IsPlace(ExpressionSyntax e)
+        {
+            e = UnwrapParens(e);
+            if (e is ThisExpressionSyntax or BaseExpressionSyntax) return true;
+            if (e is ElementAccessExpressionSyntax ea && _model.GetTypeInfo(ea.Expression, _ct).Type is IArrayTypeSymbol) return true;
+            return _model.GetSymbolInfo(e, _ct).Symbol switch
             {
-                e = UnwrapParens(e);
-                if (e is ThisExpressionSyntax or BaseExpressionSyntax) return true;
-                if (e is ElementAccessExpressionSyntax ea && _model.GetTypeInfo(ea.Expression, _ct).Type is IArrayTypeSymbol) return true;
-                return _model.GetSymbolInfo(e, _ct).Symbol switch
-                {
-                    ILocalSymbol { IsUsing: false } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
-                    IFieldSymbol { IsReadOnly: true } fixedField when !(e.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is { } made && SymbolEqualityComparer.Default.Equals(_model.GetDeclaredSymbol(made, _ct)?.ContainingType, fixedField.ContainingType)) => false,
-                    IFieldSymbol f => e is not MemberAccessExpressionSyntax ma || f.ContainingType.IsReferenceType || IsVariable(ma.Expression),
-                    _ => false,
-                };
-            }
+                ILocalSymbol { IsUsing: false } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
+                IFieldSymbol { IsReadOnly: true } fixedField when !(e.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is { } made && SymbolEqualityComparer.Default.Equals(_model.GetDeclaredSymbol(made, _ct)?.ContainingType, fixedField.ContainingType)) => false,
+                IFieldSymbol f => e is not MemberAccessExpressionSyntax ma || f.ContainingType.IsReferenceType || IsPlace(ma.Expression),
+                _ => false,
+            };
         }
 
         // { "Circle": $C.$m0, ... }: the method each type has, for one that's overridden (or an interface's). Null when there's only
@@ -400,7 +408,7 @@ namespace Blazor.AutoGen.Generator
                                       || SymbolEqualityComparer.Default.Equals(to, Underlying(input)))) return code + " != null";
             // (Any value of a type that derives from T is one.)
             if (input is INamedTypeSymbol { TypeKind: TypeKind.Class } && !Untyped(input) && _compilation.ClassifyConversion(input, to) is { IsReference: true, IsImplicit: true }) return code + " != null";
-            if (IsException(to)) return "$isx(" + code + ", [" + string.Join(", ", ExceptionTypes(to).Select(ShortName).Select(Str)) + "])";
+            if (IsException(to)) return ExceptionTest(code, to);
             if (to is INamedTypeSymbol n && IsAppCode(n) && (n.TypeKind == TypeKind.Interface || IsDto(n)) && Tagged(n) is var types && types.Where(t => !t.IsAbstract).All(IsTagged) && types.Count > 0)
                 return "$isa(" + code + ", [" + string.Join(", ", types.Where(t => !t.IsAbstract).Select(t => Str(Tag(t)))) + "])";
             why = "type tests work between your classes and records that derive from one another (or implement an interface of yours), and on exceptions: another JavaScript value doesn't carry its .NET type";
@@ -410,10 +418,20 @@ namespace Blazor.AutoGen.Generator
         // System.ArgumentException as the script has it: ArgumentException (it's written at every throw).
         private static string ShortName(string type) => type.StartsWith("System.", StringComparison.Ordinal) && type.IndexOf('.', 7) < 0 ? type.Substring(7) : type;
 
+        // Whether an error is this exception. One of a generic type says which in $g: "ApiException`1[System.Int32]".
+        private string ExceptionTest(string code, ITypeSymbol type)
+        {
+            if (Closed(type) is not INamedTypeSymbol { IsGenericType: true } closed) return "$isx(" + code + ", [" + string.Join(", ", ExceptionTypes(type).Select(ShortName).Select(Str)) + "])";
+            var types = new[] { closed }.Concat(AppTypes().Select(x => As(x, closed)).OfType<INamedTypeSymbol>()).Select(t => t.IsGenericType ? GenericError(t) : ShortName(MetadataName(t))).Distinct();
+            return "(($e) => [" + string.Join(", ", types.Select(Str)) + "].includes($e?.$g ?? $xt($e)))(" + code + ")";
+        }
+
+        private static string GenericError(INamedTypeSymbol t) => MetadataName(t) + "[" + string.Join(",", t.TypeArguments.Select(a => a.ToDisplayString())) + "]";
+
         // The exceptions a catch of one catches: it and those deriving from it, .NET's and the app's.
         private IEnumerable<string> ExceptionTypes(ITypeSymbol type) =>
             FrameworkExceptions.Where(n => _compilation.GetTypeByMetadataName(n) is { } t && (SymbolEqualityComparer.Default.Equals(t, type) || Bases(t).Any(b => SymbolEqualityComparer.Default.Equals(b, type))))
-                .Concat(AppTypes().Where(t => IsException(t) && (SymbolEqualityComparer.Default.Equals(t, type) || Bases(t).Any(b => SymbolEqualityComparer.Default.Equals(b, type)))).Select(MetadataName))
+                .Concat(AppTypes().Where(t => IsException(t) && !(type is INamedTypeSymbol { IsGenericType: true }) && (SymbolEqualityComparer.Default.Equals(t, type) || Bases(t).Any(b => SymbolEqualityComparer.Default.Equals(b, type)))).Select(MetadataName))
                 .Concat(new[] { MetadataName((INamedTypeSymbol)type) }).Distinct();
 
         // Those the script throws itself (see $xt), and the usual ones code throws.
@@ -453,7 +471,7 @@ namespace Blazor.AutoGen.Generator
                 var type = c.Declaration is null ? null : _model.GetTypeInfo(c.Declaration.Type, _ct).Type;
                 var any = type is null || type.ToDisplayString() == "System.Exception";
                 var tests = new List<string>();
-                if (!any) tests.Add("$isx(" + error + ", [" + string.Join(", ", ExceptionTypes(type!).Select(ShortName).Select(Str)) + "])");
+                if (!any) tests.Add(ExceptionTest(error, type!));
                 // (A filter that throws doesn't fit: the error it was asked about goes on.)
                 if (c.Filter is not null) tests.Add(CantThrow(c.Filter.FilterExpression) ? Wrap(Expr(c.Filter.FilterExpression)) : "(() => { try { return " + Expr(c.Filter.FilterExpression) + "; } catch { return false; } })()");
                 w.Line((i == 0 ? "" : "} else ") + (tests.Count == 0 ? i == 0 ? "{" : "{" : "if (" + string.Join(" && ", tests) + ") {"));

@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,778 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 1,801 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1612,6 +1612,8 @@ Where that can't reach:
   .NET's `Object reference not set to an instance of an object.` (what a library called through `JsObject`
   throws keeps its own message); one that reaches
   `BlazorAutoGen.onError` or the console is the browser's own `TypeError`.
+* **The arguments of a call on null, or of a write outside an array.** `order!.Add(Next())` on a null `order` throws before `Next()` runs,
+  and .NET after it. `(a[9], b) = (F(), G())` runs `F` and `G` before it throws, and .NET throws first. The exception is the same.
 * **An exception filter (`when`) around an inner `finally`.** .NET runs the filter first; here the `finally` has run by then.
 * **An `in` parameter whose variable changes during the call.** Here it keeps the value it was given, where .NET's `in` sees the change.
 * **The last digit of `Math` functions.** `Math.Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`,
@@ -1695,9 +1697,10 @@ what an older one recorded is used where it still means the same, and is a build
 Your own exceptions carry their auto-properties (`catch (OrderException e) when (e.Code == 5)`), when their constructors only pass a
 message on and set those properties.
 
-A `static readonly` field, of the `[ClientOnly]` class or of a data type, and a `static T X { get; } = ...`, is made when it's first read, once for the page. (.NET makes all of a
-type's at once: when one of them throws, the others can't be read there, and here they can. One that reads another written below it is a build error.) A static
-computed property (`static string Title => ...`) and types nested in the class work too. A method of .NET's can be passed as it is where
+A `static readonly` field, of the `[ClientOnly]` class or of a data type, and a `static T X { get; } = ...`, is made when one of its type's is
+first read, in the order .NET makes them, once for the page. Only those your methods read are, and those the type's own code makes (`Red = new("red")` in
+`Color`): one that nothing reads and that would throw in .NET doesn't. A type with a static constructor is a build error. A static
+computed property (`static string Title => ...`) and classes, records, structs and enums (not static classes) nested in the class work too. A method of .NET's can be passed as it is where
 it's simple enough (`words.Where(string.IsNullOrEmpty)`, `texts.Select(int.Parse)`, `items.ForEach(list.Add)`); else write the lambda. A method of your data types can too (`orders.Where(filter.Matches)`).
 
 Your own browser APIs can be added with `[BrowserType]` and `[JsTemplate("...")]`, the way the types above are written.
