@@ -52,7 +52,8 @@ namespace Blazor.AutoGen.Generator
         }
 
         private string? Refused(IMethodSymbol m, SyntaxNode node) =>
-            (m.ReducedFrom ?? m).ContainingType.ToDisplayString() == "System.Linq.Enumerable" ? null : Error(node, $"'{m.ContainingType.ToDisplayString()}.{m.Name}' is .NET code, which isn't in the browser: query syntax works on lists, arrays and LINQ's results");
+            (m.ReducedFrom ?? m).ContainingType.ToDisplayString() == "System.Linq.Enumerable" ? null : Error(node, IsAppCode(m.ContainingType) ? $"query syntax works on lists, arrays and LINQ's results, not on '{m.ContainingType.Name}', which has its own {m.Name}: call that as a method"
+                : $"'{m.ContainingType.ToDisplayString()}.{m.Name}' is .NET code, which isn't in the browser: query syntax works on lists, arrays and LINQ's results");
 
         private string QueryBody(QueryBodySyntax body, string source, List<string> names)
         {
@@ -138,7 +139,7 @@ namespace Blazor.AutoGen.Generator
             foreach (var x in initializer.Expressions)
             {
                 if (IsNested(x)) after = true;
-                else if (after && x is AssignmentExpressionSyntax { Right: var later } && !IsPure(later)) return Error(x, "write it before the nested { ... }: it would run before them here");
+                else if (after && x is AssignmentExpressionSyntax { Right: var later } && !Unseen(later)) return Error(x, "write it before the nested { ... }: it would run before them here");
             }
             var o = "$o" + _temp++;
             var steps = new List<string>();

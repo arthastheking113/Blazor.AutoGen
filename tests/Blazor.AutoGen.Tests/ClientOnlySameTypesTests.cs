@@ -1718,4 +1718,72 @@ public sealed partial class ClientOnlySameTests
         var m = System.Text.RegularExpressions.Regex.Match("a-1", @"(\w)-(\d)"); foreach (System.Text.RegularExpressions.Group g in m.Groups) L(g.Value); L(string.Join("|", m.Groups.Cast<System.Text.RegularExpressions.Group>().Skip(1).Select(g => g.Value))); L("" + Convert.ToInt32('a'));
         """)]
     public void MatchGroups_run_as_in_dotnet(string name, string body) => SameElsewhere(name, MatchGroupsTypes, body);
+
+    // default(X) for a member of another type; partial methods of generic types.
+    private const string DefaultsTypes = """
+        public interface IB { string N(); } public struct Sy : IB { public int V { get; set; } public string N() => "sy" + V; }
+        public class H { public int? A = default(int); public int? B { get; set; } = default(int); public Sy? S = default(Sy); public DateTime? D = default(DateTime); public int? Z = default; public bool? Bo = default(bool); public static readonly int? St = default(int); public IB I = default(Sy); }
+        public class Hold<T> { public T V = default(T)!; public T W { get; set; } = default(T)!; }
+        public partial class Vm<T> { public T V = default!; public int Seen; partial void OnSet(T v); public void Set(T v) { V = v; OnSet(v); } public partial U Mk<U>(U a, T b); }
+        public partial class Vm<T> { partial void OnSet(T v) { Seen++; } public partial U Mk<U>(U x, T y) => new List<U> { x }[0]; }
+        public static partial class Lg { static partial void Note<T>(T v); public static string All = ""; public static string Go(int v) { Note(v); Note("s"); return All; } }
+        public static partial class Lg { static partial void Note<T>(T v) { All += typeof(T).Name + v; } }
+        """;
+
+    [Theory]
+    [InlineData("default of another type", """
+        var h = new H(); L($"[{h.A}][{h.B}][{h.S?.N()}][{h.D == null}][{h.Z}][{h.Bo}][{H.St}][{h.I.N()}]"); L(new Hold<int>().V + "" + new Hold<int>().W + (new Hold<string>().V == null) + (new Hold<int?>().W == null));
+        """)]
+    [InlineData("partial methods", """
+        var v = new Vm<int>(); v.Set(3); L(v.Seen + "" + v.V + v.Mk("a", 1)); L(Lg.Go(3));
+        """)]
+    public void Defaults_run_as_in_dotnet(string name, string body) => SameElsewhere(name, DefaultsTypes, body);
+
+    // Text through generic families, copies of grids, switches the compiler knows are complete, default pairs.
+    private const string UsualTypes = """
+        public class Msg<T> { public T? Body { get; set; } public override string ToString() => $"Msg:{Body}"; }
+        public class Ping : Msg<int> { public override string ToString() => $"Ping:{Body}"; }
+        public class Ok<T> : Msg<T> { public override string ToString() => $"Ok:{Body}"; }
+        public abstract record Rs<T>; public record Good<T>(T V) : Rs<T>; public record Bad<T>(string E) : Rs<T>;
+        public abstract class Fld<T> { public T? V { get; set; } public abstract override string ToString(); } public class TxF : Fld<string> { public override string ToString() => $"[{V}]"; }
+        public abstract class NG { public abstract string Name { get; } public override string ToString() => $"NG {Name}"; } public class G1<T> : NG { public T? X { get; set; } public override string Name => "g1"; public override string ToString() => $"G1 {X}"; } public class G2 : NG { public override string Name => "g2"; }
+        public record Nd(int V, Nd? L, Nd? R); public record Aa(int I, Bb? B, Cc? C); public record Bb(int I, Cc? C, Cc? D); public record Cc(string S, Nd? N);
+        public record struct Pt(int X, int Y); public struct Cell { public int V { get; set; } } public class Mine { public string? A { get; set; } }
+        public class Rq { public List<int> L { get; } = new(); public Mine M { get; } = new(); public List<int> Z { get; set; } = null!; public Func<int> F { get; set; } = null!; public DateTime D { get; set; } public string N { get; set; } = ""; }
+        public class Lru<K, V>(int cap) where K : notnull { readonly Dictionary<K, LinkedListNode<KeyValuePair<K, V>>> _m = new(); readonly LinkedList<KeyValuePair<K, V>> _l = new(); public V? Get(K k) { if (!_m.TryGetValue(k, out var n)) return default; _l.Remove(n); _l.AddFirst(n); return n.Value.Value; } public void Put(K k, V v) { if (_m.TryGetValue(k, out var o)) { _l.Remove(o); _m.Remove(k); } else if (_m.Count >= cap) { _m.Remove(_l.Last!.Value.Key); _l.RemoveLast(); } _m[k] = _l.AddFirst(new KeyValuePair<K, V>(k, v)); } public string All() => string.Join(" ", _l.Select(p => $"{p.Key}={p.Value}")); }
+        """;
+
+    [Theory]
+    [InlineData("generic text", """
+        Msg<int> m = new Ping { Body = 1 }; L(m.ToString()); L($"{m}"); L(string.Join(",", new List<Msg<int>> { m, new Ok<int> { Body = 2 }, new Msg<int> { Body = 3 } })); Msg<string> s = new Ok<string> { Body = "x" }; L(s + "" + (m, 1)); Fld<string> f = new TxF { V = "q" }; L(f.ToString()); L(string.Join(";", new List<Msg<int>> { new Ok<int> { Body = 2 }, m }.OrderBy(x => x.ToString()).Select(x => x.Body)));
+        """)]
+    [InlineData("generic records", """
+        void P<TV>(TV v) => L($"{v}"); Rs<int> a = new Good<int>(5), b = new Bad<int>("no"); P(a.ToString()); P($"{b}"); P(a == new Good<int>(5)); P(a == b); P(new Dictionary<Rs<int>, int> { [a] = 7 }[new Good<int>(5)]); var h = new HashSet<Rs<int>> { a, b, new Bad<int>("no") }; P(h.Count);
+        """)]
+    [InlineData("generic below a plain one", """
+        NG a = new G1<int> { X = 4 }, b = new G2(), c = new G1<string> { X = "s" }; L($"{a} {b} {c}");
+        """)]
+    [InlineData("shared parts", """
+        void P<TV>(TV v) => L($"{v}"); var n = new Nd(1, new Nd(2, null, null), new Nd(3, new Nd(4, null, null), null)); P(n.ToString()); var a = new Aa(1, new Bb(2, new Cc("x", n), null), new Cc("y", null)); P(a.ToString()); P(a == a with { }); P(a == a with { C = new Cc("y", n) }); P(new Dictionary<Aa, int> { [a] = 3 }[a with { C = new Cc("y", null) }]); P((a, n).ToString()); P((n, n).Equals((n with { }, n))); P(new KeyValuePair<Cc, Nd>(new Cc("k", n), n).ToString()); P(new { A = a, N = n }.ToString()!);
+        """)]
+    [InlineData("copies of grids", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.Message); } } var a = new int[,] { { 1, 2 }, { 3, 4 } }; var b = (int[,])a.Clone(); b[0, 0] = 9; P(a[0, 0] + " " + b[0, 0] + b[1, 1]); var c = new int[2, 3]; Array.Copy(a, c, 4); P(string.Join(",", c.Cast<int>())); Array.Copy(a, 1, c, 3, 2); P(string.Join(",", c.Cast<int>())); Try(() => Array.Copy(a, c, 5)); Try(() => Array.Copy(c, a, 6)); int[,]? z = null; Try(() => Array.Copy(z!, a, 1)); Try(() => Array.Copy(a, z!, 1)); Try(() => z!.Clone()); var s = new Cell[1, 2]; s[0, 1].V = 3; var t = (Cell[,])s.Clone(); t[0, 1].V = 4; P(s[0, 1].V + "" + t[0, 1].V + t.GetLength(0) + t.GetLength(1)); Array.Copy(t, s, 2); t[0, 1].V = 5; P(s[0, 1].V); var q = new string[2, 1, 2]; P(((string[,,])q.Clone()).Length + "" + q.Rank);
+        """)]
+    [InlineData("complete switches", """
+        foreach (var (x, y) in new[] { (true, true), (true, false), (false, true), (false, false) }) { L((x, y) switch { (true, true) => "both", (true, false) => "x", (false, _) => "none" }); L((x, y) switch { (true, true) => "both", (_, _) => "other" }); L((x, y) switch { (true, _) => "t", (_, var s) => "s" + s }); }
+        Pt p = new(1, 2); L(p switch { { X: 0 } => "0", { X: var q } => "x" + q }); L(p switch { { X: 0 } => "0", { } s => "s" + s.Y }); foreach (var a in new int[][] { [], [1], [1, 2, 3] }) L(a switch { [] => "e", [var one] => "1", [var f, .., var l] => f + "" + l });
+        """)]
+    [InlineData("switches that miss", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.Message); } } Pt p = new(1, 2); Try(() => P(p switch { { X: 0 } => "0" })); var t = (1, "a"); Try(() => P(t switch { (2, _) => "2" })); Try(() => P((p.X, p.Y) switch { (2, _) => "2" })); Mine m = new() { A = "z" }; Try(() => P(m switch { { A: "b" } => "b" })); Try(() => P(new List<int> { 1 } switch { [] => "e" })); Try(() => P(new[] { 1 } switch { [] => "e" })); (string? S, int I) u = (null, 1); Try(() => P(u switch { ({ Length: > 1 }, _) => "l", ({ Length: <= 1 }, _) => "s" })); Mine? nul = null; Try(() => P(nul! switch { { A: null } => "n", { A: not null } => "o" })); Try(() => P(new DateTime(2025, 1, 2) switch { { Year: 1 } => "e" })); Try(() => P((p.X > 0, (string?)null) switch { (true, { }) => "l", (false, { }) => "s" }));
+        """)]
+    [InlineData("pairs", """
+        void P<TV>(TV v) => L($"{v}"); var d = new Dictionary<string, int> { ["a"] = 1 }; var f = d.FirstOrDefault(p => p.Value == 2); P(f.Key == null); P(f.Value); P(f.ToString()); P(d.FirstOrDefault(p => p.Value == 1).Key); P(d.LastOrDefault().Key + d.SingleOrDefault().Value + d.ElementAtOrDefault(4).Value); P(default(KeyValuePair<int, bool>)); var ar = new KeyValuePair<int, string>[2]; P(ar[1].Key + "" + (ar[0].Value is null)); var c = new Lru<string, int>(2); c.Put("a", 1); c.Put("b", 2); c.Get("a"); c.Put("c", 3); P(c.All() + c.Get("b") + c.Get("a"));
+        """)]
+    [InlineData("nested then more", """
+        var n = 4; var r = new Rq { L = { 1, 2 }, M = { A = "a" }, Z = [], F = () => 3, D = new DateTime(2025, 1, 1), N = $"n{n}" }; L(r.L.Count + r.M.A + r.Z.Count + r.F() + r.D.Year + r.N); var q = new Rq { L = { n }, Z = [n, 2], F = delegate { return n; }, N = "z" }; L(q.Z.Count + "" + q.F());
+        """)]
+    [InlineData("bytes of a base", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.Message); } } P(Convert.ToByte("ff", 16)); P(Convert.ToByte("0x1F", 16)); P(Convert.ToByte("101", 2)); P(Convert.ToByte("255", 10)); P(Convert.ToByte(null, 16)); Try(() => Convert.ToByte("1ff", 16)); Try(() => Convert.ToByte("ffffffff", 16)); Try(() => Convert.ToByte("256", 10)); Try(() => Convert.ToByte("g", 16)); Try(() => Convert.ToByte("", 16)); Try(() => Convert.ToByte("-1", 16)); Try(() => Convert.ToByte("-1", 10)); Try(() => Convert.ToByte("400", 8)); Try(() => Convert.ToByte("1", 3));
+        """)]
+    public void Usual_run_as_in_dotnet(string name, string body) => SameElsewhere(name, UsualTypes, body);
 }

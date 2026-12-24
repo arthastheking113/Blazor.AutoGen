@@ -1457,7 +1457,7 @@ namespace Blazor.AutoGen.Generator
             // (A time's own operators are translated, see TimeOperator; two Guids are equal as their texts are.)
             symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m && !IsTime(m.ContainingType)
             && !(m.ContainingType.ToDisplayString() == "System.Guid" && m.Name is "op_Equality" or "op_Inequality")
-                ? Error(node, $"'{m.ContainingType.ToDisplayString()}' defines this {(m.MethodKind == MethodKind.Conversion ? "conversion" : "operator")} in .NET code, which isn't in the browser; write what it does in this method")
+                ? Error(node, $"'{m.ContainingType.ToDisplayString()}' defines this {(m.MethodKind == MethodKind.Conversion ? "conversion" : "operator")} in .NET code, which isn't in the browser; " + (m.ContainingType.ToDisplayString() == "System.Type" ? "test what an object is with 'is' (x is Order), or compare the types' Names" : "write what it does in this method"))
                 : null;
 
         private bool IsDelegateCombination(ExpressionSyntax left) => _model.GetTypeInfo(left, _ct).Type?.TypeKind == TypeKind.Delegate;
@@ -2989,6 +2989,20 @@ namespace Blazor.AutoGen.Generator
         private bool IsPure(ExpressionSyntax e) =>
             _model.GetConstantValue(e, _ct).HasValue || e is IdentifierNameSyntax && _model.GetSymbolInfo(e, _ct).Symbol is ILocalSymbol or IParameterSymbol;
 
+        // A value it can't be told of when it was made: a function, a new empty list, a DateTime of constants, a text of locals.
+        private bool Unseen(ExpressionSyntax e) => IsPure(e) || e switch
+        {
+            AnonymousFunctionExpressionSyntax => true,
+            ParenthesizedExpressionSyntax p => Unseen(p.Expression),
+            CollectionExpressionSyntax c => c.Elements.All(x => x is ExpressionElementSyntax { Expression: var item } && Unseen(item)),
+            ArrayCreationExpressionSyntax a => a.Type.RankSpecifiers.All(r => r.Sizes.All(s => s is OmittedArraySizeExpressionSyntax || _model.GetConstantValue(s, _ct).HasValue)) && (a.Initializer?.Expressions.All(Unseen) ?? true),
+            ImplicitArrayCreationExpressionSyntax a => a.Initializer.Expressions.All(Unseen),
+            InterpolatedStringExpressionSyntax s => s.Contents.All(x => x is not InterpolationSyntax h || IsPure(h.Expression) && _model.GetTypeInfo(h.Expression, _ct).Type is { } t && (IsString(t) || IsNumeric(t) || IsChar(t) || IsBool(t))),
+            BaseObjectCreationExpressionSyntax o => _model.GetTypeInfo(o, _ct).Type is INamedTypeSymbol made && !IsAppCode(made)
+                && (o.ArgumentList?.Arguments.All(x => _model.GetConstantValue(x.Expression, _ct).HasValue) ?? true) && (o.Initializer?.Expressions.All(x => x is not AssignmentExpressionSyntax && Unseen(x)) ?? true),
+            _ => false,
+        };
+
         private string Arguments(SeparatedSyntaxList<ArgumentSyntax> arguments) => string.Join(", ", arguments.Select(a => Expr(a.Expression)));
 
         // a[i], checked as .NET checks it: an index outside the string, array or list throws (JavaScript would read
@@ -4030,11 +4044,24 @@ namespace Blazor.AutoGen.Generator
                 && !(se.Arms.Any(a => a.Pattern is ConstantPatternSyntax c && IsNullLiteral(c.Expression))
                      && se.Arms.Any(a => a.WhenClause is null && (a.Pattern is UnaryPatternSyntax { Pattern: ConstantPatternSyntax n } && IsNullLiteral(n.Expression)
                                                                  || a.Pattern is RecursivePatternSyntax { Type: null, PositionalPatternClause: null } r && (r.PropertyPatternClause?.Subpatterns.Count ?? 0) == 0))))
-                return Error(se, "add a '_ =>' arm: .NET's message for a value no arm matches names an object by its type, which a JavaScript object doesn't carry");
+            {
+                // (The compiler knows when the arms take every value: then only a null inside one is left, if it can hold any.)
+                var complete = _model.GetOperation(se, _ct) is ISwitchExpressionOperation { IsExhaustive: true };
+                if (!complete || !NeverNull(governing))
+                {
+                    var (write, why) = governing is null ? (null, null) : TextOf(governing);
+                    if (write is not null) fallback = "$throw($noMatch(" + subject + ", " + write + "(" + subject + ")))";
+                    else if (!complete) return Error(se, "add a '_ =>' arm: .NET's message for a value no arm matches has its text, and " + (why ?? "this one has none here"));
+                }
+            }
             var result = fallback;
             for (var i = arms.Count - 1; i >= 0; i--) result = "(" + arms[i].Test + " ? " + arms[i].Value + " : " + result + ")";
             return held is null ? result : "((" + subject + ") => " + (result.StartsWith("{", StringComparison.Ordinal) ? "(" + result + ")" : result) + ")(" + held + ")";
         }
+
+        // A value that is never null, nor holds one: a number, a struct of them.
+        private bool NeverNull(ITypeSymbol? t) => t is { IsValueType: true } && !IsNullable(t)
+            && (IsTuple(t) ? Elements(t).All(e => NeverNull(e.Type)) : t is not INamedTypeSymbol n || !IsStructDto(n) || Members(n).All(p => NeverNull(p.Type)) && Slots(n).All(s => NeverNull(s.Type)));
 
         // (only: one part of it.)
         private string Interpolated(InterpolatedStringExpressionSyntax s, InterpolatedStringContentSyntax? only = null)
@@ -6093,7 +6120,7 @@ namespace Blazor.AutoGen.Generator
             var value = init.Value;
             while (value is PostfixUnaryExpressionSyntax u && u.IsKind(SyntaxKind.SuppressNullableWarningExpression) || value is ParenthesizedExpressionSyntax)
                 value = value is PostfixUnaryExpressionSyntax s ? s.Operand : ((ParenthesizedExpressionSyntax)value).Expression;
-            if (value is DefaultExpressionSyntax || value.IsKind(SyntaxKind.DefaultLiteralExpression))
+            if (IsDefault(value, p.Type))
                 return Underlying(p.Type) is ITypeParameterSymbol ? null : Default(p.Type, null);
             return UnusedValue(p.Type, value) ?? Value(init.Value);
         }
@@ -6251,7 +6278,7 @@ namespace Blazor.AutoGen.Generator
             // default (default!, default(T)): the type's default, which the app knows for the type it uses (Page<int>).
             var value = init.Value;
             while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } bang) value = bang.Operand;
-            if (value is DefaultExpressionSyntax || value.IsKind(SyntaxKind.DefaultLiteralExpression)) return null;
+            if (t.IsDefault(value, p.Type)) return null;
             var why = "";
             try { return t.Quietly(() => t.UnusedValue(p.Type, value) ?? t.Expr(init.Value), reason => why = ": " + reason) is { } code ? JsMinifier.Minify(code) : UntranslatedInitializer + why; }
             catch (InsufficientExecutionStackException) { return UntranslatedInitializer; }
@@ -6320,6 +6347,8 @@ namespace Blazor.AutoGen.Generator
             if (t.ToDisplayString() == "System.Threading.CancellationToken") return "$noToken";
             if (IsIndex(t)) return "0";
             if (IsRange(t)) return "{ Start: 0, End: 0 }";
+            if (t is INamedTypeSymbol pair && t.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>")
+                return "{ key: " + Default(pair.TypeArguments[0], node) + ", value: " + Default(pair.TypeArguments[1], node) + " }";
             return node is null ? "null" : Error(node, $"'{t.ToDisplayString()}' has no default in JavaScript");
         }
 

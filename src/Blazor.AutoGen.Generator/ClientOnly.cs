@@ -374,7 +374,8 @@ namespace Blazor.AutoGen.Generator
         }
 
         /// <summary>Whether an assembly was compiled with a Blazor.AutoGen that records its data types (or says it doesn't).</summary>
-        internal static bool Records(IAssemblySymbol assembly) => assembly.GetTypeByMetadataName(CarrierNamespace + "." + DefaultsType) is not null;
+        internal static bool Records(IAssemblySymbol assembly) => assembly.GetTypeByMetadataName(CarrierNamespace + "." + DefaultsType) is not null
+            || assembly.GetTypeByMetadataName(CarrierNamespace + "." + ClientSources.TypeName) is not null; // (types with nothing that runs when they are made)
 
         /// <summary>The attributes a referenced assembly carries (see Carrier); none when it has no such type.</summary>
         internal static IEnumerable<AttributeData> Carried(IAssemblySymbol assembly, string type) =>

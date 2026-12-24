@@ -39,7 +39,8 @@ namespace Blazor.AutoGen.Generator
             if (Unkeyed(type) is { } why) return (null, why);
             if (OwnKey(type) is { } own) return (own, null);
             if (!ByMembers(type)) return (null, null);
-            var code = KeyCode(type, new Dictionary<string, string>(StringComparer.Ordinal), out var inner);
+            var making = new Making();
+            var code = making.Whole(KeyCode(type, making, out var inner));
             return inner is not null ? (null, inner) : code.Contains("$uniq(") ? (Uniques(code), null) : ("$keyed(" + Str(TypeId(type)) + ", () => " + code + ")", null);
         }
 
@@ -139,7 +140,8 @@ namespace Blazor.AutoGen.Generator
             var t = new JsTranslator(compilation, ct) { _recording = true };
             t.Use(at);
             if (t.Unkeyed(type) is { } unkeyed) return "!" + unkeyed;
-            var code = t.KeyCode(type, new Dictionary<string, string>(StringComparer.Ordinal), out var why);
+            var making = new Making();
+            var code = making.Whole(t.KeyCode(type, making, out var why));
             return why is not null ? "!" + why : t._diagnostics.Count > 0 ? "!it has properties the browser can't compare" : JsMinifier.Minify(code);
         }
 
@@ -167,32 +169,31 @@ namespace Blazor.AutoGen.Generator
         private bool OwnRecordEquals(ITypeSymbol t) => Bases(t).Any(b => b.GetMembers("Equals").OfType<IMethodSymbol>().Any(Handwritten));
 
         // ($v) => its members' keys as one text. making: the types being written, for one that holds itself (a tree of records).
-        private string KeyCode(ITypeSymbol type, Dictionary<string, string> making, out string? why, bool exact = false)
+        private string KeyCode(ITypeSymbol type, Making making, out string? why, bool exact = false)
         {
             why = null;
-            var id = TypeId(Underlying(type)!);
-            if (!exact && making.TryGetValue(id, out var known)) return known;
-            if (making.Count > 30) { why = $"'{type.ToDisplayString().Split('<')[0]}' holds types of itself without end"; return "0"; }
+            // (A type of a family's, compared as itself, is another function than the family's.)
+            var id = TypeId(Underlying(type)!) + (exact && Below((INamedTypeSymbol)Underlying(type)!, _ => true) ? "!" : "");
+            if (making.TryGetValue(id, out var known)) return known;
+            if (making.Depth > 30) { why = $"'{type.ToDisplayString().Split('<')[0]}' holds types of itself without end"; return "0"; }
             // A record others derive from: its own type's name, and what that type compares.
             if (!exact && type is INamedTypeSymbol { IsRecord: true, TypeKind: TypeKind.Class } family && Below(family, _ => true))
             {
-                var each = making[id] = "$k" + making.Count;
+                var each = making.Start(id, "$k");
                 var table = new List<string>();
                 foreach (var one in Tagged(family).Where(x => !x.IsAbstract))
                 {
                     table.Add(Str(Tag(one)) + ": " + KeyCode(one, making, out why, exact: true));
                     if (why is not null) return "0";
                 }
-                making.Remove(id);
-                return "(function " + each + "($v) { return $v == null ? null : $vk($v[$ty], $virtual({ " + string.Join(", ", table) + " }, $v)); })";
+                return making.End(each, "$v == null ? null : $vk($v[$ty], $virtual({ " + string.Join(", ", table) + " }, $v))");
             }
             if (!IsTuple(type) && Underlying(type) is INamedTypeSymbol { IsAnonymousType: false } named && RecordedScript(named, EqualityRecordKey) is { } recorded)
             {
                 if (recorded.StartsWith("!", StringComparison.Ordinal)) { why = recorded.Substring(1); return "0"; }
                 return "(" + recorded + ")";
             }
-            var name = "$k" + making.Count;
-            if (!exact) making[id] = name;
+            var name = making.Start(id, "$k");
             List<(ITypeSymbol Type, string Access)> members;
             if (IsTuple(type)) members = Elements(type).Select(f => (f.Type, "." + ItemName(f))).ToList();
             else
@@ -218,8 +219,7 @@ namespace Blazor.AutoGen.Generator
                 else if (OwnKey(memberType) is { } own) parts.Add(own + "($v" + access + ")");
                 else parts.Add(memberType.IsValueType || IsString(memberType) ? "$v" + access : "$id($v" + access + ")");
             }
-            if (!exact) making.Remove(id);
-            return "(function " + name + "($v) { return $v == null ? null : $vk(" + string.Join(", ", parts) + "); })";
+            return making.End(name, "$v == null ? null : $vk(" + string.Join(", ", parts) + ")");
         }
 
         // a == b of records, record structs and tuples (whose elements are compared by ==, not Equals: NaN isn't NaN). Null for others.
@@ -266,18 +266,48 @@ namespace Blazor.AutoGen.Generator
 
         // ---------------------------------------------------------------- text
 
+        // The functions of the types a text or a key is made of, each written once however many members are of its type, and
+        // called by name (so a type may hold itself). Whole: the function asked for, with those it calls.
+        private sealed class Making
+        {
+            private readonly Dictionary<string, string> _names = new(StringComparer.Ordinal);
+            private readonly List<(string Name, string Code)> _made = new();
+            public int Depth { get; private set; }
+
+            public bool TryGetValue(string id, out string name) => _names.TryGetValue(id, out name!);
+
+            public string Start(string id, string prefix)
+            {
+                Depth++;
+                return _names[id] = prefix + _names.Count.ToString(CultureInfo.InvariantCulture);
+            }
+
+            public string End(string name, string code)
+            {
+                Depth--;
+                _made.Add((name, code));
+                return name;
+            }
+
+            public string Whole(string code) =>
+                _made.Count == 0 ? code
+                : _made.Count == 1 && _made[0].Name == code ? "(function " + code + "($v) { return " + _made[0].Code + "; })"
+                : "(() => { const " + string.Join(", ", _made.Select(m => m.Name + " = $v => " + m.Code)) + "; return " + code + "; })()";
+        }
+
         // The function that writes a value of this type as its ToString() does (null as ""), or why there's none.
         private (string? Write, string? Why) TextOf(ITypeSymbol type)
         {
             type = Closed(type);
-            var code = TextCode(type, new Dictionary<string, string>(StringComparer.Ordinal), out var why);
+            var making = new Making();
+            var code = making.Whole(TextCode(type, making, out var why));
             return why is null ? (code, null) : (null, why);
         }
 
         // An enum's value as its member's name (or its flags' names), a value without one as its number; null: see FlagsText.
         private static string? EnumText(INamedTypeSymbol e) => OneNameEach(e) ? "($v => $v == null ? \"\" : " + EnumNames(e) + "[$v] ?? $numI($v))" : FlagsText(e);
 
-        private string TextCode(ITypeSymbol type, Dictionary<string, string> making, out string? why, bool exact = false)
+        private string TextCode(ITypeSymbol type, Making making, out string? why, bool exact = false)
         {
             why = null;
             var t = Underlying(type)!;
@@ -306,40 +336,37 @@ namespace Blazor.AutoGen.Generator
                 why = $"'{type.ToDisplayString()}' has no text form in JavaScript";
                 return "0";
             }
-            var id = TypeId(t);
-            if (!exact && making.TryGetValue(id, out var known)) return known;
-            if (making.Count > 30) { why = $"'{type.ToDisplayString().Split('<')[0]}' holds types of itself without end"; return "0"; }
+            var id = TypeId(t) + (exact && Below((INamedTypeSymbol)t, _ => true) ? "!" : "");
+            if (making.TryGetValue(id, out var known)) return known;
+            if (making.Depth > 30) { why = $"'{type.ToDisplayString().Split('<')[0]}' holds types of itself without end"; return "0"; }
             if (IsTuple(t)) return Written("(", Elements(t).Select(f => ("", f.Type, "." + ItemName(f))), ")", out why);
             if (t is INamedTypeSymbol { IsAnonymousType: true } a)
                 return Written("{ ", a.GetMembers().OfType<IPropertySymbol>().Select(p => (p.Name + " = ", p.Type, Access(p))), " }", out why);
             // An object of a type others derive from (or an interface's) says which it is, and writes itself as that one does.
-            if (!exact && CanOwn && t is INamedTypeSymbol { IsGenericType: false } family && IsAppCode(family) && (family.TypeKind == TypeKind.Interface || IsDto(family) && Below(family, _ => true)))
+            if (!exact && CanOwn && t is INamedTypeSymbol { IsAnonymousType: false } family && IsAppCode(family) && (family.TypeKind == TypeKind.Interface || IsDto(family) && Below(family, _ => true)))
             {
                 var table = new List<string>();
-                making[id] = "$t" + making.Count;
+                var self = making.Start(id, "$t");
                 foreach (var each in Tagged(family).Where(x => !x.IsAbstract))
                 {
-                    if (each.IsGenericType) { why = $"'{each.Name}' derives from '{family.Name}' and is generic; write its properties"; return "0"; }
                     table.Add(Str(Tag(each)) + ": " + TextCode(each, making, out why, exact: true));
                     if (why is not null) return "0";
                 }
-                var self = making[id];
-                making.Remove(id);
-                return "(function " + self + "($v) { return $v == null ? \"\" : $virtual({ " + string.Join(", ", table) + " }, $v); })";
+                return making.End(self, "$v == null ? \"\" : $virtual({ " + string.Join(", ", table) + " }, $v)");
             }
             if (t is INamedTypeSymbol n && IsAppCode(n))
             {
+                if (!exact && Below(n, _ => true))
+                {
+                    why = $"a value of a type deriving from '{n.Name}' writes its own type's name (and a record its properties), and a JavaScript object doesn't carry its type; write its properties";
+                    return "0";
+                }
                 if (Bases(n).FirstOrDefault(b => b.GetMembers().OfType<IMethodSymbol>().Any(m => m.Name is "ToString" or "PrintMembers" && !m.IsStatic
                         && (RecordType(b) ? Handwritten(m) : m.Name == "ToString" && m.Parameters.Length == 0))) is { } own)
                 {
                     var written = own.GetMembers("ToString").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.Length == 0 && Source(m).Length > 0);
                     if (CanOwn && written is not null && OwnMethod(written, written.DeclaringSyntaxReferences[0].GetSyntax(_ct)) is { } mine) return "($v => $v == null ? \"\" : " + mine + "($v))";
                     why = $"'{own.Name}' writes itself with .NET code (ToString), which isn't in the browser; write its properties";
-                    return "0";
-                }
-                if (!exact && Below(n, _ => true))
-                {
-                    why = $"a value of a type deriving from '{n.Name}' writes its own type's name (and a record its properties), and a JavaScript object doesn't carry its type; write its properties";
                     return "0";
                 }
                 if (RecordType(n))
@@ -376,18 +403,14 @@ namespace Blazor.AutoGen.Generator
             string Written(string start, IEnumerable<(string Label, ITypeSymbol Type, string Access)> members, string end, out string? bad)
             {
                 bad = null;
-                // (In a table of a family's types, a member of one of them goes through the table again.)
-                var name = "$t" + making.Count;
-                var known = !exact || !Below((INamedTypeSymbol)t, _ => true);
-                if (known) making[id] = name;
+                var name = making.Start(id, "$t");
                 var parts = new List<string>();
                 foreach (var (label, memberType, access) in members)
                 {
                     parts.Add(label + "${" + TextCode(memberType, making, out bad) + (access[0] == '\u0003' ? "(" + access.Substring(1) + "($v))}" : "($v" + access + ")}"));
                     if (bad is not null) { bad = $"'{type.ToDisplayString()}' has '{access.TrimStart('.')}': {bad}"; return "0"; }
                 }
-                if (known) making.Remove(id);
-                return "(function " + name + "($v) { return $v == null ? \"\" : `" + start + string.Join(", ", parts) + end + "`; })";
+                return making.End(name, "$v == null ? \"\" : `" + start + string.Join(", ", parts) + end + "`");
             }
         }
 

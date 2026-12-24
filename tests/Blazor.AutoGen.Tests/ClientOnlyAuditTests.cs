@@ -42,13 +42,16 @@ public sealed class ClientOnlyAuditTests
     [InlineData("pass a comparison", "public class K { } public static void M(List<K> l) => l.Sort();")]
     [InlineData("a lambda keeps an out variable", "public static void M(string s, List<Func<int>> l) { while (int.TryParse(s, out var n)) l.Add(() => n); }")]
     [InlineData("give the out argument a variable", "public static void M(string s, int[] a) => int.TryParse(s, out a[0]);")]
-    [InlineData("add a '_ =>' arm", "public class K { } public static string M(K? k) => k switch { null => \"n\" };")]
+    [InlineData("add a '_ =>' arm", "public static string M(Action k) => k switch { null => \"n\" };")]
     [InlineData("runs the type's operators true, false and &", "public class Tri { public static bool operator true(Tri t) => true; public static bool operator false(Tri t) => false; public static Tri operator &(Tri a, Tri b) => b; } private static int One() => 1; public static string M(Tri a, Tri b) { if (a && b) return \"x\"; return \"y\"; }")]
+    [InlineData("which has its own Select", "public class Op<T>(T v) { public T V = v; public Op<U> Select<U>(Func<T, U> f) => new(f(V)); } private static int One() => 1; public static int M() => (from x in new Op<int>(1) select x + 1).V;")]
     [InlineData("Js is for markup", "public static void Del(int id) { } public static string M(List<int> l) => string.Concat(l.Select(i => $\"<button onclick='{Js.Del(i)}'>x</button>\"));")]
     [InlineData("write a lambda: (strA, strB) => string.Compare(strA, strB)", "public static void M(List<string> l) => l.Sort(string.Compare);")]
     [InlineData("with these parameters (another form of it does)", "public static bool M() => Convert.ToHexString([1, 255]) == \"01FF\";")]
     [InlineData("holds more than", "public class Rc<T> { public T? V { get; set; } public Rc<Rc<T>>? X { get; set; } } public static async Task M() { await Http.GetJson<Rc<int>>(\"u\"); }")]
     [InlineData("[JsonRequired] and no setter", "public class Rq { [JsonConstructor] public Rq(string a) { A = a; } [JsonRequired] public string A { get; } } public static async Task M() { await Http.GetJson<Rq>(\"u\"); }")]
+    [InlineData("test what an object is with 'is'", "public class Tq; public static bool M(Tq a, Tq b) => a.GetType() == b.GetType();")]
+    [InlineData("different dimensions", "public static void M(int[,] a, int[] b) { Array.Copy(a, b, 1); }")]
     public void Refused(string reason, string members)
     {
         // The types before the class, the methods in it.
@@ -1043,6 +1046,24 @@ public sealed class ClientOnlyAuditTests
 
         """, body));
 
+    // An object nothing makes with new X<T>: JSON does, new T(), default(T).
+    [Theory]
+    [InlineData("return D.Show(Fac.Mk<Msg<int>>());", "msg of 0")]
+    [InlineData("return D.Name(default(Sx<int>)) + D.Name((new Sx<bool>[1])[0]);", "sx0sxFalse")]
+    [InlineData("return D.Name(new Pg<string>().First());", "sx")]
+    [InlineData("return \"\" + Al.Tst.Is(new Msg<int>()) + Al.Tst.Is(5);", "TrueFalse")]
+    public void Objects_no_new_makes_are_known_in_other_classes(string body, string expected) => Gives(expected, With("""
+        public abstract class Msg { public string Id { get; set; } = ""; public virtual string Tx() => "msg " + Id; }
+        public class Msg<T> : Msg { public T Body { get; set; } = default!; public override string Tx() => "msg of " + Body; }
+        public interface IB { string N(); } public class Plain : IB { public string N() => "p"; }
+        public struct Sx<T> : IB { public T V { get; set; } public string N() => "sx" + V; }
+        public class Pg<T> { public List<Sx<T>> Items { get; set; } = new(); public Sx<T> First() => System.Linq.Enumerable.FirstOrDefault(Items); }
+        public static class Fac { public static T Mk<T>() where T : new() => new T(); }
+        namespace Al { using Mg = Msg<int>; public static class Tst { public static bool Is(object o) => o is Mg; } }
+        [ClientOnly] public static partial class D { public static string Show(Msg b) => b.Tx(); public static string Name(IB b) => b.N(); }
+
+        """, body));
+
     // Translating takes seconds with much code: an edit inside a method that no script can depend on doesn't start it, and any other
     // gives what a build from scratch does.
     [Fact]
@@ -1122,5 +1143,36 @@ public sealed class ClientOnlyAuditTests
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "public interface INode { string Show(); } public class Grow<A, B>(A a, B b) : INode { public string Show() => a + \"/\" + b; public INode Next() => new Grow<B, List<A>>(b, new List<A> { a }); public INode Swap() => new Grow<List<B>, A>(new List<B> { b }, a); public INode Two() => new Grow<A[], B>(new[] { a }, b); } [ClientOnly] public static partial class Ui { public static string M() { INode g = new Grow<int, string>(1, \"a\"); return g.Show(); } }", ProjectKind.BlazorWasm), out var output, out var diagnostics);
         Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
         Assert.InRange(output.SyntaxTrees.Last().ToString().Length, 1, 40_000); // (written for all there could be, 800 KB)
+    }
+
+    // A library whose types have nothing that runs when they're made has recorded that.
+    [Fact]
+    public void A_library_with_nothing_to_record_gives_no_warning()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "namespace L; public abstract class Msg { public virtual string Tx() => \"msg\"; }", ProjectKind.BlazorWasm), out var library, out _);
+        using var dll = new MemoryStream();
+        Assert.True(library.Emit(dll).Success);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "public class Mine : L.Msg { public override string Tx() => \"mine\"; } [ClientOnly] public static partial class Ui { public static string M() { L.Msg m = new Mine(); return m.Tx(); } }", ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(dll.ToArray())]), out _, out var diagnostics);
+        Assert.Empty(diagnostics);
+    }
+
+    // Twenty records, each holding three of the next ones: each one's text and key are written once, not once per way to it.
+    [Theory]
+    [InlineData("return new R0().ToString();")]
+    [InlineData("return new R0() == new R0() ? \"\" : \"x\";")]
+    [InlineData("return \"\" + new Dictionary<R0, int>().Count;")]
+    public void Linked_records_are_written_once(string body)
+    {
+        int Written(int count)
+        {
+            var records = string.Concat(Enumerable.Range(0, count).Select(i =>
+                $"public record R{i} {{ public int V {{ get; set; }} {string.Concat(Enumerable.Range(i + 1, 3).Where(k => k < count).Select(k => $"public R{k}? L{k} {{ get; set; }} "))}}} "));
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + records + App(body), ProjectKind.BlazorWasm), out var made, out var diagnostics);
+            Assert.Empty(diagnostics);
+            return made.SyntaxTrees.Skip(1).Sum(t => t.Length);
+        }
+
+        var (small, large) = (Written(10), Written(20));
+        Assert.True(large < small + 20_000, $"{small} characters for 10 records, {large} for 20");
     }
 }

@@ -161,8 +161,12 @@ namespace Blazor.AutoGen.Generator
             return FieldCode(f, init);
         }
 
+        // default, or default(T) for a member of that type; not int? A = default(int), which is 0.
+        private bool IsDefault(ExpressionSyntax value, ITypeSymbol type) => value.IsKind(SyntaxKind.DefaultLiteralExpression)
+            || value is DefaultExpressionSyntax && _model.GetTypeInfo(value, _ct).Type is { } of && SymbolEqualityComparer.Default.Equals(of, type);
+
         private string? FieldCode(IFieldSymbol f, EqualsValueClauseSyntax init) =>
-            init.Value.IsKind(SyntaxKind.DefaultLiteralExpression) || init.Value is DefaultExpressionSyntax
+            IsDefault(init.Value, f.Type)
                 ? Underlying(f.Type) is ITypeParameterSymbol ? null : Default(f.Type, null) : Value(init.Value);
 
         private bool Untranslated(IFieldSymbol f)
@@ -351,7 +355,7 @@ namespace Blazor.AutoGen.Generator
                     {
                         if (init is null) return Default(type, null);
                         Use(init.SyntaxTree);
-                        return init.Value.IsKind(SyntaxKind.DefaultLiteralExpression) || init.Value is DefaultExpressionSyntax ? Default(type, null) : DataValue(type, init.Value);
+                        return IsDefault(init.Value, type) ? Default(type, null) : DataValue(type, init.Value);
                     }));
                 }
             foreach (var state in _statics.Values.Where(s => s.Constructor is null && StaticConstructor(s.Type) is not null).ToList())

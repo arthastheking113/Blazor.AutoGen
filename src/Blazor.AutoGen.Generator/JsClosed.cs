@@ -36,7 +36,7 @@ namespace Blazor.AutoGen.Generator
             if (_closed.Count == 0) return m;
             var made = m;
             if (m.ContainingType.IsGenericType && Closed(m.ContainingType) is INamedTypeSymbol type)
-                made = type.GetMembers(m.Name).OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, m.OriginalDefinition));
+                made = type.GetMembers(m.Name).OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, m.OriginalDefinition.PartialDefinitionPart ?? m.OriginalDefinition));
             return m.IsGenericMethod ? (made.IsDefinition || made.ContainingType.IsGenericType ? made.OriginalDefinition.ContainingType.IsGenericType ? made.ConstructedFrom : made.OriginalDefinition : made.ConstructedFrom).Construct(m.TypeArguments.Select(Closed).ToArray()) : made;
         }
 
@@ -50,7 +50,11 @@ namespace Blazor.AutoGen.Generator
                     if (!SymbolEqualityComparer.Default.Equals(parameters[i], arguments[i])) map[parameters[i]] = Closed(arguments[i]);
             }
             for (var t = type; t is not null; t = t.ContainingType) Add(t.OriginalDefinition.TypeParameters, t.TypeArguments);
-            if (method is { IsGenericMethod: true }) Add(method.OriginalDefinition.TypeParameters, method.TypeArguments);
+            if (method is { IsGenericMethod: true })
+            {
+                Add(method.OriginalDefinition.TypeParameters, method.TypeArguments);
+                if (method.OriginalDefinition.PartialImplementationPart is { } written) Add(written.TypeParameters, method.TypeArguments); // (its T is another symbol)
+            }
             var saved = _closed;
             _closed = map;
             try { return translate(); }
@@ -157,6 +161,7 @@ namespace Blazor.AutoGen.Generator
         {
             return Tests.GetValue(tree, x => new HashSet<string>(x.GetRoot().DescendantNodes().SelectMany(n => n switch
                 {
+                    UsingDirectiveSyntax { Alias: not null, Name: { } real } => new[] { Last(real) }, // (o is Alias)
                     CastExpressionSyntax cast => new[] { Last(cast.Type) },
                     ForEachStatementSyntax { Type: { IsVar: false } each } => new[] { Last(each) },
                     BinaryExpressionSyntax b when b.Kind() is SyntaxKind.IsExpression or SyntaxKind.AsExpression => new[] { Last(b.Right) },

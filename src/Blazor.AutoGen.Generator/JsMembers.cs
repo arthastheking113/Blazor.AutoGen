@@ -132,7 +132,7 @@ namespace Blazor.AutoGen.Generator
             BaseParameterListSyntax? list = null;
             BlockSyntax? block = null;
             ExpressionSyntax? expression = null;
-            foreach (var d in Source(m).Select(r => r.GetSyntax(_ct)))
+            foreach (var d in Source(m).Concat(m.OriginalDefinition.PartialImplementationPart is { } written ? Source(written) : Enumerable.Empty<SyntaxReference>()).Select(r => r.GetSyntax(_ct)))
             {
                 (list, block, expression) = d switch
                 {
@@ -165,7 +165,7 @@ namespace Blazor.AutoGen.Generator
             }
             var closed = Closed(m);
             if (CantClose(closed) is { } open) { Error(node, open); return null; }
-            m = m.OriginalDefinition;
+            m = m.OriginalDefinition.PartialImplementationPart ?? m.OriginalDefinition;
             // (Where it's asked for, T may stand for something: it's written later, from its own types.)
             return OwnName(closed.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + (closed.IsGenericMethod ? "<" + string.Join(",", closed.TypeArguments.Select(TypeText)) : ""), (name, sb) => Closing(closed.ContainingType, closed, () => Apart(m.IsStatic ? null : "$this", () =>
             {
@@ -517,7 +517,8 @@ namespace Blazor.AutoGen.Generator
 
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, List<INamedTypeSymbol>> MadeAnywhere = new();
 
-        // The closed generic types that code in the browser makes: new Box<T>(x) in a method called with an int makes a Box<int>. What
+        // The closed generic types that code in the browser can have objects of: Box<T> in a method called with an int is a Box<int>, made
+        // there or not (JSON makes one for GetJson<Box<int>>, new T() and default(T) do; other types of the app's all count too). What
         // each generic type and method is used with, until nothing new comes of it. A method counts for the types it's called on (a
         // Parser<T> whose Many() makes a Parser<List<T>> has no end otherwise), but where something other than a call by name may run it.
         private List<INamedTypeSymbol> AllMade()
@@ -526,7 +527,7 @@ namespace Blazor.AutoGen.Generator
             var found = new Dictionary<string, INamedTypeSymbol>(StringComparer.Ordinal);
             var given = new Dictionary<ISymbol, (List<ITypeSymbol[]> Sets, HashSet<string> Known)>(SymbolEqualityComparer.Default); // (what a definition's T's are)
             var uses = new List<MadeUse>();
-            var noted = new HashSet<(ISymbol, ISymbol?, bool)>();
+            var noted = new HashSet<(ISymbol, ISymbol?)>();
             var unnamed = new HashSet<string>(AppTypes().SelectMany(t => t.AllInterfaces).Select(i => i.OriginalDefinition).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).SelectMany(i => i.MemberNames), StringComparer.Ordinal)
             {
                 "GetEnumerator", "GetAsyncEnumerator", "MoveNext", "MoveNextAsync", "Dispose", "DisposeAsync", "GetAwaiter", "GetResult", "Deconstruct", "Add", "Slice",
@@ -538,21 +539,20 @@ namespace Blazor.AutoGen.Generator
                 foreach (var e in node.DescendantNodes())
                 {
                     _ct.ThrowIfCancellationRequested();
-                    var makes = e is BaseObjectCreationExpressionSyntax;
-                    var symbol = makes ? model.GetTypeInfo(e, _ct).Type : e is SimpleNameSyntax ? model.GetSymbolInfo(e, _ct).Symbol : null;
+                    var symbol = e is BaseObjectCreationExpressionSyntax ? model.GetTypeInfo(e, _ct).Type : e is SimpleNameSyntax ? model.GetSymbolInfo(e, _ct).Symbol : null;
                     if (symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } made) symbol = made.ContainingType;
                     if (symbol is null) continue;
                     var within = new Lazy<List<(ISymbol Of, List<ITypeParameterSymbol> Types)>>(() => Within(model.GetEnclosingSymbol(e.SpanStart, _ct)));
                     if (symbol is IMethodSymbol m)
                     {
                         if (m.ReducedFrom is not null) m = m.GetConstructedReducedFrom() ?? m;
-                        if (Direct(m)) Use(m, Given(m.ContainingType).Concat(m.TypeArguments), false, within);
-                        else if (m.IsGenericMethod) Use(m, m.TypeArguments, false, within);
+                        if (Direct(m)) Use(m, Given(m.ContainingType).Concat(m.TypeArguments), within);
+                        else if (m.IsGenericMethod) Use(m, m.TypeArguments, within);
                     }
                     for (var t = symbol as INamedTypeSymbol ?? symbol.ContainingType; t is not null; t = t.ContainingType)
                     {
-                        if (!t.IsUnboundGenericType) Use(t, Given(t), makes && ReferenceEquals(t, symbol), within);
-                        foreach (var b in Bases(t).Skip(1)) Use(b, Given(b), false, within);
+                        if (!t.IsUnboundGenericType) Use(t, Given(t), within);
+                        foreach (var b in Bases(t).Skip(1)) Use(b, Given(b), within);
                     }
                 }
             }
@@ -571,20 +571,20 @@ namespace Blazor.AutoGen.Generator
                             var of = Definition(use.Of);
                             if (!given.TryGetValue(of, out var sets)) given[of] = sets = (new List<ITypeSymbol[]>(), new HashSet<string>(StringComparer.Ordinal));
                             if (sets.Known.Add(string.Join(",", closed.Select(ClrTypeName)))) { sets.Sets.Add(closed); more = true; if (++count >= Most) break; }
-                            if (use.Makes && use.Of is INamedTypeSymbol type && Closed(type) is INamedTypeSymbol one && !Open(one) && !found.ContainsKey(OfTypes(one))) { found[OfTypes(one)] = one; more = true; }
+                            if (use.Of is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false, IsStatic: false } type && Closed(type) is INamedTypeSymbol one && !Open(one) && !found.ContainsKey(OfTypes(one))) { found[OfTypes(one)] = one; more = true; }
                         }
                 }
             }
             finally { _closed = saved; }
             return found.Values.ToList();
 
-            void Use(ISymbol of, IEnumerable<ITypeSymbol> types, bool makes, Lazy<List<(ISymbol Of, List<ITypeParameterSymbol> Types)>> within)
+            void Use(ISymbol of, IEnumerable<ITypeSymbol> types, Lazy<List<(ISymbol Of, List<ITypeParameterSymbol> Types)>> within)
             {
                 if (!(of is IMethodSymbol x ? IsAppCode(x.ContainingType) : IsAppCode((INamedTypeSymbol)of))) return;
                 var list = types.ToArray();
                 if (list.Length == 0) return;
-                var around = makes || list.Any(Open) ? within.Value : new();
-                if (noted.Add((of, around.Count > 0 ? around[0].Of : null, makes))) uses.Add(new MadeUse(of, list, makes, around));
+                var around = list.Any(Open) ? within.Value : new();
+                if (noted.Add((of, around.Count > 0 ? around[0].Of : null))) uses.Add(new MadeUse(of, list, around));
             }
 
             // Whether only a call by its name runs a method: no override, no interface's member, nothing C# calls by itself.
@@ -604,7 +604,7 @@ namespace Blazor.AutoGen.Generator
                     var direct = s is IMethodSymbol x && Direct(x);
                     if (!direct && s is not (INamedTypeSymbol or IMethodSymbol { IsGenericMethod: true })) continue;
                     var types = (direct || s is INamedTypeSymbol ? Given((s as INamedTypeSymbol ?? s.ContainingType).OriginalDefinition) : Enumerable.Empty<ITypeSymbol>())
-                        .Concat(s is IMethodSymbol m ? ((IMethodSymbol)Definition(m)).TypeParameters : Enumerable.Empty<ITypeSymbol>()).OfType<ITypeParameterSymbol>().ToList();
+                        .Concat(s is IMethodSymbol m ? m.TypeParameters : Enumerable.Empty<ITypeSymbol>()).OfType<ITypeParameterSymbol>().ToList();
                     if (types.Count > 0) around.Add((Definition(s), types));
                     if (direct || s is INamedTypeSymbol) break;
                 }
@@ -634,11 +634,10 @@ namespace Blazor.AutoGen.Generator
 
         private sealed class MadeUse
         {
-            public MadeUse(ISymbol of, ITypeSymbol[] types, bool makes, List<(ISymbol Of, List<ITypeParameterSymbol> Types)> within) => (Of, Types, Makes, Within) = (of, types, makes, within);
+            public MadeUse(ISymbol of, ITypeSymbol[] types, List<(ISymbol Of, List<ITypeParameterSymbol> Types)> within) => (Of, Types, Within) = (of, types, within);
 
             public readonly ISymbol Of;
             public readonly ITypeSymbol[] Types;
-            public readonly bool Makes;
             public readonly List<(ISymbol Of, List<ITypeParameterSymbol> Types)> Within;
             public int Done; // (how many of the sets around it were taken)
         }

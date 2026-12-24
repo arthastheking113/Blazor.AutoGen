@@ -24,6 +24,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Convert.ToInt32(double)"] = "$toInt32({0})",
             ["System.Convert.ToInt32(float)"] = "$toInt32({0})",
             ["System.Convert.ToInt32(string, int)"] = "$fromBase({0}, {1}, 32)",
+            ["System.Convert.ToByte(string, int)"] = "(($s, $b) => { const $n = $fromBase($s, $b, 32); if ($n < 0 && $b === 10) throw new Error(\"The string was being parsed as an unsigned number and could not have a negative sign.\"); if ($n < 0 || $n > 255) throw $tooBig(\"Byte\"); return $n; })({0}, {1})",
             ["System.Convert.ToString(int, int)"] = "$toBase({0}, {1}, 32)",
             ["System.Convert.ToHexString(byte[])"] = "$notNull({0}, \"inArray\").map($b => $b.toString(16).padStart(2, \"0\")).join(\"\").toUpperCase()",
             ["System.Convert.FromHexString(string)"] = "$fromHex({0})",

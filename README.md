@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,145 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,168 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1771,6 +1771,9 @@ type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfTy
 project work the same, its internal and private members included: that project's DLL carries its data types' code for this (see below), unless
 integers there throw when they overflow (`<CheckForOverflowUnderflow>`). Build that project with the same version of Blazor.AutoGen:
 what an older one recorded is used where it still means the same, and is a build error where it doesn't.
+A `[ClientOnly]` class of a library is translated when the library is built, so it knows that project's types only: give it an object of a class
+your app derives from the library's, and the overrides your app adds aren't found there. Put such code in an ordinary static class: that's
+translated where it's used, and knows them all.
 
 Your own exceptions carry what they add: properties, methods, and what their constructors do. Events (with `add` and `remove` of your own too),
 combined delegates, setters that run code, your own `Equals` and `GetHashCode` in every collection and LINQ method that compares, comparers you write,

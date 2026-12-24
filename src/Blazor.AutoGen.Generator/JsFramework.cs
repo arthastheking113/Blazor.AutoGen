@@ -188,9 +188,14 @@ namespace Blazor.AutoGen.Generator
             if (Item(receiver ?? given[0]) is not { } item) return null;
             var copy = IsStructDto(item) ? "$v => " + Copy(item, "$v") : null;
             var self = receiver is null ? "" : "$self(" + Expr(receiver) + ")";
+            // An array of more dimensions: its items are in .a, row by row, as Copy counts them.
+            int Rank(ExpressionSyntax e) => _model.GetTypeInfo(e, _ct).Type is IArrayTypeSymbol a ? a.Rank : 1;
+            var rank = Rank(receiver ?? given[0]);
+            if (rank > 1 && m.Name == "Clone") return "(($g) => new $Grid($g.d, $g.a" + (copy is null ? ".slice()" : ".map(" + copy + ")") + "))(" + self + ")";
+            if (m.Name == "Copy" && Rank(given[m.Parameters.Length == 3 ? 1 : 2]) != rank || rank > 1 && m.Name == "CopyTo") return Error(inv, "arrays of different dimensions aren't copied to each other: .NET throws a RankException");
             if (m.Name == "Clone") return self + (copy is null ? ".slice()" : ".map(" + copy + ")");
             if (m.Name == "Resize") return "$resize(" + RefArgument(given[0], inv) + ", " + Expr(given[1]) + ", () => " + Wrap(Default(item, inv)) + ")";
-            var args = given.Select(g => Expr(g)).ToList();
+            var args = given.Select(g => Expr(g) is var each && Rank(g) > 1 ? Wrap(each) + "?.a" : each).ToList();
             // from, its start, to, its start, how many (null: all)
             var (to, moves) = (m.IsStatic, args.Count) switch
             {
