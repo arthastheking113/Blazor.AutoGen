@@ -234,8 +234,8 @@ namespace Blazor.AutoGen.Generator
         {
             if (d.Name == "HasFlag" && inv.Expression is MemberAccessExpressionSyntax { Expression: var value } && ArgumentSyntaxFor(operation, 0) is { } flag)
             {
-                var type = _model.GetTypeInfo(value, _ct).Type;
-                if (IntRange(type) is null || !SymbolEqualityComparer.Default.Equals(type, _model.GetTypeInfo(flag, _ct).Type)) return Error(inv, "HasFlag works on an enum of int or smaller here, with a flag of the same enum");
+                var type = _model.GetTypeInfo(value, _ct).Type is { } enumeration ? Closed(enumeration) : null;
+                if (IntRange(type) is null || !SymbolEqualityComparer.Default.Equals(type, _model.GetTypeInfo(flag, _ct).Type is { } flags ? Closed(flags) : null)) return Error(inv, "HasFlag works on an enum of int or smaller here, with a flag of the same enum");
                 return "(($v, $f) => ($v & $f) === ($f | 0))(" + Expr(value) + ", " + Expr(flag) + ")";
             }
             if (d.IsGenericMethod && Closed(m.TypeArguments[0]) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e && IntRange(e) is not null)
@@ -304,9 +304,11 @@ namespace Blazor.AutoGen.Generator
             if (receiver is TypeOfExpressionSyntax of && _model.GetTypeInfo(of.Type, _ct).Type is { } written) return Closed(written) is INamedTypeSymbol n ? Str(n.MetadataName) : Error(node, "only a class's, a struct's or an enum's name can be asked for");
             if (receiver is not InvocationExpressionSyntax asked || _model.GetSymbolInfo(asked, _ct).Symbol is not IMethodSymbol { Name: "GetType", Parameters.Length: 0, IsStatic: false } get || !(get.ContainingType.SpecialType == SpecialType.System_Object || IsException(get.ContainingType))) return null;
             var value = (asked.Expression as MemberAccessExpressionSyntax)?.Expression; // (null: this object's own)
-            if ((value is null ? asked.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } here ? _model.GetDeclaredSymbol(here, _ct) : null : _model.GetTypeInfo(value, _ct).Type) is not ITypeSymbol given || IsNullable(given) || value is null && _self is null) return null;
-            var type = Closed(given);
-            string Object() => value is null ? _self! : Expr(value);
+            var bound = asked.Expression is MemberBindingExpressionSyntax; // x?.GetType()
+            if (bound ? _binding is null || _bindingType is null : value is null && asked.Expression is not SimpleNameSyntax) return null;
+            if ((bound ? _bindingType : value is null ? asked.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } here ? _model.GetDeclaredSymbol(here, _ct) : null : _model.GetTypeInfo(value, _ct).Type) is not ITypeSymbol given || IsNullable(given) || !bound && value is null && _self is null) return null;
+            var type = Closed(given).WithNullableAnnotation(NullableAnnotation.None);
+            string Object() => bound ? _binding! : value is null ? _self! : Expr(value);
             if (IsException(type)) return "$xt($self(" + Object() + ")).split(\".\").pop()";
             if (type is INamedTypeSymbol app && IsAppCode(app) && (IsDto(app) || app.TypeKind == TypeKind.Interface))
             {

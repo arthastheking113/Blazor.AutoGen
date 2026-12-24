@@ -169,8 +169,9 @@ namespace Blazor.AutoGen.Generator
         private static readonly ConditionalWeakTable<MetadataReference, Tuple<ParseOptions?, List<(string Name, string Code, SyntaxTree Tree)>>> Parsed = new();
 
         /// <summary>
-        /// The compilation with the recorded types of the projects it references as its own; none when they recorded none. Then
+        /// The compilation with the recorded types of the projects it references as its own; none when they recorded none. First
         /// one where those are all it sees of these projects: an extension method would be there twice, and C# take neither.
+        /// Then one with what they didn't record too.
         /// </summary>
         /// <param name="framework">The framework's types to add, whose code is in ClientFramework.</param>
         public static IReadOnlyList<Compilation> With(Compilation compilation, IReadOnlyCollection<string> framework, CancellationToken ct)
@@ -184,6 +185,13 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
+        /// <summary>Lets go of a compilation's merged ones (see JsTranslator.Forget).</summary>
+        public static void Forget(Compilation compilation)
+        {
+            JsTranslator.Forget(compilation);
+            Compilations.Remove(compilation);
+        }
+
         private static readonly ConditionalWeakTable<Compilation, Compilation> Originals = new();
 
         /// <summary>What a compilation with framework types written again was made from; null for another.</summary>
@@ -194,7 +202,8 @@ namespace Blazor.AutoGen.Generator
             var options = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
             var trees = new List<SyntaxTree>();
             var from = new List<MetadataReference>();
-            var known = new Dictionary<string, List<string>>(StringComparer.Ordinal); // (a type's name, and its code: one tree, or a partial one's)
+            var known = new Dictionary<string, List<(string Code, SyntaxTree Tree)>>(StringComparer.Ordinal); // (a type's name, and its code: one tree, or a partial one's)
+            var notes = new Notes();
             foreach (var reference in compilation.References)
             {
                 ct.ThrowIfCancellationRequested();
@@ -217,17 +226,19 @@ namespace Blazor.AutoGen.Generator
                         if (!own.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).Select(n => Read(n, ct).Code).OrderBy(x => x, StringComparer.Ordinal)
                                 .SequenceEqual(type.Select(t => t.Code).OrderBy(x => x, StringComparer.Ordinal))) others.Add(type.Key);
                     }
-                    else if (!known.TryGetValue(type.Key, out var first)) { known[type.Key] = type.Select(t => t.Code).ToList(); mine.AddRange(type.Select(t => t.Tree)); }
-                    else if (!first.SequenceEqual(type.Select(t => t.Code))) others.Add(type.Key);
+                    else if (!known.TryGetValue(type.Key, out var first)) { known[type.Key] = type.Select(t => (t.Code, t.Tree)).ToList(); mine.AddRange(type.Select(t => t.Tree)); }
+                    else if (!first.Select(t => t.Code).SequenceEqual(type.Select(t => t.Code))) others.Add(type.Key);
+                    else foreach (var t in first) notes.In(t.Tree).Add(assembly.Name);
                 }
-                if (others.Count > 0) NoteClashes(mine, others, parsed.Item2.Where(t => others.Contains(t.Name)).Select(t => t.Tree), ct);
+                if (others.Count > 0) NoteClashes(notes, mine, others, parsed.Item2.Where(t => others.Contains(t.Name)).Select(t => t.Tree), ct);
                 trees.AddRange(mine);
                 if (mine.Count > 0) from.Add(reference);
             }
             if (trees.Count == 0 && framework.Count == 0) return new List<Compilation>();
             var merged = compilation.AddSyntaxTrees(trees.Concat(framework.Select(f => CSharpSyntaxTree.ParseText(ClientFramework.Code(f), options, PathPrefix + ClientFramework.Project + "/" + f, Encoding.UTF8, ct))));
             var made = new List<Compilation> { merged };
-            if (from.Count > 0) made.Add(from.Aggregate(merged, (c, r) => c.ReplaceReference(r, r.WithAliases(new[] { "BlazorAutoGenCompiled" }))));
+            if (from.Count > 0) made.Insert(0, from.Aggregate(merged, (c, r) => c.ReplaceReference(r, r.WithAliases(new[] { "BlazorAutoGenCompiled" }))));
+            foreach (var m in made) Noted.Add(m, notes);
             if (framework.Count > 0) foreach (var m in made) Originals.Add(m, compilation);
             return made;
         }
@@ -254,23 +265,52 @@ namespace Blazor.AutoGen.Generator
         /// <summary>Whether a project's recorded code is compiled with overflow checks there.</summary>
         public static bool IsChecked(SyntaxTree tree) => Checked.TryGetValue(tree, out _);
 
-        private static readonly ConditionalWeakTable<SyntaxTree, string> Clashes = new();
+        // What's known of a compilation's recorded code: the projects that have a tree's type too, the same; and the names of the types
+        // that others here have too, which another tree of its project can't be told from.
+        private sealed class Notes
+        {
+            public readonly Dictionary<SyntaxTree, HashSet<string>> Projects = new();
+            public readonly Dictionary<SyntaxTree, Dictionary<string, string>> Clashing = new();
+            public readonly System.Collections.Concurrent.ConcurrentDictionary<SyntaxTree, string> Clashes = new();
+            public HashSet<string> In(SyntaxTree tree) => Projects.TryGetValue(tree, out var found) ? found : Projects[tree] = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        private static readonly ConditionalWeakTable<Compilation, Notes> Noted = new();
+
+        /// <summary>Whether a project compiles the file a tree's type is from too.</summary>
+        public static bool IsIn(Compilation compilation, SyntaxTree tree, string project) => Noted.TryGetValue(compilation, out var notes) && notes.Projects.TryGetValue(tree, out var projects) && projects.Contains(project);
 
         /// <summary>Why recorded code can't be translated here: it names a type of its project's that another here has too; null when it can.</summary>
-        public static string? Clash(SyntaxTree tree) => Clashes.TryGetValue(tree, out var why) ? why : null;
+        public static string? Clash(Compilation compilation, SyntaxTree tree, CancellationToken ct)
+        {
+            if (!Noted.TryGetValue(compilation, out var notes) || !notes.Clashing.TryGetValue(tree, out var names)) return null;
+            return notes.Clashes.GetOrAdd(tree, _ => Find()) is { Length: > 0 } why ? why : null;
 
-        private static void NoteClashes(List<SyntaxTree> trees, List<string> types, IEnumerable<SyntaxTree> declared, CancellationToken ct)
+            string Find()
+            {
+                var model = JsTranslator.ModelIn(compilation, tree);
+                foreach (var name in tree.GetRoot(ct).DescendantNodes().OfType<SimpleNameSyntax>())
+                {
+                    if (!names.TryGetValue(name.Identifier.ValueText, out var type)) continue;
+                    // (string.Join isn't an extension method Join, nor a property Status an enum.)
+                    var symbol = model.GetSymbolInfo(name, ct).Symbol;
+                    if (symbol is not null and not IMethodSymbol { MethodKind: MethodKind.ReducedExtension }
+                        && !((symbol as INamedTypeSymbol ?? (symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } || symbol.IsStatic ? symbol.ContainingType : null)) is { } named && names.ContainsValue(Name(named.OriginalDefinition)))) continue;
+                    return $"it uses '{type}', and another project here has a type of that name too: the script can't tell them apart; rename one";
+                }
+                return "";
+            }
+
+            static string Name(INamedTypeSymbol t) => t.ContainingType is { } outer ? Name(outer) + "+" + t.MetadataName : t.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() + "." + t.MetadataName : t.MetadataName;
+        }
+
+        private static void NoteClashes(Notes notes, List<SyntaxTree> trees, List<string> types, IEnumerable<SyntaxTree> declared, CancellationToken ct)
         {
             // (By its name, or for its extension methods by theirs.)
             var names = types.GroupBy(t => t.Substring(t.LastIndexOf('.') + 1).Split('`')[0]).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
             foreach (var m in declared.SelectMany(t => t.GetRoot(ct).DescendantNodes().OfType<MethodDeclarationSyntax>()))
                 if (m.ParameterList.Parameters.FirstOrDefault()?.Modifiers.Any(SyntaxKind.ThisKeyword) == true && !names.ContainsKey(m.Identifier.ValueText)) names[m.Identifier.ValueText] = types.First(t => t.EndsWith(((TypeDeclarationSyntax)m.Parent!).Identifier.ValueText, StringComparison.Ordinal));
-            foreach (var tree in trees)
-            {
-                var used = tree.GetRoot(ct).DescendantTokens().FirstOrDefault(t => t.IsKind(SyntaxKind.IdentifierToken) && names.ContainsKey(t.ValueText));
-                Clashes.Remove(tree);
-                if (used.RawKind != 0) Clashes.Add(tree, $"it uses '{names[used.ValueText]}', and another project here has a type of that name too: the script can't tell them apart; rename one");
-            }
+            foreach (var tree in trees) notes.Clashing[tree] = names;
         }
 
         /// <summary>The project a tree's code was recorded by; null for this project's own.</summary>

@@ -81,7 +81,7 @@ namespace Blazor.AutoGen.Generator
                 foreach (var body in pending)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var model = compilation.GetSemanticModel(body.SyntaxTree);
+                    var model = JsTranslator.ModelIn(compilation, body.SyntaxTree);
                     foreach (var name in body.DescendantNodes().OfType<SimpleNameSyntax>())
                     {
                         if (model.GetSymbolInfo(name, ct).Symbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ReducedExtension, IsGenericMethod: true } m || !IsClientOnly(m.ContainingType)) continue;
@@ -99,7 +99,7 @@ namespace Blazor.AutoGen.Generator
                         Key = key, Name = m.Name + "__bag" + found.Count, Js = m.Name + "$" + (found.Count + 1), Origin = declaration.SyntaxTree, Definition = m.OriginalDefinition,
                         With = string.Join(", ", m.OriginalDefinition.TypeParameters.Select((p, i) => p.Name + " = " + m.TypeArguments[i].ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat))),
                     };
-                    made.Tree = JsTranslator.Written(declaration, made.Name, m, compilation.GetSemanticModel(declaration.SyntaxTree), ct);
+                    made.Tree = JsTranslator.Written(declaration, made.Name, m, JsTranslator.ModelIn(compilation, declaration.SyntaxTree), ct);
                     found[key] = made;
                     added.Add(made);
                 }
@@ -239,7 +239,7 @@ namespace Blazor.AutoGen.Generator
                     continue;
                 }
                 var original = i.Origin.GetRoot(_ct);
-                var originalModel = _compilation.GetSemanticModel(i.Origin);
+                var originalModel = ModelIn(_compilation, i.Origin);
                 foreach (var call in declaration.DescendantNodes().OfType<InvocationExpressionSyntax>())
                 {
                     if (call.GetAnnotations(OriginKind).Select(a => a.Data).FirstOrDefault()?.Split(',') is not { Length: 2 } at) continue;

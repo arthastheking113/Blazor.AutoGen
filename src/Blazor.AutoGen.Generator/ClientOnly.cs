@@ -91,7 +91,7 @@ namespace Blazor.AutoGen.Generator
             foreach (var merged in ClientSources.With(compilation, framework, ct))
             {
                 if (!translation.Any(d => d.Id == Diagnostics.NotTranslatable.Id)) break;
-                var here = methods.SelectMany(m => m.DeclaringSyntaxReferences).Select(r => r.GetSyntax(ct)).Select(s => merged.GetSemanticModel(s.SyntaxTree).GetDeclaredSymbol(s, ct)).OfType<IMethodSymbol>()
+                var here = methods.SelectMany(m => m.DeclaringSyntaxReferences).Select(r => r.GetSyntax(ct)).Select(s => JsTranslator.ModelIn(merged, s.SyntaxTree).GetDeclaredSymbol(s, ct)).OfType<IMethodSymbol>()
                     .Where(m => m.PartialImplementationPart is null).ToList();
                 if (here.Count > 0)
                 {

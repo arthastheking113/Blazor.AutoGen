@@ -1548,4 +1548,126 @@ public sealed partial class ClientOnlySameTests
             return o + b.IsCancellationRequested + t.IsCancellationRequested + await first + await next + await s.Go("c");
         }
         """);
+
+    // Variance, tuples' names, tests of a T, switch over an interface: which class an object is.
+    private const string What_an_objects_type_saysTypes = """
+        public class A { public virtual string N => "A"; } public class B : A { public override string N => "B"; }
+        public interface IOut<out T> { T Get(); } public class BSrc : IOut<B> { public B Get() => new(); } public class ASrc : IOut<A> { public A Get() => new(); }
+        public record Ev(int X); public record Click(int Y) : Ev(Y); public interface IHandle<in T> { string On(T e); } public class OnClick : IHandle<Click> { public string On(Click e) => "c" + e.Y; } public class LogAll : IHandle<Ev> { public string On(Ev e) => "l" + e.X; }
+        public interface ICol<T> { string Head { get; } } public class Col<T, V>(string h, Func<T, V> f) : ICol<T> { public string Head => h; public V F(T x) => f(x); }
+        public class TextCol<T>(Func<T, string> f) : ICol<T> { public string Head => "text"; public string F(T x) => f(x); } public class Tb<T>(params ICol<T>[] cs) { public string R() => string.Join(",", cs.Select(c => c.Head)); }
+        public interface IShape; public class Sq(int x) : IShape { public int X = x; } public class Ci(int x) : IShape { public int X = x; } public record struct Tri(int A) : IShape;
+        public interface IEvt; public record Added(int Id) : IEvt; public record Gone(string W) : IEvt;
+        [Flags] public enum Fl { None, A = 1, B = 2 }
+        public static class Bus { public static string Get<T>(IEvt e) where T : class, IEvt => (e is T ? "yes" : "no") + (e is T t ? t.ToString() : "-") + ((e as T) is null); public static string Sw<T>(IEvt e) where T : class, IEvt { switch (e) { case T t: return "T" + t; default: return "d"; } } public static int Cnt<T>(IEnumerable<IEvt> l) where T : IEvt => l.OfType<T>().Count(); public static T Cst<T>(IEvt e) where T : class, IEvt => (T)e; public static bool Hf<T>(T v, T f) where T : struct, Enum => v.HasFlag(f); }
+        public interface IObs { string P(); } public class Oa : IObs { public string P() => "a"; } public class Ob : IObs { public string P() => "b"; } public class Subj { private readonly List<IObs> _o = new(); public void Add(IObs o) => _o.Add(o); public bool Rem(IObs o) => _o.Remove(o); public string All() => string.Concat(_o.Select(x => x.P())); public int Ix(IObs o) => _o.IndexOf(o); public bool Has(IObs o) => _o.Contains(o); }
+        """;
+
+    [Theory]
+    [InlineData("covariant", """
+        foreach (var x in new IOut<A>[] { new ASrc(), new BSrc() }) L(x.Get().N);
+        """)]
+    [InlineData("contravariant", """
+        L(string.Join(",", new List<IHandle<Click>> { new OnClick(), new LogAll() }.Select(h => h.On(new Click(3)))));
+        """)]
+    [InlineData("named tuple", """
+        L(new Tb<(string N, int P)>(new TextCol<(string N, int P)>(x => x.N), new Col<(string N, int P), int>("p", x => x.P)).R());
+        """)]
+    [InlineData("named tuple only", """
+        L(new Tb<(string N, int P)>(new Col<(string N, int P), int>("p", x => x.P)).R());
+        """)]
+    [InlineData("switch stmt", """
+        foreach (IShape s in new IShape[] { new Sq(1), new Ci(2), new Tri(3) }) switch (s) { case Sq q: L("s" + q.X); break; case Ci { X: > 1 } c: L("c" + c.X); break; case Tri t: L("t" + t.A); break; case null: L("n"); break; default: L("?"); break; }
+        """)]
+    [InlineData("T tests", """
+        IEvt e = new Added(1); L(Bus.Get<Added>(e) + Bus.Get<Gone>(e) + Bus.Sw<Added>(e) + Bus.Sw<Gone>(e) + Bus.Cnt<Added>([e, new Gone("x"), e]) + Bus.Cst<Added>(e).Id); L("" + Bus.Hf(Fl.A | Fl.B, Fl.B) + Bus.Hf(Fl.A, Fl.B)); try { Bus.Cst<Gone>(e); } catch (InvalidCastException) { L("ice"); }
+        """)]
+    [InlineData("iface eq", """
+        IObs a = new Oa(), b = new Ob(), a2 = new Oa(); L("" + (a == b) + (a == a) + (a != a2) + (a.Equals(a2))); var s = new Subj(); s.Add(a); s.Add(b); L("" + s.Rem(a2) + s.Rem(a) + s.All() + s.Ix(b) + s.Has(a) + s.Has(b));
+        """)]
+    [InlineData("struct test", """
+        IShape s = new Tri(4); L((s is Tri) + "" + (s is Tri { A: 4 }) + (s switch { Tri t => t.A, Sq q => q.X, _ => 0 }));
+        """)]
+    [InlineData("timers", """
+        try { new CancellationTokenSource(-2); } catch (ArgumentOutOfRangeException x) { L(x.Message); } var c = new CancellationTokenSource(); try { c.CancelAfter(-2); } catch (ArgumentOutOfRangeException x) { L(x.Message); } M(() => { Task.Delay(TimeSpan.FromMilliseconds(-5)); return "x"; }); M(() => { Task.Delay(-5); return "x"; }); M(() => { c.CancelAfter(TimeSpan.FromMilliseconds(-5)); return "x"; }); M(() => { new CancellationTokenSource(TimeSpan.FromMilliseconds(-5)); return "x"; });
+        """)]
+    public void What_an_objects_type_says_run_as_in_dotnet(string name, string body) => SameElsewhere(name, What_an_objects_type_saysTypes, body);
+
+    // An IComparer of a type without an order; using var of an IDisposable; x?.GetType().
+    private const string Your_own_comparers_and_what_a_using_holdsTypes = """
+        public class D : IDisposable { public static int N; public void Dispose() => N++; public static IDisposable Make() => new D(); } public class An { } public class Dg : An { } public class Rect(int w, int h) { public int W => w; public void Deconstruct(out int a, out int b) { a = w; b = h; } }
+        public record P1(int Id, string Name, int Stock); public class ByStock : IComparer<P1> { public int Compare(P1? a, P1? b) => a!.Stock.CompareTo(b!.Stock); }
+        """;
+
+    [Theory]
+    [InlineData("using var", """
+        { using var d = D.Make(); L("in"); } using (var d = D.Make()) { L("in2"); } L("" + D.N);
+        """)]
+    [InlineData("gettype", """
+        An? a = new Dg(); L(a?.GetType().Name ?? "-"); a = null; L(a?.GetType().Name ?? "-"); var ex = new Exception("x", new ArgumentException("y")); L(ex.InnerException?.GetType().Name ?? "-"); L(ex.InnerException?.InnerException?.GetType().Name ?? "none");
+        """)]
+    [InlineData("comparer own", """
+        P1[] p = [new(1, "a", 3), new(2, "b", 1), new(3, "c", 2)]; var data = p.ToList(); L(string.Join(",", data.OrderBy(x => x, new ByStock()).Select(x => x.Id)) + string.Join(",", data.Order(new ByStock()).Select(x => x.Id)) + data.Max(new ByStock())!.Id + data.MaxBy(x => x, new ByStock())!.Id + string.Join(",", data.Order(Comparer<P1>.Create((a, b) => b.Id - a.Id)).Select(x => x.Id))); Array.Sort(p, new ByStock()); L(string.Join(",", p.Select(x => x.Id))); L(string.Join(",", data.OrderDescending(new ByStock()).Select(x => x.Id)));
+        """)]
+    [InlineData("comparer set", """
+        var s = new SortedSet<P1>(new ByStock()) { new(1, "a", 3), new(2, "b", 1) }; L(string.Join(",", s.Select(x => x.Id)) + s.Min!.Id);
+        """)]
+    public void Your_own_comparers_and_what_a_using_holds_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Your_own_comparers_and_what_a_using_holdsTypes, body);
+
+    // What a lambda in a field or a generic local function declares; structs through interfaces; static constructors; null dates as JSON.
+    private const string Code_written_out_more_than_onceTypes = """
+        public class Opt { public Func<string, int> Parse = s => int.TryParse(s, out var n) ? n : 0; public Func<string, int> P2 { get; set; } = s => { var ok = int.TryParse(s, out var n); return ok ? n : 0; }; public Func<int?, string> F3 = v => v is { } k ? "k" + k : "n"; public Func<int, string> F4 { get; init; } = v => { switch (v) { case var t when t > 2: return "b" + t; default: return "s"; } }; } public class Opt2 : Opt { public Func<string, bool> Q = s => s.Split(',') is [var a, ..] && a == "x"; }
+        public interface IInc { int Go(); int Pr => Go() + 1; } public readonly record struct W(int N) : IInc { public int Go() => N; } public struct Wm : IInc { public int N; public int Go() => ++N; } public class Wc : IInc { public int Go() => 9; }
+        public interface IM<T> { T Merge(T o); } public record struct Mo(int A) : IM<Mo> { public Mo Merge(Mo o) => new(A + o.A); } public class St<T>(T x) where T : IInc { public T X = x; public int R() => X.Go() + X.Go(); }
+        public static class Gx { public static int G<T>(this T t) where T : IInc => t.Go(); public static T Fold<T>(IEnumerable<T> l, T z) where T : IM<T> { foreach (var x in l) z = z.Merge(x); return z; } public static int Rf<T>(ref T t) where T : IInc => t.Go() + t.Go(); }
+        public class Tk { public static readonly Tk Red = new("r"), Blue = new("b"); static int _n; public int Id; public string N; Tk(string n) { N = n; Id = ++_n; } public static int Count => _n; public static Tk Mk(string s) => new(s); }
+        public static class Sa { public static int A = Next(); static int _c; static int Next() => ++_c; public static int C => _c; } public static class Sb { public static string T = Mk(); static string? _s; static List<int>? _l; static string Mk() { _s = "m"; (_l ??= new()).Add(1); return "t"; } public static string All => T + _s + _l?.Count; }
+        public static class Rates { static readonly Dictionary<string, int> _m = new(); public static readonly int Base = Load(); static int Load() { _m["b"] = 5; return 7; } static Rates() { _m["x"] = _m.Count + Base; } public static int Get(string k) => _m[k]; }
+        public class A1 { public DateTimeOffset? Of { get; set; } public Dictionary<string, DateTimeOffset?> D { get; set; } = new() { ["a"] = null }; public DateTimeOffset?[] R { get; set; } = [null]; } public record R1(int Id, string Name); public record R2(int Id, string Name, long Q) : R1(Id, Name); public class P3 { public int X; } public class Cmp : IComparer<P3> { public int Compare(P3? a, P3? b) => a!.X - b!.X; }
+        """;
+
+    [Theory]
+    [InlineData("opt", """
+        L(new Opt().Parse("1") + new Opt().Parse("x") + "" + new Opt().P2("5") + new Opt().P2("z") + new Opt().F3(3) + new Opt().F3(null) + new Opt().F4(5) + new Opt().F4(1)); L("" + new Opt2().Q("x,y") + new Opt2().Parse("7")); int Lf() { var o = new Opt(); return o.P2("8"); } L("" + Lf());
+        """)]
+    [InlineData("local gen", """
+        static string F<T>(T x) { if (int.TryParse(x + "", out var n)) return "n" + n; var (a, b) = (1, x); if (x is var r && r is not null) return "no" + r + a + b; return "-"; } L(F(1) + F("a") + F(2.5));
+        """)]
+    [InlineData("struct gen", """
+        static int G<T>(T t) where T : IInc => t.Go() + t.Pr; L("" + G(new W(4)) + new W(5).G() + new[] { new W(4), new W(6) }.Cast<IInc>().Sum(x => x.Go()) + new St<W>(new W(3)).R() + G(new Wc()) + new Wc().G());
+        """)]
+    [InlineData("struct gen mut", """
+        var w = new Wm { N = 1 }; L("" + Gx.Rf(ref w) + w.N + w.G() + w.N + new St<Wm>(w).R() + w.N); L("" + Gx.Fold([new Mo(1), new Mo(2)], new Mo(5)).A); IInc b = w; L("" + b.Go() + b.Go() + w.N);
+        """)]
+    [InlineData("static ctor", """
+        L(Rates.Get("x") + "" + Rates.Get("b"));
+        """)]
+    [InlineData("json dto null", """
+        L(System.Text.Json.JsonSerializer.Serialize(new A1())); L(System.Text.Json.JsonSerializer.Serialize(new A1 { Of = new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.FromHours(2)) }));
+        """)]
+    [InlineData("parse sep", """
+        L("" + DateTime.TryParseExact("31/12/2024", "dd/MM/yyyy", null, DateTimeStyles.None, out var d) + d.Day + DateTime.TryParseExact("10:30", "HH:mm", null, DateTimeStyles.None, out var e) + e.Minute + TimeOnly.TryParseExact("10:30", "HH:mm", null, DateTimeStyles.None, out var t) + t.Hour + DateTime.TryParseExact("31.12.2024", "dd/MM/yyyy", null, DateTimeStyles.None, out _) + DateTime.TryParseExact("31-12-2024", "dd/MM/yyyy", null, DateTimeStyles.None, out _));
+        """)]
+    [InlineData("list enumerator", """
+        var l = new List<int> { 1, 2, 3 }; using var e = l.GetEnumerator(); L("" + e.MoveNext() + e.Current); l.Clear(); try { e.MoveNext(); } catch (InvalidOperationException x) { L(x.Message); }
+        """)]
+    [InlineData("base deconstruct", """
+        var r2 = new R2(1, "q", 3); L("" + (r2 is (1, "q")) + (r2 is (1, _, 3)));
+        """)]
+    [InlineData("comparer", """
+        P3[] a = [new() { X = 3 }, new() { X = 1 }]; L(string.Join(",", a.Order(new Cmp()).Select(p => p.X)) + a.Max(new Cmp())!.X + string.Join(",", a.OrderBy(x => x, new Cmp()).Select(p => p.X)));
+        """)]
+    public void Code_written_out_more_than_once_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Code_written_out_more_than_onceTypes, body);
+
+    // A counter below the fields whose constructors count.
+    private const string Statics_without_an_initializer_keep_what_they_haveTypes = """
+        public class Tk { public static readonly Tk Red = new("r"), Blue = new("b"); static int _n; public int Id; public string N; Tk(string n) { N = n; Id = ++_n; } public static int Count => _n; public static Tk Mk(string s) => new(s); }
+        public static class Sa { public static readonly int A = Next(); static int _c; static int Next() => ++_c; public static int C => _c; } public static class Sb { public static readonly string T = Mk(); static string? _s; static List<int>? _l; static string Mk() { _s = "m"; (_l ??= new()).Add(1); return "t"; } public static string All => T + _s + _l?.Count; }
+        """;
+
+    [Theory]
+    [InlineData("static order", """
+        L($"{Tk.Blue.Id} {Tk.Count} {Tk.Mk("z").Id}"); L("" + Sa.A + Sa.C); L(Sb.All);
+        """)]
+    public void Statics_without_an_initializer_keep_what_they_have_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Statics_without_an_initializer_keep_what_they_haveTypes, body);
 }

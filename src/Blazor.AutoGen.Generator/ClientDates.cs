@@ -193,8 +193,8 @@ namespace Blazor.AutoGen.Generator
                     if (l === "K") { n = 1; if (s[at] === "Z") { at++; z = true; off = 0; break; } if (!/[+-]/.test(s[at] ?? "")) break; }
                     const g = s[at++]; if (g !== "+" && g !== "-") throw no(); const hh = num(l === "K" || n > 1 ? 2 : 1, 2); let mm = 0; if (l === "K" || n > 2) { lit(":"); mm = num(2, 2); } if (hh > 14 || mm > 59) throw no(); off = (hh * 60 + mm) * (g === "-" ? -1 : 1); break;
                   }
-                  case ":": n = 1; lit(c.ts); break;
-                  case "/": n = 1; lit(c.ds); break;
+                  case ":": n = 1; lit(s.startsWith(c.ts, at) ? c.ts : ":"); break;
+                  case "/": n = 1; lit(s.startsWith(c.ds, at) ? c.ds : "/"); break;
                   case "'": case "\"": { const e = f.indexOf(l, i + 1); if (e < 0) throw $quote(l); lit(f.slice(i + 1, e)); n = e - i + 1; break; }
                   case "%": n = 1; break;
                   case "\\": lit(f[i + 1]); n = 2; break;

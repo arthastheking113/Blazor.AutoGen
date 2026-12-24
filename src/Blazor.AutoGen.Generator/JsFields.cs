@@ -80,7 +80,7 @@ namespace Blazor.AutoGen.Generator
                 if (types.Count == 0) return Error(a, $"no type here implements '{e.ContainingType.Name}'");
                 var puts = new List<string>();
                 foreach (var t in types)
-                    if (t.FindImplementationForInterfaceMember(e) is not IEventSymbol own || own.IsVirtual || own.IsAbstract || own.IsOverride) return Error(a, $"'{t.Name}.{e.Name}' is virtual, or code that can't be translated");
+                    if (Implementation(t, e) is not IEventSymbol own || own.IsVirtual || own.IsAbstract || own.IsOverride) return Error(a, $"'{t.Name}.{e.Name}' is virtual, or code that can't be translated");
                     else puts.Add(Str(Tag(t)) + ": ($o, $h) => { " + Put(own, "$o", "$h") + "; }");
                 return "$virtual({ " + string.Join(", ", puts) + " }, $self(" + self + "), " + handler + ")";
             }
@@ -218,7 +218,7 @@ namespace Blazor.AutoGen.Generator
         {
             var type = s.ContainingType;
             type = (INamedTypeSymbol)Closed(type);
-            if (Source(type).Select(r => ClientSources.Clash(r.SyntaxTree)).FirstOrDefault(x => x is not null) is { } clash) return Error(node, $"'{type.Name}.{s.Name}' can't be translated: {clash}");
+            if (Source(type).Select(r => ClientSources.Clash(_compilation, r.SyntaxTree, _ct)).FirstOrDefault(x => x is not null) is { } clash) return Error(node, $"'{type.Name}.{s.Name}' can't be translated: {clash}");
             if (StaticConstructor(type) is { } made && Reaches(made, type) is { } what) return Error(node, $"'{type.Name}' has a static constructor that uses {what}, which .NET runs when the type is first used in any way; do that in a method");
             s = type.GetMembers(s.Name).FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, s.OriginalDefinition)) ?? s; // (List<int>'s, of a List<T>)
             NoteStatic(s.OriginalDefinition, node);
@@ -274,7 +274,11 @@ namespace Blazor.AutoGen.Generator
             _asked = null;
         }
 
-        private List<SyntaxNode> InBrowser()
+        private List<SyntaxNode> InBrowser() => Reached.GetValue(_compilation, _ => Reachable());
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, List<SyntaxNode>> Reached = new();
+
+        private List<SyntaxNode> Reachable()
         {
             var found = new List<SyntaxNode>();
             var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -375,7 +379,7 @@ namespace Blazor.AutoGen.Generator
                 sb.Append("  ").Append(state.Name).Append(": () => $C.").Append(slot).Append(" ?? $static(").Append(Str(state.Type.ToDisplayString())).Append(", ")
                     .Append(Str(state.Type.ContainingType is null ? state.Type.ToDisplayString() : state.Type.Name)).Append(", $C, ").Append(Str(slot)).Append(", () => [")
                     .Append(string.Join(", ", state.Values.OrderBy(v => order.IndexOf(v.Key)).Select(v =>
-                        "[" + Str(Name(v.Key.Name)) + ", " + Closing(state.Type, null, () => Default(ValueType(v.Key), null)) + ", () => " + Wrap(v.Value!) + "]")))
+                        "[" + Str(Name(v.Key.Name)) + ", " + Closing(state.Type, null, () => Default(ValueType(v.Key), null)) + (StaticInitializer(v.Key) is null ? "" : ", () => " + Wrap(v.Value!)) + "]")))
                     .Append("]").Append(state.Constructor is null ? "" : ", " + state.Constructor).Append("),\n");
             }
         }

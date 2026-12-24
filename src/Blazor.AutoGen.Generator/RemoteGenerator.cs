@@ -172,8 +172,21 @@ namespace Blazor.AutoGen.Generator
             var clientOnly = context.SyntaxProvider
                 .ForAttributeWithMetadataName(JsTranslator.ClientOnlyAttributeName,
                     static (node, _) => node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax,
-                    static (ctx, ct) => ClientOnly.Read((INamedTypeSymbol)ctx.TargetSymbol, ctx.SemanticModel.Compilation, ct))
+                    static (ctx, _) => ctx.TargetNode)
                 .Collect()
+                .Combine(context.CompilationProvider)
+                .Select(static (x, _) => new ClientInput(x.Left, x.Right))
+                .WithComparer(ClientInput.Comparer.Instance)
+                .Select(static (x, ct) =>
+                {
+                    try
+                    {
+                        return x.Classes.Select(c => JsTranslator.ModelIn(x.Compilation, c.SyntaxTree).GetDeclaredSymbol(c, ct)).OfType<INamedTypeSymbol>()
+                            .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).Select(t => ClientOnly.Read(t, x.Compilation, ct)).ToList();
+                    }
+                    finally { ClientSources.Forget(x.Compilation); }
+                })
+                .WithTrackingName("ClientOnlyRead")
                 .Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.GroupBy(m => m.ScriptName).Select(g => g.First())
                     .OrderBy(m => m.ScriptName, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientOnlyClasses");

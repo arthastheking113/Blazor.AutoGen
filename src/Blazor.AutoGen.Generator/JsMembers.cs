@@ -31,11 +31,34 @@ namespace Blazor.AutoGen.Generator
             return "$C." + name;
         }
 
+        // What's translated here and all it asks for, now; nothing of it stays when something can't be, and it's null.
+        private string? Tried(Func<string> translate)
+        {
+            var (own, pending, errors, reported) = (_own.ToList(), _ownPending.ToArray(), _diagnostics.Count, _reported.ToList());
+            _ownPending.Clear();
+            var body = new StringBuilder();
+            var made = translate();
+            while (_ownPending.Count > 0 && _diagnostics.Count == errors) { var next = _ownPending.Dequeue(); Apart<object?>(null, () => { next(body); return null; }); }
+            var failed = _diagnostics.Count > errors;
+            _ownPending.Clear();
+            foreach (var p in pending) _ownPending.Enqueue(p);
+            if (!failed) { _ownReady.Append(body); return made; }
+            _diagnostics.RemoveRange(errors, _diagnostics.Count - errors);
+            _own.Clear();
+            foreach (var x in own) _own[x.Key] = x.Value;
+            _reported.Clear();
+            _reported.UnionWith(reported);
+            return null;
+        }
+
+        private readonly StringBuilder _ownReady = new();
+
         private void OwnMembers(StringBuilder body)
         {
             do
                 while (_ownPending.Count > 0) _ownPending.Dequeue()(body);
             while (TranslateStatics() || _ownPending.Count > 0);
+            body.Append(_ownReady);
             WriteStatics(body);
         }
 
@@ -124,7 +147,8 @@ namespace Blazor.AutoGen.Generator
                 break;
             }
             if (!CanOwn) { Error(node, NotInBrowser(m)); return null; }
-            if (declaration is not null && ClientSources.Clash(declaration.SyntaxTree) is { } clash) { Error(node, $"'{m.ContainingType.Name}.{m.Name}' can't be translated: " + clash); return null; }
+            if (ClientSources.ProjectOf(node.SyntaxTree) is null) _asked = node;
+            if (declaration is not null && ClientSources.Clash(_compilation, declaration.SyntaxTree, _ct) is { } clash) { Error(node, $"'{m.ContainingType.Name}.{m.Name}' can't be translated: " + clash); return null; }
             // { get; set => field = value.Trim(); }: the one without code reads, or sets, the field.
             if (declaration is null && m.AssociatedSymbol is IPropertySymbol auto && UsesField(auto))
             {
@@ -302,7 +326,7 @@ namespace Blazor.AutoGen.Generator
             var open = m.ContainingType.TypeKind == TypeKind.Interface;
             if (!open && !(m.IsVirtual || m.IsAbstract || m.IsOverride)) return null;
             var types = Tagged(m.ContainingType).Where(t => !t.IsAbstract || t.TypeKind == TypeKind.Interface).ToList();
-            var methods = types.Select(t => (Type: t, Method: t.TypeKind == TypeKind.Interface ? m : open ? t.FindImplementationForInterfaceMember(m.ConstructedFrom) is IMethodSymbol found ? Override(t, found) ?? found : null : Override(t, m.ConstructedFrom))).ToList();
+            var methods = types.Select(t => (Type: t, Method: t.TypeKind == TypeKind.Interface ? m : open ? Implementation(t, m.ConstructedFrom) is IMethodSymbol found ? Override(t, found) ?? found : null : Override(t, m.ConstructedFrom))).ToList();
             if (!open && !m.IsAbstract && methods.All(x => SymbolEqualityComparer.Default.Equals(x.Method, m.ConstructedFrom))) return null;
             // (A generic method's, for the same types.)
             if (m.IsGenericMethod) methods = methods.Select(x => (x.Type, x.Method?.ConstructedFrom.Construct(m.TypeArguments.ToArray()))).ToList();
@@ -333,7 +357,7 @@ namespace Blazor.AutoGen.Generator
             var reads = new List<(string Tag, string Read)>();
             foreach (var t in types)
             {
-                if (t.FindImplementationForInterfaceMember(p) is not IPropertySymbol own) return Error(node, $"'{t.Name}' has '{p.Name}' from code that can't be translated");
+                if (Implementation(t, p) is not IPropertySymbol own) return Error(node, $"'{t.Name}' has '{p.Name}' from code that can't be translated");
                 if (write)
                 {
                     // (Its own property, by its name: JavaScript's setter where it's code.)
@@ -486,11 +510,105 @@ namespace Blazor.AutoGen.Generator
             {
                 _askedMade = true;
                 // (Other [ClientOnly] classes', whose objects may come here.)
-                foreach (var node in InBrowser())
-                    foreach (var e in node.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
-                        if (Model(e.SyntaxTree).GetTypeInfo(e, _ct).Type is INamedTypeSymbol { IsGenericType: true } type && IsAppCode(type)) NoteMade(type);
+                foreach (var type in MadeAnywhere.GetValue(_compilation, _ => AllMade())) NoteMade(type);
             }
             return _made.Values.Where(t => SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, open.OriginalDefinition)).ToList();
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, List<INamedTypeSymbol>> MadeAnywhere = new();
+
+        // The closed generic types that code in the browser makes: new Box<T>(x) in a method called with an int makes a Box<int>. What
+        // each generic type and method is used with, until nothing new comes of it.
+        private List<INamedTypeSymbol> AllMade()
+        {
+            const int Most = 2000;
+            var found = new Dictionary<string, INamedTypeSymbol>(StringComparer.Ordinal);
+            var given = new Dictionary<ISymbol, List<ITypeSymbol[]>>(SymbolEqualityComparer.Default); // (what a definition's T's are)
+            var uses = new List<(ISymbol Of, ITypeSymbol[] Types, bool Makes, List<ISymbol> Within)>();
+            var saved = _closed;
+            foreach (var node in InBrowser())
+            {
+                var model = Model(node.SyntaxTree);
+                foreach (var e in node.DescendantNodes())
+                {
+                    var makes = e is BaseObjectCreationExpressionSyntax;
+                    var symbol = makes ? model.GetTypeInfo(e, _ct).Type : e is SimpleNameSyntax ? model.GetSymbolInfo(e, _ct).Symbol : null;
+                    if (symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } made) symbol = made.ContainingType;
+                    if (symbol is null) continue;
+                    var within = new Lazy<List<ISymbol>>(() => Within(model.GetEnclosingSymbol(e.SpanStart, _ct)));
+                    if (symbol is IMethodSymbol { IsGenericMethod: true } m) Use((m.ReducedFrom is not null ? m.GetConstructedReducedFrom() ?? m : m), m.TypeArguments, false, within);
+                    for (var t = symbol as INamedTypeSymbol ?? symbol.ContainingType; t is not null; t = t.ContainingType)
+                    {
+                        if (t.Arity > 0 && !t.IsUnboundGenericType) Use(t, t.TypeArguments, makes && ReferenceEquals(t, symbol), within);
+                        foreach (var b in Bases(t).Skip(1)) if (b.Arity > 0) Use(b, b.TypeArguments, false, within);
+                    }
+                }
+            }
+            try
+            {
+                for (var (more, count) = (true, 0); more && count < Most;)
+                {
+                    more = false;
+                    foreach (var (of, types, makes, within) in uses)
+                        foreach (var map in Maps(within, 0, new Dictionary<ISymbol, ITypeSymbol>(SymbolEqualityComparer.Default)).ToList())
+                        {
+                            _closed = map;
+                            var closed = types.Select(Closed).ToArray();
+                            if (closed.Any(c => Open(c) || Depth(c) > 10)) continue;
+                            if (!given.TryGetValue(of.OriginalDefinition, out var sets)) given[of.OriginalDefinition] = sets = new List<ITypeSymbol[]>();
+                            if (!sets.Any(s => s.Zip(closed, Same).All(x => x))) { sets.Add(closed); more = true; if (++count >= Most) break; }
+                            if (makes && of is INamedTypeSymbol type && Closed(type) is INamedTypeSymbol one && !Open(one) && !found.ContainsKey(OfTypes(one))) { found[OfTypes(one)] = one; more = true; }
+                        }
+                }
+            }
+            finally { _closed = saved; }
+            return found.Values.ToList();
+
+            void Use(ISymbol of, IEnumerable<ITypeSymbol> types, bool makes, Lazy<List<ISymbol>> within)
+            {
+                if (!(of is IMethodSymbol x ? IsAppCode(x.ContainingType) : IsAppCode((INamedTypeSymbol)of))) return;
+                var list = types.ToArray();
+                uses.Add((of, list, makes, makes || list.Any(Open) ? within.Value : new List<ISymbol>()));
+            }
+
+            // The generic definitions around code.
+            static List<ISymbol> Within(ISymbol? s)
+            {
+                var around = new List<ISymbol>();
+                for (; s is not null and not INamespaceSymbol; s = s.ContainingSymbol)
+                    if (s is IMethodSymbol { IsGenericMethod: true } or INamedTypeSymbol { Arity: > 0 }) around.Add(s.OriginalDefinition);
+                return around;
+            }
+
+            IEnumerable<Dictionary<ISymbol, ITypeSymbol>> Maps(List<ISymbol> within, int i, Dictionary<ISymbol, ITypeSymbol> map)
+            {
+                if (i == within.Count) return new[] { map };
+                if (!given.TryGetValue(within[i], out var sets)) return Enumerable.Empty<Dictionary<ISymbol, ITypeSymbol>>();
+                var parameters = within[i] is IMethodSymbol m ? m.TypeParameters : ((INamedTypeSymbol)within[i]).TypeParameters;
+                return sets.ToList().SelectMany(set =>
+                {
+                    var more = new Dictionary<ISymbol, ITypeSymbol>(map, SymbolEqualityComparer.Default);
+                    for (var k = 0; k < set.Length; k++) more[parameters[k]] = set[k];
+                    return Maps(within, i + 1, more);
+                });
+            }
+        }
+
+        // One type, whatever a tuple's names are.
+        private bool Same(ITypeSymbol a, ITypeSymbol b) => SymbolEqualityComparer.Default.Equals(a, b) || _compilation.ClassifyConversion(a, b).IsIdentity;
+
+        // Whether a type is another, derives from it or implements it: an IOut<Dog> is an IOut<Animal> too (out T).
+        private bool Is(INamedTypeSymbol x, INamedTypeSymbol of) => Bases(x).Concat(x.AllInterfaces).Any(b => Seen(b, of));
+
+        private bool Seen(INamedTypeSymbol b, INamedTypeSymbol of) => SymbolEqualityComparer.Default.Equals(b, of)
+            || SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, of.OriginalDefinition) && _compilation.ClassifyConversion(b, of) is var c && (c.IsIdentity || of.TypeKind == TypeKind.Interface && c is { IsImplicit: true, IsReference: true });
+
+        // What a type has for an interface's member, seen as that interface or as one it can be (see Seen).
+        private ISymbol? Implementation(INamedTypeSymbol t, ISymbol member)
+        {
+            if (t.FindImplementationForInterfaceMember(member) is { } own) return own;
+            return t.AllInterfaces.FirstOrDefault(i => Seen(i, member.ContainingType)) is { } through && through.GetMembers(member.Name).FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, member.OriginalDefinition)) is { } there
+                ? t.FindImplementationForInterfaceMember(there) : null;
         }
 
         private void NoteMade(INamedTypeSymbol t)
@@ -513,7 +631,7 @@ namespace Blazor.AutoGen.Generator
         // Whether an object of this type says which it is: a class (or record) that derives from another, that another derives
         // from, or that implements an interface of the app's. Others are only ever what their static type says.
         private bool IsTagged(INamedTypeSymbol t) => (t.TypeKind == TypeKind.Class || t.TypeKind == TypeKind.Struct && !IsTuple(t)) && !t.IsAnonymousType && IsDto(t)
-            && (t.IsValueType ? TestedFor(t) : TestedFor(t) || DtoBase(t) is not null || t.AllInterfaces.Any(IsAppCode) || Below(t, _ => true));
+            && (t.IsValueType ? TestedFor(t) || t.AllInterfaces.Any(IsAppCode) : TestedFor(t) || DtoBase(t) is not null || t.AllInterfaces.Any(IsAppCode) || Below(t, _ => true));
 
         private string AsTagged(INamedTypeSymbol t, string code)
         {
@@ -526,10 +644,11 @@ namespace Blazor.AutoGen.Generator
         private List<INamedTypeSymbol> Tagged(INamedTypeSymbol t)
         {
             IEnumerable<INamedTypeSymbol> found;
+            var varies = t.TypeKind == TypeKind.Interface && t.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None);
             if (t.IsGenericType && Closed(t) is INamedTypeSymbol closed)
                 found = (t.TypeKind == TypeKind.Interface ? Enumerable.Empty<INamedTypeSymbol>() : new[] { closed })
                     .Concat(AppTypes().Where(x => Bases(x).Skip(1).Concat(x.AllInterfaces).Any(b => SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, closed.OriginalDefinition)))
-                        .SelectMany(x => As(x, closed) is { } one ? new[] { one } : Made(x).Where(y => Is(y, closed))).Where(x => !SymbolEqualityComparer.Default.Equals(x, closed)));
+                        .SelectMany(x => Open(x) ? !varies && As(x, closed) is { } one ? new[] { one } : Made(x).Where(y => Is(y, closed)) : Is(x, closed) ? new[] { x } : Enumerable.Empty<INamedTypeSymbol>()).Where(x => !SymbolEqualityComparer.Default.Equals(x, closed)));
             else if (t.TypeKind == TypeKind.Interface)
                 found = AppTypes().Where(x => x.AllInterfaces.Contains(t, SymbolEqualityComparer.Default)).SelectMany(Each);
             else
@@ -540,15 +659,14 @@ namespace Blazor.AutoGen.Generator
             // (A class that implements a [Remote] interface is the server's: none is made in the browser. Its clients may be here.)
             if (t.TypeKind == TypeKind.Interface)
                 found = found.Where(x => !x.AllInterfaces.Any(IsRemoteInterface)).Concat(RemoteClients().Where(c => Is(c, (INamedTypeSymbol)Closed(t))));
-            return found.Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToList();
+            return found.GroupBy(OfTypes, StringComparer.Ordinal).Select(g => g.First()).ToList();
 
             IEnumerable<INamedTypeSymbol> Each(INamedTypeSymbol x) => Open(x) ? x.IsAbstract ? Enumerable.Empty<INamedTypeSymbol>() : Made(x) : new[] { x };
-            static bool Is(INamedTypeSymbol x, INamedTypeSymbol of) => Bases(x).Concat(x.AllInterfaces).Any(b => SymbolEqualityComparer.Default.Equals(b, of));
         }
 
         // A type that derives from (or implements) a closed generic one, itself closed: Repo<T> : IRepo<T> as an IRepo<int> is
         // Repo<int>. Null when it doesn't.
-        private static INamedTypeSymbol? As(INamedTypeSymbol x, INamedTypeSymbol closed)
+        private INamedTypeSymbol? As(INamedTypeSymbol x, INamedTypeSymbol closed)
         {
             foreach (var b in Bases(x).Skip(1).Concat(x.AllInterfaces).Where(b => SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, closed.OriginalDefinition)))
             {
@@ -559,7 +677,7 @@ namespace Blazor.AutoGen.Generator
                     if (given.Any(g => g is null)) continue;
                     made = x.Construct(given!);
                 }
-                if (Bases(made).Concat(made.AllInterfaces).Any(i => SymbolEqualityComparer.Default.Equals(i, closed))) return made;
+                if (Bases(made).Concat(made.AllInterfaces).Any(i => Same(i, closed))) return made;
             }
             return null;
         }
@@ -579,6 +697,8 @@ namespace Blazor.AutoGen.Generator
         private string? TypeTest(string code, ITypeSymbol? input, ITypeSymbol to, out string? why)
         {
             why = null;
+            to = Closed(to);
+            input = input is null ? null : Closed(input);
             if (input is not null && (SymbolEqualityComparer.Default.Equals(to.WithNullableAnnotation(NullableAnnotation.NotAnnotated), input.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
                                       || SymbolEqualityComparer.Default.Equals(to, Underlying(input)))) return code + " != null";
             // (Any value of a type that derives from T is one.)

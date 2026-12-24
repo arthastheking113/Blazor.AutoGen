@@ -71,6 +71,7 @@ namespace Blazor.AutoGen.Generator
             var key = RemoteGenerator.ClientKey(m.OriginalDefinition, m.Name);
             var closedKey = RemoteGenerator.ClientKey(m, m.Name);
             var method = model.Methods.FirstOrDefault(x => x.ClientKey == closedKey) ?? model.Methods.FirstOrDefault(x => x.ClientKey == key);
+            if (method is null && !m.IsAbstract) return Error(inv, $"{name} has its code in the interface, which .NET runs without asking the server; for the browser, make it an extension method: static ... {m.Name}(this {service.Name} service, ...)");
             if (method is null) return Error(inv, $"{name} isn't one of the methods the server answers");
             if (method.Excluded) return Error(inv, $"{name} is [Remote(Exclude = true)]: its client is .NET code you wrote; call its endpoint with Http");
             if (!method.IsRemote) return Error(inv, $"{name} isn't [Remote]: only the server can call it");
@@ -197,14 +198,9 @@ namespace Blazor.AutoGen.Generator
                     var ctor = t.InstanceConstructors.First(c => c.DeclaredAccessibility == Accessibility.Public && c.Parameters.Length == 1 && IsString(c.Parameters[0].Type));
                     // What it starts with is in the script only when code here names it: nothing else can read it. And one that no code
                     // names, whose constructor can't run here, is still that exception, with the message the server sent.
-                    var before = _diagnostics.Count;
                     var named = NamedHere(t);
-                    var made = Apart(null, () => MakeException(t, ctor, "$x", node, named));
-                    if (!named && _diagnostics.Count > before)
-                    {
-                        _diagnostics.RemoveRange(before, _diagnostics.Count - before);
-                        made = Typed(MetadataName(t), "new Error($x)");
-                    }
+                    string Made() => Apart(null, () => MakeException(t, ctor, "$x", node, named));
+                    var made = named ? Made() : Tried(Made) ?? Typed(MetadataName(t), "new Error($x)");
                     sb.Append("    ").Append(Str(t.ToDisplayString())).Append(": $x => ").Append(made).Append(",\n");
                 }
                 sb.Append("  },\n");

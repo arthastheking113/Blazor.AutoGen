@@ -157,12 +157,10 @@ namespace Blazor.AutoGen.Generator
         private bool TestedFor(INamedTypeSymbol t)
         {
             if (Source(t).Length == 0) return false;
-            var project = ClientSources.ProjectOf(Source(t)[0].SyntaxTree);
-            if (!_tested.TryGetValue(project ?? "", out var names))
+            if (_tested is not { } names)
             {
-                _tested[project ?? ""] = names = new HashSet<string>(StringComparer.Ordinal);
+                _tested = names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var tree in _compilation.SyntaxTrees)
-                    if (ClientSources.ProjectOf(tree) == project)
                         names.UnionWith(Tests.GetValue(tree, x => new HashSet<string>(x.GetRoot().DescendantNodes().SelectMany(n => n switch
                         {
                             CastExpressionSyntax cast => new[] { Last(cast.Type) },
@@ -173,9 +171,9 @@ namespace Blazor.AutoGen.Generator
                             ConstantPatternSyntax k => new[] { Last(k.Expression) }, // (o is Money, in a pattern)
                             GenericNameSyntax { Identifier.ValueText: "OfType" or "Cast" } g => g.TypeArgumentList.Arguments.Select(Last),
                             _ => Enumerable.Empty<string>(),
-                        }).Where(name => name.Length > 0), StringComparer.Ordinal)));
+                        }).Where(name => name.Length > 0).Select(name => x.GetRoot().DescendantNodes().OfType<TypeParameterSyntax>().Any(p => p.Identifier.ValueText == name) ? "*" : name), StringComparer.Ordinal))); // (e is T: any may be asked)
             }
-            return names.Contains(t.Name);
+            return names.Contains(t.Name) || names.Contains("*");
 
             static string Last(ExpressionSyntax e) => e switch
             {
@@ -188,7 +186,7 @@ namespace Blazor.AutoGen.Generator
             };
         }
 
-        private readonly Dictionary<string, HashSet<string>> _tested = new(StringComparer.Ordinal);
+        private HashSet<string>? _tested;
 
         // EqualityComparer<T>.Default.Equals(a, b). Null for another call.
         private string? DefaultComparer(IMethodSymbol m, InvocationExpressionSyntax inv)
@@ -204,8 +202,8 @@ namespace Blazor.AutoGen.Generator
                 return not is not null ? Error(inv, not) : "(($a, $b) => $a == null || $b == null ? $a == $b : " + (by is null ? "$qSame($a, $b)" : "(($k) => $k($a) === $k($b))(" + by + ")") + ")(" + Expr(pair[0].Expression) + ", " + Expr(pair[1].Expression) + ")";
             }
             // a.Equals(b) of two T's: as what T stands for is equal.
-            if (m is { Name: "Equals", IsStatic: false, Parameters.Length: 1 } && inv.Expression is MemberAccessExpressionSyntax { Expression: var of } && _model.GetTypeInfo(of, _ct).Type is ITypeParameterSymbol open && Closed(open) is var known and not ITypeParameterSymbol
-                && !IsNullable(known) && SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(inv.ArgumentList.Arguments[0].Expression, _ct).Type, open))
+            if (m is { Name: "Equals", IsStatic: false, Parameters.Length: 1 } && inv.Expression is MemberAccessExpressionSyntax { Expression: var of } && _model.GetTypeInfo(of, _ct).Type is { } open and (ITypeParameterSymbol or { TypeKind: TypeKind.Interface }) && Closed(open) is var known and not ITypeParameterSymbol
+                && !IsNullable(known) && _model.GetTypeInfo(inv.ArgumentList.Arguments[0].Expression, _ct).Type is { } other && (open is ITypeParameterSymbol ? SymbolEqualityComparer.Default.Equals(other, open) : OnlyObjects(open) && (OnlyObjects(other) || other.TypeKind == TypeKind.Class && IsDto((INamedTypeSymbol)other))))
             {
                 var (value, unequal) = Equality(known);
                 return unequal is not null ? Error(inv, unequal) : "(($a, $b) => $b != null && " + (value is null ? "$qSame($a, $b)" : "(($k) => $k($a) === $k($b))(" + value + ")") + ")($self(" + Expr(of) + "), " + Expr(inv.ArgumentList.Arguments[0].Expression) + ")";

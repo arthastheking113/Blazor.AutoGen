@@ -277,12 +277,12 @@ namespace Blazor.AutoGen.Generator
             const $past = (p, v, max) => new Error(p + " ('" + $numI(v) + "') must be less than or equal to '" + $numI(max) + "'. (Parameter '" + p + "')\nActual value was " + $numI(v) + ".");
             const $target = o => { if (o == null) throw new Error("Delegate to an instance method cannot have null 'this'."); return o; };
             // A type's static fields, made in their order when one is first read: rows of [name, zero, make]. What one of them throws, each read
-            // throws. (Another class's script may know of others: they're made when it asks.)
+            // throws; one without an initializer keeps what the others' may have put there. (Another class's script may know of others: they're made when it asks.)
             const $static = (key, type, to, slot, rows, last) => {
               const all = $B.$s ??= {}, r = all[key] ??= { v: { __proto__: null }, n: 0 }; if (r.e) throw r.e;
               const todo = rows().filter(([x]) => !(x in r.v)); for (const [x, zero] of todo) r.v[x] = zero;
               r.n++;
-              try { for (const [x, , make] of todo) r.v[x] = make(); if (last && !r.c) { r.c = 1; to[slot] = r.v; last(); } }
+              try { for (const [x, , make] of todo) if (make) r.v[x] = make(); if (last && !r.c && r.n === 1) { r.c = 1; to[slot] = r.v; last(); } }
               catch (e) { to[slot] = void 0; throw r.e = $ex("TypeInitializationException", Object.assign(new Error("The type initializer for '" + type + "' threw an exception."), { $i: $nre(e) })); }
               finally { r.n--; }
               if (!r.n) to[slot] = r.v; return r.v;
@@ -349,13 +349,15 @@ namespace Blazor.AutoGen.Generator
               return $escData(v);
             };
             // A call of a [Remote] interface's method: what the generated .NET client sends, and its errors.
-            const $remoteStop = c => { if (!c) return null; const a = new AbortController(), f = () => a.abort(); if (c.on) f(); else c.f.add(f); return { signal: a.signal, done: () => c.f.delete(f) }; };
+            const $remoteStop = c => { if (!c) return null; const a = new AbortController(), s = { signal: a.signal, busy: true, done: () => c.f.delete(f) }, f = () => { s.mid = s.busy; a.abort(); }; if (c.on) a.abort(); else c.f.add(f); return s; };
             // A connection lost: browsers have only words for it, each its own.
             const $lost = type => e => { throw e instanceof TypeError ? $ex(type, e) : e; };
-            const $remoteError = (e, c) => c?.on ? $ex("System.Threading.Tasks.TaskCanceledException", new Error("A task was canceled.")) : e;
+            const $remoteError = (e, c, stop) => c?.on ? $ex("System.Threading.Tasks.TaskCanceledException", new Error(stop?.mid ? "The operation was canceled." : "A task was canceled.")) : e;
+            // The services are where the script is: under a prefix too, app.MapGroup("/api").MapRemoteServices().
+            const $site = (d => { const s = d?.currentScript?.src, i = s ? s.lastIndexOf("_blazor-autogen/client.js") : -1; return i > 0 && s.startsWith(d.location.origin + "/") ? s.slice(0, i) : null; })(globalThis.document);
             const $remoteSend = async (name, method, url, body, known, stop) => {
               const to = url(), init = { method, headers: { "X-Blazor-AutoGen": "1" } }; if (body) { init.headers["Content-Type"] = "application/json; charset=utf-8"; init.body = body(); } if (stop) init.signal = stop.signal;
-              const r = await fetch(to, init).catch($lost("System.Net.Http.HttpRequestException")), kind = (r.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase(), code = r.status + " " + ($httpNames[r.status] ?? r.status);
+              const r = await fetch($site ? new URL(to, $site).href : to, init).catch($lost("System.Net.Http.HttpRequestException")), kind = (r.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase(), code = r.status + " " + ($httpNames[r.status] ?? r.status);
               if (r.ok) { if (kind === "text/html") throw $httpError("Remote call " + name + " got " + code + " with " + r.headers.get("content-type").split(";")[0].trim() + ", not JSON, so the request probably didn't reach its remote endpoint: a login page, a fallback page or a proxy answered. Check that the server calls MapRemoteServices() and that the HttpClient's BaseAddress points at it.", r.status); return r; }
               let m = "Remote call " + name + " failed: " + code + ".";
               if (kind === "application/problem+json") {
@@ -370,7 +372,7 @@ namespace Blazor.AutoGen.Generator
             };
             const $remote = async (name, method, url, body, known, read, c) => {
               const stop = $remoteStop(c);
-              try { const r = await $remoteSend(name, method, url, body, known, stop), t = await r.text().catch($lost("System.Net.Http.HttpRequestException")); if (read) return read(t); } catch (e) { throw $remoteError(e, c); } finally { stop?.done(); }
+              try { const r = await $remoteSend(name, method, url, body, known, stop), t = await r.text().catch($lost("System.Net.Http.HttpRequestException")); if (read) return read(t); } catch (e) { throw $remoteError(e, c, stop); } finally { stop?.done(); }
             };
             // Each item as soon as its text is there. (A request each time it's enumerated, to the address the call made.)
             const $remoteItems = (name, method, url, ...a) => { let to; try { const u = url(); to = () => u; } catch (e) { to = () => { throw e; }; } return { [Symbol.asyncIterator]: () => $remoteRead(name, method, to, ...a) }; };
@@ -391,12 +393,12 @@ namespace Blazor.AutoGen.Generator
                     else if (depth !== 1 || h !== "," && h.trim()) continue;
                     const item = t.slice(at, whole ? i + 1 : i), some = item.trim() !== "";
                     if (some && given) throw bad();
-                    if (some || h === "," && !given) { at = i + (whole ? 1 : 0); given = true; yield read(item); }
+                    if (some || h === "," && !given) { at = i + (whole ? 1 : 0); given = true; const one = read(item); if (stop) stop.busy = false; yield one; if (stop) stop.busy = true; }
                     if (h === "," && !whole) { at = i + 1; given = false; }
                     if (depth === 0) { if (h === "]") ended = true; at = i + 1; }
                   }
                   t = t.slice(at); i -= at; at = 0;
-                  if (done) { if (!ended && t.trim() !== "null") throw bad(); return; }
+                  if (done) { if (depth === 1 && !given && !quoted && /^(null|true|false)$/.test(t.trim())) yield read(t); if (!ended && (depth || t.trim() !== "null") || ended && t.trim()) throw bad(); return; }
                 }
               } catch (e) { throw $remoteError(e, c); } finally { stop?.done(); from?.cancel().catch(() => { }); }
             };
@@ -527,13 +529,13 @@ namespace Blazor.AutoGen.Generator
             const $Cts = class {
               constructor(ms) { this.on = false; this.f = new Set(); if (ms !== void 0) this.after(ms); }
               cancel() { if (this.live().on) return; this.on = true; clearTimeout(this.t); for (const f of [...this.f]) f(); this.f.clear(); }
-              after(ms) { clearTimeout(this.live().t); if (ms >= 0 && !this.on) this.t = setTimeout(() => this.cancel(), ms); }
+              after(ms) { if (ms < -1) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values. (Parameter 'millisecondsDelay')")); clearTimeout(this.live().t); if (ms >= 0 && !this.on) this.t = setTimeout(() => this.cancel(), ms); }
               live() { if (this.gone) throw $ex("ObjectDisposedException", new Error("The CancellationTokenSource has been disposed.")); return this; }
               stop() { clearTimeout(this.t); this.gone = true; }
               check() { if (this.on) throw $ex("OperationCanceledException", new Error("The operation was canceled.")); }
             };
             const $noToken = new $Cts();
-            const $tsWait = (t, name) => { const ms = Number(t / 10000n); if (ms < -1 || ms > 4294967294) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values. (Parameter '" + name + "')")); return ms; };
+            const $tsWait = (t, name, task) => { const ms = Number(t / 10000n); if (ms < -1 || ms > 4294967294) throw $ex("ArgumentOutOfRangeException", new Error((task ? "The value needs to translate in milliseconds to -1 (signifying an infinite timeout), 0, or a positive integer less than or equal to the maximum allowed timer duration." : "Specified argument was out of the range of valid values.") + " (Parameter '" + name + "')")); return ms; };
             const $unescData = s => $notNull(s, "stringToUnescape").replace(/(?:%[0-9a-f]{2})+/gi, run => {
               let made = "";
               next: for (let i = 0; i < run.length;) {
@@ -696,7 +698,7 @@ namespace Blazor.AutoGen.Generator
             // ---- JsonSerializer (see JsonText). Its text, escaped as .NET's encoder does. Half a surrogate pair, which no text has once
             // it's written ($wstr), stands for a + of a number or a time, which .NET doesn't escape.
             const $jsonText = s => s.replace(/\\u([\da-f]{4})|\\"|\\.|[&'+<>`\x7f-\uffff]/g, (m, h) => h === "d800" ? "+" : h ? "\\u" + (/^d[89a-f]/.test(h) ? "FFFD" : h.toUpperCase()) : m === "\\\"" ? "\\u0022" : m[0] === "\\" ? m : "\\u" + m.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
-            const $jsonPlus = s => s?.replace("+", "\ud800");
+            const $jsonPlus = s => s?.replace("+", "\ud800") ?? null;
             const $jsonReal = text => x => $fin(x) == null ? null : $tag + $jsonPlus(text(x, true));
             // (raw keeps a long's digits; it would take 01, which isn't JSON.)
             const $jsonParse = (s, raw) => { $notNull(s, "json"); try { const v = JSON.parse(s); return raw ? raw(s) : v; } catch { throw $ex("System.Text.Json.JsonException", new Error("The text isn't valid JSON.")); } };

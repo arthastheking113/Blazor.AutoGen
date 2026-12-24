@@ -111,7 +111,7 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `CallsAddRemoteServices` | `CreateSyntaxProvider` over invocations named `AddRemoteServices` | whether the project makes the call (BAG009 is reported only then) | per changed tree, equatable `bool` |
 | `UnusedLibrary` | `build_property.OutputType` (made visible by the package's props) + invocations named `AddRemoteClients` | `true` for a library project that never calls `AddRemoteClients()`: the client code isn't emitted there | per changed tree, equatable `bool` |
 | diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices` + `ClientClasses` + `UnusedLibrary`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022, BAG025 (only where the client is generated), BAG026; maps locations to real syntax trees | re-runs, but only reports |
-| `ClientOnlyClasses` | `ForAttributeWithMetadataName` on classes marked `[ClientOnly]` | `ClientOnlyModel`: the translated script (null while it has errors), the `Js` helpers' signatures, BAG031-BAG033. Translation runs here, with the semantic model, so the model holds only text | per attributed class |
+| `ClientOnlyRead`, `ClientOnlyClasses` | `ForAttributeWithMetadataName` on classes marked `[ClientOnly]` + `CompilationProvider`, compared by `ClientInput.Comparer` | `ClientOnlyModel`: the translated script (null while it has errors), the `Js` helpers' signatures, BAG031-BAG033. Translation runs here, with the semantic model, so the model holds only text. It takes seconds for hundreds of methods, so an edit inside a method keeps the scripts when they can't depend on its file: one that declares nothing the scripts' code names, directly or through what that names | compares the edited file; all the classes again when it matters. They share one semantic model per file |
 | `ClientScripts` | `ClientOnlyClasses` + `[ClientScript]` attributes (on `Blazor.AutoGen.Generated.ClientScripts`) of referenced assemblies (read in the same walk as `ReferencedInterfaces`) | the scripts the server serves, by class name | equatable; walks references once |
 | `ClientDefaults` | `CreateSyntaxProvider` over data types' members + the switches + `CompilationProvider`, compared by `DeclarationsComparer` | the `[ClientDefault]` records of the project's data types (none in a server app). Translating them needs the whole compilation, which every edit replaces, so the step compares the code instead: while it differs only in method bodies, which no record depends on, the last records (and the compilation they came from) are kept | compares the edited file; an edit outside a method body translates every data type again |
 | `EmitInput` → emit | interfaces + classes + capabilities + the usable `ClientClasses`, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
@@ -119,7 +119,7 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 
 The model holds only strings, value types and `EquatableArray<T>` (a hand-written wrapper with
 sequence equality), never symbols or syntax nodes, so Roslyn can cache every step (but for
-`ClientDefaults`' input, see its row). Tests assert
+`ClientOnlyRead`'s and `ClientDefaults`' input, see their rows). Tests assert
 that `EmitInput` stays cached after an unrelated edit and after a method-body edit.
 
 ### Which code a project gets
@@ -700,7 +700,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 2,090 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 2,132 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

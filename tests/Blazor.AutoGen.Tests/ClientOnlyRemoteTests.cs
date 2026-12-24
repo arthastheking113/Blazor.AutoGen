@@ -104,9 +104,11 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
         [Remote("bees")] public interface IBs : ICrud<string, string> { }
         [Remote] public interface IReads { Task<string> GetOneAsync(int id); }
         [Remote] public interface IWrites : IReads { Task<string> AddAsync(string x); }
+        [Remote] public interface ISlow { Task<int> GetAsync(CancellationToken c); }
         [Remote] public interface ITicks { IAsyncEnumerable<int> GetIntsAsync(int[] of); IAsyncEnumerable<Aa> AsAsync(); IAsyncEnumerable<string> TextsAsync(); Task FailAsync(string how); }
         [RemoteException] public class NamedException(string m) : Exception(m + "!") { public string Hint { get; } = "HINT-1"; }
         [RemoteException] public class OtherException : Exception { public string Where { get; } = "SECRET-1"; public OtherException(string m) : base(m + "?") { Where = Environment.MachineName; } }
+        [RemoteException] public class HelpedException(string m) : Exception(Mk(m)) { private static string Mk(string x) => x + Environment.MachineName; }
         public static class More { public static async Task<string> Both<T, K>(ICrud<T, K> c, K id, T item) => await c.GetAsync(id) + await c.SaveAsync(item); }
 
         """;
@@ -204,5 +206,56 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
             }
             """;
         if (Shaped(code, server, "'IReads'") is { } text) Assert.Equal("lostTrue", text);
+    }
+
+    // Cut off after a null, the list isn't whole.
+    [Theory]
+    [InlineData("[null", "null;JsonException")]
+    [InlineData("[{\\\"x\\\":1},null]", "1;null;end")]
+    [InlineData("[{\\\"x\\\":1}", "1;JsonException")]
+    [InlineData("null", "end")]
+    public void A_streamed_list_cut_off_is_an_error(string json, string expected)
+    {
+        const string code = """
+            public static async Task<string> Run(ITicks t)
+            {
+                var log = "";
+                try { await foreach (var a in t.AsAsync()) log += (a is null ? "null" : "" + a.X) + ";"; return log + "end"; } catch (System.Text.Json.JsonException) { return log + "JsonException"; }
+            }
+            """;
+        if (Shaped(code, "async () => new Response(\"" + json + "\", { headers: { 'content-type': 'application/json' } })", "'ITicks'") is { } text) Assert.Equal(expected, text);
+    }
+
+    // As HttpClient says it: canceled before it began, or on its way.
+    [Fact]
+    public void A_canceled_call_says_when()
+    {
+        const string code = """
+            public static async Task<string> Run(ISlow s)
+            {
+                var c = new CancellationTokenSource();
+                var asked = s.GetAsync(c.Token);
+                c.Cancel();
+                var log = "";
+                try { await asked; } catch (TaskCanceledException e) { log += e.Message; }
+                try { await s.GetAsync(c.Token); } catch (TaskCanceledException e) { log += e.Message; }
+                return log;
+            }
+            """;
+        if (Shaped(code, "(u, i) => new Promise((y, n) => { const no = () => n(new DOMException('x', 'AbortError')); if (i.signal.aborted) no(); else i.signal.addEventListener('abort', no); })", "'ISlow'") is { } text)
+            Assert.Equal("The operation was canceled.A task was canceled.", text);
+    }
+
+    // app.MapGroup("/api").MapRemoteServices(): the services are beside the script, wherever the page is.
+    [Theory]
+    [InlineData("https://shop.test/api/_blazor-autogen/client.js?v=1", "https://shop.test/api/")]
+    [InlineData("https://shop.test/_blazor-autogen/client.js?v=1", "https://shop.test/")]
+    [InlineData("https://cdn.test/_blazor-autogen/client.js?v=1", "")]
+    [InlineData("https://shop.test/js/bundle.js", "")]
+    public void Calls_go_where_the_script_is_from(string script, string prefix)
+    {
+        const string code = "public static async Task<string> Run(ITicks t) { try { await foreach (var a in t.AsAsync()) { } return \"\"; } catch (Exception e) { return e.Message; } }";
+        if (Shaped(code, "async u => { throw new Error(u); };\nglobalThis.document = { currentScript: { src: '" + script + "' }, location: { origin: 'https://shop.test' }, addEventListener() { } }", "'ITicks'") is { } text)
+            Assert.StartsWith(prefix + "_remote/", text);
     }
 }

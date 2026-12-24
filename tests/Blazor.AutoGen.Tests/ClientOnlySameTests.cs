@@ -463,7 +463,7 @@ public sealed partial class ClientOnlySameTests
     [InlineData("a quantifier after nothing", "", "public static bool M(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, \"a(?#x){2}\");")]
     [InlineData("a quantifier after a quantifier", "", "public static bool M(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, \"a+{2}\");")]
     [InlineData("a repeated group that may match nothing", "", "public static bool M(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, \"(a*)+\");")]
-    [InlineData("does not contain a definition for 'GetViewBetween'", "", "public static int M() => new SortedSet<int> { 1 }.GetViewBetween(1, 3).Count;")]
+    [InlineData("'SortedSet<int>' has no 'GetViewBetween'", "", "public static int M() => new SortedSet<int> { 1 }.GetViewBetween(1, 3).Count;")]
     [InlineData("isn't supported in the browser: No overload for method 'ToString'", "", "public static string M() => new Version(1, 2, 3).ToString(2);")]
     [InlineData("'System.Collections.Generic.SortedSet<int>' can't be created", "public class Pk { public static string F(object d) => \"o\"; public static string F(ICollection<int> d) => \"c\"; }", "public static string M() => Pk.F(new SortedSet<int>());")]
     [InlineData("an atomic group", "", "public static bool M(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, \"(?>a+)b\");")]

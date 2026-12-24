@@ -958,4 +958,138 @@ public sealed class ClientOnlyAuditTests
         Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
         if (InNode(Bundle(output), "Ui") is { } text) Assert.Equal("TrueFalse", text);
     }
+
+    private static MetadataReference Dll(string name, string code)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + code, ProjectKind.PlainClient, name: name), out var compiled, out _);
+        using var image = new MemoryStream();
+        var emitted = compiled.Emit(image);
+        Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+        return MetadataReference.CreateFromImage(image.ToArray());
+    }
+
+    private static (string? Text, List<string> Refused) With(string types, string body, params MetadataReference[] libraries)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types + App(body), ProjectKind.Server, extra: libraries), out var output, out var diagnostics);
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        var refused = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.GetMessage()).ToList();
+        return (refused.Count == 0 ? InNode(Bundle(output), "Ui") : null, refused);
+    }
+
+    private static void Gives(string expected, (string? Text, List<string> Refused) got)
+    {
+        Assert.True(got.Refused.Count == 0, string.Join("\n", got.Refused));
+        if (got.Text is not null) Assert.Equal(expected, got.Text);
+    }
+
+    // A file linked into two projects is one code, whichever project's copy is translated.
+    [Fact]
+    public void A_file_two_projects_compile_is_both_projects()
+    {
+        const string shared = "namespace Shared { internal static class Guard { public static int Ok(int x) => x + 1; public static int Up(this int x) => x + 2; } } ";
+        Gives("7", With("", "return \"\" + (new Bm().Go(1) + new Am().Go(1));", Dll("Xa", "using Shared; " + shared + "public class Am { public int Go(int x) => Shared.Guard.Ok(x); }"), Dll("Xb", "using Shared; " + shared + "public class Bm { public int Go(int x) => Guard.Ok(x) + x.Up(); }")));
+    }
+
+    // The error goes when the app's own type gets another name, though the library is the same reference.
+    [Fact]
+    public void A_clash_is_the_compilations_not_the_librarys()
+    {
+        var library = Dll("Xb", "internal static class Guard { public static int Ok(int x) => x + 1; } public class Bm { public int Go(int x) => Guard.Ok(x); }");
+        const string body = "return \"\" + new Bm().Go(1);";
+        Assert.Contains(With("internal static class Guard { public static int Ok(int x) => x - 1; } ", body, library).Refused, r => r.Contains("rename one"));
+        Gives("2", With("internal static class Guard2 { public static int Ok(int x) => x - 1; } ", body, library));
+    }
+
+    // Another thing of a clashing type's name, or of its extension method's, is none of it.
+    [Fact]
+    public void Only_what_names_a_clashing_type_clashes()
+    {
+        var one = Dll("Xa", "internal enum Status { A } internal static class Ext { public static string Join(this IEnumerable<string> x) => \"a\"; }");
+        var two = Dll("Xb", """
+            internal enum Status { B, C } internal static class Ext { public static string Join(this IEnumerable<string> x) => "b"; public static string Add(this string x) => x; }
+            public class Bm { public int Status { get; set; } = 3; public string Go(List<string> l) { l.Add("z"); return string.Join(",", l) + Status; } }
+            """);
+        Gives("a,z3", With("", "return new Bm().Go([\"a\"]);", one, two));
+    }
+
+    // Two projects' extension methods, each internal: C# sees one in each project.
+    [Fact]
+    public void Extension_methods_the_script_cant_tell_apart_are_refused_as_such()
+    {
+        var one = Dll("Xa", "internal static class ExtA { public static string Up(this string x) => x + \"1\"; } public class Am { public string Go(string x) => x.Up(); }");
+        var two = Dll("Xb", "internal static class ExtB { public static string Up(this string x) => x + \"2\"; } public class Bm { public string Go(string x) => x.Up(); }");
+        var refused = string.Join("\n", With("", "return new Bm().Go(\"b\");", one, two).Refused);
+        Assert.True(refused.Contains("two projects here have a 'Up' this could be ('ExtA' and 'ExtB')"), refused);
+    }
+
+    // An error in another project's code is at the call that asks for it, not at an argument of it.
+    [Fact]
+    public void Another_projects_code_is_refused_at_its_call() =>
+        Assert.Contains(With("", "var name = \"n\"; return U.Get(17, name);", Dll("Xa", "public static class U { public static string Get(int a, string b) => System.IO.File.ReadAllText(b + a); }")).Refused, r => r.StartsWith("'U.Get(17, name)' can't run in the browser"));
+
+    // What a generic factory in another [ClientOnly] class makes.
+    [Theory]
+    [InlineData("var s = \"\"; foreach (var b in new List<IBox> { new Box<string>(\"a\"), D.Five(), D.Six(), D.Five().Wrap() }) s += b.Show(); return s;", "BaB5B6B1")]
+    [InlineData("return D.Five().Show() + D.Six().Show();", "B5B6")]
+    public void Objects_generic_code_elsewhere_makes_are_known_here(string body, string expected) => Gives(expected, With("""
+        public interface IBox { string Show(); IBox Wrap(); }
+        public class Box<T>(T v) : IBox { public string Show() => "B" + v; public IBox Wrap() => new Box<int>(1); }
+        public static class Fac { public static IBox Of<T>(T x) => new Box<T>(x); }
+        [ClientOnly] public static partial class D { public static IBox Make<T>(T x) where T : notnull => new Box<T>(x); public static IBox Five() => Make(5); public static IBox Six() => Fac.Of(6m); }
+
+        """, body));
+
+    // Translating takes seconds with much code: an edit inside a method that no script can depend on doesn't start it, and any other
+    // gives what a build from scratch does.
+    [Fact]
+    public void An_edit_out_of_the_browsers_reach_keeps_the_scripts()
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["Ui.cs"] = "namespace App; [ClientOnly] public static partial class Ui { public static string Run(int x) => new Dto { X = x }.Text() + x.Twice() + new Shop().First().Show() + System.Text.Json.JsonSerializer.Serialize(new Dto(), Json.O) + Page.Limit; public static async Task<string> Ask(IApi a) { try { return await a.Get(); } catch (Gone e) { return e.Message; } } }",
+            ["Dto.cs"] = "namespace App; public class Dto { public int X { get; set; } public string Text() { return \"d\" + X; } }",
+            ["Ext.cs"] = "namespace App; public static class Ext { public static int Twice(this int x) { return x * 2; } }",
+            ["Shape.cs"] = "namespace App; public interface IShape { string Show(); } public class Shop { public IShape First() { return Make.One(); } }",
+            ["Make.cs"] = "namespace App; public static class Make { public static IShape One() { return new Box(); } }",
+            ["Box.cs"] = "namespace App; public class Box : IShape { public string Show() { return \"box\"; } }",
+            ["Json.cs"] = "namespace App; public static class Json { public static readonly System.Text.Json.JsonSerializerOptions O = new() { WriteIndented = true }; }",
+            ["Api.cs"] = "namespace App; [Remote] public interface IApi { Task<string> Get(); } [RemoteException] public class Gone(string m) : Exception(m);",
+            ["Page.cs"] = "namespace App; public static class Page { public const int Limit = 3; }",
+            ["Service.cs"] = "namespace App; public class Service : IApi { public Task<string> Get() { return Task.FromResult(\"s\"); } }",
+            ["Other.cs"] = "namespace App; public class Other { public int N() { var a = 1; return a; } public string Js() => Ui.Js.Run(1); private int _n = 1; }",
+        };
+        var compilation = Compile("", ProjectKind.Server);
+        SyntaxTree Tree(string name, string text) => CSharpSyntaxTree.ParseText("using System; using System.Collections.Generic; using System.Threading.Tasks; using Blazor.AutoGen; " + text, (CSharpParseOptions)compilation.SyntaxTrees[0].Options, name);
+        compilation = compilation.AddSyntaxTrees(files.Select(f => Tree(f.Key, f.Value)).ToList());
+        var driver = Driver().RunGenerators(compilation);
+        Assert.DoesNotContain(driver.GetRunResult().Diagnostics.Concat(compilation.AddSyntaxTrees(driver.GetRunResult().GeneratedTrees).GetDiagnostics()), d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains(driver.GetRunResult().GeneratedTrees, t => t.ToString().Contains("box"));
+        foreach (var (file, from, to, kept) in new[]
+        {
+            ("Other.cs", "var a = 1;", "var a = 2; /* more */", true),
+            ("Other.cs", "Ui.Js.Run(1)", "Ui.Js.Run(2)", true),
+            ("Other.cs", "_n = 1", "_n = 2", true),
+            ("Other.cs", "/* first */", "", true),
+            ("Service.cs", "\"s\"", "\"t\"", true),
+            ("Other.cs", "private int _n", "private long _n", false),
+            ("Other.cs", "var a = 2;", "var a = 2; Json.O.WriteIndented = false;", false),
+            ("Ui.cs", "+ x.Twice()", "+ 1 + x.Twice()", false),
+            ("Dto.cs", "\"d\"", "\"e\"", false),
+            ("Ext.cs", "x * 2", "x * 3", false),
+            ("Box.cs", "\"box\"", "\"bag\"", false),
+            ("Make.cs", "new Box()", "(new Box())", false),
+            ("Page.cs", "Limit = 3", "Limit = 4", false),
+            ("Service.cs", "\"t\"", "\"u\"", true),
+        })
+        {
+            files[file] = files[file].Contains(from) ? files[file].Replace(from, to) : from + files[file];
+            compilation = compilation.ReplaceSyntaxTree(compilation.SyntaxTrees.Single(t => t.FilePath == file), Tree(file, files[file]));
+            driver = driver.RunGenerators(compilation);
+            var again = Driver().RunGenerators(compilation).GetRunResult();
+            var run = driver.GetRunResult();
+            Assert.Equal(again.GeneratedTrees.Select(t => t.ToString()), run.GeneratedTrees.Select(t => t.ToString()));
+            Assert.Equal(again.Diagnostics.Select(d => d.ToString()), run.Diagnostics.Select(d => d.ToString()));
+            Assert.True(kept == run.Results[0].TrackedSteps["ClientOnlyRead"].SelectMany(s => s.Outputs).All(o => o.Reason == IncrementalStepRunReason.Cached), $"{file}: {from} -> {to}");
+        }
+    }
 }

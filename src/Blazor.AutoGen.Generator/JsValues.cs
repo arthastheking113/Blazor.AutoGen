@@ -35,6 +35,7 @@ namespace Blazor.AutoGen.Generator
         {
             type = Closed(type);
             if (OwnEquality(type) is { } mine) return mine;
+            if (OnlyObjects(type)) return (null, null);
             if (Unkeyed(type) is { } why) return (null, why);
             if (OwnKey(type) is { } own) return (own, null);
             if (!ByMembers(type)) return (null, null);
@@ -141,6 +142,10 @@ namespace Blazor.AutoGen.Generator
             var code = t.KeyCode(type, new Dictionary<string, string>(StringComparer.Ordinal), out var why);
             return why is not null ? "!" + why : t._diagnostics.Count > 0 ? "!it has properties the browser can't compare" : JsMinifier.Minify(code);
         }
+
+        // An interface of the app's that only classes implement whose objects equal themselves alone (as [Remote] clients do).
+        private bool OnlyObjects(ITypeSymbol? type) => type is INamedTypeSymbol { TypeKind: TypeKind.Interface } t && CanOwn && IsAppCode(t)
+            && Tagged(t).All(x => x.TypeKind == TypeKind.Interface || x.TypeKind == TypeKind.Class && !x.IsRecord && !HasOwnEquals(x));
 
         private string? Unkeyed(ITypeSymbol item)
         {
@@ -575,7 +580,7 @@ namespace Blazor.AutoGen.Generator
 
         // (1, > 2) and Point(1, _): each part's pattern, on the member it's taken apart into. Null: see Parts.
         private List<string>? Positional(string subject, ITypeSymbol input, PositionalPatternClauseSyntax clause) =>
-            Underlying(input) is INamedTypeSymbol own && !IsTuple(own) && OwnDeconstruct(own, clause.Subpatterns.Count) is not null || Parts(input, clause.Subpatterns.Count) is not { } parts ? null
+            Underlying(input) is INamedTypeSymbol own && !IsTuple(own) && OwnDeconstruct(own, clause.Subpatterns.Count) is not null || (Parts(input, clause.Subpatterns.Count) ?? (Underlying(input) is INamedTypeSymbol { IsRecord: true } r ? Bases(r).Skip(1).Select(b => Parts(b, clause.Subpatterns.Count)).FirstOrDefault(p => p is not null) : null)) is not { } parts ? null
                 : clause.Subpatterns.Select((p, i) => p.Pattern is DiscardPatternSyntax ? null : Held(Dot(subject, parts[i].Name), p.Pattern, IsNullable(parts[i].Type))).OfType<string>().ToList();
 
         // The type whose member this code is in.

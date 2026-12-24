@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,090 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,132 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -150,7 +150,10 @@ Everything below is generated at build time from your `[Remote]` interfaces. Fea
 * **As fast and as small as hand-written code.** Calls are within a few percent of a hand-written
   client. In the WebAssembly download the generated code costs about 9 KB plus 80 bytes per method:
   a little more than the leanest hand-written client, and less than one-`async`-method-per-call
-  clients once an app has about 105 methods. The generator stays cached while you type.
+  clients once an app has about 105 methods. (The code of a `.Client` project's data types and static classes is
+  recorded in its DLL for [client-only methods](#client-only-methods-clientonly-opt-in), about half a byte for each byte of it once compressed;
+  `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` there leaves it out if you have none.)
+  The generator stays cached while you type; only an edit to code that a `[ClientOnly]` class uses translates its script again.
   [Performance](#performance)
 
 ## The problem
@@ -1492,7 +1495,7 @@ another project, such as `.Client`, the app has to restart, since the script is 
 reports `ENC0011` in a generated file and asks; answer `a` (always), or set `DOTNET_WATCH_RESTART_ON_RUDE_EDIT=1`. A changed initial value of another project's data type reaches the script at the next restart.
 
 Under a prefix, `app.MapGroup("/api").MapRemoteServices()`, the script is there too: write
-`<script src="@("api/" + BlazorAutoGenScripts.Src)"></script>`.
+`<script src="@("api/" + BlazorAutoGenScripts.Src)"></script>`. Calls of `[Remote]` interfaces from the script go to the same prefix.
 
 #### Calling a `[Remote]` interface from the browser
 
@@ -1525,7 +1528,8 @@ Only the parameter needs the interface. You can pass it on to other methods, to 
 `[ClientOnly]`, extension methods and other projects' included (with Blazor.AutoGen in them).
 
 What the browser doesn't have is your .NET client's setup: an `IRemoteCallFilter`, an `HttpClient` of your own (another base address, a
-bearer token) and JSON options given to `AddRemoteClients` don't apply. The call goes to the page's own site with web-default JSON. Methods
+bearer token) and JSON options given to `AddRemoteClients` don't apply. The call goes to where the script came from, on the page's own site,
+with web-default JSON: enums as numbers, so data with a `[JsonConverter(typeof(JsonStringEnumConverter))]` enum is a build error. Methods
 with a `Stream` or a file, those marked `[Remote(Exclude = true)]`, and interfaces without `[Remote]` are build errors: a service the browser can't
 reach can't be made to run there.
 
@@ -1799,7 +1803,7 @@ compiles runs:
 * **Whether a task has finished** (`IsCompleted`, `Status`, `Result`): JavaScript's promises don't say; `await` it.
 * **Data types** whose property hides another (`new`), or that have two properties of one JSON
   name ignoring case (`URL` and `Url`); and in JSON: `[JsonDerivedType]`, a `[JsonConverter]` other than the string enum ones (and
-  those where the browser reads the enum), `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, a set, a sorted collection, a `byte[]`, `object`
+  those where the browser reads or writes the enum), `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, a set, a sorted collection, a `byte[]`, `object`
   or an interface.
 
 A `[ClientOnly]` method called from .NET runs its C# (so a method that uses no browser type works on both sides); a browser type's
