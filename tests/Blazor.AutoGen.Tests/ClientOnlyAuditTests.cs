@@ -43,6 +43,10 @@ public sealed class ClientOnlyAuditTests
     [InlineData("a lambda keeps an out variable", "public static void M(string s, List<Func<int>> l) { while (int.TryParse(s, out var n)) l.Add(() => n); }")]
     [InlineData("give the out argument a variable", "public static void M(string s, int[] a) => int.TryParse(s, out a[0]);")]
     [InlineData("add a '_ =>' arm", "public class K { } public static string M(K? k) => k switch { null => \"n\" };")]
+    [InlineData("runs the type's operators true, false and &", "public class Tri { public static bool operator true(Tri t) => true; public static bool operator false(Tri t) => false; public static Tri operator &(Tri a, Tri b) => b; } private static int One() => 1; public static string M(Tri a, Tri b) { if (a && b) return \"x\"; return \"y\"; }")]
+    [InlineData("Js is for markup", "public static void Del(int id) { } public static string M(List<int> l) => string.Concat(l.Select(i => $\"<button onclick='{Js.Del(i)}'>x</button>\"));")]
+    [InlineData("write a lambda: (strA, strB) => string.Compare(strA, strB)", "public static void M(List<string> l) => l.Sort(string.Compare);")]
+    [InlineData("with these parameters (another form of it does)", "public static bool M() => Convert.ToHexString([1, 255]) == \"01FF\";")]
     [InlineData("holds more than", "public class Rc<T> { public T? V { get; set; } public Rc<Rc<T>>? X { get; set; } } public static async Task M() { await Http.GetJson<Rc<int>>(\"u\"); }")]
     [InlineData("[JsonRequired] and no setter", "public class Rq { [JsonConstructor] public Rq(string a) { A = a; } [JsonRequired] public string A { get; } } public static async Task M() { await Http.GetJson<Rq>(\"u\"); }")]
     public void Refused(string reason, string members)
@@ -1046,7 +1050,9 @@ public sealed class ClientOnlyAuditTests
     {
         var files = new Dictionary<string, string>
         {
-            ["Ui.cs"] = "namespace App; [ClientOnly] public static partial class Ui { public static string Run(int x) => new Dto { X = x }.Text() + x.Twice() + new Shop().First().Show() + System.Text.Json.JsonSerializer.Serialize(new Dto(), Json.O) + Page.Limit; public static async Task<string> Ask(IApi a) { try { return await a.Get(); } catch (Gone e) { return e.Message; } } }",
+            ["Ui.cs"] = "namespace App; [ClientOnly] public static partial class Ui { public static string Run(int x) => new Dto { X = x }.Text() + x.Twice() + new Shop().First().Show() + System.Text.Json.JsonSerializer.Serialize(new Dto(), Json.O) + Page.Limit + More() + All(new()); public static int All(List<Lib.Animal> l) { var n = 0; foreach (var a in l) n += a.Legs(); return n; } public static async Task<string> Ask(IApi a) { try { return await a.Get(); } catch (Gone e) { return e.Message; } } }",
+            ["Ui2.cs"] = "namespace App; public static partial class Ui { private static int More() { return 50; } }",
+            ["Dog.cs"] = "namespace App; public class Dog : Lib.Animal { public override int Legs() { return 40; } }",
             ["Dto.cs"] = "namespace App; public class Dto { public int X { get; set; } public string Text() { return \"d\" + X; } }",
             ["Ext.cs"] = "namespace App; public static class Ext { public static int Twice(this int x) { return x * 2; } }",
             ["Shape.cs"] = "namespace App; public interface IShape { string Show(); } public class Shop { public IShape First() { return Make.One(); } }",
@@ -1058,8 +1064,8 @@ public sealed class ClientOnlyAuditTests
             ["Service.cs"] = "namespace App; public class Service : IApi { public Task<string> Get() { return Task.FromResult(\"s\"); } }",
             ["Other.cs"] = "namespace App; public class Other { public int N() { var a = 1; return a; } public string Js() => Ui.Js.Run(1); private int _n = 1; }",
         };
-        var compilation = Compile("", ProjectKind.Server);
-        SyntaxTree Tree(string name, string text) => CSharpSyntaxTree.ParseText("using System; using System.Collections.Generic; using System.Threading.Tasks; using Blazor.AutoGen; " + text, (CSharpParseOptions)compilation.SyntaxTrees[0].Options, name);
+        var compilation = Compile("", ProjectKind.Server, extra: [Compile("namespace Lib; public abstract class Animal { public abstract int Legs(); }", ProjectKind.Server).ToMetadataReference()]);
+        SyntaxTree Tree(string name, string text) => CSharpSyntaxTree.ParseText("using System; using System.IO; using System.Collections.Generic; using System.Threading.Tasks; using Blazor.AutoGen; " + text, (CSharpParseOptions)compilation.SyntaxTrees[0].Options, name);
         compilation = compilation.AddSyntaxTrees(files.Select(f => Tree(f.Key, f.Value)).ToList());
         var driver = Driver().RunGenerators(compilation);
         Assert.DoesNotContain(driver.GetRunResult().Diagnostics.Concat(compilation.AddSyntaxTrees(driver.GetRunResult().GeneratedTrees).GetDiagnostics()), d => d.Severity == DiagnosticSeverity.Error);
@@ -1079,6 +1085,10 @@ public sealed class ClientOnlyAuditTests
             ("Box.cs", "\"box\"", "\"bag\"", false),
             ("Make.cs", "new Box()", "(new Box())", false),
             ("Page.cs", "Limit = 3", "Limit = 4", false),
+            ("Ui2.cs", "50", "51", false),
+            ("Dog.cs", "40", "File.ReadAllText(\"legs\").Length", false),
+            ("Dog.cs", "File.ReadAllText(\"legs\").Length", "41", false),
+            ("Other.cs", "var a = 2;", "var a = (object)this is Dto ? 1 : 2;", false),
             ("Service.cs", "\"t\"", "\"u\"", true),
         })
         {
@@ -1091,5 +1101,26 @@ public sealed class ClientOnlyAuditTests
             Assert.Equal(again.Diagnostics.Select(d => d.ToString()), run.Diagnostics.Select(d => d.ToString()));
             Assert.True(kept == run.Results[0].TrackedSteps["ClientOnlyRead"].SelectMany(s => s.Outputs).All(o => o.Reason == IncrementalStepRunReason.Cached), $"{file}: {from} -> {to}");
         }
+    }
+
+    // using Json = JsonSerializerOptions: what sets one can't be told by names, so every edit counts.
+    [Fact]
+    public void An_edit_counts_where_the_options_type_has_another_name()
+    {
+        const string Head = "using System.Text.Json; using JO = System.Text.Json.JsonSerializerOptions; using Blazor.AutoGen; ";
+        var compilation = Compile(Head + "public static class Opt { public static readonly JO Web = new(JsonSerializerDefaults.Web); } [ClientOnly] public static partial class Ui { public static string M(int x) => JsonSerializer.Serialize(x, Opt.Web); }", ProjectKind.Server);
+        SyntaxTree Other(string body) => CSharpSyntaxTree.ParseText("public class Other { public void N() { " + body + " } }", (CSharpParseOptions)compilation.SyntaxTrees[0].Options, "Other.cs");
+        var driver = Driver().RunGenerators(compilation.AddSyntaxTrees(Other("")));
+        Assert.DoesNotContain(driver.GetRunResult().Diagnostics, d => d.Id == "BAG032");
+        Assert.Contains(driver.RunGenerators(compilation.AddSyntaxTrees(Other("Opt.Web.WriteIndented = true;"))).GetRunResult().Diagnostics, d => d.Id == "BAG032");
+    }
+
+    // A type whose methods make more types of it (Grow<A, B> a Grow<B, List<A>>...) is written for those the calls make.
+    [Fact]
+    public void Generic_types_without_an_end_stay_small()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "public interface INode { string Show(); } public class Grow<A, B>(A a, B b) : INode { public string Show() => a + \"/\" + b; public INode Next() => new Grow<B, List<A>>(b, new List<A> { a }); public INode Swap() => new Grow<List<B>, A>(new List<B> { b }, a); public INode Two() => new Grow<A[], B>(new[] { a }, b); } [ClientOnly] public static partial class Ui { public static string M() { INode g = new Grow<int, string>(1, \"a\"); return g.Show(); } }", ProjectKind.BlazorWasm), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.InRange(output.SyntaxTrees.Last().ToString().Length, 1, 40_000); // (written for all there could be, 800 KB)
     }
 }

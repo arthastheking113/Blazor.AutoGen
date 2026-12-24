@@ -153,27 +153,20 @@ namespace Blazor.AutoGen.Generator
         // The names classes are tested or cast by in a tree: (Button)sender, o is Money m. (Read once for a tree.)
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SyntaxTree, HashSet<string>> Tests = new();
 
-        // Whether code of the type's project tests for it, or casts to it: an object of one says which type it is (see IsTagged).
-        private bool TestedFor(INamedTypeSymbol t)
+        internal static HashSet<string> TestsIn(SyntaxTree tree)
         {
-            if (Source(t).Length == 0) return false;
-            if (_tested is not { } names)
-            {
-                _tested = names = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var tree in _compilation.SyntaxTrees)
-                        names.UnionWith(Tests.GetValue(tree, x => new HashSet<string>(x.GetRoot().DescendantNodes().SelectMany(n => n switch
-                        {
-                            CastExpressionSyntax cast => new[] { Last(cast.Type) },
-                            BinaryExpressionSyntax b when b.Kind() is SyntaxKind.IsExpression or SyntaxKind.AsExpression => new[] { Last(b.Right) },
-                            DeclarationPatternSyntax d => new[] { Last(d.Type) },
-                            TypePatternSyntax p => new[] { Last(p.Type) },
-                            RecursivePatternSyntax { Type: { } r } => new[] { Last(r) },
-                            ConstantPatternSyntax k => new[] { Last(k.Expression) }, // (o is Money, in a pattern)
-                            GenericNameSyntax { Identifier.ValueText: "OfType" or "Cast" } g => g.TypeArgumentList.Arguments.Select(Last),
-                            _ => Enumerable.Empty<string>(),
-                        }).Where(name => name.Length > 0).Select(name => x.GetRoot().DescendantNodes().OfType<TypeParameterSyntax>().Any(p => p.Identifier.ValueText == name) ? "*" : name), StringComparer.Ordinal))); // (e is T: any may be asked)
-            }
-            return names.Contains(t.Name) || names.Contains("*");
+            return Tests.GetValue(tree, x => new HashSet<string>(x.GetRoot().DescendantNodes().SelectMany(n => n switch
+                {
+                    CastExpressionSyntax cast => new[] { Last(cast.Type) },
+                    ForEachStatementSyntax { Type: { IsVar: false } each } => new[] { Last(each) },
+                    BinaryExpressionSyntax b when b.Kind() is SyntaxKind.IsExpression or SyntaxKind.AsExpression => new[] { Last(b.Right) },
+                    DeclarationPatternSyntax d => new[] { Last(d.Type) },
+                    TypePatternSyntax p => new[] { Last(p.Type) },
+                    RecursivePatternSyntax { Type: { } r } => new[] { Last(r) },
+                    ConstantPatternSyntax k => new[] { Last(k.Expression) }, // (o is Money, in a pattern)
+                    GenericNameSyntax { Identifier.ValueText: "OfType" or "Cast" } g => g.TypeArgumentList.Arguments.Select(Last),
+                    _ => Enumerable.Empty<string>(),
+                }).Where(name => name.Length > 0).Select(name => x.GetRoot().DescendantNodes().OfType<TypeParameterSyntax>().Any(p => p.Identifier.ValueText == name) ? "*" : name), StringComparer.Ordinal)); // (e is T: any may be asked)
 
             static string Last(ExpressionSyntax e) => e switch
             {
@@ -184,6 +177,19 @@ namespace Blazor.AutoGen.Generator
                 MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
                 _ => "",
             };
+        }
+
+        // Whether code of the type's project tests for it, or casts to it: an object of one says which type it is (see IsTagged).
+        private bool TestedFor(INamedTypeSymbol t)
+        {
+            if (Source(t).Length == 0) return false;
+            if (_tested is not { } names)
+            {
+                _tested = names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var tree in _compilation.SyntaxTrees)
+                    names.UnionWith(TestsIn(tree));
+            }
+            return names.Contains(t.Name) || names.Contains("*");
         }
 
         private HashSet<string>? _tested;

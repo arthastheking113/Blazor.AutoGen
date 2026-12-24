@@ -104,7 +104,7 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
         [Remote("bees")] public interface IBs : ICrud<string, string> { }
         [Remote] public interface IReads { Task<string> GetOneAsync(int id); }
         [Remote] public interface IWrites : IReads { Task<string> AddAsync(string x); }
-        [Remote] public interface ISlow { Task<int> GetAsync(CancellationToken c); }
+        [Remote] public interface ISlow { IAsyncEnumerable<int> ItemsAsync(CancellationToken c); Task<int> GetAsync(CancellationToken c); }
         [Remote] public interface ITicks { IAsyncEnumerable<int> GetIntsAsync(int[] of); IAsyncEnumerable<Aa> AsAsync(); IAsyncEnumerable<string> TextsAsync(); Task FailAsync(string how); }
         [RemoteException] public class NamedException(string m) : Exception(m + "!") { public string Hint { get; } = "HINT-1"; }
         [RemoteException] public class OtherException : Exception { public string Where { get; } = "SECRET-1"; public OtherException(string m) : base(m + "?") { Where = Environment.MachineName; } }
@@ -239,11 +239,13 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
                 var log = "";
                 try { await asked; } catch (TaskCanceledException e) { log += e.Message; }
                 try { await s.GetAsync(c.Token); } catch (TaskCanceledException e) { log += e.Message; }
+                var late = new CancellationTokenSource(20);
+                try { await foreach (var x in s.ItemsAsync(late.Token)) log += x; } catch (TaskCanceledException e) { log += e.Message; }
                 return log;
             }
             """;
         if (Shaped(code, "(u, i) => new Promise((y, n) => { const no = () => n(new DOMException('x', 'AbortError')); if (i.signal.aborted) no(); else i.signal.addEventListener('abort', no); })", "'ISlow'") is { } text)
-            Assert.Equal("The operation was canceled.A task was canceled.", text);
+            Assert.Equal("The operation was canceled.A task was canceled.The operation was canceled.", text);
     }
 
     // app.MapGroup("/api").MapRemoteServices(): the services are beside the script, wherever the page is.

@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,132 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,145 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -404,7 +404,7 @@ per interface, per method, or for a whole project, and choose the HTTP method (s
 [Remote("api/orders")]                        // the whole interface under api/orders
 public interface IOrderService
 {
-    Task<Order[]> ListAsync();                // POST api/orders/ListAsync
+    Task<Order[]> ListAsync();                // GET  api/orders/ListAsync
     [Remote("recent")]                        // POST api/orders/recent   (relative)
     Task<Order[]> RecentAsync();
     [Remote("/api/v2/orders/export")]         // POST api/v2/orders/export (leading '/': absolute)
@@ -815,7 +815,7 @@ builder.Services.AddRemoteClients(httpClient: sp => sp.GetRequiredService<HttpCl
 ```
 
 Default headers, `Timeout`, `DelegatingHandler`s (Polly, logging, auth) and a base address with a
-path (`https://host/api/v2/`) all apply. Tests in `HttpClientTests.cs` cover each of these.
+path (`https://host/api/v2/`, which services mapped under a prefix need: `app.MapGroup("/api/v2").MapRemoteServices()`) all apply. Tests in `HttpClientTests.cs` cover each of these.
 
 The default client is a plain `new HttpClient()` per DI scope, which never gets disposed. That's
 right in WebAssembly, where the browser does the networking and there is one scope. In a long-running
@@ -1495,7 +1495,12 @@ another project, such as `.Client`, the app has to restart, since the script is 
 reports `ENC0011` in a generated file and asks; answer `a` (always), or set `DOTNET_WATCH_RESTART_ON_RUDE_EDIT=1`. A changed initial value of another project's data type reaches the script at the next restart.
 
 Under a prefix, `app.MapGroup("/api").MapRemoteServices()`, the script is there too: write
-`<script src="@("api/" + BlazorAutoGenScripts.Src)"></script>`. Calls of `[Remote]` interfaces from the script go to the same prefix.
+`<script src="@("api/" + BlazorAutoGenScripts.Src)"></script>`. Calls of `[Remote]` interfaces from the script go to the same prefix. The .NET clients need it too, or a component's calls
+fail with a 404 once it runs on WebAssembly: give theirs a base address with it, in `.Client`'s `Program.cs`:
+
+```csharp
+builder.Services.AddRemoteClients(httpClient: _ => new HttpClient { BaseAddress = new Uri(new Uri(builder.HostEnvironment.BaseAddress), "api/") });
+```
 
 #### Calling a `[Remote]` interface from the browser
 
@@ -1884,7 +1889,7 @@ use, plus the ones those need: an app that only toggles classes gets none of the
 |---|---|---|---|
 | One method that toggles a class | 739 bytes | 455 | 387 |
 | The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,750 bytes | 2,269 | 1,994 |
-| Methods using nearly every helper of numbers and text (the tests' `Parity` class), casing included | 28,611 bytes | 9,435 | 8,534 |
+| Methods using nearly every helper of numbers and text (the tests' `Parity` class), casing included | 29,215 bytes | 9,579 | 8,663 |
 
 Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
 (3,706 with Brotli); before casing used the browser's mapping and the class's short name, the "nearly every helper"

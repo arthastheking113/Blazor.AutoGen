@@ -364,14 +364,14 @@ namespace Blazor.AutoGen.Generator
                     break;
                 }
                 case IfStatementSyntax i:
-                    w.Line("if (" + Expr(i.Condition) + ") {");
+                    w.Line("if (" + Condition(i.Condition) + ") {");
                     Embedded(i.Statement, w);
                     var elseClause = i.Else;
                     while (elseClause is not null)
                     {
                         if (elseClause.Statement is IfStatementSyntax nested)
                         {
-                            w.Line("} else if (" + Expr(nested.Condition) + ") {");
+                            w.Line("} else if (" + Condition(nested.Condition) + ") {");
                             Embedded(nested.Statement, w);
                             elseClause = nested.Else;
                         }
@@ -385,14 +385,14 @@ namespace Blazor.AutoGen.Generator
                     w.Line("}");
                     break;
                 case WhileStatementSyntax wh:
-                    w.Line(Labeled(wh) + "while (" + Expr(wh.Condition) + ") {");
+                    w.Line(Labeled(wh) + "while (" + Condition(wh.Condition) + ") {");
                     Embedded(wh.Statement, w);
                     w.Line("}");
                     break;
                 case DoStatementSyntax d:
                     w.Line(Labeled(d) + "do {");
                     Embedded(d.Statement, w);
-                    w.Line("} while (" + Expr(d.Condition) + ");");
+                    w.Line("} while (" + Condition(d.Condition) + ");");
                     break;
                 case ForStatementSyntax f:
                 {
@@ -408,7 +408,7 @@ namespace Blazor.AutoGen.Generator
                         w.Line(init + ";");
                         init = "";
                     }
-                    var condition = f.Condition is null ? "" : Expr(f.Condition);
+                    var condition = f.Condition is null ? "" : Condition(f.Condition);
                     var next = string.Join(", ", f.Incrementors.Select(x => Expr(x, statement: true)));
                     w.Line(Labeled(f) + $"for ({init}; {condition}; {next}) {{");
                     Embedded(f.Statement, w);
@@ -423,21 +423,23 @@ namespace Blazor.AutoGen.Generator
                 case ForEachStatementSyntax fe:
                 {
                     var collection = _model.GetTypeInfo(fe.Expression, _ct).Type;
-                    if (collection is not null && IsDictionary(collection) && UnreadDictionary(collection) is { } unread) Error(fe.Expression, unread);
+                    if (collection is not null && !IsRegex(collection, "GroupCollection") && IsDictionary(collection) && UnreadDictionary(collection) is { } unread) Error(fe.Expression, unread);
                     var through = _model.GetForEachStatementInfo(fe).GetEnumeratorMethod is { IsExtensionMethod: true } extension && IsAppCode(extension.ContainingType) ? extension : null;
                     if (through is not null && fe.AwaitKeyword != default) { Error(fe.Expression, "an extension GetAsyncEnumerator isn't supported; write a method that gives an IAsyncEnumerable<T>"); break; }
                     if (through is null && OwnSequence(collection) is { } mine) { Error(fe.Expression, mine); break; }
                     var local = (ILocalSymbol?)_model.GetDeclaredSymbol(fe, _ct);
                     // foreach (Derived d in bases) casts each item, checking its type.
                     var info = _model.GetForEachStatementInfo(fe);
+                    string? cast = null;
                     if (IsRegex(collection, "MatchCollection") && IsRegex(local?.Type, "Match") || IsRegex(collection, "GroupCollection") && IsRegex(local?.Type, "Group")) { } // (of nothing else)
+                    else if (info.ElementConversion is { IsReference: true, IsExplicit: true } && local is not null && info.ElementType is { } each && Checked(() => "$v", Closed(each), Closed(local.Type)) is { } one) cast = one;
                     else if (info.ElementConversion is { IsUnboxing: true } or { IsReference: true, IsExplicit: true })
                         Error(fe.Type, "a cast that checks the value's type (unboxing, or to a derived type or an interface) isn't supported: JavaScript values don't carry .NET types");
                     // foreach (byte b in ints) casts each item: explicit conversions (numbers, nullables, enums) and your own
                     // aren't done here; implicit ones (a char to int, an int to float) are, as Converted does them.
                     else if (info.ElementConversion is { IsUserDefined: true } || info.ElementConversion is { IsExplicit: true } && !info.ElementConversion.IsIdentity)
                         Error(fe.Type, "a foreach variable of another type than the items converts each one, which isn't supported here; write 'foreach (var x in ...)' and convert x in the body");
-                    var converted = Converted("$v", info.ElementType, local?.Type);
+                    var converted = cast ?? Converted("$v", info.ElementType, local?.Type);
                     // A string's for...of yields code points; C# yields UTF-16 chars, as Length and the indexer count them.
                     // A list changed while it's enumerated (Add, Remove, a set...) throws in .NET; $each checks its version.
                     // An array can be written to meanwhile, so the check is only for the other collections.
@@ -747,7 +749,7 @@ namespace Blazor.AutoGen.Generator
                             w.Line("case " + (IsNullLiteral(c.Value) ? subject + " == null" : IsNaN(c.Value) ? "Number.isNaN(" + subject + ")" : IsDecimalType(_model.GetTypeInfo(sw.Expression, _ct).Type) ? "$deq(" + subject + ", " + Expr(c.Value) + ")" : subject + " === " + Wrap(Expr(c.Value))) + ":");
                             break;
                         case CasePatternSwitchLabelSyntax p when subject is not null:
-                            w.Line("case " + Test(subject, p.Pattern, nullableSubject) + (p.WhenClause is null ? "" : " && " + Wrap(Expr(p.WhenClause.Condition))) + ":");
+                            w.Line("case " + Test(subject, p.Pattern, nullableSubject) + (p.WhenClause is null ? "" : " && " + Wrap(Condition(p.WhenClause.Condition))) + ":");
                             break;
                         case CaseSwitchLabelSyntax c when IsNaN(c.Value):
                         case CasePatternSwitchLabelSyntax { Pattern: ConstantPatternSyntax nan } when IsNaN(nan.Expression):
@@ -1071,7 +1073,7 @@ namespace Blazor.AutoGen.Generator
                     if (u.IsKind(SyntaxKind.SuppressNullableWarningExpression)) return Inside(u.Operand, false);
                     return Step(u, u.Operand, u.IsKind(SyntaxKind.PostIncrementExpression), postfix: !statement);
                 case ConditionalExpressionSyntax c:
-                    return Wrap(Expr(c.Condition)) + " ? " + Wrap(Expr(c.WhenTrue)) + " : " + Wrap(Expr(c.WhenFalse));
+                    return Wrap(Condition(c.Condition)) + " ? " + Wrap(Expr(c.WhenTrue)) + " : " + Wrap(Expr(c.WhenFalse));
                 case AwaitExpressionSyntax aw:
                     return Await(aw);
                 case InterpolatedStringExpressionSyntax s:
@@ -1423,7 +1425,7 @@ namespace Blazor.AutoGen.Generator
                 "Round" or "Clamp" or "Abs" or "Sign" => m.ContainingType.ToDisplayString() == "System.Math",
                 _ => false,
             };
-            return name + (other || Builtins.Keys.Any(k => k.StartsWith(TypeKey(m.ContainingType.OriginalDefinition) + "." + m.Name + "(", StringComparison.Ordinal))
+            return name + (other || Builtins.Keys.Concat(Simple.Keys).Any(k => k.StartsWith(TypeKey(m.ContainingType.OriginalDefinition) + "." + m.Name + "(", StringComparison.Ordinal))
                 ? " has no JavaScript equivalent with these parameters (another form of it does)" : " has no JavaScript equivalent");
         }
 
@@ -1465,7 +1467,15 @@ namespace Blazor.AutoGen.Generator
             : Key(method.OriginalDefinition) == "string.CompareOrdinal(string, string)" ? "$ordinal" // names.Sort(string.CompareOrdinal)
             : IsClientOnly(method.ContainingType) && method.IsStatic
                 ? method.ReducedFrom is not null ? Error(node, "an extension method of a value can't be passed around; write a lambda: x => value.Method(x)") : NoScript(method, node) ?? Ref(method, node)
-                : OwnGroup(method, node) ?? FrameworkGroup(method, node) ?? Error(node, $"'{method.Name}' can only be called here, not passed around; write a lambda: x => {(method.IsStatic ? method.ContainingType.Name : "value")}.{method.Name}(x)");
+                : OwnGroup(method, node) ?? FrameworkGroup(method, node) ?? Error(node, $"'{method.Name}' can only be called here, not passed around; write a lambda{Calling(method)}");
+
+        // : (a, b) => String.Compare(a, b).
+        private static string Calling(IMethodSymbol m)
+        {
+            if (m.Parameters.Any(p => p.RefKind != RefKind.None)) return " that calls it";
+            var names = string.Join(", ", m.Parameters.Select(p => p.Name));
+            return ": " + (m.Parameters.Length == 1 ? names : "(" + names + ")") + " => " + (m.IsStatic ? m.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat) : "value") + "." + m.Name + "(" + names + ")";
+        }
 
         // A [ClientOnly] class compiled in another project without its script (the generator didn't run there): the call
         // would find nothing in the browser. Reported; null when the script is there.
@@ -2111,6 +2121,11 @@ namespace Blazor.AutoGen.Generator
         private string Invocation(InvocationExpressionSyntax inv)
         {
             var symbol = _model.GetSymbolInfo(inv, _ct).Symbol as IMethodSymbol;
+            // (Js is written by the generator, for markup: it isn't here yet to be resolved, and what's around a call of it isn't either.)
+            if (symbol is null && inv.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Select(i => i.Expression).OfType<MemberAccessExpressionSyntax>()
+                    .FirstOrDefault(a => (a.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.ValueText == "Js" || a.Expression is IdentifierNameSyntax { Identifier.ValueText: "Js" }) is { } js
+                && _model.GetSymbolInfo(js.Expression, _ct) is { Symbol: null, CandidateSymbols.Length: 0 })
+                return Error(js, "Js is for markup .NET writes (@onclick:js, onclick=\"@Ui.Js.Open(id)\"), not for code in the browser: give the element an id, a class or a data-... attribute, and add a listener with AddEventListener");
             if (symbol is null)
                 return Error(inv, ClientSources.ProjectOf(inv.SyntaxTree) is not null && _model.GetSymbolInfo(inv, _ct) is { CandidateSymbols: { Length: > 1 } either } && !SymbolEqualityComparer.Default.Equals(either[0].ContainingType, either[1].ContainingType)
                     ? $"two projects here have a '{either[0].Name}' this could be ('{either[0].ContainingType.Name}' and '{either[1].ContainingType.Name}'), and the script can't tell which: rename one, or call it by its class" : Unresolved);
@@ -2493,7 +2508,7 @@ namespace Blazor.AutoGen.Generator
             var source = ps.Length > 0 && ItemType(ps[0].Type) is { } itemType ? Closed(itemType) : null;
             // A dictionary is a JSON object here, not a sequence of pairs (as foreach over one is refused).
             var given = bound ? _bindingType : operation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0) is { } first && Written(first) is { } e0 ? _model.GetTypeInfo(e0, _ct).Type : null;
-            if (given is not null && IsDictionary(given) && UnreadDictionary(given) is { } unread) return Error(inv, unread);
+            if (given is not null && !IsRegex(given, "GroupCollection") && IsDictionary(given) && UnreadDictionary(given) is { } unread) return Error(inv, unread);
             string Arg(int i) => i < code.Length && code[i] is { } c ? c : "undefined";
             string Call(string helper, params string[] a)
             {
@@ -2630,6 +2645,7 @@ namespace Blazor.AutoGen.Generator
                         var from = given is not null && ItemType(given) is { } items ? Closed(items) : null;
                         var conversion = from is not null && to is not null ? _compilation.ClassifyConversion(from, to) : default;
                         if (name == "OfType" && conversion.IsExplicit && conversion.IsReference && TypeTest("$v", from, to!, out _) is { } isOne) return Call("$qWhere", Arg(0), "$v => " + isOne);
+                        if (name == "Cast" && conversion.IsExplicit && conversion.IsReference && Checked(() => "$v", from!, to!) is { } cast) return Call("$qSelect", Arg(0), "$v => " + cast);
                         if (!conversion.Exists || !conversion.IsImplicit || conversion.IsUserDefined || conversion.IsNumeric)
                             return Error(inv, $"{name}<T>() tests each item's .NET type, which JavaScript values don't carry; select or filter by a property");
                         return name == "Cast" || from!.IsValueType && !IsNullable(from) ? Call("$qSelect", Arg(0), "$v => " + Converted("$v", from, to)) : Call("$qWhere", Arg(0), "$v => $v != null");
@@ -3120,9 +3136,16 @@ namespace Blazor.AutoGen.Generator
             return "((" + name + ") => " + name + " == null ? null : " + result + ")(" + receiver + ")";
         }
 
+        // What an if, a loop or ?: asks: a bool, or a value of a type of the app's that says itself whether it's true (operator true).
+        private string Condition(ExpressionSyntax e) =>
+            _model.GetTypeInfo(e, _ct) is { Type: { } type, ConvertedType: var to } && to?.SpecialType != SpecialType.System_Boolean && Underlying(type) is INamedTypeSymbol own
+            && Bases(own).SelectMany(b => b.GetMembers("op_True")).OfType<IMethodSymbol>().FirstOrDefault() is { } asks ? OperatorCall(asks, e, new[] { Expr(e) }, new ITypeSymbol?[] { type }) : Expr(e);
+
         private string Binary(BinaryExpressionSyntax b)
         {
             var kind = b.Kind();
+            if (kind is SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression && _model.GetTypeInfo(b, _ct).Type is { SpecialType: not SpecialType.System_Boolean, TypeKind: not (TypeKind.Error or TypeKind.Dynamic) } joined)
+                return Error(b, $"'{b.OperatorToken.Text}' of two '{joined.Name}' values runs the type's operators true, false and {b.OperatorToken.Text[0]}, which isn't supported; write the test with bool values");
             // typeof(T) == typeof(int), in code written out for each T.
             if (kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && UnwrapParens(b.Left) is TypeOfExpressionSyntax one && UnwrapParens(b.Right) is TypeOfExpressionSyntax two
                 && _model.GetTypeInfo(one.Type, _ct).Type is { } first && _model.GetTypeInfo(two.Type, _ct).Type is { } second && !Open(first = Closed(first)) && !Open(second = Closed(second)))
@@ -3621,8 +3644,8 @@ namespace Blazor.AutoGen.Generator
                 from = Closed(from);
                 if (_compilation.ClassifyConversion(from, to) is { IsIdentity: true } or { IsImplicit: true, IsReference: true }) return Expr(c.Expression);
             }
-            if (to is not null && from is not null && (_model.GetTypeInfo(c.Type, _ct).Type is ITypeParameterSymbol ? _compilation.ClassifyConversion(from, to) : _model.ClassifyConversion(c.Expression, to, isExplicitInSource: true)) is { IsReference: true, IsExplicit: true } && !IsBrowserType(to) && TypeTest("$a", from, to, out _) is { } castable)
-                return "(($a) => { if ($a == null || " + castable + ") return $a; throw " + Typed("System.InvalidCastException", "new Error(\"Unable to cast object of type '\" + ($a[$ty] ?? $a.constructor.name) + \"' to type '" + ClrTypeName(to) + "'.\")") + "; })(" + Expr(c.Expression) + ")";
+            if (to is not null && from is not null && (_model.GetTypeInfo(c.Type, _ct).Type is ITypeParameterSymbol ? _compilation.ClassifyConversion(from, to) : _model.ClassifyConversion(c.Expression, to, isExplicitInSource: true)) is { IsReference: true, IsExplicit: true }
+                && Checked(() => Expr(c.Expression), from, to) is { } castable) return castable;
             // (int[])a.Clone(): the array's own type.
             if (UnwrapParens(c.Expression) is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Clone", Expression: var cloned } } clone && _model.GetSymbolInfo(clone, _ct).Symbol is IMethodSymbol { ContainingType.SpecialType: SpecialType.System_Array }
                 && SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(cloned, _ct).Type, to)) return Expr(c.Expression);
@@ -3637,6 +3660,11 @@ namespace Blazor.AutoGen.Generator
             : IntRange(t) is var (low, high) ? (low.ToString(CultureInfo.InvariantCulture), high.ToString(CultureInfo.InvariantCulture)) : null;
 
         // A value (code) cast from one type to another, neither checked nor converted by the app's code.
+        // A value cast to a class or interface of the app's, which throws when it isn't one; null when that can't be told.
+        private string? Checked(Func<string> value, ITypeSymbol from, ITypeSymbol to) => !IsBrowserType(to) && TypeTest("$a", from, to, out _) is { } castable
+            ? "(($a) => { if ($a == null || " + castable + ") return $a; throw " + Typed("System.InvalidCastException", "new Error(\"Unable to cast object of type '\" + ($a[$ty] ?? $a.constructor.name) + \"' to type '" + ClrTypeName(to) + "'.\")") + "; })(" + value() + ")"
+            : null;
+
         private string CastValue(SyntaxNode c, string value, ITypeSymbol? from, ITypeSymbol? to)
         {
             if (from is null && c is CastExpressionSyntax { Expression: var untyped }) from = _model.GetTypeInfo(untyped, _ct).ConvertedType ?? to; // (long?)(b ? 5 : null)
@@ -3986,7 +4014,7 @@ namespace Blazor.AutoGen.Generator
             var fallback = "$throw($noMatch(" + subject + ", " + shown + "))";
             foreach (var arm in se.Arms)
             {
-                var when = arm.WhenClause is null ? "" : " && " + Wrap(Expr(arm.WhenClause.Condition));
+                var when = arm.WhenClause is null ? "" : " && " + Wrap(Condition(arm.WhenClause.Condition));
                 var value = Wrap(Expr(arm.Expression));
                 if (arm.Pattern is DiscardPatternSyntax && arm.WhenClause is null) { fallback = value; break; }
                 arms.Add((when.Length == 0 ? Test(subject, arm.Pattern, nullable) : "(" + Test(subject, arm.Pattern, nullable) + when + ")", value));
@@ -4048,7 +4076,7 @@ namespace Blazor.AutoGen.Generator
                 while (inner is ParenthesizedExpressionSyntax parens) inner = parens.Expression;
                 return inner switch
                 {
-                    ConditionalExpressionSyntax c => Wrap(Expr(c.Condition)) + " ? " + Wrap(Text(c.WhenTrue, invariant)) + " : " + Wrap(Text(c.WhenFalse, invariant)),
+                    ConditionalExpressionSyntax c => Wrap(Condition(c.Condition)) + " ? " + Wrap(Text(c.WhenTrue, invariant)) + " : " + Wrap(Text(c.WhenFalse, invariant)),
                     ThrowExpressionSyntax => Expr(inner),
                     _ => Error(e, "assign it to a local of its type first: its branches have none in common"),
                 };

@@ -102,6 +102,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Collections.Generic.List<T>.Reverse(int, int)"] = "$reverse({this}, {0}, {1})",
             ["bool.Parse(string)"] = "$parseBool({0})",
             ["System.Convert.ToInt32(string)"] = "(($s) => $s == null ? 0 : $parseInt($s))({0})",
+            ["System.Convert.ToInt32(char)"] = "{0}.charCodeAt(0)",
             ["System.Convert.ToInt32(bool)"] = "({0} ? 1 : 0)",
             ["System.Convert.ToDouble(string)"] = "(($s) => $s == null ? 0 : $parseDouble($s))({0})",
             ["System.Convert.ToDouble(int)"] = "{0}",

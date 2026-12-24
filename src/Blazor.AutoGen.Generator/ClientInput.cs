@@ -44,7 +44,9 @@ namespace Blazor.AutoGen.Generator
                     if (ReferenceEquals(was, now)) continue;
                     if (was.FilePath != now.FilePath || !was.Options.Equals(now.Options)) return false;
                     reach ??= Reaches.GetValue(a, _ => new Reach(x));
-                    if (reach.Trees.Contains(was) || FileNames.Of(now).All.Overlaps(reach.Options) || !Alike(was.GetRoot(), now.GetRoot())) return false;
+                    if (reach.All || reach.Trees.Contains(was) || FileNames.Of(now).Renames || FileNames.Of(now).All.Overlaps(reach.Options) || !Alike(was.GetRoot(), now.GetRoot())
+                        // (An object says which type it is where any code asks for it.)
+                        || !JsTranslator.TestsIn(was).SetEquals(JsTranslator.TestsIn(now))) return false;
                 }
                 return true;
             }
@@ -66,7 +68,8 @@ namespace Blazor.AutoGen.Generator
         private static readonly ConditionalWeakTable<Compilation, Reach> Reaches = new();
 
         // The files whose code a script may come from or depend on, by the names in them alone: a file is one where it declares a type
-        // or an extension method that another names, or derives from a type another declares. More than there are, never fewer.
+        // or an extension method that another names, another part of a type another declares, or a type that derives from one another
+        // declares or a referenced project has. More than there are, never fewer.
         private sealed class Reach
         {
             public readonly HashSet<SyntaxTree> Trees = new();
@@ -74,9 +77,14 @@ namespace Blazor.AutoGen.Generator
             // JsonSerializerOptions kept in fields: any code that changes them does so for the scripts too.
             public readonly HashSet<string> Options = new(StringComparer.Ordinal);
 
+            // A name that matters here is written as another: names tell nothing then, and every edit counts.
+            public readonly bool All;
+
             public Reach(ClientInput input)
             {
                 var files = input.Compilation.SyntaxTrees.Select(t => (Tree: t, Names: FileNames.Of(t))).ToList();
+                if (All = files.Any(f => f.Names.Renames)) return;
+                var elsewhere = new HashSet<string>(input.Compilation.SourceModule.ReferencedAssemblySymbols.Where(JsTranslator.IsAppAssembly).SelectMany(a => TypeNames.GetValue(a, NamesIn)), StringComparer.Ordinal);
                 var named = new HashSet<string>(StringComparer.Ordinal);
                 var types = new HashSet<string>(StringComparer.Ordinal); // (those declared, whose deriving types count)
                 foreach (var c in input.Classes) Add(c.SyntaxTree, FileNames.Of(c.SyntaxTree));
@@ -84,7 +92,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     more = false;
                     foreach (var (tree, names) in files)
-                        if (!Trees.Contains(tree) && (names.Always || names.Declared.Overlaps(named) || names.Bases.Overlaps(types))) { Add(tree, names); more = true; }
+                        if (!Trees.Contains(tree) && (names.Always || names.Declared.Overlaps(named) || names.Declared.Overlaps(elsewhere) || names.Bases.Overlaps(types) || names.Bases.Overlaps(elsewhere))) { Add(tree, names); more = true; }
                 }
                 foreach (var (tree, names) in files)
                     if (names.All.Overlaps(Options)) Trees.Add(tree);
@@ -93,10 +101,27 @@ namespace Blazor.AutoGen.Generator
                 {
                     Trees.Add(tree);
                     named.UnionWith(names.All);
+                    named.UnionWith(names.Declared); // (the other parts of a partial type)
                     types.UnionWith(names.Derivable);
                     Options.UnionWith(names.Options);
                 }
             }
+        }
+
+        // The types of a referenced project, but for its [Remote] interfaces (see Derivable).
+        private static readonly ConditionalWeakTable<IAssemblySymbol, HashSet<string>> TypeNames = new();
+
+        private static HashSet<string> NamesIn(IAssemblySymbol assembly)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var next = new Stack<INamespaceOrTypeSymbol>(new[] { assembly.GlobalNamespace });
+            while (next.Count > 0)
+                foreach (var x in next.Pop().GetMembers().OfType<INamespaceOrTypeSymbol>())
+                {
+                    next.Push(x);
+                    if (x is INamedTypeSymbol t && !(t.TypeKind == TypeKind.Interface && t.GetAttributes().Any(a => a.AttributeClass?.Name == "RemoteAttribute"))) names.Add(t.Name);
+                }
+            return names;
         }
 
         // The names in a file. (Read once for each.)
@@ -115,6 +140,9 @@ namespace Blazor.AutoGen.Generator
             // Whether it counts with nothing naming what it has: a global using, a [RemoteException], an extension method that C# calls
             // by itself (foreach, await, a query), a C# 14 extension block.
             public readonly bool Always;
+
+            // Whether it calls what's looked for here by its name something else: using Json = System.Text.Json.JsonSerializerOptions.
+            public readonly bool Renames;
 
             private static readonly HashSet<string> Unnamed = new(StringComparer.Ordinal)
             {
@@ -145,6 +173,7 @@ namespace Blazor.AutoGen.Generator
                             break;
                         case UsingDirectiveSyntax u:
                             Always |= u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword);
+                            Renames |= u.Alias is not null && u.DescendantNodes().OfType<SimpleNameSyntax>().Any(n => n.Identifier.ValueText is "JsonSerializerOptions" or "RemoteExceptionAttribute" or "RemoteAttribute");
                             break;
                         case BaseFieldDeclarationSyntax { Declaration: var kept } when kept.Type.ToString().Contains("JsonSerializerOptions"):
                             Options.UnionWith(kept.Variables.Select(v => v.Identifier.ValueText));

@@ -425,14 +425,14 @@ namespace Blazor.AutoGen.Generator
             Bases(type).SelectMany(b => b.GetMembers("GetEnumerator")).OfType<IMethodSymbol>().FirstOrDefault(m => !m.IsStatic && m.Parameters.Length == 0 && m.DeclaredAccessibility == Accessibility.Public)
             ?? Bases(type).SelectMany(b => b.GetMembers()).OfType<IMethodSymbol>().FirstOrDefault(m => m.ExplicitInterfaceImplementations.Any(x => x.Name == "GetEnumerator" && x.ContainingType.IsGenericType));
 
-        private static IMethodSymbol? Override(INamedTypeSymbol type, IMethodSymbol m)
+        private IMethodSymbol? Override(INamedTypeSymbol type, IMethodSymbol m)
         {
             var root = m;
             while (root.OverriddenMethod is { } up) root = up;
             for (INamedTypeSymbol? t = type; t is not null; t = t.BaseType)
                 foreach (var x in t.GetMembers(m.Name).OfType<IMethodSymbol>())
                     for (IMethodSymbol? o = x; o is not null; o = o.OverriddenMethod)
-                        if (SymbolEqualityComparer.Default.Equals(o.ConstructedFrom, root.ConstructedFrom)) return x;
+                        if (SymbolEqualityComparer.Default.Equals(o.OriginalDefinition, root.OriginalDefinition) && Same(o.ContainingType, root.ContainingType)) return x;
             return null;
         }
 
@@ -518,29 +518,41 @@ namespace Blazor.AutoGen.Generator
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, List<INamedTypeSymbol>> MadeAnywhere = new();
 
         // The closed generic types that code in the browser makes: new Box<T>(x) in a method called with an int makes a Box<int>. What
-        // each generic type and method is used with, until nothing new comes of it.
+        // each generic type and method is used with, until nothing new comes of it. A method counts for the types it's called on (a
+        // Parser<T> whose Many() makes a Parser<List<T>> has no end otherwise), but where something other than a call by name may run it.
         private List<INamedTypeSymbol> AllMade()
         {
             const int Most = 2000;
             var found = new Dictionary<string, INamedTypeSymbol>(StringComparer.Ordinal);
-            var given = new Dictionary<ISymbol, List<ITypeSymbol[]>>(SymbolEqualityComparer.Default); // (what a definition's T's are)
-            var uses = new List<(ISymbol Of, ITypeSymbol[] Types, bool Makes, List<ISymbol> Within)>();
+            var given = new Dictionary<ISymbol, (List<ITypeSymbol[]> Sets, HashSet<string> Known)>(SymbolEqualityComparer.Default); // (what a definition's T's are)
+            var uses = new List<MadeUse>();
+            var noted = new HashSet<(ISymbol, ISymbol?, bool)>();
+            var unnamed = new HashSet<string>(AppTypes().SelectMany(t => t.AllInterfaces).Select(i => i.OriginalDefinition).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).SelectMany(i => i.MemberNames), StringComparer.Ordinal)
+            {
+                "GetEnumerator", "GetAsyncEnumerator", "MoveNext", "MoveNextAsync", "Dispose", "DisposeAsync", "GetAwaiter", "GetResult", "Deconstruct", "Add", "Slice",
+            };
             var saved = _closed;
             foreach (var node in InBrowser())
             {
                 var model = Model(node.SyntaxTree);
                 foreach (var e in node.DescendantNodes())
                 {
+                    _ct.ThrowIfCancellationRequested();
                     var makes = e is BaseObjectCreationExpressionSyntax;
                     var symbol = makes ? model.GetTypeInfo(e, _ct).Type : e is SimpleNameSyntax ? model.GetSymbolInfo(e, _ct).Symbol : null;
                     if (symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } made) symbol = made.ContainingType;
                     if (symbol is null) continue;
-                    var within = new Lazy<List<ISymbol>>(() => Within(model.GetEnclosingSymbol(e.SpanStart, _ct)));
-                    if (symbol is IMethodSymbol { IsGenericMethod: true } m) Use((m.ReducedFrom is not null ? m.GetConstructedReducedFrom() ?? m : m), m.TypeArguments, false, within);
+                    var within = new Lazy<List<(ISymbol Of, List<ITypeParameterSymbol> Types)>>(() => Within(model.GetEnclosingSymbol(e.SpanStart, _ct)));
+                    if (symbol is IMethodSymbol m)
+                    {
+                        if (m.ReducedFrom is not null) m = m.GetConstructedReducedFrom() ?? m;
+                        if (Direct(m)) Use(m, Given(m.ContainingType).Concat(m.TypeArguments), false, within);
+                        else if (m.IsGenericMethod) Use(m, m.TypeArguments, false, within);
+                    }
                     for (var t = symbol as INamedTypeSymbol ?? symbol.ContainingType; t is not null; t = t.ContainingType)
                     {
-                        if (t.Arity > 0 && !t.IsUnboundGenericType) Use(t, t.TypeArguments, makes && ReferenceEquals(t, symbol), within);
-                        foreach (var b in Bases(t).Skip(1)) if (b.Arity > 0) Use(b, b.TypeArguments, false, within);
+                        if (!t.IsUnboundGenericType) Use(t, Given(t), makes && ReferenceEquals(t, symbol), within);
+                        foreach (var b in Bases(t).Skip(1)) Use(b, Given(b), false, within);
                     }
                 }
             }
@@ -549,49 +561,86 @@ namespace Blazor.AutoGen.Generator
                 for (var (more, count) = (true, 0); more && count < Most;)
                 {
                     more = false;
-                    foreach (var (of, types, makes, within) in uses)
-                        foreach (var map in Maps(within, 0, new Dictionary<ISymbol, ITypeSymbol>(SymbolEqualityComparer.Default)).ToList())
+                    foreach (var use in uses)
+                        foreach (var map in New(use))
                         {
+                            _ct.ThrowIfCancellationRequested();
                             _closed = map;
-                            var closed = types.Select(Closed).ToArray();
+                            var closed = use.Types.Select(Closed).ToArray();
                             if (closed.Any(c => Open(c) || Depth(c) > 10)) continue;
-                            if (!given.TryGetValue(of.OriginalDefinition, out var sets)) given[of.OriginalDefinition] = sets = new List<ITypeSymbol[]>();
-                            if (!sets.Any(s => s.Zip(closed, Same).All(x => x))) { sets.Add(closed); more = true; if (++count >= Most) break; }
-                            if (makes && of is INamedTypeSymbol type && Closed(type) is INamedTypeSymbol one && !Open(one) && !found.ContainsKey(OfTypes(one))) { found[OfTypes(one)] = one; more = true; }
+                            var of = Definition(use.Of);
+                            if (!given.TryGetValue(of, out var sets)) given[of] = sets = (new List<ITypeSymbol[]>(), new HashSet<string>(StringComparer.Ordinal));
+                            if (sets.Known.Add(string.Join(",", closed.Select(ClrTypeName)))) { sets.Sets.Add(closed); more = true; if (++count >= Most) break; }
+                            if (use.Makes && use.Of is INamedTypeSymbol type && Closed(type) is INamedTypeSymbol one && !Open(one) && !found.ContainsKey(OfTypes(one))) { found[OfTypes(one)] = one; more = true; }
                         }
                 }
             }
             finally { _closed = saved; }
             return found.Values.ToList();
 
-            void Use(ISymbol of, IEnumerable<ITypeSymbol> types, bool makes, Lazy<List<ISymbol>> within)
+            void Use(ISymbol of, IEnumerable<ITypeSymbol> types, bool makes, Lazy<List<(ISymbol Of, List<ITypeParameterSymbol> Types)>> within)
             {
                 if (!(of is IMethodSymbol x ? IsAppCode(x.ContainingType) : IsAppCode((INamedTypeSymbol)of))) return;
                 var list = types.ToArray();
-                uses.Add((of, list, makes, makes || list.Any(Open) ? within.Value : new List<ISymbol>()));
+                if (list.Length == 0) return;
+                var around = makes || list.Any(Open) ? within.Value : new();
+                if (noted.Add((of, around.Count > 0 ? around[0].Of : null, makes))) uses.Add(new MadeUse(of, list, makes, around));
             }
 
-            // The generic definitions around code.
-            static List<ISymbol> Within(ISymbol? s)
+            // Whether only a call by its name runs a method: no override, no interface's member, nothing C# calls by itself.
+            bool Direct(IMethodSymbol m) => m is { MethodKind: MethodKind.Ordinary, IsVirtual: false, IsAbstract: false, IsOverride: false, ExplicitInterfaceImplementations.Length: 0 } && m.ContainingType.TypeKind != TypeKind.Interface && !unnamed.Contains(m.Name);
+
+            static ISymbol Definition(ISymbol s) => s.OriginalDefinition is IMethodSymbol { PartialDefinitionPart: { } declared } ? declared : s.OriginalDefinition;
+
+            // The types a type is of, those around it included.
+            static IEnumerable<ITypeSymbol> Given(INamedTypeSymbol? t) => t is null ? Enumerable.Empty<ITypeSymbol>() : Given(t.ContainingType).Concat(t.TypeArguments);
+
+            // The generic definitions around code, each with the T's it says.
+            List<(ISymbol Of, List<ITypeParameterSymbol> Types)> Within(ISymbol? s)
             {
-                var around = new List<ISymbol>();
+                var around = new List<(ISymbol, List<ITypeParameterSymbol>)>();
                 for (; s is not null and not INamespaceSymbol; s = s.ContainingSymbol)
-                    if (s is IMethodSymbol { IsGenericMethod: true } or INamedTypeSymbol { Arity: > 0 }) around.Add(s.OriginalDefinition);
+                {
+                    var direct = s is IMethodSymbol x && Direct(x);
+                    if (!direct && s is not (INamedTypeSymbol or IMethodSymbol { IsGenericMethod: true })) continue;
+                    var types = (direct || s is INamedTypeSymbol ? Given((s as INamedTypeSymbol ?? s.ContainingType).OriginalDefinition) : Enumerable.Empty<ITypeSymbol>())
+                        .Concat(s is IMethodSymbol m ? ((IMethodSymbol)Definition(m)).TypeParameters : Enumerable.Empty<ITypeSymbol>()).OfType<ITypeParameterSymbol>().ToList();
+                    if (types.Count > 0) around.Add((Definition(s), types));
+                    if (direct || s is INamedTypeSymbol) break;
+                }
                 return around;
             }
 
-            IEnumerable<Dictionary<ISymbol, ITypeSymbol>> Maps(List<ISymbol> within, int i, Dictionary<ISymbol, ITypeSymbol> map)
+            // What the T's around a use are, but for what it has been asked with.
+            List<Dictionary<ISymbol, ITypeSymbol>> New(MadeUse use)
             {
-                if (i == within.Count) return new[] { map };
-                if (!given.TryGetValue(within[i], out var sets)) return Enumerable.Empty<Dictionary<ISymbol, ITypeSymbol>>();
-                var parameters = within[i] is IMethodSymbol m ? m.TypeParameters : ((INamedTypeSymbol)within[i]).TypeParameters;
-                return sets.ToList().SelectMany(set =>
-                {
-                    var more = new Dictionary<ISymbol, ITypeSymbol>(map, SymbolEqualityComparer.Default);
-                    for (var k = 0; k < set.Length; k++) more[parameters[k]] = set[k];
-                    return Maps(within, i + 1, more);
-                });
+                var sets = use.Within.Select(w => given.TryGetValue(w.Of, out var known) ? known.Sets : new List<ITypeSymbol[]>()).ToList();
+                var size = sets.Count == 0 ? 1 : sets.Sum(s => s.Count);
+                var maps = new List<Dictionary<ISymbol, ITypeSymbol>>();
+                if (size == use.Done) return maps;
+                if (sets.Count == 1) sets[0] = sets[0].Skip(use.Done).ToList();
+                use.Done = size;
+                maps.Add(new(SymbolEqualityComparer.Default));
+                for (var i = 0; i < sets.Count; i++)
+                    maps = maps.SelectMany(map => sets[i].Select(set =>
+                    {
+                        var more = new Dictionary<ISymbol, ITypeSymbol>(map, SymbolEqualityComparer.Default);
+                        for (var k = 0; k < set.Length; k++) more[use.Within[i].Types[k]] = set[k];
+                        return more;
+                    })).ToList();
+                return maps;
             }
+        }
+
+        private sealed class MadeUse
+        {
+            public MadeUse(ISymbol of, ITypeSymbol[] types, bool makes, List<(ISymbol Of, List<ITypeParameterSymbol> Types)> within) => (Of, Types, Makes, Within) = (of, types, makes, within);
+
+            public readonly ISymbol Of;
+            public readonly ITypeSymbol[] Types;
+            public readonly bool Makes;
+            public readonly List<(ISymbol Of, List<ITypeParameterSymbol> Types)> Within;
+            public int Done; // (how many of the sets around it were taken)
         }
 
         // One type, whatever a tuple's names are.
@@ -684,11 +733,12 @@ namespace Blazor.AutoGen.Generator
 
         // The types that derive from another or implement an interface, in this compilation and what it references (but .NET). A
         // compiled assembly's are looked up once: its symbol is the same for every keystroke.
-        private List<INamedTypeSymbol> AppTypes() => _appTypes ??= new[] { _compilation.Assembly }.Concat(_compilation.SourceModule.ReferencedAssemblySymbols
-                .Where(a => !a.Name.StartsWith("System", StringComparison.Ordinal) && !a.Name.StartsWith("Microsoft", StringComparison.Ordinal) && a.Name is not ("mscorlib" or "netstandard")))
+        private List<INamedTypeSymbol> AppTypes() => _appTypes ??= new[] { _compilation.Assembly }.Concat(_compilation.SourceModule.ReferencedAssemblySymbols.Where(IsAppAssembly))
             .SelectMany((a, i) => AssemblyTypes.GetValue(a, x => AllTypes(x.GlobalNamespace).Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && (t.Interfaces.Length > 0 || t.BaseType is { SpecialType: SpecialType.None })).ToList())
                 // (One whose code is here too is that one: see ClientSources.)
                 .Where(t => i == 0 || _compilation.Assembly.GetTypeByMetadataName(MetadataName(t)) is not { } here || ClientSources.ProjectOf(here.DeclaringSyntaxReferences[0].SyntaxTree) is null)).ToList();
+
+        internal static bool IsAppAssembly(IAssemblySymbol a) => !a.Name.StartsWith("System", StringComparison.Ordinal) && !a.Name.StartsWith("Microsoft", StringComparison.Ordinal) && a.Name is not ("mscorlib" or "netstandard");
 
         private List<INamedTypeSymbol>? _appTypes;
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, List<INamedTypeSymbol>> AssemblyTypes = new();

@@ -1670,4 +1670,52 @@ public sealed partial class ClientOnlySameTests
         L($"{Tk.Blue.Id} {Tk.Count} {Tk.Mk("z").Id}"); L("" + Sa.A + Sa.C); L(Sb.All);
         """)]
     public void Statics_without_an_initializer_keep_what_they_have_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Statics_without_an_initializer_keep_what_they_haveTypes, body);
+
+    // Types whose methods make more types of them, a type's own operator true, casts in a foreach.
+    private const string FluentTypes = """
+        public abstract class Parser<T> { public abstract bool Try(string s, ref int i, out T v); public Parser<List<T>> Many() => new ManyP<T>(this); public Parser<(T A, U B)> Then<U>(Parser<U> n) => new SeqP<T, U>(this, n); public Parser<U> Select<U>(Func<T, U> f) => new MapP<T, U>(this, f); public Parser<T> Or(Parser<T> o) => new OrP<T>(this, o); }
+        public class CharP(Func<char, bool> f) : Parser<char> { public override bool Try(string s, ref int i, out char v) { if (i < s.Length && f(s[i])) { v = s[i++]; return true; } v = default; return false; } }
+        public class ManyP<T>(Parser<T> p) : Parser<List<T>> { public override bool Try(string s, ref int i, out List<T> v) { v = new(); while (p.Try(s, ref i, out var x)) v.Add(x); return true; } }
+        public class SeqP<A, B>(Parser<A> a, Parser<B> b) : Parser<(A A, B B)> { public override bool Try(string s, ref int i, out (A A, B B) v) { var at = i; if (a.Try(s, ref i, out var x) && b.Try(s, ref i, out var y)) { v = (x, y); return true; } i = at; v = default; return false; } }
+        public class MapP<A, B>(Parser<A> a, Func<A, B> f) : Parser<B> { public override bool Try(string s, ref int i, out B v) { if (a.Try(s, ref i, out var x)) { v = f(x); return true; } v = default!; return false; } }
+        public class OrP<T>(Parser<T> a, Parser<T> b) : Parser<T> { public override bool Try(string s, ref int i, out T v) => a.Try(s, ref i, out v) || b.Try(s, ref i, out v); }
+        public interface INode { string Show(); INode Next(); }
+        public class Grow<A, B>(A a, B b) : INode { public string Show() => a + "/" + b; public INode Next() => new Grow<B, List<A>>(b, new List<A> { a }); public INode Swap() => new Grow<List<B>, A>(new List<B> { b }, a); public INode Two() => new Grow<A[], B>(new[] { a }, b); }
+        public abstract class P<T> { public abstract T Get(); } public class Pt : P<(int Q, int W)> { public override (int Q, int W) Get() => (1, 2); }
+        public class Ok { public int N; public static bool operator true(Ok c) => c.N > 0; public static bool operator false(Ok c) => c.N <= 0; } public struct Yes(int n) { public int N = n; public static bool operator true(Yes c) => c.N > 0; public static bool operator false(Yes c) => c.N <= 0; }
+        public class Ani { public string N = "a"; } public class Dog : Ani { public int Age = 3; } public class Cat : Ani { }
+        public class Holder<T>(T v) { public T V = v; public Holder<U> To<U>(Func<T, U> f) => new(f(V)); public Holder<Holder<T>> Up() { return Wrap(this); } static Holder<X> Wrap<X>(X x) => new(x); public object Any() => new Tag<T>(V); } public interface ITag { string Say(); } public class Tag<T>(T v) : ITag { public string Say() => "t" + v; }
+        """;
+
+    [Theory]
+    [InlineData("parsers", """
+        var digit = new CharP(char.IsDigit); var num = digit.Then(digit.Many()).Select(t => int.Parse(t.A + string.Concat(t.B))); var i = 0; L(num.Try("123+45", ref i, out var v) + "" + v + i); var sum = num.Then(new CharP(c => c == '+').Then(num).Select(x => x.B).Many()).Select(x => x.A + x.B.Sum()); i = 0; L(sum.Try("1+2+39", ref i, out v) + "" + v);
+        """)]
+    [InlineData("growing", """
+        INode g = new Grow<int, string>(1, "a"); L(g.Show()); g = g.Next(); L(g.Show().StartsWith("a/") + "");
+        """)]
+    [InlineData("made by methods", """
+        var h = new Holder<int>(2).To(x => "s" + x).To(s => s.Length * 1.5); ITag a = (ITag)h.Any(), b = (ITag)new Holder<int>(2).Up().V.Any(); L(a.Say() + b.Say());
+        """)]
+    [InlineData("tuple names of a base class", """
+        P<(int, int)> p = new Pt(); L(p.Get() + ""); P<(int A, int B)> q = new Pt(); L(q.Get().B + "");
+        """)]
+    [InlineData("operator true", """
+        var c = new Ok(); if (c) L("yes"); else L("no"); c.N = 2; while (c) { L("w" + c.N); c.N--; } for (c.N = 1; c; c.N--) L("f"); do { c.N++; } while (new Yes(3 - c.N)); L(c.N + (c ? "t" : "f") + (new Yes(0) ? "t" : "f")); Yes? none = null; L(c switch { { } when new Yes(1) => "arm", _ => "other" });
+        """)]
+    [InlineData("foreach casts", """
+        var pets = new List<Ani> { new Dog(), new Dog { Age = 5 } }; foreach (Dog d in pets) L("" + d.Age); L("" + pets.Cast<Dog>().Sum(d => d.Age)); pets.Add(new Cat()); try { foreach (Dog d in pets) L(d.N + d.Age); } catch (InvalidCastException e) { L(e.Message.Contains("Cat") + ""); } try { L("" + pets.Cast<Dog>().Last().Age); } catch (InvalidCastException) { L("cast"); }
+        """)]
+    public void Fluent_run_as_in_dotnet(string name, string body) => SameElsewhere(name, FluentTypes, body);
+
+    // A match's groups, one by one.
+    private const string MatchGroupsTypes = """
+        public class Zq { }
+        """;
+
+    [Theory]
+    [InlineData("groups", """
+        var m = System.Text.RegularExpressions.Regex.Match("a-1", @"(\w)-(\d)"); foreach (System.Text.RegularExpressions.Group g in m.Groups) L(g.Value); L(string.Join("|", m.Groups.Cast<System.Text.RegularExpressions.Group>().Skip(1).Select(g => g.Value))); L("" + Convert.ToInt32('a'));
+        """)]
+    public void MatchGroups_run_as_in_dotnet(string name, string body) => SameElsewhere(name, MatchGroupsTypes, body);
 }

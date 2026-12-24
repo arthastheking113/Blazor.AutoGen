@@ -349,7 +349,7 @@ namespace Blazor.AutoGen.Generator
               return $escData(v);
             };
             // A call of a [Remote] interface's method: what the generated .NET client sends, and its errors.
-            const $remoteStop = c => { if (!c) return null; const a = new AbortController(), s = { signal: a.signal, busy: true, done: () => c.f.delete(f) }, f = () => { s.mid = s.busy; a.abort(); }; if (c.on) a.abort(); else c.f.add(f); return s; };
+            const $remoteStop = c => { if (!c) return null; const a = new AbortController(), s = { signal: a.signal, done: () => c.f.delete(f) }, f = () => { s.mid = true; a.abort(); }; if (c.on) a.abort(); else c.f.add(f); return s; };
             // A connection lost: browsers have only words for it, each its own.
             const $lost = type => e => { throw e instanceof TypeError ? $ex(type, e) : e; };
             const $remoteError = (e, c, stop) => c?.on ? $ex("System.Threading.Tasks.TaskCanceledException", new Error(stop?.mid ? "The operation was canceled." : "A task was canceled.")) : e;
@@ -377,11 +377,10 @@ namespace Blazor.AutoGen.Generator
             // Each item as soon as its text is there. (A request each time it's enumerated, to the address the call made.)
             const $remoteItems = (name, method, url, ...a) => { let to; try { const u = url(); to = () => u; } catch (e) { to = () => { throw e; }; } return { [Symbol.asyncIterator]: () => $remoteRead(name, method, to, ...a) }; };
             const $remoteRead = async function* (name, method, url, body, known, read, c) {
-              const stop = $remoteStop(c); let from;
+              const stop = $remoteStop(c), bad = () => $ex("System.Text.Json.JsonException", new Error("The text isn't valid JSON.")); let from;
               try {
-                from = (await $remoteSend(name, method, url, body, known, stop)).body.getReader(); const text = new TextDecoder();
+                from = (await $remoteSend(name, method, url, body, known, stop)).body?.getReader(); if (!from) throw bad(); const text = new TextDecoder();
                 let t = "", i = 0, at = 0, depth = 0, quoted = false, ended = false, given = false;
-                const bad = () => $ex("System.Text.Json.JsonException", new Error("The text isn't valid JSON."));
                 for (;;) {
                   const { done, value } = await from.read().catch($lost("System.Net.Http.HttpIOException")); t += done ? text.decode() : text.decode(value, { stream: true });
                   for (; i < t.length; i++) {
@@ -393,14 +392,14 @@ namespace Blazor.AutoGen.Generator
                     else if (depth !== 1 || h !== "," && h.trim()) continue;
                     const item = t.slice(at, whole ? i + 1 : i), some = item.trim() !== "";
                     if (some && given) throw bad();
-                    if (some || h === "," && !given) { at = i + (whole ? 1 : 0); given = true; const one = read(item); if (stop) stop.busy = false; yield one; if (stop) stop.busy = true; }
+                    if (some || h === "," && !given) { at = i + (whole ? 1 : 0); given = true; yield read(item); }
                     if (h === "," && !whole) { at = i + 1; given = false; }
                     if (depth === 0) { if (h === "]") ended = true; at = i + 1; }
                   }
                   t = t.slice(at); i -= at; at = 0;
                   if (done) { if (depth === 1 && !given && !quoted && /^(null|true|false)$/.test(t.trim())) yield read(t); if (!ended && (depth || t.trim() !== "null") || ended && t.trim()) throw bad(); return; }
                 }
-              } catch (e) { throw $remoteError(e, c); } finally { stop?.done(); from?.cancel().catch(() => { }); }
+              } catch (e) { throw $remoteError(e, c, from ? null : stop); } finally { stop?.done(); from?.cancel().catch(() => { }); }
             };
             const $rxResult = (m, t) => { if (!$self(m).ok) throw $ex("NotSupportedException", new Error("Result cannot be called on a failed Match.")); return $rxFill(m, t); };
             const $rxs = new Map();

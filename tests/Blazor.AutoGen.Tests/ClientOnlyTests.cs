@@ -939,7 +939,7 @@ public sealed class ClientOnlyTests
     [InlineData("object o = 1.5; return (int)o;", true)]
     [InlineData("object o = 7; return ((string)o).Length;", true)]
     [InlineData("Base b = new Other(); return ((Der)b).Y;", false)]
-    [InlineData("var l = new List<Base> { new Other() }; var n = 0; foreach (Der d in l) n += d.Y; return n;", true)]
+    [InlineData("var l = new List<Base> { new Other() }; var n = 0; foreach (Der d in l) n += d.Y; return n;", false)] // (it throws, as .NET does)
     [InlineData("object[] a = new string[1]; return a.Length;", true)]
     [InlineData("IList<Base> a = new Der[1]; return a.Count;", true)]
     [InlineData("ICollection<object> a = new string[1]; return a.Count;", true)]

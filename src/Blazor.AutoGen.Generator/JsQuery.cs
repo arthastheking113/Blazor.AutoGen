@@ -47,7 +47,7 @@ namespace Blazor.AutoGen.Generator
             };
             if (typed is not null && _model.GetTypeInfo(typed, _ct).Type is { } to && _model.GetTypeInfo(expression!, _ct).Type is { } given
                 && !(ElementType(given) is { } item && _compilation.ClassifyConversion(item, to) is { IsImplicit: true, IsUserDefined: false, IsNumeric: false }))
-                return Error(typed, "a range variable of another type than the items tests each item's .NET type, which JavaScript values don't carry");
+                return Error(typed, "a range variable of another type than the items casts each one, which isn't supported in a query: write 'from x in items.Cast<T>()' or OfType<T>()");
             return null;
         }
 
