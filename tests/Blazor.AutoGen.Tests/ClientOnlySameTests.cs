@@ -12,19 +12,19 @@ namespace Blazor.AutoGen.Tests;
 /// </summary>
 public sealed partial class ClientOnlySameTests
 {
-    private const string Head = "using System.Linq; using System.Text; using System.Globalization; using System.Threading;\n";
+    private const string Head = "using System.IO; using System.Linq; using System.Text; using System.Text.Json; using System.Text.Json.Serialization; using System.Globalization; using System.Threading; using System.Collections.Immutable;\n";
 
     private static string Class(string body) => body.Contains("static string Run()") || body.Contains("static async Task<string> Run()") ? "[ClientOnly] public static partial class C {\n" + body + "\n}" : """
         [ClientOnly]
         public static partial class C
         {
-            public static string Run()
+            public static RUNS Run()
             {
                 var o = new StringBuilder();
                 void L(string s) => o.Append(s).Append((char)10);
                 void M(Func<string> f) { try { L(f()); } catch (Exception e) { L("!" + e.Message); } }
 
-        """ + body + "\nreturn o.ToString(); } }";
+        """.Replace("RUNS", body.Contains("await ") ? "async Task<string>" : "string") + body + "\nreturn o.ToString(); } }";
 
     private static string Same(string name, string types, string body, bool checks = false)
     {
@@ -440,7 +440,7 @@ public sealed partial class ClientOnlySameTests
 
     // What can't be the same is a build error that says so.
     [Theory]
-    [InlineData("SortedDictionary<string, int>' can't be read in the browser", "public class Sd { public SortedDictionary<string, int> D { get; set; } = new(); }", "public static async Task<int> M() { var n = 0; foreach (var (k, v) in (await Http.GetJson<Sd>(\"u\")).D) n += v; return n; }")]
+    [InlineData("ReadOnlyDictionary<string, int>' can't be read in the browser", "public class Sd { public System.Collections.ObjectModel.ReadOnlyDictionary<string, int> D { get; set; } = null!; }", "public static async Task<int> M() { var n = 0; foreach (var (k, v) in (await Http.GetJson<Sd>(\"u\")).D) n += v; return n; }")]
     [InlineData("implements IJsonOnDeserialized", "public class Cb : System.Text.Json.Serialization.IJsonOnDeserialized { public int V { get; set; } public void OnDeserialized() => V = 7; }", "public static async Task<int> M() => (await Http.GetJson<Cb>(\"u\")).V;")]
     [InlineData("implements IJsonOnSerializing", "public class Cb : System.Text.Json.Serialization.IJsonOnSerializing { public int V { get; set; } public void OnSerializing() => V = 7; }", "public static Task M() => Http.PostJson(\"u\", new Cb());")]
     [InlineData("holds types of itself without end", "public record G<T>(T V, G<List<T>>? N);", "public static bool M() => new G<int>(1, null) == new G<int>(1, null);")]
@@ -465,9 +465,9 @@ public sealed partial class ClientOnlySameTests
     [InlineData("a repeated group that may match nothing", "", "public static bool M(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, \"(a*)+\");")]
     [InlineData("'SortedSet<int>' has no 'GetViewBetween'", "", "public static int M() => new SortedSet<int> { 1 }.GetViewBetween(1, 3).Count;")]
     [InlineData("isn't supported in the browser: No overload for method 'ToString'", "", "public static string M() => new Version(1, 2, 3).ToString(2);")]
-    [InlineData("'System.Collections.Generic.SortedSet<int>' can't be created", "public class Pk { public static string F(object d) => \"o\"; public static string F(ICollection<int> d) => \"c\"; }", "public static string M() => Pk.F(new SortedSet<int>());")]
+    [InlineData("in the browser would call 'Pk.F(object)'", "public class Pk { public static string F(object d) => \"o\"; public static string F(ICollection<int> d) => \"c\"; }", "public static string M() => Pk.F(new SortedSet<int>());")]
     [InlineData("an atomic group", "", "public static bool M(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, \"(?>a+)b\");")]
-    [InlineData("can't be sent", "public class Sv { public SortedDictionary<string, int> D { get; set; } = new(); }", "public static Task M(Sv v) => Http.PostJson(\"u\", v);")]
+    [InlineData("can't be sent", "public class Sv { public System.Text.StringBuilder D { get; set; } = new(); }", "public static Task M(Sv v) => Http.PostJson(\"u\", v);")]
     [InlineData("can't be read", "public class Rv { public Tuple<int, int>? T { get; set; } }", "public static Task<Rv> M() => Http.GetJson<Rv>(\"u\");")]
     [InlineData("an argument changes 'i'", "", "public static int M(int i) => i.CompareTo(i++);")]
     [InlineData("an argument changes 'd'", "", "public static int M(DateTime d) => d.AddDays((d = new DateTime(2025, 1, 10)).Day).Year;")]

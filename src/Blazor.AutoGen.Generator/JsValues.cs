@@ -87,7 +87,10 @@ namespace Blazor.AutoGen.Generator
             if (IsBool(t)) return "+!!" + Wrap(code);
             if (IsChar(t)) return "(($c) => $c == null ? 0 : $c.charCodeAt(0) * 65537 | 0)(" + code + ")";
             if (t.SpecialType == SpecialType.System_Double) return "$hcReal(" + code + ")";
-            if (IntRange(t) is not null) return "((" + code + ") ?? 0 | 0)";
+            if (IntRange(t) is not null) return "(((" + code + ") ?? 0) | 0)";
+            // (A long's halves, a float's bits: also the order an immutable set or dictionary keeps them in.)
+            if (t.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64) return "(($v) => $v == null ? 0 : Number(BigInt.asIntN(32, $v ^ $v >> 32n)))(" + code + ")";
+            if (IsFloat(t)) return "(($v) => $v == null ? 0 : new Int32Array(new Float32Array([$v === 0 ? 0 : $v]).buffer)[0])(" + code + ")";
             if (t.TypeKind == TypeKind.Enum) return "$hc(" + code + ")";
             var (key, why) = Equality(type);
             if (why is not null && !Untyped(t)) return Error(node, why);
@@ -311,7 +314,9 @@ namespace Blazor.AutoGen.Generator
         {
             why = null;
             var t = Underlying(type)!;
+            if (IsObject(t)) return "$strs";
             if (IsString(t) || IsChar(t) || IsBool(t)) return "$text";
+            if (IsView(t) && IsChar(ElementType(t))) return "$spanText";
             if (IsRegex(t, "Match") || IsRegex(t, "Group") || IsRegex(t, "Capture")) return "($v => $v == null ? \"\" : $v.v)";
             if (t is INamedTypeSymbol { TypeKind: TypeKind.Enum } e)
             {
@@ -577,7 +582,7 @@ namespace Blazor.AutoGen.Generator
             if (collection is not null && IsDictionary(collection) && UnreadDictionary(collection) is { } unread) Error(fe.Expression, unread);
             var item = _model.GetForEachStatementInfo(fe).ElementType;
             var each = "$it" + _temp++;
-            var items = _model.GetTypeInfo(fe.Expression, _ct).Type is IArrayTypeSymbol || fe.AwaitKeyword != default ? "$self(" + Expr(fe.Expression) + ")" : "$each(" + Expr(fe.Expression) + ")";
+            var items = _model.GetTypeInfo(fe.Expression, _ct).Type is IArrayTypeSymbol || fe.AwaitKeyword != default ? "$self(" + Expr(fe.Expression) + ")" : "$each(" + Sequenced(collection, Expr(fe.Expression), fe.Expression) + ")";
             w.Line(Labeled(fe) + $"for{(fe.AwaitKeyword != default ? " await" : "")} (const {each} of {items}) {{");
             w.Indent++;
             if (DeclareOuts(Outs(fe.Variable)) is { Length: > 0 } declared) w.Line(declared);
@@ -616,6 +621,12 @@ namespace Blazor.AutoGen.Generator
             // value.ToString() of a T: as what it stands for writes itself.
             if (type is ITypeParameterSymbol && symbol.Name == "ToString" && symbol.Parameters.Length == 0 && Closed(type) is not ITypeParameterSymbol and var known)
                 return TextOf(known) is { Write: { } shown } ? shown + "($self(" + call.Self + "))" : Error(call.Node, TextOf(known).Why!);
+            if (IsObject(Closed(type)) && call.Node is InvocationExpressionSyntax { Expression: not MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } })
+            {
+                if (symbol.Name == "ToString" && symbol.Parameters.Length == 0) return "$str(" + call.Self + ")";
+                if (symbol.Name == "Equals" && symbol.Parameters.Length == 1 && call.Argument is { } with) return "$oeq($self(" + call.Self + "), " + AsObject(with) + ")";
+                if (symbol.Name == "GetHashCode") return Error(call.Node, UntypedReason);
+            }
             // base.ToString(): the base's own, whatever the object is.
             if (symbol.Name == "ToString" && symbol.Parameters.Length == 0 && call.Node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } } && SelfType(call.Node) is { } at && IsDto(at))
                 return IsAppCode(symbol.ContainingType)

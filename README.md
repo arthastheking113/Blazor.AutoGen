@@ -1530,13 +1530,30 @@ item by item. So the endpoint's `[Authorize]`, validation and filters on the ser
 
 Only the parameter needs the interface. You can pass it on to other methods, to a class of yours that takes it in its constructor
 (`new OrderStore(orders)`), or as an interface it derives from (`ICrud<T, K>`). Code of yours that the method calls is translated with it, wherever it is: static classes don't need
-`[ClientOnly]`, extension methods and other projects' included (with Blazor.AutoGen in them).
+`[ClientOnly]`, extension methods, C# 14 extension blocks and other projects' included (with Blazor.AutoGen in them).
 
 What the browser doesn't have is your .NET client's setup: an `IRemoteCallFilter`, an `HttpClient` of your own (another base address, a
 bearer token) and JSON options given to `AddRemoteClients` don't apply. The call goes to where the script came from, on the page's own site,
-with web-default JSON: enums as numbers, so data with a `[JsonConverter(typeof(JsonStringEnumConverter))]` enum is a build error. Methods
-with a `Stream` or a file, those marked `[Remote(Exclude = true)]`, and interfaces without `[Remote]` are build errors: a service the browser can't
+with web-default JSON (an enum is a number, unless its type or property has `[JsonConverter(typeof(JsonStringEnumConverter))]`). Methods
+marked `[Remote(Exclude = true)]` and interfaces without `[Remote]` are build errors: a service the browser can't
 reach can't be made to run there.
+
+**Files** work in both directions. A method that gives a `Stream` or a `RemoteFile` gives the whole answer, held in memory. A method that takes
+a `Stream` or a `RemoteFile` takes a `MemoryStream`, and what the user picked in an `<input type="file">` is in `Element.Files`:
+
+```csharp
+[ClientOnly]
+public static partial class Upload
+{
+    public static async Task Send(Element input, IDocuments documents)
+    {
+        foreach (var file in input.Files)
+            await documents.SaveAsync(file.Name, new MemoryStream(await file.ReadAsync()));
+    }
+}
+```
+
+A method that takes an `IBrowserFile` is a build error: only Blazor makes one.
 
 Anyone can read the script. It has your `[RemoteException]` types' names and how they make their messages, and what else they start with
 when your browser code names them: keep secrets out of exceptions, as out of everything a browser gets.
@@ -1714,10 +1731,11 @@ The browser comes through the types in `Blazor.AutoGen.Browser`:
 
 Your own DTOs work as the plain objects JSON makes of them: properties by their camelCase JSON
 names (or `[JsonPropertyName]`), `new Product { Name = "x" }`, records and `with`. Enums are their
-numbers, as JSON carries them by default: an app that adds `JsonStringEnumConverter` to its JSON
-options gets names (`"Blue"`) instead, which these methods would compare as numbers, so read such
-values as strings (a `[JsonConverter]` on the enum or the property is a build error where the browser reads or
-writes it as JSON, or reads the property).
+numbers, as JSON carries them by default, or names (`"Blue"`) where the enum or the property has
+`[JsonConverter(typeof(JsonStringEnumConverter))]`. A converter added to the app's JSON *options* isn't seen here: put the attribute on
+the type. `[JsonDerivedType]` types, sets, sorted and immutable collections, `byte[]`, `Uri` and `Version` are read and written as .NET does. So
+is a type or property with a `JsonConverter<T>` of yours, whose `Read` and `Write` are translated: they can use the reader and the writer, but not
+their `typeToConvert` and `options` parameters.
 
 Of .NET's own members, these work:
 
@@ -1751,6 +1769,14 @@ Of .NET's own members, these work:
   project: `JsonSerializerOptions.Web`, or `new() { ... }` with `WriteIndented`, `PropertyNameCaseInsensitive`, `PropertyNamingPolicy`
   (`CamelCase`) and `NumberHandling` (`AllowReadingFromString`). The types it takes are those `Http` does, and a `JsonException` for
   text that isn't JSON doesn't say where.
+* **Spans:** `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `stackalloc`, and `MemoryExtensions`' methods, over arrays and strings.
+* **Immutable collections:** `ImmutableArray`, `ImmutableList`, `ImmutableDictionary`, `ImmutableHashSet`, the sorted ones, `ImmutableQueue` and
+  `ImmutableStack`, with their builders; and `ReadOnlyDictionary`.
+* **Big and small numbers:** `BigInteger`, `Int128`, `UInt128` and `Half`.
+* **`Uri` and `UriBuilder`.**
+* **Streams in memory:** `MemoryStream`, `StreamReader` and `StreamWriter` (UTF-8), `StringReader` and `StringWriter`.
+* **Values held as `object`:** `o is int n`, `switch` on types, unboxing, `o.Equals(5)`, `ToString`, `GetType().Name`, `OfType<int>()`. A boxed `5`, `5L`
+  and `5.0` are different values, as in .NET.
 * **Others:** `Lazy<T>`, `Tuple`, `Version`, `Stopwatch`, `Interlocked`, `PropertyChangedEventArgs`, `Guid`'s parsing and formats, `ISOWeek`, and the names of days and months
   (`DateTimeFormatInfo.GetDayName`...).
 * **LINQ:** nearly all of it: filtering, projecting, ordering, grouping, joining (`Join`, `GroupJoin`, `LeftJoin`, `RightJoin`), sets,
@@ -1760,7 +1786,8 @@ Of .NET's own members, these work:
   can run for items .NET skips (`list.Select(f).Skip(3)` calls `f` for the three skipped), and `ElementAt` out of range on some
   queries throws `ArgumentOutOfRangeException` with Enumerable's message where .NET uses the list's.
 * **Tasks:** `Task.Delay`, `WhenAll`, `WhenAny` (awaited where it's called), `FromResult`, `FromException`, `CompletedTask`, `Yield`, `ConfigureAwait`, `ValueTask`,
-  `TaskCompletionSource`, and `CancellationTokenSource` with its token.
+  `TaskCompletionSource`, `CancellationTokenSource` with its token, a task's state (`IsCompleted`, `Status`, `Exception`, `Result` once it has finished),
+  `ContinueWith`, `Task.Run` (on the browser's one thread), `SemaphoreSlim` and `PeriodicTimer`.
 * **`Uri.EscapeDataString`**, `Guid.NewGuid`, `Environment.NewLine` (`\n`, as in the browser's .NET).
 
 **Your data types** bring what they do along: fields and a primary constructor's parameters (kept in the object, private ones too,
@@ -1799,20 +1826,21 @@ dictionary as an object, a set as an array, a date as its JSON text; what they g
 **What you can't.** What JavaScript has nothing for is a build error at the exact spot (BAG031, BAG032), with the reason, so what
 compiles runs:
 
-* **The server and the rest of .NET.** A client-only method can't use the class that implements a `[Remote]` interface (take the
-  interface), a service without a `[Remote]` interface, `HttpClient`, `IJSRuntime`, files, reflection, `Uri`, spans, immutable collections, or other framework types not listed above.
-* **What a value held as `object`, or as an interface of .NET's, is.** `o is string`, unboxing, `==` between them: a boxed `5` isn't
-  `5.0` in .NET, and here both are numbers. Type tests work between your own classes, and on exceptions.
+* **The server.** A client-only method can't use the class that implements a `[Remote]` interface (take the interface: its call goes to the
+  server), or a service without a `[Remote]` interface. A script that anyone can read is no place for a database's connection.
+* **What needs .NET itself:** `HttpClient` (use `Http` or a `[Remote]` interface), `IJSRuntime`, the server's files, reflection, and framework types not listed above.
+* **`==` between two values held as `object`**, which in .NET asks whether they are the same box: use `Equals`. Nor are `GetHashCode` of one,
+  collections that look one up (`List<object>.Contains`), a format of one (`string.Format` with an array), or JSON *read* as `object`.
 * **`==` between delegates**, whose answer in .NET depends on what the compiler made of a lambda.
+* **Waiting for a task without `await`:** `Wait()`, or `Result` of one that hasn't finished, throws a `PlatformNotSupportedException`, as in .NET in the browser:
+  its one thread would never get to finish the task.
 * **`DateTime.Parse` without a format** takes texts in many forms; `ParseExact` says which (with `DateTimeStyles.None`).
 * **A currency:** a browser's language doesn't say its currency, so `C` is for the invariant culture; write `$"${price:N2}"`.
 * **Statements and types:** a `goto` to a label within a `switch` section, generic methods called with an anonymous type, an array used as an array of its base
-  type, `Half`, `Int128`, `BigInteger`, C# 14's extension blocks.
-* **Whether a task has finished** (`IsCompleted`, `Status`, `Result`): JavaScript's promises don't say; `await` it.
+  type.
 * **Data types** whose property hides another (`new`), or that have two properties of one JSON
-  name ignoring case (`URL` and `Url`); and in JSON: `[JsonDerivedType]`, a `[JsonConverter]` other than the string enum ones (and
-  those where the browser reads or writes the enum), `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, a set, a sorted collection, a `byte[]`, `object`
-  or an interface.
+  name ignoring case (`URL` and `Url`); and in JSON: a `JsonConverterFactory`, `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, and
+  an interface without `[JsonDerivedType]`.
 
 A `[ClientOnly]` method called from .NET runs its C# (so a method that uses no browser type works on both sides); a browser type's
 members throw `NotSupportedException` there. Two things the build can't look into: the URL you give `Http`, and the names you pass
@@ -2001,7 +2029,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG028 | Error | A remote interface member the generated code can't implement or send: a ref struct (`Span<T>`) or pointer parameter, an inherited `IDisposable`/`IAsyncDisposable` (disposing a DI scope would call the server; implement it on the class), a `new` method that hides one with another return type or drops its `[Authorize]`, a non-public or by-reference (`ref Task`) member. |
 | BAG029 | Warning | `[Remote]` on a method of a class or struct, where it has no effect: it belongs on an interface or an interface method |
 | BAG030 | Error | A `[RemoteException]` type the client can't create again: it must derive from `Exception`, be public (and so must any type it is nested in), not be abstract or generic, have a public constructor that takes only the message (`string`) and sets any `required` members, and have a `StatusCode` from 400 to 599 |
-| BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` without extension blocks and without a member named `Js` |
+| BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` without a member named `Js` |
 | BAG032 | Error | Code in a `[ClientOnly]` method has a JavaScript translation: the message names the expression and why it can't run in the browser |
 | BAG033 | Warning | A public `[ClientOnly]` method whose parameters can't all be written in an HTML attribute gets no `Js` helper |
 | BAG034 | Warning | A server project that has `[ClientOnly]` scripts calls `MapRemoteServices()`, which serves them (a library or a test project doesn't have to) |

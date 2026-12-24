@@ -380,7 +380,6 @@ public sealed class ClientOnlyLinqTests
     // What JavaScript can't do as .NET does is a build error at the call.
     [Theory]
     [InlineData("its own .NET code", "public class K { } private static IEnumerable<K> M(K[] a) => a.OrderBy(x => x);")]
-    [InlineData("tests each item's .NET type", "public static int M(object[] a) => a.OfType<string>().Count();")]
     [InlineData("has no JavaScript equivalent", "public static int M(int[] a) => a.AsParallel().Count();")]
     [InlineData("only Dictionary<TKey, TValue>", "public static int M(SortedDictionary<string, int> d) => d.Count();")]
     [InlineData("members of one value", "public enum Dup { A = 1, B = 1 } public static int M() => new Dictionary<Dup, int>().Count;")]

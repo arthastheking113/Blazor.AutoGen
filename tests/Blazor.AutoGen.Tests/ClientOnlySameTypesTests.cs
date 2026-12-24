@@ -1,4 +1,7 @@
+using Microsoft.CodeAnalysis;
 using Xunit;
+using static Blazor.AutoGen.Tests.ClientOnlyTests;
+using static Blazor.AutoGen.Tests.GeneratorTests;
 
 namespace Blazor.AutoGen.Tests;
 
@@ -743,6 +746,42 @@ public sealed partial class ClientOnlySameTests
         var expected = Same(name, types, body);
         foreach (var live in new[] { false, true })
             if (ClientOnlyTests.InNode(ClientOnlyTests.ElsewhereBundle(Head + types, Head + Class(body), live), "C") is { } text) Assert.Equal(expected, text);
+    }
+
+    // JSON of a server's: '//json k = text' in the body is what Http.GetJson<T>("k") gets, and Http.PostJson<string>("sent", x) gives the
+    // JSON x is sent as. .NET's side is the same code with its own serializer, set as Blazor.AutoGen's client sets it.
+    private const string Server = """
+        public static class Served
+        {
+            public static Dictionary<string, string> Texts = new();
+            private static readonly System.Text.Json.JsonSerializerOptions Web = new(System.Text.Json.JsonSerializerDefaults.Web) { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+            public static async Task<T> GetJson<T>(string key) { await Task.CompletedTask; return System.Text.Json.JsonSerializer.Deserialize<T>(Texts[key], Web)!; }
+            public static async Task<T> PostJson<T>(string key, object? body) { await Task.CompletedTask; return (T)(object)System.Text.Json.JsonSerializer.Serialize(body, Web); }
+        }
+
+        """;
+
+    private static void SameJson(string name, string types, string body)
+    {
+        if (Environment.Version.Major < 10) return;
+        var texts = body.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("//json ", StringComparison.Ordinal)).Select(l => l[7..].Split(" = ", 2)).ToDictionary(x => x[0], x => x[1]);
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture; // (see Same)
+        try
+        {
+            using var image = new MemoryStream();
+            var emitted = Compile(Head + types + "\n" + Server + Class(body).Replace("Http.", "Served.").Replace("[ClientOnly]", ""), ProjectKind.Server).Emit(image);
+            Assert.True(emitted.Success, name + ": " + string.Join("\n", emitted.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
+            var assembly = System.Reflection.Assembly.Load(image.ToArray());
+            assembly.GetType("Served")!.GetField("Texts")!.SetValue(null, texts);
+            var ran = assembly.GetType("C")!.GetMethod("Run")!.Invoke(null, null)!;
+            var expected = (ran as string ?? ((Task<string>)ran).GetAwaiter().GetResult()).Replace("\r\n", "\n");
+            var server = "{ const R = " + System.Text.Json.JsonSerializer.Serialize(texts) + "; globalThis.fetch = async (u, i) => { const t = u in R ? R[u] : JSON.stringify(i.body); return { ok: true, status: 200, text: async () => t, json: async () => JSON.parse(t) }; }; }\n";
+            var scripts = new[] { Bundle(Run(Head + types + "\n" + Class(body)).Output), ClientOnlyTests.ElsewhereBundle(Head + types, Head + Class(body), false) };
+            foreach (var script in scripts)
+                if (InNode(server + script, "C") is { } real) Assert.Equal(expected, real);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
     }
 
     // Methods, operators, indexers, static fields, generic types and exceptions of another project's data types.
@@ -1786,4 +1825,675 @@ public sealed partial class ClientOnlySameTests
         void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.Message); } } P(Convert.ToByte("ff", 16)); P(Convert.ToByte("0x1F", 16)); P(Convert.ToByte("101", 2)); P(Convert.ToByte("255", 10)); P(Convert.ToByte(null, 16)); Try(() => Convert.ToByte("1ff", 16)); Try(() => Convert.ToByte("ffffffff", 16)); Try(() => Convert.ToByte("256", 10)); Try(() => Convert.ToByte("g", 16)); Try(() => Convert.ToByte("", 16)); Try(() => Convert.ToByte("-1", 16)); Try(() => Convert.ToByte("-1", 10)); Try(() => Convert.ToByte("400", 8)); Try(() => Convert.ToByte("1", 3));
         """)]
     public void Usual_run_as_in_dotnet(string name, string body) => SameElsewhere(name, UsualTypes, body);
+
+    // Immutable collections (System.Collections.Immutable), ReadOnlyDictionary and StringReader.
+    private const string Immutable_collectionsTypes = """
+        public class Zz;
+        """;
+
+    [Theory]
+    [InlineData("ilist", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } var l = System.Collections.Immutable.ImmutableList.Create(3, 1, 2); void S(System.Collections.Immutable.ImmutableList<int> x) => L(x.Count + ":" + string.Join(",", x)); S(l.Add(3)); S(l); S(l.Sort()); S(l.Insert(1, 9)); S(l.Remove(1)); S(l.RemoveAll(x => x > 1)); S(l.SetItem(0, 7)); S(l.Replace(1, 8)); S(l.AddRange(new[] { 5, 6 }).Reverse()); S(l.RemoveRange(new[] { 3, 2 })); S(l.GetRange(1, 2)); S(l.Clear()); Try(() => P(System.Collections.Immutable.ImmutableList<int>.Empty[0])); Try(() => P(new[] { 1 }.Length)); Try(() => P(System.Collections.Immutable.ImmutableList.Create(1).RemoveAt(4).Count)); Try(() => P(System.Collections.Immutable.ImmutableList.Create(1).Replace(5, 6).Count)); Try(() => P(System.Collections.Immutable.ImmutableList.Create(1).Insert(5, 6).Count)); Try(() => P(System.Collections.Immutable.ImmutableList.Create(1).SetItem(-1, 6).Count)); Try(() => P(System.Collections.Immutable.ImmutableList.Create(1).RemoveRange(0, 6).Count));
+        """)]
+    [InlineData("ilist2", """
+        var l = System.Collections.Immutable.ImmutableList.Create("b", "a"); L("" + l.IndexOf("a") + l.Contains("x") + l.Exists(x => x == "a") + l.Find(x => x == "zz") + l.FindIndex(x => x == "a") + l.TrueForAll(x => x.Length == 1) + string.Join("", l.ConvertAll(x => x.ToUpper())) + l.Where(x => x == "a").Count() + l[1] + l.IsEmpty); l.ForEach(L); var b = l.ToBuilder(); b.Add("c"); b[0] = "z"; L(string.Join("", b.ToImmutable()) + string.Join("", l) + b.Count); foreach (var x in l) L(x); L("" + ReferenceEquals(l, l.Remove("q")));
+        """)]
+    [InlineData("iarr", """
+        var l = System.Collections.Immutable.ImmutableArray.Create(3, 1, 2); void S(System.Collections.Immutable.ImmutableArray<int> x) => L(x.Length + ":" + string.Join(",", x)); S(l.Add(3)); S(l); S(l.Sort()); S(l.Insert(1, 9)); S(l.Remove(1)); S(l.RemoveAt(0)); S(l.SetItem(0, 7)); S(l.AddRange(new[] { 5, 6 })); System.Collections.Immutable.ImmutableArray<int> d = default; L("" + d.IsDefault + d.IsDefaultOrEmpty + l.IsEmpty + (l == l) + (l == l.Add(1))); foreach (var x in l) L("" + x); L("" + l.Sum() + l[2] + l.IndexOf(2) + l.Contains(9)); var bb = System.Collections.Immutable.ImmutableArray.CreateBuilder<int>(); bb.Add(4); S(bb.ToImmutable()); try { L("" + d.Length); } catch (Exception e) { L(e.Message); } try { L("" + l[9]); } catch (Exception e) { L(e.Message); } try { L("" + l.RemoveAt(9)); } catch (Exception e) { L(e.Message); };
+        """)]
+    [InlineData("idict", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } var d = System.Collections.Immutable.ImmutableDictionary<int, string>.Empty.Add(5, "a").Add(-1, "b").Add(3, "c"); L(string.Join(" ", d.Select(p => p.Key + p.Value))); var e2 = d.SetItem(5, "z").Remove(3); L(string.Join(" ", e2.Select(p => p.Key + p.Value)) + d.Count + d.ContainsKey(3) + e2.ContainsKey(3) + d[5] + (d.TryGetValue(9, out var v) ? v : "none") + d.GetValueOrDefault(3)); L(string.Join(",", d.Keys) + string.Join(",", d.Values)); L("" + ReferenceEquals(d, d.Add(5, "a"))); var b = d.ToBuilder(); b[7] = "q"; L("" + b.ToImmutable().Count + d.Count); var m = new Dictionary<string, int> { ["x"] = 1 }.ToImmutableDictionary(); L("" + m["x"]); Try(() => P(System.Collections.Immutable.ImmutableDictionary<int, string>.Empty[4])); Try(() => P(System.Collections.Immutable.ImmutableDictionary<int, string>.Empty.Add(4, "a").Add(4, "b").Count));
+        """)]
+    [InlineData("idict hash", """
+        void S<K>(params K[] k) where K : notnull => L(string.Join(" ", System.Collections.Immutable.ImmutableHashSet.CreateRange(k))); S('b', 'a', '\uffff', 'z'); S(5L, -1L, 1L << 33, 3L); S(1.5, -2.0, 0.0, 100.25, 1e300); S(true, false); S((byte)4, (byte)2); S(DayOfWeek.Friday, DayOfWeek.Monday); S(3u, uint.MaxValue, 7u); S((short)-4, (short)3); S(2.5f, -1f, 0f);
+        """)]
+    [InlineData("iset", """
+        var s = System.Collections.Immutable.ImmutableHashSet.Create(3, 1, 3); L(s.Count + string.Join(",", s) + s.Contains(3) + string.Join(",", s.Add(2)) + string.Join(",", s.Union(new[] { 9, 1 })) + string.Join(",", s.Except(new[] { 1 })) + string.Join(",", s.Intersect(new[] { 1, 5 })) + s.SetEquals(new[] { 1, 3 }));
+        """)]
+    [InlineData("isorted", """
+        var s = System.Collections.Immutable.ImmutableSortedSet.Create(3, 1, 3); L(s.Count + string.Join(",", s) + s.Min + s.Max + s[1] + string.Join(",", s.Add(2)) + string.Join(",", s.Reverse())); var d = System.Collections.Immutable.ImmutableSortedDictionary<string, int>.Empty.Add("b", 1).Add("a", 2); L(string.Join(",", d) + d["a"] + string.Join(",", d.Remove("b").Keys));
+        """)]
+    [InlineData("iqueue", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } var q = System.Collections.Immutable.ImmutableQueue<int>.Empty.Enqueue(1).Enqueue(2); L("" + q.Peek() + string.Join(",", q) + string.Join(",", q.Dequeue()) + q.IsEmpty); var s = System.Collections.Immutable.ImmutableStack.Create(1, 2); L("" + s.Peek() + string.Join(",", s) + string.Join(",", s.Pop(out var top)) + top); Try(() => P(System.Collections.Immutable.ImmutableStack<int>.Empty.Peek()));
+        """)]
+    [InlineData("rodict", """
+        var d = new System.Collections.ObjectModel.ReadOnlyDictionary<string, int>(new Dictionary<string, int> { ["a"] = 1 }); L("" + d["a"] + d.Count + d.ContainsKey("b") + string.Join(",", d.Keys));
+        """)]
+    [InlineData("reader", """
+        using var r = new System.IO.StringReader("a\nb\r\n\rc"); string? l; while ((l = r.ReadLine()) != null) L("[" + l + "]"); var r2 = new System.IO.StringReader("xy"); L("" + (char)r2.Read() + (char)r2.Peek() + r2.ReadToEnd() + r2.Read());
+        """)]
+    [InlineData("immutable d7", """
+        var m = new Dictionary<string, int> { ["x"] = 1 }.ToImmutableDictionary(); L("" + m["x"]);
+        """)]
+    [InlineData("immutable d8", """
+        var m = new[] { "a", "bb" }.ToImmutableDictionary(x => x.Length); L("" + m[2]);
+        """)]
+    [InlineData("immutable d9", """
+        var m = new[] { "a", "bb" }.ToImmutableDictionary(x => x.Length, x => x + "!"); L("" + m[2]);
+        """)]
+    [InlineData("immutable da", """
+        var d = ImmutableDictionary<int, string>.Empty.Add(5, "a"); L("" + d.GetValueOrDefault(3) + d.GetValueOrDefault(5));
+        """)]
+    [InlineData("immutable db", """
+        var l = new[] { 3, 1 }.ToImmutableList(); var s = l.ToImmutableHashSet(); var a = l.ToImmutableArray(); var oo = l.ToImmutableSortedSet(); L("" + l.Count + s.Count + a.Length + oo.Min + string.Join(",", a.Select(x => x * 2)));
+        """)]
+    [InlineData("immutable dc", """
+        ImmutableArray<int> x = [1, 2, 3]; ImmutableList<string> y = ["a", "b"]; L("" + x.Length + y.Count);
+        """)]
+    public void Immutable_collections_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Immutable_collectionsTypes, body);
+
+    // Convert, char, culture, MathF and Debug members, calls left out by [Conditional], structs as sequences, formats of the app's own.
+    private const string Smaller_membersTypes = """
+        public class Zz;
+        """;
+
+    [Theory]
+    [InlineData("title", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Try(() => P(System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase("hello big WORLD o'neil it's a-b x_y 12ab \u00e9t\u00e9 \u01c6"))); Try(() => P(System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase("war AND peace\tMIXed caSE")));
+        """)]
+    [InlineData("week", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Try(() => P(string.Join(",", Enumerable.Range(0, 60).Select(i => new DateTime(2019, 12, 20).AddDays(i * 37)).SelectMany(d => new[] { System.Globalization.CalendarWeekRule.FirstDay, System.Globalization.CalendarWeekRule.FirstFullWeek, System.Globalization.CalendarWeekRule.FirstFourDayWeek }.Select(r => System.Globalization.CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(d, r, DayOfWeek.Monday))))));
+        """)]
+    [InlineData("cats", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Try(() => P(string.Join(",", Enumerable.Range(0, 0x250).Select(i => (int)char.GetUnicodeCategory((char)i)).Chunk(16).Select(c => c.Aggregate(0, (a, b) => unchecked(a * 31 + b))))));
+        """)]
+    [InlineData("d1", """
+        var d = System.Collections.Immutable.ImmutableDictionary<int, string>.Empty.Add(5, "a"); L("" + d.Count);
+        """)]
+    [InlineData("d2", """
+        var d = System.Collections.Immutable.ImmutableDictionary<int, string>.Empty; try { L(d[5]); } catch (KeyNotFoundException e) { L(e.Message); }
+        """)]
+    [InlineData("d3", """
+        var d = System.Collections.Immutable.ImmutableDictionary<int, string>.Empty; L("" + (d.TryGetValue(9, out var v) ? v : "none"));
+        """)]
+    [InlineData("d4", """
+        var d = System.Collections.Immutable.ImmutableDictionary<int, string>.Empty; L("" + d.GetValueOrDefault(3));
+        """)]
+    [InlineData("d5", """
+        var d = System.Collections.Immutable.ImmutableDictionary<int, string>.Empty; L(string.Join(",", d.Keys) + string.Join(",", d.Values)); L("" + ReferenceEquals(d, d.Add(5, "a")));
+        """)]
+    [InlineData("d6", """
+        var d = System.Collections.Immutable.ImmutableDictionary<int, string>.Empty; var b = d.ToBuilder(); b[7] = "q"; L("" + b.ToImmutable().Count + d.Count);
+        """)]
+    [InlineData("d8", """
+        var d = System.Collections.Immutable.ImmutableDictionary<int, string>.Empty; L(string.Join(" ", d.Select(p => p.Key + p.Value)));
+        """)]
+    [InlineData("d9", """
+        var d = System.Collections.Immutable.ImmutableDictionary<int, string>.Empty; foreach (var (k, v) in d) L(k + v); foreach (var p in d) L(p.Value);
+        """)]
+    [InlineData("a1", """
+        var l = System.Collections.Immutable.ImmutableArray.Create(3, 1, 2); L("" + l.Length);
+        """)]
+    [InlineData("debug", """
+        int n = 0; System.Diagnostics.Debug.WriteLine("" + n++); System.Diagnostics.Debug.Assert(n == 0); L("" + n);
+        """)]
+    [InlineData("mathf", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Try(() => P(MathF.Sqrt(2f))); Try(() => P(MathF.Sin(1f))); Try(() => P(MathF.Pow(2f, 0.5f))); Try(() => P(MathF.Round(2.5f))); Try(() => P(MathF.Max(1f, float.NaN))); Try(() => P(MathF.Exp(1f))); Try(() => P(MathF.Log(3f))); Try(() => P(MathF.Atan2(1f, 2f))); Try(() => P(MathF.Tanh(0.3f))); Try(() => P(MathF.Cbrt(9f)));
+        """)]
+    [InlineData("log2", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Try(() => P(int.Log2(9))); Try(() => P(uint.Log2(1u << 31))); Try(() => P(int.Log2(0))); Try(() => P(Math.IEEERemainder(5, 3))); Try(() => P(Math.IEEERemainder(-7.5, 2))); Try(() => P(Math.IEEERemainder(1, 0))); Try(() => P(Math.IEEERemainder(3, 2))); Try(() => P(Math.IEEERemainder(5, 2)));
+        """)]
+    public void Smaller_members_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Smaller_membersTypes, body);
+
+    // SemaphoreSlim, PeriodicTimer, linked and registered cancellation, Task.Run, WaitAsync and Parallel.ForEachAsync.
+    private const string Waiting_togetherTypes = """
+        public class Zz;
+        """;
+
+    [Theory]
+    [InlineData("sem", """
+        var s = new System.Threading.SemaphoreSlim(1, 1); await s.WaitAsync(); L("" + s.CurrentCount); s.Release(); L("" + s.CurrentCount); L("" + await s.WaitAsync(10)); L("" + await s.WaitAsync(10)); try { s.Release(5); } catch (Exception e) { L(e.Message); } try { new System.Threading.SemaphoreSlim(-1); } catch (Exception e) { L(e.Message); };
+        """)]
+    [InlineData("sem order", """
+        var s = new System.Threading.SemaphoreSlim(2); TaskCompletionSource[] open = [new(), new(), new()], entered = [new(), new(), new()]; async Task W(int i) { await s.WaitAsync(); try { L("in" + i); entered[i].SetResult(); await open[i].Task; L("out" + i); } finally { s.Release(); } } var all = Task.WhenAll(W(0), W(1), W(2)); L("" + s.CurrentCount); open[1].SetResult(); await entered[2].Task; open[0].SetResult(); open[2].SetResult(); await all; L("" + s.CurrentCount);
+        """)]
+    [InlineData("sem cancel", """
+        var s = new System.Threading.SemaphoreSlim(0); using var c = new System.Threading.CancellationTokenSource(5); try { await s.WaitAsync(c.Token); } catch (Exception e) { L(e.GetType().Name + e.Message); } L("" + s.CurrentCount); s.Release(); L("" + s.CurrentCount);
+        """)]
+    [InlineData("timer", """
+        var t = new System.Threading.PeriodicTimer(TimeSpan.FromMilliseconds(3)); L("" + await t.WaitForNextTickAsync()); L("" + await t.WaitForNextTickAsync()); t.Dispose(); L("" + await t.WaitForNextTickAsync());
+        """)]
+    [InlineData("reg too", """
+        var c = new System.Threading.CancellationTokenSource(); c.Token.Register(() => L("a")); var r = c.Token.Register(() => L("b")); using (c.Token.Register(() => L("c"))) L("in"); r.Dispose(); c.Token.Register(() => L("d")); c.Cancel(); c.Token.Register(() => L("now")); L("" + r.Unregister()); var e2 = new System.Threading.CancellationTokenSource(); e2.Token.Register(() => throw new Exception("x")); e2.Token.Register(() => throw new Exception("y")); try { e2.Cancel(); } catch (AggregateException e) { L(e.Message + e.InnerExceptions.Count + e.InnerException!.Message); };
+        """)]
+    [InlineData("linked too", """
+        var a = new System.Threading.CancellationTokenSource(); var b = new System.Threading.CancellationTokenSource(); using var c = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(a.Token, b.Token); c.Token.Register(() => L("hit")); b.Cancel(); L("" + c.IsCancellationRequested + a.IsCancellationRequested); var d = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(a.Token); d.Dispose(); a.Cancel(); L("" + d.IsCancellationRequested); var z = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(a.Token, b.Token, default); L("" + z.IsCancellationRequested);
+        """)]
+    [InlineData("run", """
+        L("a"); var t = Task.Run(() => { L("in"); return 5; }); L("b"); L("" + await t); await Task.Run(async () => { await Task.Delay(1); L("x"); }); L("" + await Task.Run(async () => { await Task.Yield(); return "s"; })); try { await Task.Run(() => { throw new InvalidOperationException("no"); }); } catch (Exception e) { L(e.Message); } var c = new System.Threading.CancellationToken(true); try { await Task.Run(() => L("never"), c); } catch (Exception e) { L(e.GetType().Name + e.Message); };
+        """)]
+    [InlineData("wait", """
+        try { await Task.Delay(300).WaitAsync(TimeSpan.FromMilliseconds(5)); } catch (TimeoutException e) { L(e.Message); } await Task.Delay(1).WaitAsync(TimeSpan.FromSeconds(5)); async Task<int> F() { await Task.Delay(1); return 4; } L("" + await F().WaitAsync(TimeSpan.FromSeconds(5))); using var c = new System.Threading.CancellationTokenSource(5); try { await Task.Delay(300).WaitAsync(c.Token); } catch (Exception e) { L(e.GetType().Name + e.Message); };
+        """)]
+    [InlineData("par", """
+        var n = 0; await Parallel.ForEachAsync(new[] { 1, 2, 3 }, async (x, c) => { await Task.Yield(); n += x; }); L("" + n);
+        """)]
+    public void Waiting_together_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Waiting_togetherTypes, body);
+
+    // BigInteger, Int128, UInt128 and Half; the last ones with random values.
+    private const string Big_numbersTypes = """
+        public class Zz;
+        """;
+
+    [Theory]
+    [InlineData("big", """
+        var a = System.Numerics.BigInteger.Parse("123456789012345678901234567890"); var b = a * a + 1; L("" + b); L($"{a % 97} {a / -7} {-a} {a > b} {a == a} {a.Sign} {a.IsEven}"); b += 5; b++; L(b.ToString()); System.Numerics.BigInteger z = 5; z -= 7L; L(z.ToString() + (z < 0) + (int)z); L(string.Join(",", new[] { b, a, z }.OrderBy(x => x)));
+        """)]
+    [InlineData("bigf", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Try(() => P(System.Numerics.BigInteger.Pow(2, 100))); Try(() => P(System.Numerics.BigInteger.ModPow(3, 1000, 1000007))); Try(() => P(System.Numerics.BigInteger.GreatestCommonDivisor(48, 36))); Try(() => P((double)System.Numerics.BigInteger.Pow(3, 80))); Try(() => P((long)System.Numerics.BigInteger.Pow(2, 63))); Try(() => P((int)new System.Numerics.BigInteger(1e10))); Try(() => P((System.Numerics.BigInteger)2.9m)); Try(() => P(System.Numerics.BigInteger.Log10(System.Numerics.BigInteger.Pow(10, 30)))); Try(() => P(System.Numerics.BigInteger.Parse("x"))); Try(() => P(System.Numerics.BigInteger.One / 0)); Try(() => P((byte)new System.Numerics.BigInteger(-1))); Try(() => P((ulong)System.Numerics.BigInteger.Pow(2, 64))); Try(() => P((decimal)System.Numerics.BigInteger.Pow(2, 97))); Try(() => P(System.Numerics.BigInteger.Max(3, 4))); Try(() => P(new System.Numerics.BigInteger(double.NaN)));
+        """)]
+    [InlineData("bigt", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Try(() => P(System.Numerics.BigInteger.Pow(-3, 41).ToString("N0"))); Try(() => P(System.Numerics.BigInteger.Pow(3, 41).ToString("X"))); Try(() => P(new System.Numerics.BigInteger(-255).ToString("X"))); Try(() => P(new System.Numerics.BigInteger(255).ToString("x"))); Try(() => P(new System.Numerics.BigInteger(128).ToString("X4"))); Try(() => P(new System.Numerics.BigInteger(7).ToString("D5"))); Try(() => P(new System.Numerics.BigInteger(-7).ToString("F2"))); Try(() => P(string.Join(" ", new System.Numerics.BigInteger(-300).ToByteArray()))); Try(() => P(new System.Numerics.BigInteger(new byte[] { 1, 2, 200 }))); Try(() => P((new System.Numerics.BigInteger(-9) >> 1))); Try(() => P((System.Numerics.BigInteger.One << 70))); Try(() => P((new System.Numerics.BigInteger(-9) & 255))); Try(() => P($"{new System.Numerics.BigInteger(12345):N0}|{new System.Numerics.BigInteger(5),6}"));
+        """)]
+    [InlineData("i128", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Try(() => P(Int128.MaxValue)); Try(() => P(Int128.MinValue)); Try(() => P(UInt128.MaxValue)); Try(() => P(Int128.MaxValue + 1)); Try(() => P(checked(Int128.MaxValue + 1))); Try(() => P((Int128)5 / 0)); Try(() => P((long)(Int128.One << 65))); Try(() => P(checked((long)(Int128.One << 65)))); Try(() => P(Int128.Parse("-170141183460469231731687303715884105728"))); Try(() => P(Int128.Parse("170141183460469231731687303715884105728"))); Try(() => P(UInt128.Parse("-1"))); Try(() => P(Int128.Parse("zz"))); Try(() => P((UInt128)(Int128)(-1))); Try(() => P(checked((UInt128)(Int128)(-1)))); Try(() => P((Int128)1e30)); Try(() => P((Int128)1e60)); Try(() => P((double)Int128.MaxValue)); Try(() => P(((Int128)(-5)).ToString("X"))); Try(() => P(((Int128)1234567).ToString("N0"))); Try(() => P((Int128)7 % -4)); Try(() => P(~(Int128)7)); Try(() => P(-(Int128)7)); Try(() => P((byte)(Int128)300)); Try(() => P((int)(Int128)(-5))); Try(() => P((Int128)(-9) >> 1)); Try(() => P((Int128)(-9) >>> 120)); Try(() => P(new Int128(1, 5))); Try(() => P(Int128.Abs(Int128.MinValue)));
+        """)]
+    [InlineData("i128b", """
+        Int128 a = 5; a *= long.MaxValue; a *= 4; a++; L("" + a); UInt128 u = 3; u -= 4; L("" + u); L("" + (a > 7) + a.CompareTo(3) + (a == 9) + a.Equals(a)); var d = new Dictionary<Int128, int> { [a] = 4 }; L("" + d[a]); ulong big = 5000000000; L("" + (u + big) + (UInt128)big * big); a = -7; L("" + (ulong)a + " " + (uint)a + " " + (char)(Int128)65);
+        """)]
+    [InlineData("half", """
+        void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Try(() => P((Half)1.1)); Try(() => P((Half)65520.0)); Try(() => P((Half)65519.0)); Try(() => P((Half)1e-8)); Try(() => P(Half.Epsilon)); Try(() => P(Half.MaxValue)); Try(() => P((Half)3 / (Half)7)); Try(() => P((float)(Half)0.1f)); Try(() => P((Half)5 + (Half)0.3f)); Try(() => P(Half.NaN)); Try(() => P(-Half.PositiveInfinity)); Try(() => P(((Half)1.1).ToString("F6"))); Try(() => P((int)(Half)5.7)); Try(() => P(Half.Parse("2.7"))); Try(() => P(Half.Sqrt((Half)2))); Try(() => P((Half)5 > (Half)4)); Try(() => P(Half.NaN.Equals(Half.NaN))); Try(() => P((Half)1000 * (Half)100)); Try(() => P(((Half)0.00012).ToString())); Try(() => P((double)(Half)0.1));
+        """)]
+    [InlineData("halfall", """
+        for (var i = -14; i < 16; i++) for (var j = 0; j < 1024; j += 37) { var h = (Half)Math.ScaleB(1 + j / 1024.0, i); L(h.ToString()); };
+        """)]
+    [InlineData("fzbig", """
+        var r = new Random(5); System.Numerics.BigInteger N() { var b = new byte[r.Next(1, 24)]; for (var i = 0; i < b.Length; i++) b[i] = (byte)r.Next(256); return new System.Numerics.BigInteger(b); } for (var k = 0; k < 150; k++) { var a = N(); var b = N(); L($"{a + b} {a - b} {a * b} {(b.IsZero ? 0 : a / b)} {(b.IsZero ? 0 : a % b)} {a & b} {a | b} {a ^ b} {a << 7} {a >> 9} {a < b} {(double)a} {(float)a} {a:N1} {a:X} {a:E4} {a:G5} {a:D30} {a:#,##0.00} {a:P1} {a.GetBitLength()} {System.Numerics.BigInteger.GreatestCommonDivisor(a, b)} {System.Numerics.BigInteger.Log(System.Numerics.BigInteger.Abs(a)):F9} {string.Join(".", a.ToByteArray())}"); };
+        """)]
+    [InlineData("fzi", """
+        var r = new Random(6); Int128 N() => new Int128((ulong)r.NextInt64(), (ulong)r.NextInt64()) >> r.Next(127) << r.Next(0, 3); for (var k = 0; k < 150; k++) { var a = N() * (r.Next(2) * 2 - 1); var b = N() + 1; L($"{a + b} {a - b} {a * b} {(b == 0 ? 0 : a / b)} {(b == 0 ? 0 : a % b)} {a & b} {a | ~b} {a << 7} {a >> 9} {a >>> 5} {a < b} {(double)a} {(float)a} {a:N1} {a:X} {a:E4} {a:D30} {(long)a} {(int)a} {(byte)a} {(ulong)a} {(UInt128)a} {Int128.LeadingZeroCount(a)} {Int128.PopCount(a)}"); try { L("" + checked(a * b)); } catch (OverflowException e) { L(e.Message); } try { L("" + checked((int)a)); } catch (OverflowException e) { L(e.Message); } try { L("" + (decimal)a); } catch (OverflowException e) { L(e.Message); } };
+        """)]
+    [InlineData("fzu", """
+        var r = new Random(7); UInt128 N() => new UInt128((ulong)r.NextInt64() * 2, (ulong)r.NextInt64()) >> r.Next(127); for (var k = 0; k < 150; k++) { var a = N(); var b = N() + 1; L($"{a + b} {a - b} {a * b} {a / b} {a % b} {a & b} {a | ~b} {a << 7} {a >> 9} {a < b} {(double)a} {(float)a} {a:N1} {a:X} {a:E4} {(long)a} {(int)a} {(Int128)a}"); try { L("" + checked(a - b)); } catch (OverflowException e) { L(e.Message); } } foreach (var d in new[] { 1e10, -5.5, 1e38, 2e38, 4e38, double.NaN, -1e39, 0.9 }) { L("" + (Int128)d + (UInt128)d); try { L("" + checked((Int128)d)); } catch (OverflowException e) { L(e.Message); } try { L("" + checked((UInt128)d)); } catch (OverflowException e) { L(e.Message); } };
+        """)]
+    [InlineData("fzh", """
+        var r = new Random(8); Half N() => (Half)(Math.ScaleB(r.NextDouble(), r.Next(-20, 17)) * (r.Next(2) * 2 - 1)); for (var k = 0; k < 300; k++) { var a = N(); var b = N(); L($"{a} {a + b} {a - b} {a * b} {a / b} {a % b} {a < b} {(double)a} {(float)a} {a:N1} {a:E4} {a:G3} {a:0.###} {(int)a} {Half.Sqrt(Half.Abs(a))} {Half.Round(a)} {a.CompareTo(b)} {(Half)(int)a}"); };
+        """)]
+    [InlineData("fzb2", """
+        L(System.Numerics.BigInteger.Parse(" +12 ").ToString() + System.Numerics.BigInteger.TryParse("1x", out var q) + q + System.Numerics.BigInteger.TryParse(null, out _)); System.Numerics.BigInteger n = default; L("" + n + n.IsZero + (n == 0) + n.Equals(System.Numerics.BigInteger.Zero)); var d = new Dictionary<System.Numerics.BigInteger, string> { [5] = "a" }; L(d[System.Numerics.BigInteger.Parse("5")] + d.ContainsKey(6)); L("" + new[] { (System.Numerics.BigInteger)3, 1 }.Max() + (System.Numerics.BigInteger?)null + new HashSet<Int128> { 1, 1, 2 }.Count); checked { try { Int128 m = Int128.MaxValue; m++; } catch (OverflowException e) { L(e.Message); } } L(new System.Numerics.BigInteger(5) is var z && z > 4 ? "y" : "n"); var shown = new System.Numerics.BigInteger(4321); L(string.Format("{0:N0}|{0}", shown));
+        """)]
+    public void Big_numbers_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Big_numbersTypes, body);
+
+    // Uri and UriBuilder.
+    private const string AddressesTypes = """
+        public class Zz;
+        """;
+
+    [Theory]
+    [InlineData("uris", """
+        var all = new[] { "https://Example.com:8080/a/b%20c/d.html?q=1&x=%41#frag", "http://example.com", "http://example.com/", "https://example.com:443/x", "http://user:pw@host/p", "HTTP://EXAMPLE.COM/A/../B/./C", "https://example.com/a b?c d#e f", "https://example.com/\u00e9?\u00fc=\u00df", "https://example.com//a//b", "https://example.com/a?b=/../c", "https://example.com/%7Euser/%zz", "https://example.com?x=1", "https://example.com#top", "https://127.0.0.1:5001/x", "http://[::1]:80/a", "ftp://files.example.com/x;type=a", "https://example.com/a\\b", "https://example.com/{id}/|/^/`/\"<>", "https://localhost:7001/", "https://a.b.c.example.com/x/y/", "ws://example.com/s", "https://example.com:0/", "https://example.com/a%2Fb%2fc", "https://example.com/..", "https://example.com/a/..", "https://example.com/a/../../b", "  https://example.com/x  ", "https://example.com/'()*!~$&+,;=:@", "https://example.com/[x]?[y]", "https://example.com:65535/a" }; foreach (var s in all) { var u = new Uri(s); L(s); L($" {u.Scheme} {u.Host} {u.Port} {u.IsDefaultPort} {u.AbsolutePath} {u.Query} {u.Fragment} {u.PathAndQuery} {u.Authority} {u.UserInfo} {u.IsLoopback} {u.IsFile} {u.HostNameType}"); L(" " + u.AbsoluteUri); L(" " + u.ToString()); L(" " + string.Join("|", u.Segments)); L(" " + u.OriginalString + " " + u.GetLeftPart(UriPartial.Authority) + " " + u.GetLeftPart(UriPartial.Path) + " " + u.GetLeftPart(UriPartial.Query) + " " + u.GetLeftPart(UriPartial.Scheme)); };
+        """)]
+    [InlineData("bad", """
+        foreach (var s in new[] { "", " ", "x", "/a/b", "a/b?c#d", "http:", "http://", "http://?", "https://example.com:x/", "https://exa mple.com/", "http://:80/", "https://example.com:99999/", "1http://a", "http://a_b.com/", "https://-a.com/", "https://a..b/", "?q=1", "#f", "../x" }) { L(s + " " + Uri.TryCreate(s, UriKind.Absolute, out var u) + " " + Uri.TryCreate(s, UriKind.Relative, out var v) + " " + Uri.TryCreate(s, UriKind.RelativeOrAbsolute, out var w) + " " + (w == null ? "-" : w.IsAbsoluteUri + " " + w)); try { L(new Uri(s).ToString()); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } try { new Uri(null!); } catch (Exception e) { L(e.Message); } try { L(new Uri("a/b", UriKind.Relative).Host); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); };
+        """)]
+    [InlineData("rel", """
+        var b = new Uri("https://example.com/a/b/c?d=1#e"); foreach (var r in new[] { "x", "./x", "../x", "/x", "//other.com/x", "?q", "#f", "", "../../../x", "x/../y", "http://z.com/", "x?y=1#z", ".", "..", "mailto:a@b.c", "a b", "x/." }) { L(r + " -> " + new Uri(b, r)); L(Uri.TryCreate(b, r, out var t) + " " + t!.AbsoluteUri); L(b.MakeRelativeUri(new Uri(b, r)).ToString()); } L("" + b.IsBaseOf(new Uri("https://example.com/a/b/z")) + b.IsBaseOf(new Uri("https://example.com/a/z")) + new Uri("https://example.com/a/").IsBaseOf(new Uri("https://example.com/a/z/q")));
+        """)]
+    [InlineData("eq", """
+        var a = new Uri("https://Example.com/a#x"); var b = new Uri("https://example.com:443/a#y"); L("" + (a == b) + a.Equals(b) + (a != new Uri("https://example.com/A")) + (a == null) + new HashSet<Uri> { a, b }.Count + (new Uri("x", UriKind.Relative) == new Uri("x", UriKind.Relative))); L(string.Join(",", Uri.CheckSchemeName("a+b"), Uri.CheckSchemeName("1a"), Uri.SchemeDelimiter, Uri.UriSchemeHttps, Uri.HexEscape('A'), Uri.IsHexDigit('g')));
+        """)]
+    [InlineData("other", """
+        foreach (var s in new[] { "mailto:me@example.com?subject=Hi%20there", "tel:+123", "data:text/plain,hello", "urn:isbn:123", "javascript:alert(1)", "blob:https://example.com/abc", "custom://host/path?q#f", "about:blank" }) { var u = new Uri(s); L($"{s} {u.Scheme} {u.Host} {u.Port} {u.AbsolutePath} {u.Query} {u.Fragment} {u.AbsoluteUri} {u} {u.Authority}"); };
+        """)]
+    [InlineData("builder", """
+        var b = new UriBuilder("https://example.com/x?y=1") { Port = 8080, Path = "a b", Query = "z=2", Fragment = "f" }; L(b.Uri.ToString() + " " + b.ToString()); var c = new UriBuilder { Scheme = "http", Host = "h" }; L(c.ToString());
+        """)]
+    [InlineData("enc", """
+        foreach (var s in new[] { "https://h/%00%01%1f%7f%80%0a?%0d", "https://h/a\r\n", "https://h/a\t ", "\t https://h/a", "a/b:c", "x y:z", ":a", "https://h/%5c%5C", "https://h/x%20y?a%20b#c%20d" }) { try { var u = new Uri(s); L(string.Join(",", u.ToString().Select(c => (int)c)) + u.AbsoluteUri); } catch (Exception e) { L(e.Message); } } L(new Uri("x%20y%41?Ã©", UriKind.Relative).ToString()); L(Uri.EscapeDataString("a b!'()*Ã©/") + Uri.UnescapeDataString("a%20b"));
+        """)]
+    public void Addresses_run_as_in_dotnet(string name, string body) => SameElsewhere(name, AddressesTypes, body);
+
+    // Whether a task has finished, its Status, Result and Exception; an await of one that has goes on at once; ValueTask, ContinueWith, cancelled tasks.
+    private const string Tasks_that_have_finishedTypes = """
+        public class Zz;
+        """;
+
+    [Theory]
+    [InlineData("sync", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } async Task<int> F(int x) { L("f" + x); if (x > 2) await Task.Delay(5); return x * 2; } async Task G() { L("g1"); L("" + await F(1)); L("g2"); L("" + await F(3)); L("g3"); } var g = G(); L("after"); await g; var t = F(2); L("mid"); L("" + await t + t.IsCompleted + t.Result + t.Status + t.IsCompletedSuccessfully); var u = F(5); L("" + u.IsCompleted + u.Status + u.IsFaulted); await u; L("" + u.IsCompleted + u.Result);
+        """)]
+    [InlineData("fail", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } async Task<int> F(int x) { if (x > 2) await Task.Delay(5); throw new InvalidOperationException("no" + x); } foreach (var x in new[] { 1, 3 }) { var t = F(x); L("made" + t.IsFaulted); try { await t; } catch (InvalidOperationException e) { L(e.Message); } L("" + t.Status + t.IsFaulted + t.IsCanceled + t.IsCompleted + t.IsCompletedSuccessfully); L(t.Exception!.Message + t.Exception.InnerException!.Message + t.Exception.InnerExceptions.Count); try { L("" + t.Result); } catch (AggregateException e) { L(e.Message); } try { t.Wait(); } catch (AggregateException e) { L(e.Message); } try { L("" + t.GetAwaiter().GetResult()); } catch (Exception e) { L(e.GetType().Name + e.Message); } };
+        """)]
+    [InlineData("cancel", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } async Task F(CancellationToken c) { await Task.Delay(1); c.ThrowIfCancellationRequested(); } var s = new CancellationTokenSource(); s.Cancel(); var t = F(s.Token); try { await t; } catch (OperationCanceledException e) { L(e.Message); } L("" + t.Status + t.IsCanceled + t.IsFaulted + (t.Exception == null)); try { t.Wait(); } catch (AggregateException e) { L(e.Message + e.InnerException!.GetType().Name); } var d = Task.Delay(1000, s.Token); L("" + d.Status); try { await d; } catch (TaskCanceledException e) { L(e.Message); };
+        """)]
+    [InlineData("tcs", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } var c = new TaskCompletionSource<int>(); L("" + c.Task.Status + c.Task.IsCompleted); c.SetResult(4); L("" + c.Task.Status + c.Task.Result); var e = new TaskCompletionSource<int>(); e.SetException(new OperationCanceledException("x")); L("" + e.Task.Status + e.Task.Exception!.Message); async Task W() { L("w1"); await c.Task; L("w2"); } var w = W(); L("w3" + w.IsCompleted); await w;
+        """)]
+    [InlineData("all", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } async Task<int> F(int x) { await Task.Delay(x); if (x > 5) throw new Exception("e" + x); return x; } var ts = new[] { F(1), F(2), F(3) }; var a = Task.WhenAll(ts); L("" + a.IsCompleted); var r = await a; L(string.Join(",", r) + a.Status + string.Join(",", ts.Select(t => t.Result))); var bad = Task.WhenAll(F(20), F(1), F(9)); try { await bad; } catch (Exception e) { L(e.Message); } L("" + bad.Status + bad.Exception!.InnerExceptions.Count + bad.Exception.Message); var done = Task.WhenAll(Task.FromResult(1), Task.FromResult(2)); L("" + done.IsCompleted + done.Result.Length); var none = Task.WhenAll(); L("" + none.IsCompleted); var any = await Task.WhenAny(Task.Delay(500), Task.CompletedTask); L("" + any.IsCompleted);
+        """)]
+    [InlineData("lam", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } Func<int, Task<string>> f = async x => { L("in" + x); if (x == 0) return "z"; await Task.Delay(1); return "d" + x; }; Func<Task<int>> g = async () => 5; Func<Task> h = async () => L("h"); async Task A() { L(await f(0)); L("" + await g()); await h(); L("end"); } var a = A(); L("out" + a.IsCompleted); L(await f(1)); await a;
+        """)]
+    [InlineData("order", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } async Task<int> Lp(int n) { var s = 0; for (var i = 0; i < n; i++) s += await Step(i); return s; } async Task<int> Step(int i) => i % 100 == 0 ? await Later(i) : i; async Task<int> Later(int i) { await Task.Yield(); return i; } L("" + await Lp(1000)); try { L("t"); await Thr(); } catch (Exception e) { L("c" + e.Message); } finally { L("f"); } async Task Thr() { try { throw new Exception("q"); } finally { L("fin"); } };
+        """)]
+    [InlineData("fin", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } async Task<int> F() { try { return 1; } finally { L("a"); await Task.Delay(3); L("b"); } } var t = F(); L("" + t.IsCompleted); L("" + await t + t.IsCompleted); async Task<int> G() { try { return 1; } finally { throw new Exception("over"); } } var g = G(); L("" + g.IsFaulted); try { await g; } catch (Exception e) { L(e.Message); };
+        """)]
+    [InlineData("vt", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } async ValueTask<int> F(int x) { if (x > 1) await Task.Delay(1); return x; } var a = F(1); L("" + a.IsCompleted + a.Result); L("" + await F(2) + await F(1)); ValueTask d = default; await d; L("" + d.IsCompleted + await new ValueTask<int>(4)); L("" + await ValueTask.FromResult(3) + await F(0).AsTask());
+        """)]
+    [InlineData("cache", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } var cache = new Dictionary<int, Task<string>>(); Task<string> Get(int k) { if (!cache.TryGetValue(k, out var t)) cache[k] = t = Load(k); return t; } async Task<string> Load(int k) { L("load" + k); await Task.Delay(2); return "v" + k; } var x = Get(1); var y = Get(1); L("" + ReferenceEquals(x, y) + (x == y)); L(await x + await y + await Get(2)); L("" + cache.Values.All(t => t.IsCompleted));
+        """)]
+    [InlineData("wait", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } var t = Task.Delay(3); while (!t.IsCompleted) await Task.Delay(1); L("" + t.Status); Task? n = null; try { L("" + n!.IsCompleted); } catch (NullReferenceException) { L("nre"); } try { await n!; } catch (NullReferenceException) { L("nre2"); } L("" + (n?.IsCompleted ?? true) + (n?.IsCompleted == true));
+        """)]
+    [InlineData("cont", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } var t = Task.FromResult(3).ContinueWith(x => { L("c" + x.Result); return x.Result + 1; }); L("" + await t); async Task Bad() { await Task.Delay(1); throw new Exception("b"); } await Bad().ContinueWith(x => L("" + x.IsFaulted + x.Exception!.InnerException!.Message)); var ow = Bad().ContinueWith(x => L("never"), TaskContinuationOptions.OnlyOnRanToCompletion); try { await ow; } catch (OperationCanceledException e) { L(e.Message + ow.Status); } await Task.CompletedTask.ContinueWith(_ => L("k"), TaskContinuationOptions.OnlyOnRanToCompletion); await Task.CompletedTask.ContinueWith(async _ => { await Task.Delay(1); L("un"); }).Unwrap(); L("z");
+        """)]
+    [InlineData("canc", """
+        void PP() { } void P<TV>(TV v) => L($"{v}"); void Try(Action a) { try { a(); L("ran"); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } var c = new TaskCompletionSource(); c.SetCanceled(); L("" + c.Task.Status); try { await c.Task; } catch (TaskCanceledException e) { L(e.Message); } L("" + new TaskCompletionSource().TrySetCanceled()); var f = Task.FromCanceled(new CancellationToken(true)); L("" + f.IsCanceled); var g = Task.FromException<int>(new Exception("w")); L("" + g.IsFaulted + g.Exception!.InnerException!.Message);
+        """)]
+    public void Tasks_that_have_finished_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Tasks_that_have_finishedTypes, body);
+
+    // [JsonDerivedType] and [JsonPolymorphic]; a value held as its base; what PostJson is given as an object.
+    private const string Json_of_derived_typesTypes = """
+        using System.Text.Json.Serialization;
+        [JsonDerivedType(typeof(Circ), "circle")] [JsonDerivedType(typeof(Sq), "sq")] public abstract class Shp { public string Name { get; set; } = ""; }
+        public class Circ : Shp { public double R { get; set; } } public class Sq : Shp { public int Side { get; set; } public Shp? In { get; set; } } public class Tri : Shp { public int H { get; set; } }
+        [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FallBackToBaseType, IgnoreUnrecognizedTypeDiscriminators = true)] [JsonDerivedType(typeof(An), 0)] [JsonDerivedType(typeof(Dg), 1)] [JsonDerivedType(typeof(Ct))] public class An { public string N { get; set; } = "n"; }
+        public class Dg : An { public bool Barks { get; set; } } public class Ct : An { public int Lives { get; set; } = 9; } public class Pup : Dg { public int Age { get; set; } }
+        [JsonPolymorphic(UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FallBackToNearestAncestor)] [JsonDerivedType(typeof(E1), "e1")] public record Ev(int Id); public record E1(int Id, string A) : Ev(Id); public record E2(int Id, string A, int B) : E1(Id, A); public record E3(int Id, int Z) : Ev(Id);
+        public class Hold { public Shp? One { get; set; } public List<Shp> Many { get; set; } = new(); public Dictionary<string, An> By { get; set; } = new(); }
+        public class Ba { public int X { get; set; } } public class De : Ba { public int Y { get; set; } } public class HoldBa { public Ba B { get; set; } = new De { X = 1, Y = 2 }; public List<Ba> L { get; set; } = new() { new De { Y = 3 } }; }
+        [JsonDerivedType(typeof(Pay), "pay")] public interface ICmd { int Id { get; } } public class Pay : ICmd { public int Id { get; set; } public decimal Amt { get; set; } }
+        """;
+
+    [Theory]
+    [InlineData("write", """
+        L(await Http.PostJson<string>("sent", new Hold { One = new Circ { Name = "c", R = 1.5 }, Many = { new Sq { Side = 2, In = new Circ { R = 1 } } }, By = { ["d"] = new Dg { Barks = true }, ["a"] = new An() } }));
+        """)]
+    [InlineData("roots", """
+        Shp s = new Sq { Side = 3 }; L(await Http.PostJson<string>("sent", s)); L(await Http.PostJson<string>("sent", new Sq { Side = 3 })); L(await Http.PostJson<string>("sent", new List<Shp> { new Circ() }));
+        """)]
+    [InlineData("fallbacks", """
+        An p = new Pup { Age = 1 }; L(await Http.PostJson<string>("sent", p)); An c = new Ct(); L(await Http.PostJson<string>("sent", c)); Ev e = new E2(1, "a", 2); L(await Http.PostJson<string>("sent", e)); e = new E3(4, 5); L(await Http.PostJson<string>("sent", e)); e = new E1(4, "q"); L(await Http.PostJson<string>("sent", e));
+        """)]
+    [InlineData("not known", """
+        Shp t = new Tri(); try { L(await Http.PostJson<string>("sent", t)); } catch (NotSupportedException x) { L("" + x.Message.Split(" Path:")[0].StartsWith("Runtime type 'Tri' is not supported by polymorphic type 'Shp'.")); }
+        """)]
+    [InlineData("read", """
+        //json h = {"one":{"$type":"circle","r":2.5,"name":"z"},"many":[{"$type":"sq","side":4,"in":{"$type":"circle","r":1}},null],"by":{"a":{"kind":1,"barks":true,"n":"rex"},"b":{"n":"only"},"c":{"kind":77,"n":"what"}}}
+        var h = await Http.GetJson<Hold>("h"); L(h.One!.GetType().Name + ((Circ)h.One).R + h.One.Name + h.Many.Count + (h.Many[0] is Sq { Side: 4, In: Circ { R: 1 } }) + (h.Many[1] == null)); foreach (var (k, a) in h.By) L(k + (a is Dg { Barks: true }) + a.N + (a is Dg));
+        """)]
+    [InlineData("read bad", """
+        //json a = {"name":"x"}
+        //json b = {"$type":"nope"}
+        //json c = {"name":"x","$type":"circle"}
+        //json d = {"$type":true}
+        //json e = [{"$type":"circle"},{"$type":3}]
+        //json f = 5
+        //json g = null
+        foreach (var k in new[] { "a", "b", "c", "d", "f", "g" }) try { L("" + (await Http.GetJson<Shp>(k) == null)); } catch (Exception x) { L(x.GetType().Name + x.Message.Split(" | ")[0].TrimEnd('.')); } try { await Http.GetJson<List<Shp>>("e"); } catch (Exception x) { L(x.Message.Split(" | ")[0].TrimEnd('.')); }
+        """)]
+    [InlineData("base props", """
+        L(await Http.PostJson<string>("sent", new HoldBa())); Ba b = new De { X = 5, Y = 6 }; L(await Http.PostJson<string>("sent", b)); L(System.Text.Json.JsonSerializer.Serialize(b)); L(System.Text.Json.JsonSerializer.Serialize(new De()));
+        """)]
+    [InlineData("interface", """
+        //json p = {"$type":"pay","id":4,"amt":1.50}
+        ICmd c = new Pay { Id = 1, Amt = 2.50m }; L(await Http.PostJson<string>("sent", c)); var r = await Http.GetJson<ICmd>("p"); L("" + r.Id + ((Pay)r).Amt);
+        """)]
+    [InlineData("text", """
+        Shp s = new Sq { Side = 3 }; var t = System.Text.Json.JsonSerializer.Serialize(s); L(t); var u = System.Text.Json.JsonSerializer.Deserialize<Shp>(t)!; L(u.GetType().Name + ((Sq)u).Side);
+        """)]
+    [InlineData("read bad names", """
+        //json a = {"n":"x","kind":1}
+        //json b = {"kind":"1"}
+        //json c = {"kind":null}
+        //json d = {"kind":{}}
+        //json e = {"kind":1.5}
+        //json f = {"kind":2}
+        //json g = {"$type":1,"id":3}
+        //json h = {"id":1,"$type":"e1"}
+        foreach (var k in new[] { "a", "b", "c", "d", "e", "f" }) try { L((await Http.GetJson<An>(k)).GetType().Name); } catch (Exception x) { L(x.GetType().Name + x.Message.Split(" | ")[0].TrimEnd('.')); } foreach (var k in new[] { "g", "h" }) try { L((await Http.GetJson<Ev>(k)).GetType().Name); } catch (Exception x) { L(x.GetType().Name + x.Message.Split(" | ")[0].TrimEnd('.')); }
+        """)]
+    [InlineData("as objects", """
+        An p = new Pup(); L(await Http.PostJson<string>("sent", p)); L(await Http.PostJson<string>("sent", new Ct())); L(await Http.PostJson<string>("sent", new E2(1, "a", 2))); L(await Http.PostJson<string>("sent", new Pay())); L(await Http.PostJson<string>("sent", new { A = new Sq(), B = (Shp)new Sq() })); L(System.Text.Json.JsonSerializer.Serialize(new Sq())); L(await Http.PostJson<string>("sent", new Sq[] { new() }));
+        """)]
+    public void Json_of_derived_types_run_as_in_dotnet(string name, string body) => SameJson(name, Json_of_derived_typesTypes, body);
+
+    // byte[], sets, sorted and immutable collections, Uri and Version in JSON.
+    private const string Json_of_collectionsTypes = """
+        using System.Collections.Immutable;
+        public class Bag { public byte[]? B { get; set; } public HashSet<string>? S { get; set; } public ISet<int>? I { get; set; } public SortedSet<int>? O { get; set; } public Queue<int>? Q { get; set; } public Stack<int>? K { get; set; } public LinkedList<int>? N { get; set; } }
+        public class Im { public ImmutableList<int> L { get; set; } = ImmutableList<int>.Empty; public ImmutableArray<string> A { get; set; } = ImmutableArray<string>.Empty; public ImmutableHashSet<int>? H { get; set; } public ImmutableDictionary<string, int>? D { get; set; } public ImmutableSortedDictionary<string, Pt>? P { get; set; } public ImmutableQueue<int>? Q { get; set; } public ImmutableStack<int>? S { get; set; } }
+        public record Pt(int X, string? Y); public class Sd { public SortedDictionary<string, int> D { get; set; } = new(); public SortedList<int, string> L { get; set; } = new(); public System.Collections.ObjectModel.ObservableCollection<Pt> O { get; set; } = new(); }
+        public class Lk { public Uri? Link { get; set; } public List<Uri> More { get; set; } = new(); public Version? V { get; set; } }
+        """;
+
+    [Theory]
+    [InlineData("bytes", """
+        //json b = {"b":"AQID/w=="}
+        //json c = {"b":"!!"}
+        //json d = {"b":[1]}
+        //json e = {"b":null}
+        var b = await Http.GetJson<Bag>("b"); L(string.Join(",", b.B!) + b.B!.Length); L(await Http.PostJson<string>("sent", new Bag { B = new byte[] { 0, 255, 7 } })); foreach (var k in new[] { "c", "d", "e" }) try { L("" + (await Http.GetJson<Bag>(k)).B?.Length); } catch (Exception x) { L(x.Message.Split(" | ")[0].TrimEnd('.')); }
+        """)]
+    [InlineData("sets", """
+        //json b = {"s":["b","a","b"],"i":[3,1,3],"o":[3,1,3],"q":[1,2],"k":[1,2],"n":[5,6]}
+        var b = await Http.GetJson<Bag>("b"); L(string.Join(",", b.S!) + b.S!.Contains("a") + b.I!.Count + string.Join(",", b.O!) + b.O!.Max + b.Q!.Dequeue() + b.K!.Pop() + b.N!.First!.Value); L(await Http.PostJson<string>("sent", b)); L(await Http.PostJson<string>("sent", new HashSet<int> { 4, 4, 5 }));
+        """)]
+    [InlineData("sets bad", """
+        //json b = {"s":"x"}
+        //json c = {"i":[1,"q"]}
+        foreach (var k in new[] { "b", "c" }) try { await Http.GetJson<Bag>(k); } catch (Exception x) { L(x.Message.Split(" | ")[0].TrimEnd('.')); }
+        """)]
+    [InlineData("immutable", """
+        //json i = {"l":[1,2],"a":["p"],"h":[4,4],"d":{"x":1},"p":{"b":{"x":1},"a":{"x":2,"y":"z"}},"q":[1,2],"s":[1,2]}
+        var i = await Http.GetJson<Im>("i"); L("" + i.L.Count + i.A[0] + i.H!.Count + i.D!["x"] + string.Join(",", i.P!.Keys) + i.P["a"].Y + i.Q!.Peek() + i.S!.Peek()); L(await Http.PostJson<string>("sent", i));
+        """)]
+    [InlineData("sorted", """
+        //json s = {"d":{"b":1,"a":2},"l":{"2":"y","1":"x"},"o":[{"x":1},{"x":2}]}
+        var s = await Http.GetJson<Sd>("s"); L(string.Join(",", s.D.Keys) + string.Join(",", s.L.Values) + s.O.Count + s.O[1].X); L(await Http.PostJson<string>("sent", s));
+        """)]
+    [InlineData("uri", """
+        //json u = {"link":"https://Ex.com/a?b=1","more":["/rel","https://z.com"],"v":"1.2.3"}
+        var u = await Http.GetJson<Lk>("u"); L(u.Link!.Host + u.Link.Query + u.More.Count + u.More[0].IsAbsoluteUri + u.V!.Minor); L(await Http.PostJson<string>("sent", u)); L(await Http.PostJson<string>("sent", new Lk { Link = new Uri("https://a.b/c d") }));
+        """)]
+    [InlineData("uri kept", """
+        //json u = {"link":"https://Ex.com/a?b=1","more":[],"v":null}
+        var u = await Http.GetJson<Lk>("u"); L(await Http.PostJson<string>("sent", u));
+        """)]
+    [InlineData("text", """
+        var t = System.Text.Json.JsonSerializer.Serialize(new Bag { B = new byte[] { 1 }, S = new() { "q" } }); L(t); var b = System.Text.Json.JsonSerializer.Deserialize<Bag>(t)!; L("" + b.S!.Count + b.B![0]); L(string.Join(",", System.Text.Json.JsonSerializer.Deserialize<byte[]>("\"AQI=\"")!));
+        """)]
+    public void Json_of_collections_run_as_in_dotnet(string name, string body) => SameJson(name, Json_of_collectionsTypes, body);
+
+    // Span<T>, ReadOnlySpan<T>, Memory<T>: AsSpan, slices, stackalloc, parsing, text.
+    private const string SpansTypes = """
+        public static class Sm { public static int Sum(ReadOnlySpan<int> xs) { var n = 0; foreach (var x in xs) n += x; return n; } public static void Dbl(Span<int> xs) { for (var i = 0; i < xs.Length; i++) xs[i] *= 2; } public static int Many(params int[] xs) => Sum(xs); public static bool Pal(ReadOnlySpan<char> s) { while (s.Length > 1) { if (s[0] != s[^1]) return false; s = s[1..^1]; } return true; } public static ReadOnlySpan<char> First(ReadOnlySpan<char> s) { var i = s.IndexOf(' '); return i < 0 ? s : s[..i]; } }
+        """;
+
+    [Theory]
+    [InlineData("own", """
+        var a = new[] { 1, 2, 3, 4 }; L("" + Sm.Sum(a) + Sm.Sum(a.AsSpan(1)) + Sm.Sum(a.AsSpan(1, 2)) + Sm.Sum([5, 6]) + Sm.Many(1, 2, 3) + Sm.Many()); Sm.Dbl(a.AsSpan(1, 2)); L(string.Join(",", a)); Sm.Dbl(a); L(string.Join(",", a)); L("" + Sm.Pal("racecar") + Sm.Pal("ab") + Sm.First("hello world").ToString() + Sm.First("one").Length);
+        """)]
+    [InlineData("local", """
+        Span<int> s = stackalloc int[4]; s[0] = 5; s[3]++; s[^1] += 2; L("" + s.Length + s[0] + s[3] + s.IsEmpty + s.ToArray().Length); var t = s.Slice(1, 2); t.Fill(9); L(string.Join(",", s.ToArray())); s.Clear(); L("" + s[1]); Span<string> u = new[] { "a", "b" }; u[1] = "c"; foreach (var x in u) L(x); ReadOnlySpan<int> r = s; L("" + r.Length); Span<int> z = default; L("" + z.IsEmpty + z.Length + Span<int>.Empty.Length); Span<byte> b = stackalloc byte[] { 1, 2 }; L("" + b[1]); var c = new Span<int>(new[] { 1, 2, 3 }, 1, 2); L("" + c[0]); s = [7, 8]; L("" + s[1]);
+        """)]
+    [InlineData("errors", """
+        var a = new[] { 1, 2, 3 }; void T(Action f) { try { f(); } catch (Exception e) { L(e.GetType().Name + e.Message); } } T(() => { var s = a.AsSpan(); L("" + s[3]); }); T(() => a.AsSpan(4)); T(() => a.AsSpan(1, 3)); T(() => a.AsSpan().Slice(2, 2)); T(() => "abc".AsSpan(4)); T(() => { var s = a.AsSpan()[1..5]; }); T(() => a.AsSpan().CopyTo(new int[2])); int[]? n = null; L("" + n.AsSpan().Length); T(() => { ReadOnlySpan<char> q = "ab"; L("" + q[-1]); });
+        """)]
+    [InlineData("chars", """
+        var s = "key = value; other".AsSpan(); var i = s.IndexOf('='); var k = s[..i].Trim(); var v = s[(i + 1)..]; v = v[..v.IndexOf(';')].Trim(); L(k.ToString() + ":" + v.ToString()); L($"{k}|{v}"); L("" + k.SequenceEqual("key") + k.Equals("KEY", StringComparison.OrdinalIgnoreCase) + s.StartsWith("key") + s.EndsWith("x") + s.Contains('=') + s.LastIndexOf('e') + s.IndexOf("other") + s.IndexOfAny(';', '=')); L(new string(s[..3]) + string.Concat(k, "-", v)); L(k.ToString().ToUpper()); foreach (var c in k) L("" + c); L("" + char.IsLetter(s[0]) + (s[0] == 'k'));
+        """)]
+    [InlineData("parse", """
+        var s = "10,20,-3".AsSpan(); var n = 0; while (true) { var i = s.IndexOf(','); n += int.Parse(i < 0 ? s : s[..i]); if (i < 0) break; s = s[(i + 1)..]; } L("" + n); L("" + int.TryParse("12x".AsSpan(0, 2), out var q) + q + int.TryParse("x".AsSpan(), out q) + q + double.Parse("1.5".AsSpan(), CultureInfo.InvariantCulture) + long.Parse("99".AsSpan())); var d = "2025-01-02".AsSpan(); L("" + (int.Parse(d[..4]) + int.Parse(d[5..7]))); L("" + bool.Parse("true".AsSpan()));
+        """)]
+    [InlineData("ops", """
+        var a = new[] { 3, 1, 2, 5 }; a.AsSpan(1).Sort(); L(string.Join(",", a)); a.AsSpan().Reverse(); L(string.Join(",", a)); a.AsSpan(0, 2).CopyTo(a.AsSpan(1)); L(string.Join(",", a)); L("" + a.AsSpan().IndexOf(2) + a.AsSpan().Contains(9) + a.AsSpan(1).SequenceEqual(new[] { 5, 3, 2 }) + a.AsSpan().TryCopyTo(new int[1])); a.AsSpan().Sort((x, y) => y - x); L(string.Join(",", a));
+        """)]
+    [InlineData("memory", """
+        ReadOnlyMemory<char> m = "hello".AsMemory(1, 3); L(m.ToString() + m.Length + m.Span[0]); Memory<int> w = new[] { 1, 2, 3 }; w.Span[0] = 4; var x = w.Slice(0, 2); L("" + x.Span[0] + x.Length + x.ToArray().Length + w.IsEmpty); async Task<int> Sum(ReadOnlyMemory<int> y) { await Task.Delay(1); return Sm.Sum(y.Span); } L("" + await Sum(w));
+        """)]
+    [InlineData("structs", """
+        var ps = new (int A, string B)[] { (1, "x"), (2, "y") }; var s = ps.AsSpan(); s[0].A = 7; L("" + ps[0].A + s[1].B); var list = new List<int> { 1, 2 }; L("" + Sm.Sum(list.ToArray())); Span<int> g = stackalloc int[3]; for (var i = 0; i < g.Length; i++) g[i] = i * i; var tot = 0; foreach (ref readonly var y in g) tot += y; L("" + tot); Span<char> cs = stackalloc char[3]; cs.Fill('x'); cs[1] = 'y'; L(new string(cs) + cs.ToString());
+        """)]
+    [InlineData("builder", """
+        var sb = new StringBuilder(); sb.Append("abcdef".AsSpan(1, 2)).Append("xyz".AsSpan()); L(sb.ToString()); L(string.Create(3, 5, (sp, st) => { for (var i = 0; i < sp.Length; i++) sp[i] = (char)('a' + i + st); }));
+        """)]
+    public void Spans_run_as_in_dotnet(string name, string body) => SameElsewhere(name, SpansTypes, body);
+
+    // A tokenizer, a sort in place, structs, patterns, ref locals.
+    private const string Spans_in_useTypes = """
+        public struct Vc { public int X; public string N; } public static class Tk { public static int Next(ref ReadOnlySpan<char> s) { s = s.TrimStart(); var i = 0; while (i < s.Length && char.IsDigit(s[i])) i++; var n = int.Parse(s[..i]); s = s[i..]; return n; } public static Span<int> Tail(int[] a) => a.AsSpan()[^2..]; public static void Swap<T>(Span<T> s, int i, int j) => (s[i], s[j]) = (s[j], s[i]); public static void Qs(Span<int> s) { if (s.Length < 2) return; var p = s[^1]; var k = 0; for (var i = 0; i < s.Length - 1; i++) if (s[i] < p) Swap(s, i, k++); Swap(s, k, s.Length - 1); Qs(s[..k]); Qs(s[(k + 1)..]); } }
+        public class Bf { private readonly Memory<byte> _m = new byte[4]; private int _n; public void Put(ReadOnlySpan<byte> b) { b.CopyTo(_m.Span[_n..]); _n += b.Length; } public ReadOnlyMemory<byte> Done => _m[.._n]; }
+        """;
+
+    [Theory]
+    [InlineData("tokens", """
+        ReadOnlySpan<char> s = " 12 34  5"; var t = 0; while (!s.IsWhiteSpace()) t += Tk.Next(ref s); L("" + t);
+        """)]
+    [InlineData("sort", """
+        var a = new[] { 5, 3, 9, 1, 7, 3 }; Tk.Qs(a); L(string.Join(",", a)); var u = Tk.Tail(a); u[0] = 100; L("" + a[4] + u.Length); u[1..].Fill(8); L(string.Join(",", a)); var v = u; v[0]++; L("" + a[4]); (v[0], v[1]) = (v[1], v[0]); L(string.Join(",", a));
+        """)]
+    [InlineData("any", """
+        var a = new[] { 1, 2, 3, 2, 1 }; ReadOnlySpan<int> r = a; Span<int> w = a; L("" + r.IndexOfAny(3, 2) + w.LastIndexOfAny(3, 2) + r.IndexOfAnyExcept(1) + w.LastIndexOfAnyExcept(1) + r.ContainsAny(9, 8) + r.Count(2) + w.Count(7) + r.CommonPrefixLength([1, 2, 9]) + r.IndexOfAny([7, 3]) + r.LastIndexOf(1) + r.IndexOf([3, 2])); w.Replace(2, 0); L(string.Join(",", a)); w[1..3].Reverse(); L(string.Join(",", a)); ReadOnlySpan<string> q = new[] { "a", "b" }; L("" + q.IndexOf("b") + q.Contains("z")); L("" + "a,b;c".AsSpan().IndexOfAny(";,") + "aXbX".AsSpan().Count('X') + "aXbX".AsSpan().Count("bX"));
+        """)]
+    [InlineData("trim", """
+        L("[" + "xxaxx".AsSpan().Trim('x').ToString() + "|" + " b ".AsSpan().TrimEnd().ToString() + "|" + "abca".AsSpan().Trim("ac").ToString() + "|" + "  c ".AsSpan().TrimStart().ToString() + "|" + "  ".AsSpan().Trim().Length + "|" + "  m ".AsMemory().Trim().ToString() + "]"); var b = new[] { 0, 1, 0 }; L("" + b.AsSpan().Trim(0).Length + b.AsSpan().TrimStart(0)[0]);
+        """)]
+    [InlineData("structs", """
+        var a = new Vc[3]; var s = a.AsSpan(1); s[0].X = 5; var c = s[0]; c.X = 9; L("" + a[1].X + c.X); s[1] = c; c.X = 1; L("" + a[2].X); var t = s.ToArray(); t[0].X = 77; L("" + a[1].X); s.CopyTo(a); L("" + a[0].X + a[1].X); a[0].X = 3; L("" + a[1].X + a[2].X); s.Fill(c); s[0].X = 6; L("" + a[1].X + a[2].X); foreach (var z in s) L("" + z.X + (z.N == null)); foreach (ref readonly var z in s) L("" + z.X); s.Clear(); L("" + a[1].X + (a[1].N == null));
+        """)]
+    [InlineData("patterns", """
+        ReadOnlySpan<char> s = "GET /x"; L(s switch { "GET /x" => "yes", _ => "no" }); L("" + (s is ['G', .., 'x']) + (s is [var f, .. var r] ? f + r.ToString() : "") + (s is "z")); Span<int> n = [1, 2, 3]; L("" + (n is [1, .. var m] ? m.Length : -1) + (n is [_, _]) + (n is [])); if (n is [.. var q, _]) q[0] = 8; L("" + n[0]);
+        """)]
+    [InlineData("memory class", """
+        var b = new Bf(); b.Put([1, 2]); b.Put(new byte[] { 3 }); var d = b.Done; L("" + d.Length + d.Span[2] + string.Join(",", d.ToArray())); var ms = new List<ReadOnlyMemory<char>> { "ab".AsMemory(), "xcdx".AsMemory(1, 2) }; L(string.Concat(ms.Select(m => m.ToString()))); L($"{ms[1]}|{ms[1].Span[0]}"); Memory<int> e = default; L("" + e.Length + e.IsEmpty); Memory<int> g = new int[3]; g.Span[1] = 4; g.Slice(1).Span[1] = 5; L(string.Join(",", g.ToArray()));
+        """)]
+    [InlineData("ranges", """
+        var a = new[] { 1, 2, 3, 4 }; var r = 1..3; var i = ^1; Span<int> s = a; L("" + s[r].Length + s[i] + s[^2]); s[i] = 0; s[^2] += 5; L(string.Join(",", a)); L("" + s[..].Length + s[4..].Length + s[1..^1][0]); L("" + s[1..][1..][1..][0]);
+        """)]
+    [InlineData("texts", """
+        var cs = new[] { 'a', 'b', 'c' }; ReadOnlySpan<char> s = cs; L(s.ToString() + $"{s[1..]}" + new string(s[..1]) + s.SequenceEqual("abc") + "abc".AsSpan().SequenceEqual(cs) + s.StartsWith("ab") + s.IndexOf("c") + s.Equals("ABC", StringComparison.OrdinalIgnoreCase) + s.CompareTo("abd", StringComparison.Ordinal)); L(string.Concat(s, "x") + int.Parse("7".ToCharArray()) + $"{s,5}|"); var sb = new StringBuilder("z"); sb.Insert(0, "yy".AsSpan()); sb.Append(s[1..]); L(sb.ToString()); "xy".AsSpan().CopyTo(cs); L(new string(cs)); "12".CopyTo(cs.AsSpan(1)); L(new string(cs)); L(Guid.Parse("00000000-0000-0000-0000-000000000001".AsSpan()).ToString()[^1..]); L("" + DateTime.ParseExact("2024-01-02".AsSpan(), "yyyy-MM-dd".AsSpan(), CultureInfo.InvariantCulture).Day);
+        """)]
+    [InlineData("linq like", """
+        var a = new[] { 3, 1, 2 }; Span<int> s = a; s.Sort(); L(string.Join(",", a)); s.Sort((x, y) => y.CompareTo(x)); L(string.Join(",", a)); a.AsSpan(1).Sort(); L(string.Join(",", a)); L(string.Join(",", (int[])[.. s, 5, .. s[..1]])); var l = new List<int>(); l.AddRange(s); l.AddRange(s[1..]); L("" + l.Count); foreach (var (x, k) in new[] { (1, 2) }.AsSpan()) L("" + x + k); L("" + string.Join("-", "a b".AsSpan().ToArray())); int[] z = [.. s]; z[0] = 50; L("" + a[0]); Array.Reverse(a); L("" + s[0]);
+        """)]
+    [InlineData("ref each", """
+        var a = new[] { 1 }; foreach (ref var x in a.AsSpan()) x++; L("" + a[0]);
+        """)]
+    [InlineData("ref locals", """
+        var a = new[] { 1, 2, 3 }; ref var x = ref a[1]; x += 5; x++; L("" + a[1] + x); ref int y = ref x; y = 0; L("" + a[1]); x = ref a[0]; x = 40; L(string.Join(",", a)); var n = 3; ref var m = ref n; m *= 2; L("" + n); static void Inc(ref int q) => q++; Inc(ref m); Inc(ref x); L("" + n + a[0]); var vs = new Vc[2]; ref var v = ref vs[1]; v.X = 6; v.N = "k"; L("" + vs[1].X + vs[1].N); var cp = v; cp.X = 7; L("" + vs[1].X); v = cp; L("" + vs[1].X + n); ref readonly var ro = ref a[2]; a[2] = 11; L("" + ro); try { ref var bad = ref a[3]; } catch (Exception e) { L(e.GetType().Name); }
+        foreach (ref var z in vs.AsSpan()) { if (z.X == 0) { z.X = 100; continue; } z = new Vc { X = z.X + 1 }; } L("" + vs[0].X + vs[1].X + (vs[1].N == null));
+        """)]
+    public void Spans_in_use_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Spans_in_useTypes, body);
+
+    // MemoryStream, StreamReader, StreamWriter, StringWriter, and streams and writers of the app's own.
+    private const string StreamsTypes = """
+        public class Up : TextWriter { public string T = ""; public override Encoding Encoding => Encoding.UTF8; public override void Write(char c) => T += char.ToUpperInvariant(c); }
+        public class Counts : Stream { public long N; public override bool CanRead => false; public override bool CanSeek => false; public override bool CanWrite => true; public override long Length => N; public override long Position { get => N; set => throw new NotSupportedException(); } public override int Read(byte[] b, int o, int c) => throw new NotSupportedException(); public override void Write(byte[] b, int o, int c) => N += c; public override long Seek(long o, SeekOrigin s) => throw new NotSupportedException(); public override void SetLength(long v) { } public override void Flush() { } }
+        """;
+
+    [Theory]
+    [InlineData("memory", """
+        var m = new MemoryStream(); m.Write(new byte[] { 1, 2, 3 }, 0, 3); m.WriteByte(9); L("" + m.Length + m.Position + string.Join(",", m.ToArray())); m.Position = 1; var b = new byte[2]; L("" + m.Read(b, 0, 2) + b[0] + b[1] + m.ReadByte() + m.ReadByte()); m.Seek(-2, SeekOrigin.End); m.Write([7, 8, 9]); L(string.Join(",", m.ToArray())); m.SetLength(2); L("" + m.Length + m.Position); m.Position = 4; m.WriteByte(1); L(string.Join(",", m.ToArray())); var c = new MemoryStream(); m.Position = 0; m.CopyTo(c); await c.WriteAsync(new byte[] { 5 }); L("" + c.Length); c.WriteTo(m); L("" + m.Length); await using (var d = new MemoryStream([1, 2])) { L("" + await d.ReadAsync(b) + d.CanWrite); }
+        """)]
+    [InlineData("errors", """
+        void T(Action f) { try { f(); L("ok"); } catch (Exception e) { L(e.GetType().Name + e.Message); } } var m = new MemoryStream(new byte[] { 1, 2, 3 }); var b = new byte[2];
+        T(() => m.Read(b, -1, 1)); T(() => m.Read(b, 0, -1)); T(() => m.Read(b, 1, 5)); T(() => m.Read(null!, 0, 0)); T(() => new MemoryStream(new byte[1]).Write(new byte[2], 0, 2)); T(() => new MemoryStream(new byte[1], false).WriteByte(1)); T(() => m.Position = -1); T(() => m.Seek(-9, SeekOrigin.Begin)); T(() => m.SetLength(9)); T(() => m.SetLength(-1)); T(() => new MemoryStream(-1)); T(() => new MemoryStream((byte[])null!)); T(() => new MemoryStream(new byte[2], 1, 4)); T(() => new MemoryStream(new byte[2], -1, 4)); T(() => new MemoryStream(new byte[1]).ReadExactly(b)); T(() => m.CopyTo(null!)); m.Dispose(); T(() => m.ReadByte()); T(() => { var x = m.Length; }); T(() => m.WriteByte(1)); T(() => L("" + m.ToArray().Length)); T(() => m.CopyTo(new MemoryStream())); T(() => new MemoryStream().CopyTo(m)); T(() => new MemoryStream().CopyTo(new MemoryStream(new byte[1], false)));
+        T(() => { var r = new StreamReader(new MemoryStream()); r.Dispose(); r.ReadToEnd(); }); T(() => { var r = new StreamWriter(new MemoryStream()); r.Dispose(); r.Write("x"); }); T(() => { var r = new StringWriter(); r.Dispose(); L("[" + r + "]"); r.Write("x"); }); T(() => new StreamReader(m)); T(() => new StreamWriter(new MemoryStream(new byte[1], false))); T(() => new StreamReader((Stream)null!));
+        """)]
+    [InlineData("text", """
+        var m = new MemoryStream(); using (var w = new StreamWriter(m, leaveOpen: true)) { w.Write("héllo "); w.WriteLine(5); w.Write('x'); w.Write(1.5); w.WriteLine(); w.Write("€😀"); await w.WriteLineAsync("z"); await w.FlushAsync(); w.Write(true); } m.Position = 0; using var r = new StreamReader(m); L("" + r.ReadLine() + "|" + r.Peek() + (char)r.Read() + "|" + await r.ReadLineAsync() + "|" + r.EndOfStream + await r.ReadToEndAsync() + r.EndOfStream + (r.ReadLine() == null)); L("" + new StreamReader(new MemoryStream([0xef, 0xbb, 0xbf, 65])).ReadToEnd().Length); var k = new MemoryStream(); using (var w = new StreamWriter(k, Encoding.UTF8)) w.Write("a"); L(string.Join(",", k.ToArray()));
+        """)]
+    [InlineData("writers", """
+        var w = new StringWriter(); w.Write("a"); w.WriteLine(3m); w.Write('c'); w.Write(new[] { 'd', 'e' }); w.WriteLine(); w.Write("x".AsSpan()); L(w.ToString()); TextWriter t = w; t.WriteLine("end"); L("" + w.GetStringBuilder().ToString().ReplaceLineEndings("\n").Length); TextReader r = new StringReader("a\r\nb\nc"); for (string? l; (l = r.ReadLine()) != null;) L(l); var cs = new char[2]; r = new StringReader("xyz"); L("" + r.Read(cs, 0, 2) + new string(cs) + r.ReadToEnd());
+        """)]
+    [InlineData("csv", """
+        var csv = Encoding.UTF8.GetBytes("n,v\nA,1\nB,2\n"); using Stream s = new MemoryStream(csv); using var r = new StreamReader(s); r.ReadLine(); var sum = 0; while (!r.EndOfStream) sum += int.Parse(r.ReadLine()!.Split(',')[1]); L("" + sum); L("" + (s is MemoryStream) + s.CanSeek);
+        """)]
+    [InlineData("subclass", """
+        var w = new Up(); w.WriteLine("abc"); w.Write(5.5); L(w.T);
+        """)]
+    [InlineData("mystream", """
+        var c = new Counts(); new MemoryStream(new byte[70]).CopyTo(c); using (var w = new StreamWriter(c)) w.Write("héy"); L("" + c.N);
+        """)]
+    [InlineData("limits", """
+        void T(Action f) { try { f(); L("ok"); } catch (Exception e) { L(e.GetType().Name + e.Message); } } var m = new MemoryStream(); T(() => m.Position = 3000000000); T(() => m.Seek(3000000000, SeekOrigin.Begin)); T(() => m.Seek(1, (SeekOrigin)9)); T(() => m.SetLength(3000000000)); T(() => m.Capacity = -1); m.Write([1, 2, 3]); T(() => m.Capacity = 2); m.Capacity = 3; L("" + m.Capacity); m.WriteByte(1); L("" + m.Capacity); T(() => new MemoryStream([1]).Capacity = 5); T(() => new StreamReader(m, bufferSize: 0)); var r = new StringReader("a"); r.Dispose(); T(() => r.Read()); T(() => r.ReadLine()); T(() => new StringReader(null!)); T(() => new StringReader("abc").Read(new char[2], 1, 4)); T(() => new StringReader("abc").Read(null!, 1, 4)); T(() => new StringReader("abc").Read(new char[2], -1, 4)); L("" + Stream.Null.Read(new byte[1]) + Stream.Null.CanWrite);
+        """)]
+    [InlineData("cancel", """
+        var c = new CancellationToken(true); var m = new MemoryStream([1]); try { await m.ReadAsync(new byte[1], c); } catch (Exception e) { L(e.GetType().Name + e.Message); } try { await new StreamReader(m).ReadToEndAsync(c); } catch (Exception e) { L(e.GetType().Name + e.Message); }
+        """)]
+    public void Streams_run_as_in_dotnet(string name, string body) => SameElsewhere(name, StreamsTypes, body);
+
+    // What's held as object: type tests, unboxing, switches, Equals and text, by the type the value had.
+    private const string ObjectsTypes = """
+        public class Nd { public object? Tag { get; set; } public object Id = 0; public string Show() => $"{Tag}/{Id}"; }
+        public enum Co { Red, Green = 5 } public record Rc(int A, string B); public class Pt { public int X { get; set; } public override bool Equals(object? o) => o is Pt p && p.X == X; public override int GetHashCode() => X; public override string ToString() => "pt" + X; } public struct Vc { public int X; public string N; } public class Pl { public int Z = 1; } public interface IShp { string Nm(); } public record Sq(double S) : IShp { public string Nm() => "sq"; } public record Ci(double R) : IShp { public string Nm() => "ci"; }
+        public class Bag { private readonly Dictionary<string, object?> _d = new(); public T Get<T>(string k, T other) => _d.TryGetValue(k, out var v) && v is T t ? t : other; public void Set(string k, object? v) => _d[k] = v; public object? this[string k] => _d.TryGetValue(k, out var v) ? v : null; public T Must<T>(string k) => (T)_d[k]!; }
+        public static class Ut { public static string All(params object?[] xs) => string.Join("|", xs.Select(Txt)); public static string Txt(object? o) => o switch { null => "null", int i => "int " + i, long l => "long " + l, double d => "double " + d, string s => "str " + s, bool b => b ? "yes" : "no", char c => "char " + c, Co c => "Co " + c, DateTime t => "at " + t.Year, decimal m => "dec " + m, Rc r => "rc " + r.A, Pt p => p.ToString(), Vc v => "vc " + v.X, float f => "float " + f, byte b => "byte " + b, IShp s => s.Nm(), _ => "other" }; }
+        """;
+
+    [Theory]
+    [InlineData("switch", """
+        L(Ut.All(1, 2L, 2.0, "x", true, 'c', Co.Green, new DateTime(2026, 1, 1), 1.50m, new Rc(3, "q"), new Pt { X = 4 }, new Vc { X = 9 }, null, 0.1f, (byte)7, (short)3, new Sq(2), new Ci(1)));
+        """)]
+    [InlineData("bag", """
+        var b = new Bag(); b.Set("a", 5); b.Set("b", "text"); b.Set("c", Co.Green); b.Set("d", 2.5); b.Set("n", null); L("" + b.Get("a", 0) + b.Get("a", "none") + b.Get("b", "") + b.Get("c", Co.Red) + b.Get("d", 0.0) + b.Get("d", 0) + b.Get("n", 3) + b.Get("zz", 'z')); L("" + b.Must<int>("a") + b.Must<string>("b") + b["a"] + b["c"] + b["n"]); foreach (var k in new[] { "a", "b" }) try { L("" + b.Must<double>(k)); } catch (Exception e) { L(e.GetType().Name + e.Message); } try { b.Must<string>("a"); } catch (Exception e) { L(e.Message); } try { b.Must<int>("n"); } catch (Exception e) { L(e.Message); } try { b.Must<Rc>("b"); } catch (InvalidCastException) { L("ice"); }
+        """)]
+    [InlineData("stmt", """
+        foreach (var ob in new object?[] { 5, 15, "five", 'x', null, 2.5, Co.Red, 5L }) switch (ob) { case int n when n > 10: L("big " + n); break; case 5: L("five!"); break; case "five": L("text five"); break; case int: L("int"); break; case null: L("nil"); break; case double and > 2: L("dbl"); break; case Co c: L("co" + (int)c); break; case long and not 6: L("long"); break; default: L("?" + ob); break; }
+        """)]
+    [InlineData("patterns", """
+        object ob = 7; L("" + (ob is int) + (ob is long) + (ob is int i && i > 5) + (ob is > 5) + (ob is > 5 and < 7) + (ob is 7) + (ob is 7L) + (ob is int or string) + (ob is not string) + (ob is not null) + (ob is { }) + (ob is int { } j ? j : 0)); object s = "abc"; L("" + (s is string { Length: 3 } t ? t : "") + (s is "abc") + (s is 'a') + (s is string and not "x")); object d = 1.5m; L("" + (d is 1.50m) + (d is > 1m) + (d is decimal m ? m * 2 : 0)); object n = double.NaN; L("" + (n is double.NaN) + (n is > 0.0)); object z = Co.Green; L("" + (z is Co.Green) + (z is Co.Red) + (z is int) + (int)(Co)z + (int)z);
+        """)]
+    [InlineData("equals", """
+        object a = 5, b = 5, c = 5L, d = "x", e = "x"; L("" + a.Equals(b) + a.Equals(c) + d.Equals(e) + Equals(a, b) + Equals(a, null) + Equals(null, null) + Equals(d, "x") + a.Equals(5) + a.Equals(5.0)); object r = new Rc(1, "a"), q = new Rc(1, "a"); L("" + r.Equals(q) + Equals(r, new Rc(2, "a"))); object p = new Pt { X = 1 }, p2 = new Pt { X = 1 }; L("" + p.Equals(p2) + Equals(p, a)); object x = new Pl(), y = new Pl(); L("" + x.Equals(y) + x.Equals(x)); object m = 1.0m, m2 = 1.00m; L("" + m.Equals(m2)); object t = (1, "a"), t2 = (1, "a"); L("" + t.Equals(t2)); object nn = double.NaN; L("" + nn.Equals(double.NaN) + Equals(DateTime.MinValue, (object)DateTime.MinValue)); object zz = 0.0, nz = -0.0; L("" + zz.Equals(nz));
+        """)]
+    [InlineData("text", """
+        foreach (object x in new object[] { 1, 2.5, 'c', "s", Co.Green, (Co)9, 0.1f, 5.50m, true, new DateTime(2026, 1, 2, 3, 4, 5), new TimeSpan(1, 2, 3), new Rc(1, "z"), new Pt { X = 3 }, (1, "b"), new Sq(1.5), Guid.Empty, new DateOnly(2026, 1, 2), new Uri("http://x.y/a"), new { A = 1 } }) L(x + "|" + x.ToString() + "|" + $"{x}|{x,8}" + string.Concat("<", x, ">") + string.Format("{0}", x)); var sb = new StringBuilder(); object u = 5; sb.Append(u).Append((object)"k"); L(sb.ToString()); L(string.Join(",", new List<object> { 1, "a", null! })); L(string.Join(",", 1, "a", 2.5, Co.Red)); object?[] arr = { 1, null }; L(string.Join(";", arr)); L(string.Concat(arr));
+        """)]
+    [InlineData("types", """
+        foreach (var x in new object[] { 1, "s", 2.5, Co.Red, new Rc(1, ""), new Pl(), new Vc(), new Dictionary<string, int>().Count, new Sq(1) }) L(x.GetType().Name); object ob = new Pl(); L("" + (ob is Pl) + (ob is Rc) + (ob as Pl)!.Z + (ob as string ?? "null")); object i = 3; L("" + (i as int?) + (i as long?) + ((int?)i).Value);
+        """)]
+    [InlineData("linq", """
+        var xs = new List<object> { 1, "a", 2.5, 'c', 3, "b", null! }; L("" + xs.OfType<int>().Sum() + string.Concat(xs.OfType<string>()) + xs.Count(x => x is null) + xs.Where(x => x is not string).Count()); L("" + new List<object> { 1, 2 }.Cast<int>().Sum()); try { L("" + xs.Cast<int>().Sum()); } catch (Exception e) { L(e.Message); } L(string.Join(",", new[] { 1, 2 }.Cast<object>())); L(string.Join(",", xs.GroupBy(x => x?.GetType().Name ?? "null").Select(g => g.Key + g.Count())));
+        """)]
+    [InlineData("struct", """
+        var v = new Vc { X = 1, N = "n" }; object ob = v; v.X = 2; var w = (Vc)ob; w.X = 3; L("" + v.X + w.X + ((Vc)ob).X + (ob is Vc { X: 1 } z ? z.N : "-")); object t = (1, "b"); var (a, b) = ((int, string))t; L("" + a + b);
+        """)]
+    [InlineData("events", """
+        EventHandler<int>? h = null; h += (s, e) => L((s is string t ? t : "?") + e); h?.Invoke("me", 3); h?.Invoke(5, 4); Action<object?> f = x => L("" + (x is int n ? n + 1 : -1)); f(4); f("a"); Func<object> g = () => 5; L("" + ((int)g() + 1)); object? c = null; c ??= 6; L("" + c); object q = true ? 1 : "a"; L("" + (q is int)); object k = DateTime.UnixEpoch.Year > 5 ? 1 : 2.5; L("" + (k is double) + k);
+        """)]
+    [InlineData("state", """
+        var done = new TaskCompletionSource<string>(); await Task.Delay(1); L("x");
+        """)]
+    [InlineData("foreach", """
+        foreach (object x in new[] { 1, 2 }) L("" + (x is int)); foreach (int x in new object[] { 1, 2 }) L("" + (x + 1)); var d = new Dictionary<string, object> { ["n"] = 1, ["s"] = "q", ["l"] = 5L }; foreach (var (k, v) in d) L(k + v + (v is int or long)); foreach (var kv in d) L(kv.Key + kv.Value + kv);
+        """)]
+    [InlineData("err", """
+        void T(Func<object?> f) { try { L("" + f()); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } object a = 5, s = "t", c = Co.Red, p = new Pl(); T(() => (long)a); T(() => (string)a); T(() => (int)s); T(() => (Co)a); T(() => (int)c); T(() => (Pl)s); T(() => (Rc)p); T(() => (double)a); object? n = null; T(() => (int)n!); T(() => (int?)n); T(() => n!.ToString()); T(() => (string?)n); T(() => (Vc)a); T(() => n!.Equals(1)); T(() => (long?)a);
+        """)]
+    [InlineData("valuetype", """
+        ValueType v = 5; L("" + (v is int) + v); Enum e = Co.Green; L("" + e + (e is Co) + (Co)e); IComparable c = 5; L("" + (c is int) + (int)c); IFormattable f = 5.5; L("" + f);
+        """)]
+    [InlineData("lambda", """
+        object Make(int i) => i switch { 0 => 1, 1 => "a", 2 => 2.5f, _ => Co.Red }; for (var i = 0; i < 4; i++) L(Make(i).GetType().Name + Make(i)); var q = from ob in new object[] { 1, "b" } let n = ob is int ? 1 : 0 select n; L("" + q.Sum()); object[] os = [1, "z", .. new object[] { 'q' }]; L("" + os.Length + os[2] + (os[2] is char)); (object, object) tt = (1, "e"); L("" + (tt.Item1 is int) + tt); KeyValuePair<string, object> kv = new("k", 3); L("" + kv + (kv.Value is 3));
+        """)]
+    [InlineData("tostring", """
+        var n = new Nd { Tag = 5, Id = "x" }; L(n.Show()); n.Tag = null; n.Id = 'c'; L(n.Show() + (n.Tag == null) + (n.Id != null)); n.Tag = n; L("" + (n.Tag is Nd)); var list = new List<object> { 1 }; list.Add(2.5); list.Insert(0, "s"); list[1] = 'k'; L(string.Join(",", list)); var d = new Dictionary<string, object?> { ["x"] = 1 }; d["y"] = null; d.TryGetValue("x", out var v); L("" + v + d.Count + d["y"]); object[] a2 = new object[2]; a2[0] = 1; L("" + a2[0] + (a2[1] is null)); var st = new Stack<object>(); st.Push(4); L("" + (st.Pop() is 4)); L(n.Tag?.ToString() is null ? "" : "has");
+        """)]
+    public void Objects_run_as_in_dotnet(string name, string body) => SameElsewhere(name, ObjectsTypes, body);
+
+    // Values held as object, sent as JSON.
+    private const string Json_of_objectsTypes = """
+        public enum Co { Red, Green = 5 } public class Ev { public string Name { get; set; } = ""; public Dictionary<string, object?> Props { get; set; } = new(); public object? Extra { get; set; } }
+        """;
+
+    [Theory]
+    [InlineData("dict", """
+        L(await Http.PostJson<string>("sent", new Dictionary<string, object?> { ["a"] = 1, ["b"] = "x\"y", ["c"] = 2.5, ["d"] = 1.50m, ["e"] = true, ["f"] = Co.Green, ["g"] = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc), ["h"] = null, ["i"] = 5L, ["j"] = 'c', ["k"] = 0.1f, ["l"] = Guid.Empty, ["m"] = new TimeSpan(1, 2, 3), ["n"] = new DateOnly(2026, 1, 2), ["o"] = (byte)3, ["p"] = ulong.MaxValue, ["q"] = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.FromHours(2)), ["r"] = new TimeOnly(1, 2, 3) }));
+        """)]
+    [InlineData("prop", """
+        L(await Http.PostJson<string>("sent", new Ev { Name = "n", Extra = 5, Props = { ["x"] = 1.5 } })); L(await Http.PostJson<string>("sent", new Ev { Extra = "t" })); L(await Http.PostJson<string>("sent", new object[] { 1, "a", 2m })); L(await Http.PostJson<string>("sent", new List<object> { 1, 2.0 }));
+        """)]
+    [InlineData("nan", """
+        try { L(await Http.PostJson<string>("sent", new Ev { Extra = double.NaN })); } catch (Exception e) { L(e.GetType().Name); }
+        """)]
+    public void Json_of_objects_run_as_in_dotnet(string name, string body) => SameJson(name, Json_of_objectsTypes, body);
+
+    // Enums that JSON has as their names, read and written.
+    private const string Json_enum_namesTypes = """
+        [JsonConverter(typeof(JsonStringEnumConverter))] public enum Se { Zero, Red, Blue = 5 } [Flags, JsonConverter(typeof(JsonStringEnumConverter<Fl>))] public enum Fl { None, A = 1, B = 2, C = 4 } public enum Pn { X, Y } [JsonConverter(typeof(JsonStringEnumConverter))] public enum Sb : byte { P, Q } public class Dt { public Se S { get; set; } public Se? N { get; set; } public Fl F { get; set; } [JsonConverter(typeof(JsonStringEnumConverter))] public Pn P { get; set; } public Pn I { get; set; } public List<Se> L { get; set; } = new(); public Dictionary<string, Sb> D { get; set; } = new(); } public record Rc(Se S, [property: JsonConverter(typeof(JsonStringEnumConverter))] Pn? P = null);
+        """;
+
+    [Theory]
+    [InlineData("read", """
+        //json a = {"s":"Red","n":"blue","f":"A, C","p":"Y","i":1,"l":["Zero","Blue",1],"d":{"Red":"Q"}}
+        //json b = {"s":5,"n":null,"f":"3","p":1}
+        //json c = {"s":"BLUE","p":"y"}
+        //json r = {"s":"Red","p":"Y"}
+        //json u = "Blue"
+        var x = await Http.GetJson<Dt>("a"); L("" + x.S + x.N + x.F + x.P + x.I + string.Join(",", x.L) + x.D["Red"]); x = await Http.GetJson<Dt>("b"); L("" + x.S + x.N + x.F + x.P); x = await Http.GetJson<Dt>("c"); L("" + x.S + x.P); L("" + await Http.GetJson<Rc>("r") + await Http.GetJson<Se>("u"));
+        """)]
+    [InlineData("write", """
+        L(await Http.PostJson<string>("sent", new Dt { S = Se.Blue, F = Fl.A | Fl.B, P = Pn.Y, I = Pn.Y, L = { Se.Red, (Se)9 }, D = { ["k"] = Sb.Q } })); L(await Http.PostJson<string>("sent", new Dt { S = (Se)7, N = Se.Red, F = (Fl)16, P = (Pn)(-3) })); L(await Http.PostJson<string>("sent", new Rc(Se.Red))); L(await Http.PostJson<string>("sent", Se.Blue)); L(await Http.PostJson<string>("sent", new[] { Fl.None, Fl.A | Fl.C }));
+        """)]
+    [InlineData("errors", """
+        //json a = {"s":"Green"}
+        //json b = {"s":""}
+        //json c = {"s":" Red "}
+        //json d = {"s":"1"}
+        //json e = {"s":null}
+        //json f = {"s":true}
+        //json g = {"s":"Red,Blue"}
+        //json h = {"l":["No"]}
+        //json i = {"s":1.5}
+        //json j = {"p":"Z"}
+        //json k = {"s":"-1"}
+        //json l = {"s":"99999999999"}
+        //json m = {"f":"A,,B"}
+        //json n = {"d":{"No":"P"}}
+        //json o = {"s":"Re\u0064"}
+        //json p = {"s":99999999999}
+        //json q = {"f":"A,1"}
+        //json r = {"s":"+1"}
+        foreach (var k in "a b c d e f g h i j k l m n o p q r".Split(' ')) try { var x = await Http.GetJson<Dt>(k); L(k + x.S + x.F + x.P); } catch (Exception e) { L(k + e.Message.Split(" |")[0].TrimEnd('.')); }
+        """)]
+    public void Json_enum_names_run_as_in_dotnet(string name, string body) => SameJson(name, Json_enum_namesTypes, body);
+
+    // The app's own JsonConverter<T>s, on types and properties.
+    private const string Json_convertersTypes = """
+        public class DayConv : JsonConverter<DateOnly> { public override DateOnly Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => DateOnly.ParseExact(r.GetString()!, "dd/MM/yyyy", CultureInfo.InvariantCulture); public override void Write(Utf8JsonWriter w, DateOnly v, JsonSerializerOptions o) => w.WriteStringValue(v.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)); } public class TrimConv : JsonConverter<string> { public override string? Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => r.GetString()?.Trim(); public override void Write(Utf8JsonWriter w, string v, JsonSerializerOptions o) => w.WriteStringValue(v.Trim()); } public class NullConv : JsonConverter<string> { public override bool HandleNull => true; public override string Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => r.TokenType == JsonTokenType.Null ? "(none)" : r.GetString()!; public override void Write(Utf8JsonWriter w, string v, JsonSerializerOptions o) => w.WriteStringValue(v ?? "(null)"); } public class YnConv : JsonConverter<bool> { public override bool Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => r.TokenType switch { JsonTokenType.True => true, JsonTokenType.False => false, JsonTokenType.String => r.GetString() == "Y", JsonTokenType.Number => r.GetInt32() != 0, _ => throw new JsonException() }; public override void Write(Utf8JsonWriter w, bool v, JsonSerializerOptions o) => w.WriteStringValue(v ? "Y" : "N"); } public class UnixConv : JsonConverter<DateTimeOffset> { public override DateTimeOffset Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => DateTimeOffset.FromUnixTimeSeconds(r.GetInt64()); public override void Write(Utf8JsonWriter w, DateTimeOffset v, JsonSerializerOptions o) => w.WriteNumberValue(v.ToUnixTimeSeconds()); }
+        [JsonConverter(typeof(MoneyConv))] public readonly record struct Money(decimal Amount, string Currency); public class MoneyConv : JsonConverter<Money> { public override Money Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) { if (r.TokenType != JsonTokenType.StartObject) throw new JsonException("money must be an object"); decimal a = 0; var c = ""; while (r.Read()) { if (r.TokenType == JsonTokenType.EndObject) return new Money(a, c); var name = r.GetString(); r.Read(); switch (name) { case "amount": a = r.GetDecimal(); break; case "currency": c = r.GetString()!; break; default: r.Skip(); break; } } throw new JsonException(); } public override void Write(Utf8JsonWriter w, Money v, JsonSerializerOptions o) { w.WriteStartObject(); w.WriteNumber("amount", v.Amount); w.WriteString("currency", v.Currency); w.WriteStartArray("tags"); w.WriteNumberValue(1); w.WriteBooleanValue(true); w.WriteNullValue(); w.WriteStartObject(); w.WriteEndObject(); w.WriteEndArray(); w.WriteEndObject(); } }
+        [JsonConverter(typeof(LevelConv))] public enum Level { Low, High } public class LevelConv : JsonConverter<Level> { public override Level Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => r.GetString() == "h" ? Level.High : Level.Low; public override void Write(Utf8JsonWriter w, Level v, JsonSerializerOptions o) => w.WriteStringValue(v == Level.High ? "h" : "l"); }
+        public class BadConv : JsonConverter<int> { public override int Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) { r.Read(); return 1; } public override void Write(Utf8JsonWriter w, int v, JsonSerializerOptions o) => w.WriteStartArray(); } public class Bad { [JsonConverter(typeof(BadConv))] public int X { get; set; } public int Y { get; set; } }
+        public class Data { [JsonConverter(typeof(DayConv))] public DateOnly Day { get; set; } [JsonConverter(typeof(DayConv))] public DateOnly? Maybe { get; set; } [JsonConverter(typeof(TrimConv))] public string? T { get; set; } [JsonConverter(typeof(NullConv))] public string? N { get; set; } [JsonConverter(typeof(YnConv))] public bool B { get; set; } [JsonConverter(typeof(UnixConv))] public DateTimeOffset U { get; set; } public Money M { get; set; } public Money? M2 { get; set; } public List<Money> L { get; set; } = new(); public Dictionary<string, Level> D { get; set; } = new(); public Level Lv { get; set; } }
+        public class NumConv : JsonConverter<double> { public override double Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => r.TokenType == JsonTokenType.String ? double.Parse(r.GetString()!, CultureInfo.InvariantCulture) : r.GetDouble(); public override void Write(Utf8JsonWriter w, double v, JsonSerializerOptions o) => w.WriteNumberValue(v); } public class Nums { [JsonConverter(typeof(NumConv))] public double X { get; set; } }
+        """;
+
+    [Theory]
+    [InlineData("read", """
+        //json a = {"day":"03/02/2024","maybe":null,"t":"  x ","n":null,"b":"Y","u":1700000000,"m":{"amount":1.50,"x":{"a":[1,{"b":2}]},"currency":"EUR"},"l":[{"amount":12345678901234567890.12,"currency":"\u00e9\n"}],"d":{"k":"h","1":"l"},"lv":"h"}
+        //json b = {"maybe":"04/05/2024","t":null,"b":1,"m2":{"amount":-0.0},"m2x":1}
+        //json c = [{"amount":3,"currency":"A"}]
+        var x = await Http.GetJson<Data>("a"); L($"{x.Day:yyyy-MM-dd}|{x.Maybe}|{x.T}|{x.N}|{x.B}|{x.U:O}|{x.M}|{x.M2}|{x.L[0]}|{string.Join(",", x.D.Select(p => p.Key + p.Value))}|{x.Lv}"); x = await Http.GetJson<Data>("b"); L($"{x.Maybe:yyyy-MM-dd}|{x.T}|{x.N}|{x.B}|{x.M2}"); L("" + (await Http.GetJson<Money[]>("c"))[0]);
+        """)]
+    [InlineData("write", """
+        L(await Http.PostJson<string>("sent", new Data { Day = new DateOnly(2024, 2, 3), T = " a\"b ", B = true, U = DateTimeOffset.FromUnixTimeSeconds(5), M = new Money(1.50m, "€"), M2 = new Money(2, "x"), L = { new Money(0.10m, "y") }, D = { ["2"] = Level.High, ["a"] = Level.Low } })); L(await Http.PostJson<string>("sent", new Data())); L(await Http.PostJson<string>("sent", new Money(1.0m, "z")));
+        """)]
+    [InlineData("text", """
+        L(JsonSerializer.Serialize(new Data { T = "<é>+", M = new Money(1.50m, "+") })); L(JsonSerializer.Serialize(new Nums { X = 1e21 })); L(JsonSerializer.Serialize(new Nums { X = -0.0 }) + JsonSerializer.Serialize(new Nums { X = 1e-7 }) + JsonSerializer.Serialize(new Nums { X = 0.1 })); L(JsonSerializer.Serialize(new Money(5, "q"), new JsonSerializerOptions { WriteIndented = true })); L("" + JsonSerializer.Deserialize<Money>("{\"amount\":7.0,\"currency\":\"r\"}") + JsonSerializer.Deserialize<Nums>("{\"X\":\"2.5\"}")!.X + JsonSerializer.Deserialize<Nums>("{\"X\":1E3}")!.X);
+        """)]
+    [InlineData("errors", """
+        //json a = {"b":[]}
+        //json b = {"m":5}
+        //json c = {"m":{"amount":"x"}}
+        //json d = {"u":1.0}
+        //json e = {"u":"5"}
+        //json f = {"day":"2024"}
+        //json g = {"day":5}
+        //json h = {"l":[{"amount":1},{"amount":true}]}
+        //json i = {"day":null}
+        //json j = {"d":{"q":3}}
+        //json k = {"lv":null}
+        //json l = {"b":99999999999}
+        foreach (var k in "a b c d e f g h i j k l".Split(' ')) try { var x = await Http.GetJson<Data>(k); L(k + x.B + x.M + x.Lv); } catch (Exception e) { L(k + e.GetType().Name + e.Message.Split(" |")[0].TrimEnd('.') + "/" + e.InnerException?.Message); }
+        """)]
+    [InlineData("badread", """
+        //json a = {"x":5,"y":6}
+        //json b = {"x":[1],"y":6}
+        foreach (var k in "a b".Split(' ')) try { var x = await Http.GetJson<Bad>(k); L(k + x.X); } catch (Exception e) { L(k + e.GetType().Name + e.Message.Split(" |")[0].TrimEnd('.')); } try { L(await Http.PostJson<string>("sent", new Bad())); } catch (Exception e) { L(e.GetType().Name + e.Message.Split(" Path")[0]); }
+        """)]
+    public void Json_converters_run_as_in_dotnet(string name, string body) => SameJson(name, Json_convertersTypes, body);
+
+    // Values added to text (+=), and string.Format of an array written there.
+    private const string Text_added_toTypes = """
+        public enum Co { R, G }
+        """;
+
+    [Theory]
+    [InlineData("addassign", """
+        var r = ""; r += false; r += true; r += 5; r += 1.5m; r += Co.G; r += 'c'; r += (int?)null; r += int.TryParse("z", out _); r += new DateTime(2024, 1, 2).Year; L(r); object ox = "a"; ox += "b"; L("" + ox); string? n = null; n += 5L; L(n); L("x" + (r += 2));
+        """)]
+    [InlineData("fmt", """
+        L(string.Format("{0}|{1:0.0}", new object[] { 5, 2.0 })); L(string.Format("{0}{1}{2}{3}", new object[] { 'a', 1.5m, true, "z" })); var sb = new StringBuilder(); sb.AppendFormat("{0}-{1}", new object[] { Co.G, 2 }); sb.AppendFormat("{0}", false); L(sb.ToString()); int i = 0; L(string.Format("{0}{1}", new object?[] { ++i, null }));
+        """)]
+    public void Text_added_to_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Text_added_toTypes, body);
 }

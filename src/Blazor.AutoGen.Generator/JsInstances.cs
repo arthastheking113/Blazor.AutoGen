@@ -233,7 +233,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var declaration = i.Tree.GetRoot(_ct).DescendantNodes().OfType<MethodDeclarationSyntax>().First();
                 Use(i.Tree);
-                if (_model.GetDiagnostics(declaration.Span, _ct).FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error) is { } wrong)
+                if (_model.GetDiagnostics(declaration.Span, _ct).FirstOrDefault(d => d.DefaultSeverity == DiagnosticSeverity.Error) is { } wrong)
                 {
                     Error(i.Tree.GetRoot(_ct).FindNode(wrong.Location.SourceSpan), "with these types it isn't C#: " + wrong.GetMessage(CultureInfo.InvariantCulture));
                     continue;

@@ -5,10 +5,45 @@ namespace Blazor.AutoGen.Generator
     internal static class ClientWide
     {
         internal const string Script = """
+            // ---- JSON of a base type with [JsonDerivedType]s. types: a type's writer and its discriminator, or its name when it has none
+            // here; known: the discriminators and their types' readers.
+            const $polyOut = (types, name, base) => v => {
+              if (v == null) return v; const [w, d] = types[v[$ty]] ?? [];
+              if (typeof w !== "function") throw $ex("NotSupportedException", new Error("Runtime type '" + (w ?? v[$ty]) + "' is not supported by polymorphic type '" + base + "'."));
+              return d === undefined ? w(v) : { [name]: d, ...w(v) };
+            };
+            const $polyIn = (known, base, name, lax, type) => (v, p) => {
+              if (v === null || typeof v !== "object") return v; const at = Object.keys(v).indexOf(name);
+              if (at < 0 && base) return base(v, p);
+              if (at < 0 || at > 0 && !base) throw $ex("NotSupportedException", new Error("The JSON payload for polymorphic interface or abstract type '" + type + "' must specify a type discriminator. Path: " + p + "."));
+              const d = v[name], json = m => $ex("System.Text.Json.JsonException", new Error(m + " Path: " + p + $pk(name) + ".")), read = known.get(d);
+              if (at > 0) throw json("The metadata property is either not supported by the type or is not the first property in the deserialized JSON object.");
+              if (typeof d === "number" ? !Number.isInteger(d) : typeof d !== "string") throw json(typeof d === "number" ? "The JSON value could not be converted to " + type + "."
+                : "The '$id', '$ref' or '$type' metadata properties must be JSON strings. Current token type is '" + (d === null ? "Null" : d === true ? "True" : d === false ? "False" : Array.isArray(d) ? "StartArray" : "StartObject") + "'.");
+              if (read) return read(v, p); if (lax && base) return base(v, p);
+              throw $ex("System.Text.Json.JsonException", new Error("Read unrecognized type discriminator id '" + d + "'. Path: " + p + "."));
+            };
+            const $bytesIn = (v, q) => { if (v == null) return v; try { return $unbase64(typeof v === "string" ? v : "?"); } catch { throw $jsonNull("System.Byte[]", q); } };
+            const $bytesOut = v => v == null ? v : $base64(v);
             // ---- types: $as names the type of an object of a hierarchy, $isa tests it; $virtual calls the method its type has.
             const $ty = Symbol("type");
             const $as = (type, o) => { if (o != null) o[$ty] = type; return o; };
             const $client = o => typeof o === "string" ? { [$ty]: o } : o; // (a [Remote] interface's client is only its name)
+            // A value held as object: its type, itself, its text (null: none here), what it's compared by, and an enum's underlying type.
+            const $bv = Symbol("value");
+            const $tx = Symbol("text");
+            const $ek = Symbol("equals");
+            const $box = (type, v, text, key, under) => { const o = { [$ty]: type, [$bv]: v, [$tx]: text, [$ek]: key, toString: () => $str(o), u: under ?? type }; return o; };
+            const $seen = (type, o, text, key) => { if (o != null) { o[$ty] ??= type; o[$tx] ??= text; o[$ek] ??= key; } return o; };
+            const $clr = o => typeof o === "string" ? "System.String" : o[$ty] ?? (o instanceof Error ? $xt(o) : null);
+            const $untold = what => $ex("System.NotSupportedException", new Error("In the browser a list, an array, a delegate or an object seen only as object doesn't say " + what + "; use it as its own type."));
+            const $str = o => { $self(o); if (typeof o === "string") return o; if (o[$tx]) return o[$tx]($bv in o ? o[$bv] : o); throw $untold("how it's written"); };
+            const $wheld = by => o => { if (o == null || typeof o === "string") return o; if (!($bv in Object(o)) || o[$ty].startsWith("System.ValueTuple")) throw $untold("how it's sent"); const w = by[o[$ty]]; return w ? w(o[$bv]) : o[$bv]; };
+            const $bare = o => o != null && typeof o === "object" && $bv in o ? o[$bv] : o;
+            const $strs = o => o == null ? "" : $str(o);
+            const $unbox = (o, type, under, named) => { if (o == null) throw new Error("Object reference not set to an instance of an object."); if ($bv in Object(o) ? (under ? o.u === under : o[$ty] === type) : o[$ty] === type) return $bv in o ? o[$bv] : o; throw $ex("System.InvalidCastException", new Error("Unable to cast object of type '" + ($clr(o) ?? o.constructor.name) + "' to type '" + (named ?? type) + "'.")); };
+            const $oeq = (a, b) => { if (a === b || a == null || b == null) return a === b || a == null && b == null; if (typeof a === "string" || typeof b === "string") return false; if (Array.isArray(a) || Array.isArray(b)) return false; const x = $clr(a), y = $clr(b); if (!x || !y || a[$ek] === undefined) throw $untold("how it's compared"); if (x !== y || a[$ek] === 0) return false; const p = a[$ek]($bv in a ? a[$bv] : a), q = a[$ek]($bv in b ? b[$bv] : b); return p === q || p !== p && q !== q; };
+            const $oname = o => { const t = $clr($self(o)); if (!t) throw $untold("its type"); return t.split("[")[0].split(/[.+]/).pop(); };
             const $isa = (o, types) => o != null && types.includes(o[$ty]);
             const $virtual = (methods, o, ...a) => methods[o[$ty]](o, ...a);
             // An exception made here says its type; one the runtime (or the browser) throws is told by its message.
@@ -355,10 +390,10 @@ namespace Blazor.AutoGen.Generator
             const $remoteError = (e, c, stop) => c?.on ? $ex("System.Threading.Tasks.TaskCanceledException", new Error(stop?.mid ? "The operation was canceled." : "A task was canceled.")) : e;
             // The services are where the script is: under a prefix too, app.MapGroup("/api").MapRemoteServices().
             const $site = (d => { const s = d?.currentScript?.src, i = s ? s.lastIndexOf("_blazor-autogen/client.js") : -1; return i > 0 && s.startsWith(d.location.origin + "/") ? s.slice(0, i) : null; })(globalThis.document);
-            const $remoteSend = async (name, method, url, body, known, stop) => {
-              const to = url(), init = { method, headers: { "X-Blazor-AutoGen": "1" } }; if (body) { init.headers["Content-Type"] = "application/json; charset=utf-8"; init.body = body(); } if (stop) init.signal = stop.signal;
+            const $remoteSend = async (name, method, url, body, known, stop, file) => {
+              const to = url(), init = { method, headers: { "X-Blazor-AutoGen": "1" } }; if (body) { init.body = body(); if (typeof init.body === "string") init.headers["Content-Type"] = "application/json; charset=utf-8"; } if (stop) init.signal = stop.signal;
               const r = await fetch($site ? new URL(to, $site).href : to, init).catch($lost("System.Net.Http.HttpRequestException")), kind = (r.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase(), code = r.status + " " + ($httpNames[r.status] ?? r.status);
-              if (r.ok) { if (kind === "text/html") throw $httpError("Remote call " + name + " got " + code + " with " + r.headers.get("content-type").split(";")[0].trim() + ", not JSON, so the request probably didn't reach its remote endpoint: a login page, a fallback page or a proxy answered. Check that the server calls MapRemoteServices() and that the HttpClient's BaseAddress points at it.", r.status); return r; }
+              if (r.ok) { if (kind === "text/html" && !(file && r.headers.get("content-disposition"))) throw $httpError("Remote call " + name + " got " + code + " with " + r.headers.get("content-type").split(";")[0].trim() + ", not JSON, so the request probably didn't reach its remote endpoint: a login page, a fallback page or a proxy answered. Check that the server calls MapRemoteServices() and that the HttpClient's BaseAddress points at it.", r.status); return r; }
               let m = "Remote call " + name + " failed: " + code + ".";
               if (kind === "application/problem+json") {
                 let p; try { p = JSON.parse(await r.text()); } catch { }
@@ -374,6 +409,20 @@ namespace Blazor.AutoGen.Generator
               const stop = $remoteStop(c);
               try { const r = await $remoteSend(name, method, url, body, known, stop), t = await r.text().catch($lost("System.Net.Http.HttpRequestException")); if (read) return read(t); } catch (e) { throw $remoteError(e, c, stop); } finally { stop?.done(); }
             };
+            // A Stream or a RemoteFile: its bytes, and its name (never a path) and type.
+            const $remoteBytes = async (file, name, method, url, body, known, read, c) => {
+              const stop = $remoteStop(c);
+              try {
+                const r = await $remoteSend(name, method, url, body, known, stop, file); if (r.status === 204) return null;
+                const bytes = Array.from(new Uint8Array(await r.arrayBuffer().catch($lost("System.Net.Http.HttpRequestException")))); if (!file) return read(bytes);
+                const says = r.headers.get("content-disposition") ?? "", star = /filename\*\s*=\s*utf-8'[^']*'([^;\s]+)/i.exec(says), plain = /filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;\s]+))/i.exec(says); let called = null;
+                try { called = star ? decodeURIComponent(star[1]) : null; } catch { } called ??= plain ? plain[1]?.replace(/\\(.)/g, "$1") ?? plain[2] : null;
+                if (called !== null) { called = called.slice(Math.max(called.lastIndexOf("/"), called.lastIndexOf("\\"), called.lastIndexOf(":")) + 1); if (["", ".", ".."].includes(called)) called = null; }
+                const long = r.headers.get("content-encoding") ? null : r.headers.get("content-length");
+                return read(bytes, called, r.headers.get("content-type"), long === null ? null : BigInt(long));
+              } catch (e) { throw $remoteError(e, c, stop); } finally { stop?.done(); }
+            };
+            const $form = (files, json) => { const f = new FormData(); f.append("json", json); for (const [k, b] of files) if (b != null) f.append(k, new Blob([Uint8Array.from(b)]), k); return f; };
             // Each item as soon as its text is there. (A request each time it's enumerated, to the address the call made.)
             const $remoteItems = (name, method, url, ...a) => { let to; try { const u = url(); to = () => u; } catch (e) { to = () => { throw e; }; } return { [Symbol.asyncIterator]: () => $remoteRead(name, method, to, ...a) }; };
             const $remoteRead = async function* (name, method, url, body, known, read, c) {
@@ -433,7 +482,8 @@ namespace Blazor.AutoGen.Generator
               const a = [...$notNull(ts, "tasks")];
               if (!a.length) throw new Error("The tasks argument contains no tasks. (Parameter 'tasks')");
               if (a.some(t => t == null)) throw new Error("The tasks argument included a null value. (Parameter 'tasks')");
-              return new Promise(ok => a.forEach(t => Promise.resolve(t).then(() => ok({ task: t }), () => ok({ task: t }))));
+              const f = a.find(t => $state(t).d); if (f) return $finish(Promise.resolve(), { task: f });
+              return new Promise(ok => a.forEach(t => t.then(() => ok({ task: t }), () => ok({ task: t }))));
             };
             const $fillPart = (a, v, i, n) => {
               if (i < 0 || i > $notNull(a, "array").length) throw new Error("Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'startIndex')");
@@ -443,6 +493,18 @@ namespace Blazor.AutoGen.Generator
             // An Index: a number, ~ of it from the end.
             const $index = (n, end) => { if (n < 0) throw $ex("ArgumentOutOfRangeException", new Error("Non-negative number required. (Parameter 'value')")); return end ? ~n : n; };
             const $ends = i => i < 0 ? [~i, true] : [i, false];
+            // Spans and memory: the array itself, or (a part of one) a view that reads and writes it there; of text, a string.
+            const $of = Symbol(), $view = (a, i, n, p) => {
+              if (!(i >= 0 && n >= 0 && i + n <= a.length)) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values." + (p ? " (Parameter '" + p + "')" : "")));
+              if (typeof a === "string") return a.substr(i, n); if (n === a.length) return a;
+              if (a[$of]) { i += a[$of].i; a = a[$of].a; } const at = k => typeof k === "string" && /^\d+$/.test(k) ? +k : -1;
+              return new Proxy([], {
+                get: (_, k) => { const j = at(k); return j >= 0 ? j < n ? a[i + j] : void 0 : k === "length" ? n : k === $of ? { a, i } : Array.prototype[k]; },
+                set: (_, k, v) => { if (at(k) >= 0 && at(k) < n) a[i + at(k)] = v; return true; }, has: (_, k) => at(k) >= 0 ? at(k) < n : k in Array.prototype });
+            };
+            const $viewFrom = (a, i, p) => $view(a, i, a.length - i, p);
+            const $viewCut = (a, i, ie, j, je) => { const n = a.length; if (ie) i = n - i; if (je) j = n - j; return $view(a, i, j - i); };
+            const $spanText = s => typeof s === "string" ? s : s.join("");
             const $placed = (a, i) => i < 0 ? a.length - ~i : i;
             const $indexText = i => i < 0 ? "^" + ~i : String(i);
             const $offset = (r, n) => { const i = $placed({ length: n }, r.Start), j = $placed({ length: n }, r.End); if (i < 0 || j > n || i > j) throw new Error("Specified argument was out of the range of valid values. (Parameter 'length')"); return { Item1: i, Item2: j - i }; };
@@ -520,20 +582,40 @@ namespace Blazor.AutoGen.Generator
             const $gridSize = (g, n) => { const d = $self(g).d ?? [g.length]; if (n < 0 || n >= d.length) throw new Error("Index was outside the bounds of the array."); return d[n]; };
             // Tasks: an async iterator's sequence, a task ended by hand, cancellation.
             const $later = f => ({ [Symbol.asyncIterator]: f });
-            const $failed = e => { const p = Promise.reject($notNull(e, "exception")); p.catch(() => {}); return p; };
+            const $failed = e => $settle(Promise.reject($notNull(e, "exception")), { d: 1, e: [e], f: 1 });
+            // A task's Status (f: it was told to fail, and isn't cancelled whatever it failed with), Exception, Result and GetResult().
+            const $status = t => { const s = $state(t); return !s.d ? 1 : !s.e ? 5 : !s.f && /(^|\.)(Task|Operation)CanceledException$/.test(s.e[0]?.$t) ? 6 : 7; };
+            const $manyOf = all => Object.assign($ex("AggregateException", new Error($manyMsg(null, all))), { $all: all });
+            const $failure = t => $status(t) === 7 ? $manyOf($state(t).e) : null;
+            const $noWait = () => $ex("PlatformNotSupportedException", new Error("Cannot wait on monitors on this runtime."));
+            const $result = t => { const s = $state(t); if (!s.d) throw $noWait(); if (s.e) throw $manyOf($status(t) === 6 ? [$ex("System.Threading.Tasks.TaskCanceledException", new Error("A task was canceled."))] : s.e); return s.v; };
+            const $got = t => { if ($ready(t)) return $w; throw $noWait(); };
             const $Tcs = class {
-              constructor() { this.task = new Promise((y, n) => { this.y = y; this.n = n; }); this.task.catch(() => {}); }
-              end(ok, v, must) { if (this.did) { if (must) throw $ex("InvalidOperationException", new Error("An attempt was made to transition a task to a final state when it had already completed.")); return false; } this.did = true; ok ? this.y(v) : this.n(v); return true; }
+              constructor() { this.task = $settle(new Promise((y, n) => { this.y = y; this.n = n; }), this.s = {}); }
+              end(ok, v, must) { if (this.did) { if (must) throw $ex("InvalidOperationException", new Error("An attempt was made to transition a task to a final state when it had already completed.")); return false; } this.did = true; this.s.d = 1; if (ok) this.y(this.s.v = v); else { this.s.e = [v]; this.s.f = ok === 0; this.n(v); } return true; }
             };
             const $Cts = class {
               constructor(ms) { this.on = false; this.f = new Set(); if (ms !== void 0) this.after(ms); }
-              cancel() { if (this.live().on) return; this.on = true; clearTimeout(this.t); for (const f of [...this.f]) f(); this.f.clear(); }
+              cancel() { if (this.live().on) return; this.on = true; clearTimeout(this.t); for (const f of [...this.f].reverse()) if (this.f.delete(f)) f(); if (this.fail) throw this.fail(); }
               after(ms) { if (ms < -1) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values. (Parameter 'millisecondsDelay')")); clearTimeout(this.live().t); if (ms >= 0 && !this.on) this.t = setTimeout(() => this.cancel(), ms); }
               live() { if (this.gone) throw $ex("ObjectDisposedException", new Error("The CancellationTokenSource has been disposed.")); return this; }
               stop() { clearTimeout(this.t); this.gone = true; }
               check() { if (this.on) throw $ex("OperationCanceledException", new Error("The operation was canceled.")); }
             };
             const $noToken = new $Cts();
+            const $ended = on => { const c = on ? new $Cts() : $noToken; if (on) c.on = true; return c; };
+            // What runs when a token is cancelled (the last one asked for first; what they throw, together), and what takes it back.
+            const $onCancel = (c, f) => {
+              if (c.on) return f(), null;
+              const g = () => { try { f(); } catch (e) { const all = [...c.bad ?? [], e]; c.bad = all; c.fail = () => Object.assign($ex("AggregateException", new Error($manyMsg(null, all))), { $all: all }); } };
+              c.f.add(g); return () => c.f.delete(g);
+            };
+            const $linked = tokens => {
+              if (!$notNull(tokens, "tokens").length) throw $ex("ArgumentException", new Error("No tokens were supplied."));
+              const c = new $Cts(), f = () => c.on || c.cancel();
+              for (const t of tokens) if (t.on) { f(); break; } else if (t !== $noToken) t.f.add(f);
+              return Object.assign(c, { stop() { for (const t of tokens) t.f.delete(f); clearTimeout(c.t); c.gone = true; } });
+            };
             const $tsWait = (t, name, task) => { const ms = Number(t / 10000n); if (ms < -1 || ms > 4294967294) throw $ex("ArgumentOutOfRangeException", new Error((task ? "The value needs to translate in milliseconds to -1 (signifying an infinite timeout), 0, or a positive integer less than or equal to the maximum allowed timer duration." : "Specified argument was out of the range of valid values.") + " (Parameter '" + name + "')")); return ms; };
             const $unescData = s => $notNull(s, "stringToUnescape").replace(/(?:%[0-9a-f]{2})+/gi, run => {
               let made = "";
@@ -546,11 +628,13 @@ namespace Blazor.AutoGen.Generator
             const $htmlEnc = s => s == null ? s : s.replace(/[&<>"'\u00a0-\u00ff]|[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[c] ?? (c.length === 1 && c >= "\ud800" ? "\ufffd" : "&#" + c.codePointAt(0) + ";"));
             const $urlEnc = s => s == null ? s : encodeURIComponent(s.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, c => c.length > 1 ? c : "\ufffd")).replace(/%20/g, "+").replace(/['~]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
             const $replaceCi = (s, a, b) => { const up = $ci(s), of = $ci($nonEmpty(a, "oldValue")); let made = "", at = 0; for (let i; (i = up.indexOf(of, at)) >= 0; at = i + of.length) made += s.slice(at, i) + (b ?? ""); return made + s.slice(at); };
-            const $delayed = (ms, c) => new Promise((y, n) => {
-              const no = () => { clearTimeout(t); n($ex("System.Threading.Tasks.TaskCanceledException", new Error("A task was canceled."))); };
-              let t; if (c.on) return no();
+            const $gone = () => $ex("System.Threading.Tasks.TaskCanceledException", new Error("A task was canceled."));
+            const $canceled = c => { if (!c.on) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values. (Parameter 'cancellationToken')")); return $settle(Promise.reject($gone()), { d: 1, e: [$gone()] }); };
+            const $delayed = (ms, c) => c.on ? $settle(Promise.reject($gone()), { d: 1, e: [$gone()] }) : ms === 0 ? $done : $finishes(new Promise((y, n) => {
+              const no = () => { clearTimeout(t); n($gone()); };
+              let t;
               t = ms < 0 ? 0 : setTimeout(() => { c.f.delete(no); y(); }, ms); c.f.add(no);
-            });
+            }));
             // (NaN is negative, as .NET's double.NaN and 0.0 / 0.0 are.)
             const $signed = x => !(x > 0 || Object.is(x, 0));
             const $dblBits = (x, b) => { const v = new DataView(new ArrayBuffer(8)); if (b !== void 0) { v.setBigInt64(0, b); return v.getFloat64(0); } v.setFloat64(0, x); return v.getBigInt64(0); };
@@ -631,6 +715,9 @@ namespace Blazor.AutoGen.Generator
               for (const part of t.split(",")) { const p = part.trim(), k = Object.keys(names).find(k => k === p || ci && $ci(k) === $ci(p)); if (k === undefined) return; v |= names[k]; }
               return v;
             };
+            // An enum JSON has as its names (JsonStringEnumConverter): read, a number too; written, a value without a name as its number.
+            const $jvNames = e => (v, k, type, path, min, max) => { if (typeof v !== "string") return $jvInt(v, "e", type, path, min, max); let r; try { r = $enumOf(e, v, true); } catch { } if (r === undefined) throw $jsonNull(type, path); return r; };
+            const $wnames = text => v => { if (v == null) return v; const s = text(v); return /^\D?\d+$/.test(s) ? v : s; };
             const $parseEnum = (e, s, ci) => { const v = $enumOf(e, $notNull(s, "value"), ci); if (v === undefined) throw new Error("Requested value '" + s + "' was not found."); return v; };
             const $tryEnum = (e, s, ci, set) => { let v; try { v = s == null ? undefined : $enumOf(e, s, ci); } catch { } if (set) set(v ?? 0); return v !== undefined; };
             // ---- StringBuilder, Queue and Stack (st)
@@ -670,7 +757,7 @@ namespace Blazor.AutoGen.Generator
               return dec ? $ddiv(t, $d(n)) : $bn(t) / n;
             };
             // ---- JSON: numbers read from their text, and written back as it is
-            const $Raw = class { constructor(t) { this.t = t; } };
+            const $Raw = class { constructor(t) { this.t = t; } toJSON() { return $tag + this.t; } };
             const $tag = "\ue000" + Math.random().toString(36).slice(2) + ":";
             // ($kt marks a key that's a number, which a JavaScript object would move before the others.)
             const $kt = "\ue001" + $tag;
@@ -701,6 +788,9 @@ namespace Blazor.AutoGen.Generator
             const $jsonReal = text => x => $fin(x) == null ? null : $tag + $jsonPlus(text(x, true));
             // (raw keeps a long's digits; it would take 01, which isn't JSON.)
             const $jsonParse = (s, raw) => { $notNull(s, "json"); try { const v = JSON.parse(s); return raw ? raw(s) : v; } catch { throw $ex("System.Text.Json.JsonException", new Error("The text isn't valid JSON.")); } };
+            // A converter of the app's (see JsonConverting): its value's text and path are read; what it wrote is JSON again (plus: see $jsonPlus).
+            const $convIn = (read, nullable) => (v, p) => nullable && v == null ? null : read($stringify(v ?? null), p);
+            const $convOut = (write, plus) => v => { const all = x => x instanceof $Raw ? new $Raw($jsonPlus(x.t)) : Array.isArray(x) ? x.map(all) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, all(y)])) : x; const made = $raw(write(v)); return plus ? all(made) : made; };
             const $jsonStrict = (read, type) => (x, q) => { if (typeof x === "string") throw $jsonNull(type, q); return read(x, q); };
             const $same = x => x;
             // A dictionary as JSON writes it: in its order. text: a key's.

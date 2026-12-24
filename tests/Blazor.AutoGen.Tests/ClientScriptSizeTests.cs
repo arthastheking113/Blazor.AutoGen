@@ -120,8 +120,8 @@ public sealed class ClientScriptSizeTests
 
     [Theory]
     [InlineData("toggle", 800, 450)]
-    [InlineData("sample", 4_750, 2_000)] // with the check that Http.GetJson<int> reads an int as .NET does
-    [InlineData("everything", 29_300, 8_750)] // with exceptions of the app's own, whose members are theirs (0.5 KB); with the types exceptions and objects of a hierarchy say (0.6 KB), which catches by type and type tests ask; with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
+    [InlineData("sample", 5_150, 2_150)] // with tasks that say whether they have finished, which an await of one that has goes on at once for (0.35 KB); with the check that Http.GetJson<int> reads an int as .NET does
+    [InlineData("everything", 30_400, 9_000)] // with exceptions of the app's own, whose members are theirs (0.5 KB); with the types exceptions and objects of a hierarchy say (0.6 KB), which catches by type and type tests ask; with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
     public void The_script_carries_only_the_helpers_its_methods_use(string app, int plainBudget, int brotliBudget)
     {
         var script = app switch
@@ -211,6 +211,25 @@ public sealed class ClientScriptSizeTests
         var engine = new Jint.Engine();
         engine.Execute("\"use strict\";\nglobalThis.check = (() => {\n" + code + "return [" + string.Join(", ", named) + "].length;\n})();");
         Assert.Equal(named.Count, (int)engine.Evaluate("check").AsNumber());
+    }
+
+    // .NET's types and members that the generator writes again in C#: a build adds each only when an app uses it, so an error in one
+    // would show there first.
+    [Fact]
+    public void The_types_written_again_compile()
+    {
+        var assembly = Runtime.Assembly;
+        var code = assembly.GetType("Blazor.AutoGen.Generator.ClientFramework", true)!.GetMethod("Code", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+        var all = new List<string>();
+        foreach (var name in new[] { "ClientFramework", "ClientTypes", "ClientNumbers", "ClientMembers" })
+        {
+            var types = (System.Collections.IDictionary)assembly.GetType("Blazor.AutoGen.Generator." + name, true)!.GetField("Types", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+            Assert.NotEmpty(types);
+            all.AddRange(types.Keys.Cast<string>().Select(type => (string)code.Invoke(null, [type])!));
+        }
+        var options = new Microsoft.CodeAnalysis.CSharp.CSharpParseOptions(Microsoft.CodeAnalysis.CSharp.LanguageVersion.Latest);
+        var whole = Compile("", ProjectKind.Server).AddSyntaxTrees(all.Select((c, i) => Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(c, options, "F" + i + ".cs")));
+        Assert.Empty(whole.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.ToString()));
     }
 
     [Fact]

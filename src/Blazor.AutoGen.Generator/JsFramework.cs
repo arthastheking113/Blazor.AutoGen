@@ -45,6 +45,7 @@ namespace Blazor.AutoGen.Generator
             if (symbol is IParameterSymbol p) return ByRef(p) ? Name(p.Name) : Accessors(Name(p.Name));
             if (symbol is not ILocalSymbol local) return Error(e ?? node, "an out or ref argument is a variable, a parameter or an element");
             if (e is DeclarationExpressionSyntax && !_outs.Contains(local)) return Error(e, "an out variable can't be declared here; declare it in a statement");
+            if (local.RefKind != RefKind.None && !_plainRefs.Contains(local)) return LocalName(local);
             return Accessors(LocalName(local));
 
             static string Accessors(string name) => "{ get v() { return " + name + "; }, set v($x) { " + name + " = $x; } }";
@@ -90,7 +91,7 @@ namespace Blazor.AutoGen.Generator
                     if (!hole.Success || int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture) is var at && at >= values.Count) return Error(format, "the format has a hole .NET would throw a FormatException for");
                     at = int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture);
                     used.Add(at);
-                    var shown = hole.Groups[3].Success ? FormatNumber(values[at], hole.Groups[3].Value, invariant, values[at]) : Text(values[at], invariant == "true");
+                    var shown = hole.Groups[3].Success ? FormatNumber(values[at], hole.Groups[3].Value, invariant, values[at]) : Shown(values[at], invariant == "true");
                     if (hole.Groups[2].Success) shown = "$align(" + shown + ", " + hole.Groups[2].Value + ")";
                     sb.Append("${").Append(shown).Append('}');
                     i += hole.Length;
@@ -207,6 +208,32 @@ namespace Blazor.AutoGen.Generator
             if (!SymbolEqualityComparer.Default.Equals(Item(to), item)) return Error(inv, "copy between arrays of one type here; convert the items with Select");
             var listed = !m.IsStatic && args.Count == 4;
             return "$arrCopy(" + string.Join(", ", moves) + (copy is null && !listed ? "" : ", " + (copy ?? "null")) + (listed ? ", true" : "") + ")";
+        }
+
+        // ---------------------------------------------------------------- the framework's members written again (ClientMembers)
+
+        // The C# that stands for a framework member with no template of its own; null when there's none (yet: see ClientFramework.Named).
+        private IMethodSymbol? StandIn(ISymbol member)
+        {
+            var asked = member is IMethodSymbol { ReducedFrom: { } extension } ? extension : member;
+            if (!CanOwn || ClientSources.Original(_compilation) is null || asked.ContainingType is not { } of || WrittenAgain(of) || IsAppCode(of) || member is IMethodSymbol mine && MethodTemplate(mine, _model.SyntaxTree.GetRoot(_ct)) is not null) return null;
+            var definition = of.OriginalDefinition;
+            var name = MetadataName(definition).Replace('.', '_').Replace('`', '_').Replace('+', '_');
+            if (_compilation.GetTypeByMetadataName(ClientMembers.Namespace + "." + name) is not { } holder) return null;
+            static string Shown(ITypeSymbol t) => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            var parameters = (asked as IMethodSymbol)?.OriginalDefinition.Parameters ?? ((IPropertySymbol)asked).OriginalDefinition.Parameters;
+            var wanted = (asked.IsStatic ? new string[0] : new[] { Shown(definition) }).Concat(parameters.Select(p => p.RefKind + Shown(p.Type))).ToList();
+            var arguments = of.TypeArguments.Concat((member as IMethodSymbol)?.TypeArguments ?? Enumerable.Empty<ITypeSymbol>()).ToArray();
+            var found = holder.GetMembers(asked.Name).OfType<IMethodSymbol>().FirstOrDefault(m => m.DeclaredAccessibility == Accessibility.Public && m.TypeParameters.Length == arguments.Length
+                && m.Parameters.Select((p, i) => i == 0 && !asked.IsStatic ? Shown(p.Type) : p.RefKind + Shown(p.Type)).SequenceEqual(wanted));
+            return found is null || arguments.Length == 0 ? found : found.Construct(arguments);
+        }
+
+        private string StandInCall(IMethodSymbol m, string? self, List<string> args, SyntaxNode node)
+        {
+            if (self is { Length: > 0 } && self[0] == Binding) { _guard = true; self = self.Substring(1); }
+            if (self is not null) args.Insert(0, m.Parameters[0].Type.IsValueType || Attribute(m, TemplateAttributeName) is not null ? self : "$self(" + self + ")");
+            return MethodTemplate(m, node) is { } template ? CallTemplate(template, null, args, node) : OwnMethod(m, node) is { } made ? made + "(" + string.Join(", ", args) + ")" : "undefined";
         }
 
         // ---------------------------------------------------------------- iterators

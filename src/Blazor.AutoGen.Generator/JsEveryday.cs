@@ -159,13 +159,15 @@ namespace Blazor.AutoGen.Generator
             if (key == "string.Concat(System.Collections.Generic.IEnumerable<T>)" && !IsChar(m.TypeArguments[0]) && !IsString(m.TypeArguments[0]) && TextOf(m.TypeArguments[0]) is { Write: { } itemText })
                 return "[...$notNull(" + Arg(0) + ", \"values\")].map($v => " + itemText + "($v)).join(\"\")";
             if (key == "string.Concat(System.Collections.Generic.IEnumerable<T>)" && !IsChar(m.TypeArguments[0]) && !IsString(m.TypeArguments[0])) return Error(inv, "write each item as text first: string.Concat(items.Select(x => x.ToString()))");
+            if (d.Name == "Concat" && d.Parameters.Length == 1 && d.Parameters[0].Type is IArrayTypeSymbol { ElementType: var parts } && IsObject(parts) && operation?.Arguments.FirstOrDefault()?.ArgumentKind == ArgumentKind.Explicit)
+                return "[...$notNull(" + Arg(0) + ", \"args\")].map($strs).join(\"\")";
             // string.Concat("a", 1, 'c'): each as + writes it.
             if (d.Name == "Concat" && d.ContainingType.SpecialType == SpecialType.System_String && (d.Parameters.All(p => p.Type.SpecialType == SpecialType.System_Object)
                 || inv.ArgumentList.Arguments.Count > 3 && (ElementType(d.Parameters[0].Type) ?? (d.Parameters[0].Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault())?.SpecialType == SpecialType.System_Object))
                 return "[" + string.Join(", ", inv.ArgumentList.Arguments.Select(a => Text(a.Expression))) + "].join(\"\")";
             // Convert.ToString(5): as its ToString().
             if (d.ContainingType.ToDisplayString() == "System.Convert" && d.Name == "ToString" && d.Parameters.Length == 1 && d.Parameters[0].Type.SpecialType is not SpecialType.System_Object && ArgumentSyntaxFor(operation, 0) is { } converted)
-                return Text(converted);
+                return IsString(d.Parameters[0].Type) ? Expr(converted) : Text(converted); // (a null text stays null)
             if (d.Name == "CompareTo" && IsTuple(m.ContainingType) && ArgumentSyntaxFor(operation, 0) is { } tuple && !bound && Ordered(m.ContainingType, false) is null) return OwnOrder(m.ContainingType) + "(" + Receiver() + ", " + Expr(tuple) + ")";
             if (d.Name == "ToString" && d.Parameters.Length == 0 && d.ContainingType.ToDisplayString().StartsWith("System.Collections.Generic.KeyValuePair<", StringComparison.Ordinal) && TextOf(m.ContainingType) is { Write: { } pairText }) return pairText + "(" + Receiver() + ")";
             // byte.Parse, short.TryParse...: as a long, in the type's range.
@@ -231,6 +233,14 @@ namespace Blazor.AutoGen.Generator
             return null;
         }
 
+        // An enum's members by name, its type's range and name: see $enumOf.
+        private static string EnumTable(INamedTypeSymbol e)
+        {
+            string Number(long v) => v.ToString(CultureInfo.InvariantCulture);
+            return "[{ " + string.Join(", ", e.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).Select(f => (f.Name, Value: Convert.ToInt64(f.ConstantValue, CultureInfo.InvariantCulture))).OrderBy(f => unchecked((ulong)f.Value)).Select(f => Str(f.Name) + ": " + Number(f.Value)))
+                + " }, " + Number(IntRange(e)!.Value.Item1) + ", " + Number(IntRange(e)!.Value.Item2) + ", " + Str(e.EnumUnderlyingType!.Name) + "]";
+        }
+
         // Enum.GetValues<T>(), GetNames<T>(), IsDefined(v), Parse<T>(s), TryParse<T>(s, out v), value.HasFlag(f).
         private string EnumCall(IMethodSymbol m, IMethodSymbol d, IInvocationOperation? operation, InvocationExpressionSyntax inv)
         {
@@ -265,8 +275,7 @@ namespace Blazor.AutoGen.Generator
                     if (_model.GetConstantValue(x, _ct) is { HasValue: true, Value: bool constant }) { how = constant ? "true" : "false"; return true; }
                     return false;
                 }
-                string Table() => "[{ " + string.Join(", ", members.Select(f => Str(f.Name) + ": " + Number(f.Value))) + " }, " + Number(IntRange(e)!.Value.Item1) + ", " + Number(IntRange(e)!.Value.Item2)
-                    + ", " + Str(e.EnumUnderlyingType!.Name) + "]";
+                string Table() => EnumTable(e);
             }
             return Error(inv, $"'Enum.{d.Name}' with these arguments isn't supported; the generic forms are, for an enum of int or smaller: Enum.GetValues<T>(), GetNames<T>(), IsDefined(value), Parse<T>(text), TryParse<T>(text, out var value)");
         }
@@ -311,6 +320,7 @@ namespace Blazor.AutoGen.Generator
             if ((bound ? _bindingType : value is null ? asked.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } here ? _model.GetDeclaredSymbol(here, _ct) : null : _model.GetTypeInfo(value, _ct).Type) is not ITypeSymbol given || IsNullable(given) || !bound && value is null && _self is null) return null;
             var type = Closed(given).WithNullableAnnotation(NullableAnnotation.None);
             string Object() => bound ? _binding! : value is null ? _self! : Expr(value);
+            if (IsObject(type)) return "$oname(" + Object() + ")";
             if (IsException(type)) return "$xt($self(" + Object() + ")).split(\".\").pop()";
             if (type is INamedTypeSymbol app && IsAppCode(app) && (IsDto(app) || app.TypeKind == TypeKind.Interface))
             {
@@ -340,7 +350,8 @@ namespace Blazor.AutoGen.Generator
             return string.Join(",", ctor?.Parameters.Select(p => p.Type.ToDisplayString()) ?? Enumerable.Empty<string>()) switch
             {
                 "char,int" or "char, int" => "$repeat(" + args[0] + ", " + args[1] + ")",
-                "char[]" or "char[]?" or "System.ReadOnlySpan<char>" => "(" + args[0] + " ?? []).join(\"\")",
+                "char[]" or "char[]?" => "(" + args[0] + " ?? []).join(\"\")",
+                "System.ReadOnlySpan<char>" => "$spanText(" + args[0] + ")",
                 _ => Error(node, "this constructor of string isn't supported; use new string(c, count) or new string(chars)"),
             };
         }

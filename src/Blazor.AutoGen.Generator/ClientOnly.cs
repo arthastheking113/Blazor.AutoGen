@@ -53,13 +53,10 @@ namespace Blazor.AutoGen.Generator
                 Problem(type, $"[ClientOnly] class '{name}' can't be named Js: the generator adds a Js class to it. Rename it.");
 
             var methods = new List<IMethodSymbol>();
-            // (C# 14's extension(string s) { ... }, which the Roslyn this is built with has no name for.)
-            static bool IsExtensionBlock(SyntaxNode n) => n.GetType().Name is "ExtensionBlockDeclarationSyntax" or "ExtensionDeclarationSyntax";
-            foreach (var block in type.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<TypeDeclarationSyntax>().SelectMany(d => d.Members).Where(IsExtensionBlock))
-                diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidClientOnly.Id, new LocationInfo(block.SyntaxTree.FilePath, block.Span, block.SyntaxTree.GetLineSpan(block.Span).Span), new EquatableArray<string>(new[] { $"[ClientOnly] class '{name}': extension blocks aren't supported; write the extension methods with a 'this' parameter." })));
+            // (What's in an extension block is written out where it's called: see JsTranslator.ExtensionBlock.)
             foreach (var member in type.GetMembers())
             {
-                if (member.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct).AncestorsAndSelf().Any(IsExtensionBlock)) || member is INamedTypeSymbol { Name: "" }) continue;
+                if (member.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct).AncestorsAndSelf().Any(JsTranslator.IsExtensionBlock)) || member is INamedTypeSymbol { Name: "" }) continue;
                 switch (member)
                 {
                     case IMethodSymbol { MethodKind: MethodKind.Ordinary } m:
@@ -100,7 +97,7 @@ namespace Blazor.AutoGen.Generator
                     // (What only says that the code is elsewhere, or isn't found, is no reason once it's here.)
                     static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.EndsWith(JsTranslator.Unresolved, System.StringComparison.Ordinal)));
                     var (before, after) = (Vague(translation), Vague(again.Diagnostics));
-                    if (Errors(again.Diagnostics) == 0 || after < before || after == before && Errors(again.Diagnostics) < Errors(translation)) (script, translation) = again;
+                    if (Errors(again.Diagnostics) == 0 || after < before || after == before && (framework.Count > 0 ? Errors(again.Diagnostics) <= Errors(translation) : Errors(again.Diagnostics) < Errors(translation))) (script, translation) = again;
                 }
             }
             }
@@ -1141,33 +1138,40 @@ namespace Blazor.AutoGen.Generator
             "const $noMatch = (v, t) => new Error(\"Non-exhaustive switch expression failed to match its input.\" + (v == null ? \"\" : \"\\nUnmatched value was \" + (t ?? $text(v)) + \".\"));\n" +
             // Task.Delay(-1) waits for ever; Task.WhenAll lets every task finish, then throws the failure that came first.
             "const $delay = ms => { if (ms < -1) throw new Error(\"The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\"); return ms === 0 ? $done : $finishes(new Promise(r => { if (ms !== -1) setTimeout(r, ms); })); };\n" +
-            // Tasks that have finished (Task.CompletedTask, which is $done, Task.Delay and Task.WhenAll once they have): await
-            // goes on at once for these, ($ready($w = task) || await $w), as .NET does ($w: read at once, before anything runs).
-            // A null task throws, as .NET's await does ($task); one that failed throws its failure at once ($finished: 0 when it
-            // succeeded, [failure] when it failed).
+            // What's known of a task: d, it has finished; v, its result; e, what it failed with (one, or a Task.WhenAll's all). An async
+            // method's says so when its code ends ($async, $fail); any other ($finishes) once the browser says so. An await goes on at once
+            // for one that has, ($ready(task) ? $w : await $w), as .NET does, or throws its failure. A null task throws, as .NET's await does.
+            // (What it failed with is said where it's awaited, not by the browser as an unhandled rejection: .NET says nothing.)
             "const $finished = new WeakMap();\n" +
-            "const $finish = p => { $finished.set(p, 0); return p; };\n" +
-            "const $finishes = p => { p.then(() => $finished.set(p, 0), e => $finished.set(p, [e])); return p; };\n" +
+            "const $quiet = () => {};\n" +
+            "const $settle = (p, s) => { p.catch($quiet); $finished.set(p, s); return p; };\n" +
+            "const $finish = (p, v) => $settle(p, { d: 1, v });\n" +
+            "const $finishes = p => { const s = {}; p.then(v => { s.v = v; s.d = 1; }, e => { s.e = [e]; s.d = 1; }); return $settle(p, s); };\n" +
+            "const $async = f => { const s = {}; return $settle(f(s), s); };\n" +
+            "const $fail = (s, e) => { s.e = [e]; return e; };\n" +
             "const $done = $finish(Promise.resolve());\n" +
             "const $task = t => t ?? $throw($nre());\n" +
-            "const $ready = t => { const f = $finished.get($task(t)); if (f) throw f[0]; return f === 0; };\n" +
+            "const $state = t => $finished.get($task(t)) ?? $finished.get($finishes(t));\n" +
+            "const $ready = t => { const s = $finished.get($task(t)); if (s?.d) { if (s.e) throw s.e[0]; $w = s.v; return true; } $w = t; return false; };\n" +
             "let $w;\n" +
             // byIndex: the Task<T> overloads, which throw the failure of the first task in their order instead.
             "const $whenAll = (ps, byIndex) => {\n" +
             "  if (ps == null) throw new Error(\"Value cannot be null. (Parameter 'tasks')\");\n" +
             "  const a = [...ps];\n" +
             "  if (a.some(p => p == null)) throw new Error(\"The tasks argument included a null value. (Parameter 'tasks')\");\n" +
-            // All finished (a Task): a finished task, failed with the first failure in the tasks' order when one failed.
-            "  if (!byIndex && a.every(p => $finished.has(p))) {\n" +
-            "    const f = a.map(p => $finished.get(p)).find(f => f), p = f ? Promise.reject(f[0]) : Promise.resolve();\n" +
-            "    p.catch(() => {}); $finished.set(p, f ?? 0); return p;\n" +
+            // All finished: a finished task, failed with the first failure in the tasks' order when one failed.
+            "  const all = () => a.flatMap(p => $state(p).e ?? []);\n" +
+            "  if (a.every(p => $state(p).d)) {\n" +
+            "    const e = all(), v = a.map(p => $state(p).v);\n" +
+            "    return e.length ? $settle(Promise.reject(e[0]), { d: 1, e }) : $finish(Promise.resolve(v), v);\n" +
             "  }\n" +
-            "  return (byIndex ? (p => p) : $finishes)(new Promise((ok, fail) => {\n" +
+            "  const s = {};\n" +
+            "  return $settle(new Promise((ok, fail) => {\n" +
             "    const out = new Array(a.length); let left = a.length, first = -1, failure;\n" +
             "    if (left === 0) { ok(out); return; }\n" +
             "    a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (first < 0 || byIndex && i < first) { first = i; failure = e; } })\n" +
-            "      .then(() => { if (--left === 0) first >= 0 ? fail(failure) : ok(out); }));\n" +
-            "  }));\n" +
+            "      .then(() => { if (--left === 0) { s.d = 1; if (first >= 0) { s.e = [failure, ...all().filter(e => e !== failure)]; fail(failure); } else ok(s.v = out); } }));\n" +
+            "  }), s);\n" +
             "};\n" +
             Numbers + "\n" + ClientWide.Script + "\n" + ClientDates.Script;
 

@@ -135,4 +135,32 @@ public static partial class RemoteFromBrowser
         for (var i = 0; i < 2; i++) await foreach (var n in from) log.Add("again " + n);
         return string.Join("\n", log);
     }
+
+    // Streams and files, both ways.
+    public static async Task<string> Files(IStreamingService files)
+    {
+        var log = new List<string>();
+        await using (var stream = await files.DownloadAsync("héllo 😀"))
+        {
+            log.Add($"{stream.CanRead}{stream.CanSeek}{stream.CanWrite}");
+            using var reader = new StreamReader(stream);
+            log.Add(await reader.ReadToEndAsync());
+        }
+        log.Add("" + (await files.NothingAsync() is null) + (await files.FileAsync("none") is null));
+        foreach (var (name, type) in new[] { ("a b.csv", "text/csv"), ("rés\"umé;%41 漢.txt", null), ("../../etc/evil.txt", "text/html"), ("", "text/plain; charset=utf-8"), ("..", "image/png") })
+        {
+            await using var file = await files.ExportAsync("x,y", name, type);
+            var held = new MemoryStream();
+            await file.Content.CopyToAsync(held);
+            log.Add($"{file.FileName ?? "-"}|{file.ContentType ?? "-"}|{file.Length}|{string.Join(",", held.ToArray())}");
+        }
+        using (var notes = await files.FileAsync("notes")) log.Add($"{notes!.FileName}|{notes.ContentType}|{notes.Length}|{new StreamReader(notes.Content).ReadLine()}");
+        var data = new MemoryStream(new byte[] { 33, 100, 97, 116, 97 }) { Position = 1 };
+        log.Add(await files.UploadAsync(data, "a \"label\" é"));
+        log.Add("" + data.CanRead);
+        log.Add(await files.UploadOptionalAsync("one", null));
+        log.Add(await files.UploadOptionalAsync("two", new MemoryStream()));
+        log.Add(await Try(async () => (await files.DownloadAsync(null!)).CanRead + ""));
+        return string.Join("\n", log);
+    }
 }

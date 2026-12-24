@@ -205,6 +205,7 @@ namespace Blazor.AutoGen.Generator
             // object.Equals(a, b) of two values of one type is what that type's equality is.
             if (m is { Name: "Equals", IsStatic: true, Parameters.Length: 2, ContainingType.SpecialType: SpecialType.System_Object })
             {
+                if (inv.ArgumentList.Arguments.Count == 2 && inv.ArgumentList.Arguments.Any(a => IsNullLiteral(a.Expression) || IsObject(TypeOf(a.Expression)))) return "$oeq(" + AsObject(inv.ArgumentList.Arguments[0].Expression) + ", " + AsObject(inv.ArgumentList.Arguments[1].Expression) + ")";
                 var pair = inv.ArgumentList.Arguments;
                 if (pair.Any(a => a.NameColon is not null) || _model.GetTypeInfo(pair[0].Expression, _ct).Type is not { } left || _model.GetTypeInfo(pair[1].Expression, _ct).Type is not { } right) return null;
                 (left, right) = (Closed(left), Closed(right));
@@ -221,7 +222,7 @@ namespace Blazor.AutoGen.Generator
             }
             if (m.Name != "Equals" || m.Parameters.Length != 2 || m.ContainingType.OriginalDefinition.ToDisplayString() != "System.Collections.Generic.EqualityComparer<T>"
                 || inv.Expression is not MemberAccessExpressionSyntax { Expression: var comparer } || _model.GetSymbolInfo(comparer, _ct).Symbol is not IPropertySymbol { Name: "Default" }) return null;
-            var (key, why) = Equality(Underlying(m.ContainingType.TypeArguments[0])!);
+            var (key, why) = Equality(Underlying(Closed(m.ContainingType.TypeArguments[0]))!);
             if (why is not null) return Error(inv, why);
             var args = inv.ArgumentList.Arguments;
             if (args.Any(a => a.NameColon is not null)) return Error(inv, "pass the two values without names");

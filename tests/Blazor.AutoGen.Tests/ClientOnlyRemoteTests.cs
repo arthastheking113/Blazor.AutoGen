@@ -27,7 +27,15 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
             context.Request.EnableBuffering();
             var body = await new StreamReader(context.Request.Body, leaveOpen: true).ReadToEndAsync();
             context.Request.Body.Position = 0;
-            _requests.Enqueue($"{context.Request.Method} {context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()!.RawTarget} {context.Request.Headers["X-Blazor-AutoGen"]} {context.Request.ContentType} {(body.Length == 0 ? "" : System.Text.Json.Nodes.JsonNode.Parse(body)!.ToJsonString())}"); // (whatever its escapes)
+            var type = context.Request.ContentType;
+            if (type?.StartsWith("multipart/", StringComparison.Ordinal) == true)
+            {
+                // (Each client makes a boundary of its own: what the parts say.)
+                var form = await context.Request.ReadFormAsync();
+                type = type[..type.IndexOf(';')] + " " + string.Join(";", form.Select(f => f.Key + "=" + (f.Key == "json" ? System.Text.Json.Nodes.JsonNode.Parse(f.Value.ToString())!.ToJsonString() : f.Value))) + " " + string.Join(";", form.Files.Select(f => f.Name + "=" + new StreamReader(f.OpenReadStream()).ReadToEnd()));
+                (body, context.Request.Body.Position) = ("", 0);
+            }
+            _requests.Enqueue($"{context.Request.Method} {context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()!.RawTarget} {context.Request.Headers["X-Blazor-AutoGen"]} {type} {(body.Length == 0 ? "" : System.Text.Json.Nodes.JsonNode.Parse(body)!.ToJsonString())}"); // (whatever its escapes)
             await next();
         }));
         var address = new Uri(_app.Urls.First() + "/");
@@ -57,6 +65,21 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
     [Fact]
     public Task Streamed_items_are_the_dotnet_clients() =>
         Same("Streams", () => RemoteFromBrowser.Streams(Client<IStreamingService>(), Client<IFaultService>()));
+
+    [Fact]
+    public Task Files_are_the_dotnet_clients() =>
+        Same("Files", () => RemoteFromBrowser.Files(Client<IStreamingService>()));
+
+#if NET10_0_OR_GREATER
+    // C# 14, which the compiler these tests drive can't read: built by the SDK's, with TestClient.
+    [Fact]
+    public async Task Extension_blocks_run_as_in_dotnet()
+    {
+        var expected = await ExtensionBlocks.Run();
+        var script = BlazorAutoGenScripts.Script + "\nBlazorAutoGen.Test = BlazorAutoGen['TestClient.ExtensionBlocks'];";
+        if (await Task.Run(() => ClientOnlyTests.InNode(script, "Test")) is { } result) Assert.Equal(expected, result);
+    }
+#endif
 
     // The requests in the order they came, but for those made at once (Task.WhenAll), which come in any order: neighbors to one
     // endpoint, put in the order of their bodies.
@@ -91,6 +114,34 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
             Assert.Equal(sent, Sent());
         }
         finally { CultureInfo.CurrentCulture = culture; }
+    }
+
+    // A file picked in an <input type="file">: its name, size, type and bytes, sent as a Stream.
+    [Fact]
+    public async Task A_picked_file_is_sent()
+    {
+        var (_, output) = ClientOnlyTests.Run("""
+            using System.IO;
+            using Blazor.AutoGen.Browser;
+            [Remote] public interface IUploads { Task<string> SendAsync(Stream content, string name); }
+            [ClientOnly]
+            public static partial class Ui
+            {
+                public static async Task<string> Run(IUploads uploads)
+                {
+                    var input = Dom.GetById("pick")!;
+                    var file = input.Files[0];
+                    var none = Dom.GetById("other")!.Files.Length;
+                    return none + "," + input.Files.Length + "," + file.Size + "," + file.ContentType + "," + await file.ReadTextAsync() + "," + await uploads.SendAsync(new MemoryStream(await file.ReadAsync()), file.Name);
+                }
+            }
+            """);
+        var script = """
+            globalThis.document = { getElementById: id => id === "pick" ? { files: [new File(["h\u00e9"], "a.txt", { type: "text/plain" })] } : {} };
+            globalThis.fetch = async (u, i) => { const f = i.body.get("content"); return new Response(JSON.stringify(i.body.get("json") + " " + [...new Uint8Array(await f.arrayBuffer())]), { headers: { "content-type": "application/json" } }); };
+
+            """ + ClientOnlyTests.Bundle(output) + "\nBlazorAutoGen.Test = { Run: () => BlazorAutoGen.Ui.Run('IUploads') };";
+        if (await Task.Run(() => ClientOnlyTests.InNode(script, "Test")) is { } text) Assert.Equal("0,1,3,text/plain,hé,{\"name\":\"a.txt\"} 104,195,169", text);
     }
 
     // ---- What the shared contracts don't have: the script of these, with a server that is a few lines of JavaScript.

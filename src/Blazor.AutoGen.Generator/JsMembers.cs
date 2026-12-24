@@ -68,7 +68,8 @@ namespace Blazor.AutoGen.Generator
         // Runs what translates another declaration, with a state of its own.
         private T Apart<T>(string? self, Func<T> translate)
         {
-            var saved = (_model, _self, _binding, _bindingType, _guard, _concrete, _outs);
+            var saved = (_model, _self, _binding, _bindingType, _guard, _concrete, _outs, _tracked);
+            _tracked = false;
             (_self, _binding, _bindingType, _guard, _concrete) = (self, null, null, false, null);
             _outs = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
             var catches = _catches.ToArray();
@@ -76,7 +77,7 @@ namespace Blazor.AutoGen.Generator
             try { return translate(); }
             finally
             {
-                (_model, _self, _binding, _bindingType, _guard, _concrete, _outs) = saved;
+                (_model, _self, _binding, _bindingType, _guard, _concrete, _outs, _tracked) = saved;
                 _catches.Clear();
                 foreach (var c in Enumerable.Reverse(catches)) _catches.Push(c);
             }
@@ -127,6 +128,7 @@ namespace Blazor.AutoGen.Generator
         // when it can't be one.
         private string? OwnMethod(IMethodSymbol m, SyntaxNode node)
         {
+            m = OfBlock(m);
             m = m.PartialImplementationPart ?? m;
             SyntaxNode? declaration = null;
             BaseParameterListSyntax? list = null;
@@ -166,23 +168,60 @@ namespace Blazor.AutoGen.Generator
             var closed = Closed(m);
             if (CantClose(closed) is { } open) { Error(node, open); return null; }
             m = m.OriginalDefinition.PartialImplementationPart ?? m.OriginalDefinition;
+            var extended = Extended(m, declaration);
             // (Where it's asked for, T may stand for something: it's written later, from its own types.)
-            return OwnName(closed.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + (closed.IsGenericMethod ? "<" + string.Join(",", closed.TypeArguments.Select(TypeText)) : ""), (name, sb) => Closing(closed.ContainingType, closed, () => Apart(m.IsStatic ? null : "$this", () =>
+            return OwnName(closed.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + (closed.IsGenericMethod ? "<" + string.Join(",", closed.TypeArguments.Select(TypeText)) : ""), (name, sb) => Closing(closed.ContainingType, closed, () => Apart(m.IsStatic || extended is not null ? null : "$this", () =>
             {
                 Use(declaration.SyntaxTree);
                 foreach (var p in m.Parameters.Where(p => p.Ordinal < list?.Parameters.Count)) CheckType(p.Type, list!.Parameters[p.Ordinal], $"parameter '{p.Name}'");
                 var parameters = Parameters(m.Parameters, list);
                 var w = new Writer(1);
-                w.Line($"{(Promises(m) ? "async " : "")}{name}({(m.IsStatic ? parameters : parameters.Length == 0 ? "$this" : "$this, " + parameters)}) {{");
+                w.Line($"{Head(m)}{name}({(extended is not null ? extended + (parameters.Length == 0 ? "" : ", " + parameters) : m.IsStatic ? parameters : parameters.Length == 0 ? "$this" : "$this, " + parameters)}) {{");
                 w.Indent++;
                 // (.NET runs a struct's iterator and async method on a copy of it.)
-                if (m is { IsStatic: false, ContainingType.IsValueType: true } && (m.IsAsync || Yields(block))) w.Line("$this = " + Copy(m.ContainingType, "$this") + ";");
-                Body(m, block, expression, w);
+                if (extended is null && m is { IsStatic: false, ContainingType.IsValueType: true } && (m.IsAsync || Yields(block))) w.Line("$this = " + Copy(m.ContainingType, "$this") + ";");
+                Tracked(m, w, () => Body(m, block, expression, w));
                 w.Indent--;
                 w.Line("},");
                 sb.Append(w);
                 return true;
             })));
+        }
+
+        // C# 14's extension(string s) { ... }, which the Roslyn this is built with has no name for.
+        internal static bool IsExtensionBlock(SyntaxNode? n) => n?.GetType().Name is "ExtensionBlockDeclarationSyntax" or "ExtensionDeclarationSyntax";
+
+        private bool InExtensionBlock(ISymbol m) => m.ContainingType is { TypeKind: > TypeKind.FunctionPointer, ContainingType: not null };
+
+        // TextExtensions.Shorten(text, 5): the method C# makes of an extension block's member is that member here, whose code it is.
+        private static IMethodSymbol OfBlock(IMethodSymbol m)
+        {
+            if (!m.IsStatic || m.ContainingType is not { IsStatic: true, TypeKind: TypeKind.Class } holder || m.OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault() is not { } code) return m;
+            foreach (var block in holder.GetTypeMembers().Where(t => t.TypeKind > TypeKind.FunctionPointer))
+                if (block.GetMembers().OfType<IMethodSymbol>().FirstOrDefault(x => x.DeclaringSyntaxReferences.Any(r => r.SyntaxTree == code.SyntaxTree && r.Span == code.Span)) is { } member)
+                {
+                    var given = m.TypeArguments.ToArray();
+                    if (block.Arity > 0) member = block.Construct(given.Take(block.Arity).ToArray()).GetMembers().OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, member));
+                    return member.Arity > 0 ? member.Construct(given.Skip(block.Arity).ToArray()) : member;
+                }
+            return m;
+        }
+
+        // The name of what such a block's member extends, its function's first parameter; null for another member, or a static one.
+        private string? Extended(IMethodSymbol m, SyntaxNode declaration) =>
+            !m.IsStatic && m.ContainingType.Name.Length == 0 && declaration.Ancestors().FirstOrDefault(IsExtensionBlock) is TypeDeclarationSyntax { ParameterList: { Parameters.Count: 1 } on } ? Name(on.Parameters[0].Identifier.ValueText) : null;
+
+        // text.Shorten(5), text.Words, of an extension block: a call of its function, with what it extends first.
+        private string ExtensionCall(IMethodSymbol m, string? self, List<string> args, SyntaxNode node)
+        {
+            if (!m.IsStatic)
+            {
+                if (self is null) return Error(node, "the object can't be resolved");
+                if (self.Length > 0 && self[0] == Binding) { _guard = true; self = self.Substring(1); }
+                args.Insert(0, self);
+            }
+            if (Source(m.OriginalDefinition).Length == 0) return Error(node, NotInBrowser(m));
+            return OwnMethod(m, node) is { } made ? made + "(" + string.Join(", ", args) + ")" : "undefined";
         }
 
         // obj.Method(args) of a data type (or through an interface it implements): the method the object's own type has. Null when
@@ -382,16 +421,8 @@ namespace Blazor.AutoGen.Generator
             if (!CanOwn || type.IsValueType || Source(type).Length == 0) return true;
             if (Enumerates(type) is { } get)
             {
-                if (OwnMethod(get, node) is not { } own) return false;
-                var each = "";
-                // (An enumerator of the app's: a struct has no methods on it.)
-                if (get.ReturnType is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } by && IsAppCode(by))
-                {
-                    if (Moves(by, node) is not { } parts) return false;
-                    var end = Bases(by).SelectMany(b => b.GetMembers("Dispose")).OfType<IMethodSymbol>().FirstOrDefault(x => x.Parameters.Length == 0) is { } dispose ? OwnMethod(dispose, node) : null;
-                    each = ", " + parts.Move + ", " + parts.Current + (end is null ? "" : ", " + end);
-                }
-                w.Line("Object.defineProperty($this, Symbol.iterator, { value() { return $iterate(" + own + "(this)" + each + "); } });");
+                if (Iterated(get, "this", node) is not { } iterated) return false;
+                w.Line("Object.defineProperty($this, Symbol.iterator, { value() { return " + iterated + "; } });");
             }
             var defined = new List<string>();
             if (type.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerator))
@@ -408,6 +439,29 @@ namespace Blazor.AutoGen.Generator
             if (defined.Count > 0) w.Line("Object.defineProperties($this, { " + string.Join(", ", defined) + " });");
             return true;
         }
+
+        // What a GetEnumerator of the app's gives, as an iterator of JavaScript's; null, reported, when it can't be translated.
+        private string? Iterated(IMethodSymbol get, string self, SyntaxNode node)
+        {
+            if (OwnMethod(get, node) is not { } own) return null;
+            var each = "";
+            // (An enumerator of the app's: a struct has no methods on it.)
+            if (get.ReturnType is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } by && IsAppCode(by))
+            {
+                if (Moves(by, node) is not { } parts) return null;
+                var end = Bases(by).SelectMany(b => b.GetMembers("Dispose")).OfType<IMethodSymbol>().FirstOrDefault(x => x.Parameters.Length == 0) is { } dispose ? OwnMethod(dispose, node) : null;
+                each = ", " + parts.Move + ", " + parts.Current + (end is null ? "" : ", " + end);
+            }
+            return "$iterate(" + own + "(" + self + ")" + each + ")";
+        }
+
+        // A struct of the app's that enumerates itself: a value has no methods on it, so it's a sequence only where it's used as one.
+        private IMethodSymbol? StructSequence(ITypeSymbol? type) =>
+            CanOwn && type is INamedTypeSymbol { TypeKind: TypeKind.Struct } && Closed(type) is INamedTypeSymbol own && IsAppCode(own) && IsDto(own) && Source(own).Length > 0 ? Enumerates(own) : null;
+
+        // Such a struct, a copy of it, as a sequence of JavaScript's; any other value as it is.
+        private string Sequenced(ITypeSymbol? type, string code, SyntaxNode node) =>
+            StructSequence(type) is { } get && Iterated(get, "$s", node) is { } iterated ? "(($s) => $qLazy(() => " + iterated + "))(" + Copy(type!, code) + ")" : code;
 
         // The functions that move an enumerator of the app's and read its Current; null, reported, when it has none that can be translated.
         private (string Move, string Current)? Moves(INamedTypeSymbol type, SyntaxNode node)
@@ -753,6 +807,11 @@ namespace Blazor.AutoGen.Generator
             // (Any value of a type that derives from T is one.)
             if (input is INamedTypeSymbol { TypeKind: TypeKind.Class } && !Untyped(input) && _compilation.ClassifyConversion(input, to) is { IsReference: true, IsImplicit: true }) return code + " != null";
             if (IsException(to)) return ExceptionTest(code, to);
+            // A value's own type is known: T x; x is int, in code written out for each T.
+            if (input is { IsValueType: true } && to.TypeKind != TypeKind.Interface) return "(" + code + ", " + (_compilation.ClassifyConversion(input, to).IsBoxing ? "true" : "false") + ")";
+            if (IsObject(input) && IsString(to)) return "typeof " + code + " === \"string\"";
+            if (IsObject(input) && to is { IsValueType: true } && Underlying(to) is { } boxed && !(boxed is INamedTypeSymbol { TypeKind: TypeKind.Struct } own && IsAppCode(own) && IsDto(own)))
+                return "$isa(" + code + ", [" + Str(ClrTypeName(boxed)) + "])";
             if (to is INamedTypeSymbol n && IsAppCode(n) && (n.TypeKind == TypeKind.Interface || IsDto(n)) && Tagged(n).Where(t => !t.IsAbstract || t.TypeKind == TypeKind.Interface).ToList() is { Count: > 0 } types && types.All(t => t.TypeKind == TypeKind.Interface || IsTagged(t)))
                 return "$isa(" + (types.Any(t => t.TypeKind == TypeKind.Interface) ? "$client(" + code + ")" : code) + ", [" + string.Join(", ", types.Select(t => Str(Tag(t)))) + "])";
             why = "type tests work between your classes and records that derive from one another (or implement an interface of yours), and on exceptions: another JavaScript value doesn't carry its .NET type";

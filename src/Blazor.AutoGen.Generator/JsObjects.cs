@@ -1,0 +1,83 @@
+using System;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Blazor.AutoGen.Generator
+{
+    // What's held as object: a value is boxed with its type ($box), an object says the type it was given as ($seen).
+    internal sealed partial class JsTranslator
+    {
+        // object, ValueType, Enum, and .NET's interfaces of single values (IComparable, IFormattable): what a value is boxed as.
+        private static bool IsObject(ITypeSymbol? t) => t is { SpecialType: SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum, TypeKind: not TypeKind.Dynamic }
+            || t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Name: "IComparable" or "IFormattable" or "IConvertible" or "IEquatable" } i && i.ContainingNamespace.ToDisplayString() == "System";
+
+        // Whether a conversion makes a value or an object of the app's one held as object.
+        private bool Held(ITypeSymbol? from, ITypeSymbol? to)
+        {
+            if (from is null || to is null || !IsObject(to = Closed(to)) || IsObject(from = Closed(from))) return false;
+            return from.IsValueType && from.TypeKind is TypeKind.Struct or TypeKind.Enum || from is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface } app && (IsAppCode(app) || app.IsAnonymousType) && IsDto(app) && !IsException(app);
+        }
+
+        private string Box(string code, ITypeSymbol from)
+        {
+            from = Closed(from);
+            if (IsNullable(from)) return "(($a) => $a == null ? null : " + Box("$a", Underlying(from)!) + ")(" + code + ")";
+            var text = from.TypeKind == TypeKind.Interface ? null : TextOf(from).Write;
+            var equality = from.TypeKind == TypeKind.Interface ? default : Equality(from);
+            // (What's in another project's code is asked for by an error: see ClientOnly's merging.)
+            if ((text is null && from.TypeKind != TypeKind.Interface || equality.Why is not null) && ClientSources.Original(_compilation) is null && from.ContainingAssembly is { } there && !SymbolEqualityComparer.Default.Equals(there, _compilation.Assembly)
+                && IsAppCode((INamedTypeSymbol)from) && there.GetTypeByMetadataName(ClientOnly.CarrierNamespace + "." + ClientSources.TypeName) is not null) return Error(_model.SyntaxTree.GetRoot(_ct), equality.Why ?? TextOf(from).Why!);
+            var key = from.IsReferenceType && !(from is INamedTypeSymbol { IsAnonymousType: true }) && !RecordType(from) && !HasOwnEquals(from) ? "0" : from.TypeKind == TypeKind.Interface ? "undefined"
+                : equality is (var by, null) ? by ?? "$v => $v" : "undefined";
+            if (from is INamedTypeSymbol own && IsDto(own) && !own.IsTupleType && (own.IsReferenceType || IsAppCode(own)))
+            {
+                NoteMade(own);
+                return "$seen(" + Str(own.IsAnonymousType ? "<>f__AnonymousType" : Tag(own)) + ", " + (own.IsValueType ? Copy(own, code) : code) + ", " + (text ?? "undefined") + ", " + key + ")";
+            }
+            return "$box(" + Str(ClrTypeName(from)) + ", " + code + ", " + (text ?? "undefined") + ", " + key + (from is INamedTypeSymbol { EnumUnderlyingType: { } under } ? ", " + Str(ClrTypeName(under)) : "") + ")";
+        }
+
+        // The value of a box known to be of this type (a nullable one: of the type under it).
+        private string Unboxed(string code, ITypeSymbol to, bool copy = true) => Underlying(to) is not { IsValueType: true } value ? code
+            : value is INamedTypeSymbol own && !own.IsTupleType && IsAppCode(own) && IsDto(own) ? copy ? Copy(own, code) : code : code + "[$bv]";
+
+        // (int)o, (Color)o, (Point)o, (int?)o.
+        private string? Unbox(string code, ITypeSymbol to, ITypeSymbol? named = null)
+        {
+            to = Closed(to);
+            if (IsNullable(to)) return "(($a) => $a == null ? null : " + Unbox("$a", Underlying(to)!, to) + ")(" + code + ")";
+            if (to is INamedTypeSymbol own && !own.IsTupleType && IsAppCode(own) && IsDto(own)) return Copy(own, "$unbox(" + code + ", " + Str(Tag(own)) + ", null, " + Str(ClrTypeName(named ?? to)) + ")");
+            var under = to is INamedTypeSymbol { EnumUnderlyingType: { } u } ? u : IntRange(to) is not null || Underlying(to)?.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 ? to : null;
+            return "$unbox(" + code + ", " + Str(ClrTypeName(to)) + (named is null && under is null ? "" : ", " + (under is null ? "null" : Str(ClrTypeName(under)))) + (named is null ? "" : ", " + Str(ClrTypeName(named))) + ")";
+        }
+
+        // An expression as the object it's compared with as one.
+        private string AsObject(ExpressionSyntax e) => TypeOf(e) is { } type && !IsNullLiteral(e) && Held(type, _compilation.ObjectType) ? Box(ExprCore(e, false), type) : Expr(e);
+
+        private static ExpressionSyntax Outermost(ExpressionSyntax e)
+        {
+            while (e.Parent is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression }) e = (ExpressionSyntax)e.Parent;
+            return e;
+        }
+
+        private ArgumentSyntax? InnerArgument(ExpressionSyntax e) => Outermost(e).Parent as ArgumentSyntax;
+
+        // Whether the object is one only for .NET's own method or operator, whose translation reads the value as it is: "" + 5,
+        // string.Format("{0}", 5), Console.WriteLine(5). (A state is given back: see Task.ContinueWith.)
+        private bool AsItIs(ExpressionSyntax e)
+        {
+            e = Outermost(e);
+            if (e.Parent is BinaryExpressionSyntax or InterpolationSyntax || e.Parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.AddAssignmentExpression } adds && adds.Right == e) return true;
+            // (string.Format(f, new object[] { a, b }): written out like string.Format(f, a, b).)
+            if (e.Parent is InitializerExpressionSyntax { Parent: ArrayCreationExpressionSyntax { Parent: ArgumentSyntax list } } && list.Parent?.Parent is InvocationExpressionSyntax formats
+                && (_model.GetSymbolInfo(formats, _ct).Symbol as IMethodSymbol) is { Name: "Format" or "AppendFormat" } f && !IsAppCode(f.ContainingType)) return true;
+            if (e.Parent is not ArgumentSyntax argument || _model.GetOperation(argument, _ct) is var operation && (operation as IArgumentOperation)?.Parameter is not { } p
+                && (argument.Parent?.Parent is not ExpressionSyntax call || (_model.GetSymbolInfo(call, _ct).Symbol as IMethodSymbol)?.Parameters.LastOrDefault() is not { IsParams: true } rest || (p = rest) is null)) return false;
+            return p.Name != "state" && p.ContainingSymbol is IMethodSymbol m && (IsObject(p.OriginalDefinition.Type) || p.IsParams && ((p.OriginalDefinition.Type as IArrayTypeSymbol)?.ElementType ?? (p.OriginalDefinition.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault()) is { } item && IsObject(item))
+                && (!IsAppCode(m.ContainingType) || IsBrowserType(m.ContainingType)) && !WrittenAgain(m.ContainingType) && StandIn(m) is null;
+        }
+    }
+}

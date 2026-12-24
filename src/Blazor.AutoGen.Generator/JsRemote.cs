@@ -75,8 +75,11 @@ namespace Blazor.AutoGen.Generator
             if (method is null) return Error(inv, $"{name} isn't one of the methods the server answers");
             if (method.Excluded) return Error(inv, $"{name} is [Remote(Exclude = true)]: its client is .NET code you wrote; call its endpoint with Http");
             if (!method.IsRemote) return Error(inv, $"{name} isn't [Remote]: only the server can call it");
-            if (method.StreamResult) return Error(inv, $"{name} gives a .NET stream, which isn't in the browser; link to its address, or read it with Http.Fetch(url)");
-            if (method.Parameters.Any(p => p.File is not null)) return Error(inv, $"{name} takes a .NET stream or file, which isn't in the browser");
+            if (method.Parameters.Any(p => p.File == "browser")) return Error(inv, $"{name} takes an IBrowserFile, which only Blazor's InputFile gives; take a Stream, and pass the bytes of a file the user picked: new MemoryStream(await element.Files[0].ReadAsync())");
+            // (A Stream of ours: see ClientTypes' Streams.)
+            var streams = method.StreamResult || method.Parameters.Any(p => p.File is not null) ? _compilation.GetTypeByMetadataName("System.IO.AnswerStream") : null;
+            if (streams is null && (method.StreamResult || method.Parameters.Any(p => p.File is not null))) return Error(inv, $"{name} has a stream: 'System.IO.Stream'");
+            string Streaming(string way) => OwnMethod(streams!.GetMembers(way).OfType<IMethodSymbol>().First(), inv) ?? "undefined";
 
             var names = m.Parameters.Select((_, i) => "$" + i).ToList();
             var (query, body, token) = (new List<string>(), new List<string>(), (string?)null);
@@ -84,6 +87,7 @@ namespace Blazor.AutoGen.Generator
             var wide = _wide;
             var writesWide = false;
             var inQuery = Routes.InQuery(method.HttpMethod);
+            var files = new List<string>();
             for (var i = 0; i < method.Parameters.Count; i++)
             {
                 var p = method.Parameters.AsSpan()[i];
@@ -93,6 +97,7 @@ namespace Blazor.AutoGen.Generator
                 {
                     token = names[i]; // (none: null)
                 }
+                else if (p.File is not null) files.Add("[" + Str(plain) + ", " + Streaming("Rest") + "(" + names[i] + ")]");
                 else if (p.InRoute) texts[p.Name] = WireText(type, names[i], inv);
                 else if (inQuery)
                 {
@@ -110,7 +115,8 @@ namespace Blazor.AutoGen.Generator
                 }
             }
             string? read = null;
-            if (method.ResultType is not null)
+            if (method.StreamResult) read = method.FileResult ? "(...$f) => " + Streaming("File") + "(...$f)" : "$f => " + Streaming("Of") + "($f)";
+            else if (method.ResultType is not null)
             {
                 var result = Closed(((INamedTypeSymbol)m.ReturnType).TypeArguments[0]);
                 _wide = false;
@@ -124,11 +130,11 @@ namespace Blazor.AutoGen.Generator
             var parts = new List<string?>
             {
                 Str(model.RouteName + "." + method.Name), Str(method.HttpMethod), "() => " + url,
-                inQuery ? "null" : "() => " + (writesWide ? "$stringify" : "JSON.stringify") + "({ " + string.Join(", ", body) + " })",
+                inQuery ? "null" : "() => " + (files.Count > 0 ? "$form([" + string.Join(", ", files) + "], " : "") + (writesWide ? "$stringify" : "JSON.stringify") + "({ " + string.Join(", ", body) + " })" + (files.Count > 0 ? ")" : ""),
                 RemoteExceptions(inv), read ?? "null", token,
             };
             if (token is null) parts.RemoveAt(parts.Count - 1);
-            return "(" + string.Join(", ", new[] { "$s" }.Concat(names)) + ") => ($self($s), " + (method.Kind == ReturnKind.AsyncEnumerable ? "$remoteItems(" : "$remote(") + string.Join(", ", parts) + ")" + ")";
+            return "(" + string.Join(", ", new[] { "$s" }.Concat(names)) + ") => ($self($s), " + (method.Kind == ReturnKind.AsyncEnumerable ? "$remoteItems(" : method.StreamResult ? "$remoteBytes(" + (method.FileResult ? "true, " : "false, ") : "$remote(") + string.Join(", ", parts) + ")" + ")";
         }
 
         // The interface as its own project compiled it: its routes come from that project's name rules (RemoteConvention).

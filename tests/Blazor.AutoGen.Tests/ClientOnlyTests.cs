@@ -924,20 +924,20 @@ public sealed class ClientOnlyTests
         Assert.Contains(diagnostics, d => d.Id == "BAG031" && d.GetMessage().Contains("named 'Ns.Ui'"));
     }
 
-    // Values of object, an interface or a type parameter don't carry their .NET type: equality, patterns, casts that check
-    // the type and finding such items are build errors. Null tests and boxing are fine.
+    // Values held as object say their .NET type (see Objects_run_as_in_dotnet), but not which box they are in: == of two, and
+    // finding such items, are build errors. Null tests, patterns, casts and boxing are fine.
     [Theory]
     [InlineData("object a = 5, b = 5; return a == b ? 1 : 0;", true)]
     [InlineData("IComparable<int> a = 5, b = 5; return a != b ? 1 : 0;", true)]
     [InlineData("ValueType a = 5, b = 5; return a == b ? 1 : 0;", true)]
     [InlineData("var l = new List<object> { 1.0 }; return l.Contains(1) ? 1 : 0;", true)]
     [InlineData("var l = new List<object> { 1.0 }; return l.IndexOf(1);", true)]
-    [InlineData("object o = 1.0; return o is 1 ? 1 : 0;", true)]
-    [InlineData("object o = 1.0; return o is > 0 ? 1 : 0;", true)]
-    [InlineData("object o = 1.0; return o switch { 1 => 1, _ => 0 };", true)]
-    [InlineData("object o = 1.0; switch (o) { case 1: return 1; } return 0;", true)]
-    [InlineData("object o = 1.5; return (int)o;", true)]
-    [InlineData("object o = 7; return ((string)o).Length;", true)]
+    [InlineData("object o = 1.0; return o is 1 ? 1 : 0;", false)]
+    [InlineData("object o = 1.0; return o is > 0 ? 1 : 0;", false)]
+    [InlineData("object o = 1.0; return o switch { 1 => 1, _ => 0 };", false)]
+    [InlineData("object o = 1.0; switch (o) { case 1: return 1; } return 0;", false)]
+    [InlineData("object o = 1.5; return (int)o;", false)]
+    [InlineData("object o = 7; return ((string)o).Length;", false)]
     [InlineData("Base b = new Other(); return ((Der)b).Y;", false)]
     [InlineData("var l = new List<Base> { new Other() }; var n = 0; foreach (Der d in l) n += d.Y; return n;", false)] // (it throws, as .NET does)
     [InlineData("object[] a = new string[1]; return a.Length;", true)]
@@ -963,7 +963,7 @@ public sealed class ClientOnlyTests
             """.Replace("BODY", body);
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.Server), out var output, out var diagnostics);
         Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && !d.Id.StartsWith("BAG", StringComparison.Ordinal)));
-        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("carry") || d.GetMessage().Contains("[Flags]") || d.GetMessage().Contains("covariance"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && (d.GetMessage().Contains("carry") || d.GetMessage().Contains("whether it's the very same object") || d.GetMessage().Contains("[Flags]") || d.GetMessage().Contains("covariance"))), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
     }
 
     // throw; rethrows the exception caught, even after the catch assigns its variable.
@@ -1582,11 +1582,11 @@ public sealed class ClientOnlyTests
     [InlineData("Dictionary<string, string> V", false, false)]
     [InlineData("IReadOnlyDictionary<string, string> V", false, false)]
     [InlineData("System.Text.Json.JsonElement V", false, true)]
-    [InlineData("byte[] V", true, true)]
-    [InlineData("List<byte[]> V", true, true)]
-    [InlineData("HashSet<int> V", true, true)]
-    [InlineData("ISet<int> V", true, true)]
-    [InlineData("Stack<int> V", true, true)]
+    [InlineData("byte[] V", false, false)]
+    [InlineData("List<byte[]> V", false, false)]
+    [InlineData("HashSet<int> V", false, false)]
+    [InlineData("ISet<int> V", false, false)]
+    [InlineData("Stack<int> V", false, false)]
     [InlineData("Items V", true, true)]
     [InlineData("Big V", true, true)]
     [InlineData("Named V", true, true)]
@@ -1630,31 +1630,32 @@ public sealed class ClientOnlyTests
     [InlineData("var l = new List<Plain2> { new DerPlain2() }; return l.Contains(new Plain2()) ? 1 : 0;", true)]
     [InlineData("var s = 0; foreach (byte b in new[] { 300 }) s += b; return s;", true)]
     [InlineData("int?[] a = { 1 }; var s = 0; foreach (int x in a) s += x; return s;", true)]
-    [InlineData("_ = Http.GetJson<Poly>(\"/u\"); return 0;", true)]
-    [InlineData("_ = Http.PostJson(\"/u\", new Conv()); return 0;", true)]
+    [InlineData("_ = Http.GetJson<Poly>(\"/u\"); return 0;", false)]
+    [InlineData("_ = Http.PostJson(\"/u\", new Conv()); return 0;", false)]
     [InlineData("_ = Http.GetJson<Inc>(\"/u\"); return 0;", true)]
     [InlineData("_ = Http.PostJson(\"/u\", new NumName()); return 0;", true)]
     [InlineData("_ = Http.GetJson<List<Strict>>(\"/u\"); return 0;", true)]
-    [InlineData("_ = Http.GetJson<Cs>(\"/u\"); return 0;", true)]
+    [InlineData("_ = Http.GetJson<Cs>(\"/u\"); return 0;", false)]
     [InlineData("var a = new { X = 1, x = 2 }; return a.X;", true)]
     [InlineData("var a = new { URL = 1, Url = 2 }; return a.URL;", true)]
     [InlineData("var a = new { X = 1, Y = 2 }; return a.X;", false)]
     [InlineData("Shape s = new Tri(); return s.Sides switch { 1 => 1, _ => 0 };", false)]
     [InlineData("Shape s = new Tri(); var n = s.Sides; return n switch { 1 => 1, _ => 0 };", false)]
     [InlineData("Animal a = new Dog { X = 2 }; var b = a with { X = 1 }; return b.X;", false)]
-    [InlineData("var h = (Half)1.1; return 0;", true)]
-    [InlineData("Int128 x = 3; return (int)x;", true)]
-    [InlineData("_ = Http.GetJson<List<Cs>>(\"/u\"); return 0;", true)]
-    [InlineData("_ = Http.GetJson<G1>(\"/u\"); return 0;", true)]
-    [InlineData("_ = Http.PostJson(\"/u\", new F2()); return 0;", true)]
-    [InlineData("_ = Http.PostJson(\"/u\", new F3()); return 0;", true)]
-    [InlineData("_ = Http.PostJson(\"/u\", new List<Cs> { Cs.Blue }); return 0;", true)]
-    [InlineData("_ = Http.PostJson(\"/u\", Cs.Blue); return 0;", true)]
+    [InlineData("var h = (Half)1.1; return 0;", false)]
+    [InlineData("Int128 x = 3; return (int)x;", false)]
+    [InlineData("var c = new System.Numerics.Complex(1, 2); return 0;", true)]
+    [InlineData("_ = Http.GetJson<List<Cs>>(\"/u\"); return 0;", false)]
+    [InlineData("_ = Http.GetJson<G1>(\"/u\"); return 0;", false)]
+    [InlineData("_ = Http.PostJson(\"/u\", new F2()); return 0;", false)]
+    [InlineData("_ = Http.PostJson(\"/u\", new F3()); return 0;", false)]
+    [InlineData("_ = Http.PostJson(\"/u\", new List<Cs> { Cs.Blue }); return 0;", false)]
+    [InlineData("_ = Http.PostJson(\"/u\", Cs.Blue); return 0;", false)]
     [InlineData("_ = Http.PostJson(\"/u\", new F1 { X = 1 }); return 0;", true)]
     [InlineData("_ = Http.PostJson(\"/u\", new List<Co> { Co.Blue }); return 0;", false)]
     [InlineData("_ = Http.PostJson(\"/u\", new Plain()); return 0;", false)]
-    [InlineData("object o = 1.5; _ = Http.PostJson(\"/u\", o); return 0;", true)]
-    [InlineData("Ba b = new De(); _ = Http.PostJson(\"/u\", b); return 0;", true)]
+    [InlineData("object o = 1.5; _ = Http.PostJson(\"/u\", o); return 0;", false)]
+    [InlineData("Ba b = new De(); _ = Http.PostJson(\"/u\", b); return 0;", false)]
     [InlineData("_ = Http.PostJson(\"/u\", new H1()); return 0;", true)]
     [InlineData("_ = Http.GetJson<H1>(\"/u\"); return 0;", true)]
     [InlineData("_ = Http.GetJson<object>(\"/u\"); return 0;", true)]
@@ -2061,11 +2062,8 @@ public sealed class ClientOnlyTests
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(nint id) { } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.OfType<int>(a).Count(); }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M() => System.Environment.MachineName; }")]
-    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(object o) { if (o is string s) { } } }")]
-    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static void M() { using var x = new System.IO.MemoryStream(); } }")]
     [InlineData("BAG032", "public enum E { A, B = 0 } [ClientOnly] public static partial class Ui { public static string M(E e) => $\"{e}\"; }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(double d) => $\"{d:C}\"; }")]
-    [InlineData("BAG032", "public class A { } public class B : A { } [ClientOnly] public static partial class Ui { private static string? M(object a) => a as string; }")]
     [InlineData("BAG033", "public class Dto { } [ClientOnly] public static partial class Ui { public static void M(Dto d) { } }")]
     public void Reports_what_cant_run_in_the_browser(string id, string source)
     {
@@ -2080,9 +2078,7 @@ public sealed class ClientOnlyTests
     // The methods are private so the only diagnostics are about the call (a public one could also get BAG033).
     [Theory]
     [InlineData("isn't [Remote]: only the server", "public interface IProducts { [Remote] Task<int> CountAsync(); Task<int> OtherAsync(); } [ClientOnly] public static partial class Ui { private static Task<int> M(IProducts p) => p.OtherAsync(); }")]
-    [InlineData("gives a .NET stream", "[Remote] public interface IProducts { Task<System.IO.Stream> CountAsync(); } [ClientOnly] public static partial class Ui { private static async Task M(IProducts p) { await p.CountAsync(); } }")]
-    [InlineData("takes a .NET stream or file", "[Remote] public interface IProducts { Task CountAsync(System.IO.Stream s); } [ClientOnly] public static partial class Ui { private static Task M(IProducts p) => p.CountAsync(null!); }")]
-    [InlineData("byte[] is base64", "[Remote] public interface IProducts { Task<byte[]> CountAsync(); } [ClientOnly] public static partial class Ui { private static async Task M(IProducts p) { await p.CountAsync(); } }")]
+    [InlineData("takes an IBrowserFile", "[Remote] public interface IProducts { Task CountAsync(Microsoft.AspNetCore.Components.Forms.IBrowserFile s); } [ClientOnly] public static partial class Ui { private static Task M(IProducts p) => p.CountAsync(null!); }")]
     [InlineData("no class of this app that the browser can make implements 'IClock.Now'", "public interface IClock { int Now(); } [ClientOnly] public static partial class Ui { private static int M(IClock c) => c.Now(); }")]
     [InlineData("runs on the server", "[Remote] public interface IProducts { Task<int> CountAsync(); } public class Products : IProducts { public Task<int> CountAsync() => Task.FromResult(1); } [ClientOnly] public static partial class Ui { private static Task<int> M(Products p) => p.CountAsync(); }")]
     [InlineData("isn't plain data", "[Remote] public interface IProducts { Task<int> CountAsync(); } public class Products : IProducts { public Task<int> CountAsync() => Task.FromResult(1); } [ClientOnly] public static partial class Ui { private static void M() { var p = new Products(); } }")]
@@ -2182,7 +2178,7 @@ public sealed class ClientOnlyTests
     [Fact]
     public void Every_problem_in_a_method_is_reported_at_its_own_place()
     {
-        var source = Usings + "[ClientOnly] public static partial class Ui { public static void M(string t) { var a = System.Environment.MachineName; object o = t; var b = o is string s; } }";
+        var source = Usings + "[ClientOnly] public static partial class Ui { public static void M(string t) { var a = System.Environment.MachineName; object o = t; var b = o.GetHashCode(); } }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(source, ProjectKind.BlazorWasm), out var output, out var diagnostics);
         Assert.Equal(2, diagnostics.Count(d => d.Id == "BAG032"));
         Assert.Contains(diagnostics, d => d.GetMessage().Contains("System.Environment.MachineName"));
@@ -2542,11 +2538,9 @@ public sealed class ClientOnlyTests
 
     [Theory]
     [InlineData("the options must be written here", "public class P { public int A { get; set; } } [ClientOnly] public static partial class Ui { private static string M(P p, System.Text.Json.JsonSerializerOptions o) => System.Text.Json.JsonSerializer.Serialize(p, o); }")]
-    [InlineData("'object' can't be sent from the browser", "[ClientOnly] public static partial class Ui { private static string M(object p) => System.Text.Json.JsonSerializer.Serialize(p); }")]
     [InlineData("Serialize(value) and Deserialize<T>(text), with or without options, have", "[ClientOnly] public static partial class Ui { private static string M(int p) => System.Text.Json.JsonSerializer.Serialize(p, typeof(int)); }")]
-    [InlineData("joining object items isn't supported", "[ClientOnly] public static partial class Ui { private static string M(object[] items) => string.Join(\",\", items); }")]
     [InlineData("case NaN never matches", "[ClientOnly] public static partial class Ui { private static int M(double d) { switch (d) { case double.NaN: return 1; default: return 0; } } }")]
-    [InlineData("travels as its enum's names", "[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))] public enum Color { Red } public class P { public Color C { get; set; } } [ClientOnly] public static partial class Ui { private static bool M(P p) => p.C == Color.Red; }")]
+    [InlineData("uses its parameter 'o', which a converter doesn't get in the browser", "public class Cn : System.Text.Json.Serialization.JsonConverter<int> { public override int Read(ref System.Text.Json.Utf8JsonReader r, System.Type t, System.Text.Json.JsonSerializerOptions o) => o.MaxDepth; public override void Write(System.Text.Json.Utf8JsonWriter w, int v, System.Text.Json.JsonSerializerOptions o) => w.WriteNumberValue(v); } public class P { [System.Text.Json.Serialization.JsonConverter(typeof(Cn))] public int C { get; set; } } [ClientOnly] public static partial class Ui { private static P M(string s) => System.Text.Json.JsonSerializer.Deserialize<P>(s)!; }")]
     [InlineData("default message this translator doesn't know", "[ClientOnly] public static partial class Ui { private static void M() => throw new System.Net.Http.HttpRequestException(); }")]
     public void Exceptions_dotnet_code_makes_fail_the_build(string reason, string source)
     {

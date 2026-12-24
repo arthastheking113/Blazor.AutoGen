@@ -14,16 +14,17 @@ namespace Blazor.AutoGen.Generator
         /// <summary>The path of these types' code. (No project has this name.)</summary>
         internal const string Project = "*framework";
 
-        private const string Usings = "#nullable enable\nusing System;\nusing System.Collections;\nusing System.Collections.Generic;\nusing Blazor.AutoGen.Browser;\n";
+        private const string Usings = "#nullable enable\nusing System;\nusing System.Collections;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Collections.Immutable;\nusing System.Text;\nusing System.Threading;\nusing System.Threading.Tasks;\nusing Blazor.AutoGen.Browser;\n";
 
         /// <summary>The types named in these texts, a build's messages: what the code needs of this.</summary>
         public static IEnumerable<string> Named(IEnumerable<string> texts)
         {
             var all = string.Join("\n", texts);
-            return Types.Where(t => t.Value.Asked.Any(name => all.Contains(name))).Select(t => t.Key);
+            return Types.Concat(ClientTypes.Types).Concat(ClientNumbers.Types).Concat(ClientMembers.Types).Where(t => t.Value.Asked.Any(name => all.Contains(name))).Select(t => t.Key);
         }
 
-        public static string Code(string type) => Usings + Types[type].Code;
+        public static string Code(string type) => Types.TryGetValue(type, out var whole) || ClientTypes.Types.TryGetValue(type, out whole) || ClientNumbers.Types.TryGetValue(type, out whole) ? Usings + whole.Code
+            : Usings + "namespace " + ClientMembers.Namespace + "\n{\n" + ClientMembers.Types[type].Code + "\n}\n";
 
         private static readonly Dictionary<string, (string[] Asked, string Code)> Types = new(StringComparer.Ordinal)
         {
@@ -210,6 +211,8 @@ namespace Blazor.AutoGen.Generator
                         private readonly IComparer<TKey> _comparer;
                         private int _version;
                         public SortedList() { _comparer = Comparer<TKey>.Default; }
+                        public SortedList(IDictionary<TKey, TValue> dictionary) { ArgumentNullException.ThrowIfNull(dictionary); _comparer = Comparer<TKey>.Default; foreach (var pair in dictionary) Add(pair.Key, pair.Value); }
+                        public SortedList(IDictionary<TKey, TValue> dictionary, IComparer<TKey>? comparer) { ArgumentNullException.ThrowIfNull(dictionary); _comparer = comparer ?? Comparer<TKey>.Default; foreach (var pair in dictionary) Add(pair.Key, pair.Value); }
                         public SortedList(int capacity) { if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity), capacity, $"capacity ('{capacity}') must be a non-negative value."); _comparer = Comparer<TKey>.Default; }
                         public SortedList(IComparer<TKey>? comparer) { _comparer = comparer ?? Comparer<TKey>.Default; }
                         public int Count => _keys.Count;
