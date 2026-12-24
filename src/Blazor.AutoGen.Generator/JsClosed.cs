@@ -57,6 +57,68 @@ namespace Blazor.AutoGen.Generator
             finally { _closed = saved; }
         }
 
+        /// <summary>A partial method without a body, whose calls C# drops.</summary>
+        public static bool Dropped(IMethodSymbol m) => m.OriginalDefinition is { IsPartialDefinition: true, PartialImplementationPart: null, ReturnsVoid: true } d
+            && d.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<MethodDeclarationSyntax>().Any(x => !x.Modifiers.Any(k => k.Kind() is SyntaxKind.PublicKeyword or SyntaxKind.PrivateKeyword or SyntaxKind.InternalKeyword or SyntaxKind.ProtectedKeyword));
+
+        // A local function by its name in the script: a generic one's for the types it's used with here.
+        private string LocalFunction(IMethodSymbol m, SyntaxNode node)
+        {
+            if (!m.IsGenericMethod) return Name(m.Name);
+            var given = m.TypeArguments.Select(Closed).ToList();
+            if (given.Any(t => Depth(t) > 10)) return Error(node, $"'{m.Name}' calls itself with ever more types; JavaScript would need one of each");
+            var sets = LocalSets(node)[m.OriginalDefinition];
+            var i = sets.FindIndex(s => s.SequenceEqual(given, SymbolEqualityComparer.Default));
+            return i < 0 ? Error(node, "the types this generic local function is called with can't be told") : LocalFunctionName(m, i, sets.Count);
+        }
+
+        private static string LocalFunctionName(IMethodSymbol m, int i, int count) => count == 1 ? Name(m.Name) : m.Name + "$" + (i + 1);
+
+        private static Dictionary<ISymbol, ITypeSymbol> With(Dictionary<ISymbol, ITypeSymbol> closed, IMethodSymbol m, IReadOnlyList<ITypeSymbol> given)
+        {
+            var map = new Dictionary<ISymbol, ITypeSymbol>(closed, SymbolEqualityComparer.Default);
+            for (var i = 0; i < given.Count; i++) map[m.OriginalDefinition.TypeParameters[i]] = given[i];
+            return map;
+        }
+
+        private readonly Dictionary<string, Dictionary<ISymbol, List<List<ITypeSymbol>>>> _localSets = new(StringComparer.Ordinal);
+
+        // The types each generic local function around here is called with, in the member that has it: by its other code, and by the
+        // functions themselves, for each set of theirs.
+        private Dictionary<ISymbol, List<List<ITypeSymbol>>> LocalSets(SyntaxNode at)
+        {
+            var member = at.Ancestors().OfType<MemberDeclarationSyntax>().First();
+            var given = _closed.Where(x => x.Key.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.LocalFunction }).ToDictionary(x => x.Key, x => x.Value, SymbolEqualityComparer.Default);
+            var key = _compilation.SyntaxTrees.TakeWhile(t => t != member.SyntaxTree).Count() + ":" + member.SpanStart + ":" + string.Join(",", given.Select(x => x.Key.Name + "=" + TypeText(x.Value)).OrderBy(x => x, StringComparer.Ordinal));
+            if (_localSets.TryGetValue(key, out var known)) return known;
+            var found = _localSets[key] = new Dictionary<ISymbol, List<List<ITypeSymbol>>>(SymbolEqualityComparer.Default);
+            var model = Model(member.SyntaxTree);
+            foreach (var f in member.DescendantNodes().OfType<LocalFunctionStatementSyntax>().Where(f => f.TypeParameterList is not null)) found[model.GetDeclaredSymbol(f, _ct)!] = new();
+            var uses = member.DescendantNodes().OfType<SimpleNameSyntax>().Where(n => found.Keys.Any(f => f.Name == n.Identifier.ValueText))
+                .Select(n => (Node: n, Method: model.GetSymbolInfo(n, _ct).Symbol as IMethodSymbol)).Where(x => x.Method is { MethodKind: MethodKind.LocalFunction, IsGenericMethod: true }).ToList();
+            var saved = _closed;
+            for (var more = true; more;)
+            {
+                more = false;
+                foreach (var (node, method) in uses)
+                {
+                    IEnumerable<Dictionary<ISymbol, ITypeSymbol>> within = new[] { given };
+                    foreach (var f in node.Ancestors().OfType<LocalFunctionStatementSyntax>().Where(f => f.TypeParameterList is not null))
+                        if (model.GetDeclaredSymbol(f, _ct) is IMethodSymbol around) within = within.SelectMany(w => found[around].ToList().Select(s => With(w, around, s))).ToList();
+                    foreach (var map in within.ToList())
+                    {
+                        _closed = map;
+                        var types = method!.TypeArguments.Select(Closed).ToList();
+                        if (types.Any(t => Depth(t) > 10) || found[method.OriginalDefinition].Any(s => s.SequenceEqual(types, SymbolEqualityComparer.Default))) continue;
+                        found[method.OriginalDefinition].Add(types);
+                        more = true;
+                    }
+                }
+            }
+            _closed = saved;
+            return found;
+        }
+
         // A member as its closed type has it: what's found out about a generic type's holds for these types only.
         private ISymbol AsClosed(ISymbol member) => member.ContainingType is { IsGenericType: true } type && Closed(type) is INamedTypeSymbol closed
             ? closed.GetMembers(member.Name).FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, member.OriginalDefinition)) ?? member : member.OriginalDefinition;
@@ -131,6 +193,23 @@ namespace Blazor.AutoGen.Generator
         // EqualityComparer<T>.Default.Equals(a, b). Null for another call.
         private string? DefaultComparer(IMethodSymbol m, InvocationExpressionSyntax inv)
         {
+            // object.Equals(a, b) of two values of one type is what that type's equality is.
+            if (m is { Name: "Equals", IsStatic: true, Parameters.Length: 2, ContainingType.SpecialType: SpecialType.System_Object })
+            {
+                var pair = inv.ArgumentList.Arguments;
+                if (pair.Any(a => a.NameColon is not null) || _model.GetTypeInfo(pair[0].Expression, _ct).Type is not { } left || _model.GetTypeInfo(pair[1].Expression, _ct).Type is not { } right) return null;
+                (left, right) = (Closed(left), Closed(right));
+                if (left.SpecialType == SpecialType.System_Object || !SymbolEqualityComparer.Default.Equals(Underlying(left), Underlying(right))) return Error(inv, "object.Equals works here on two values of one type (a value of object doesn't carry its .NET type)");
+                var (by, not) = Equality(Underlying(left)!);
+                return not is not null ? Error(inv, not) : "(($a, $b) => $a == null || $b == null ? $a == $b : " + (by is null ? "$qSame($a, $b)" : "(($k) => $k($a) === $k($b))(" + by + ")") + ")(" + Expr(pair[0].Expression) + ", " + Expr(pair[1].Expression) + ")";
+            }
+            // a.Equals(b) of two T's: as what T stands for is equal.
+            if (m is { Name: "Equals", IsStatic: false, Parameters.Length: 1 } && inv.Expression is MemberAccessExpressionSyntax { Expression: var of } && _model.GetTypeInfo(of, _ct).Type is ITypeParameterSymbol open && Closed(open) is var known and not ITypeParameterSymbol
+                && !IsNullable(known) && SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(inv.ArgumentList.Arguments[0].Expression, _ct).Type, open))
+            {
+                var (value, unequal) = Equality(known);
+                return unequal is not null ? Error(inv, unequal) : "(($a, $b) => $b != null && " + (value is null ? "$qSame($a, $b)" : "(($k) => $k($a) === $k($b))(" + value + ")") + ")($self(" + Expr(of) + "), " + Expr(inv.ArgumentList.Arguments[0].Expression) + ")";
+            }
             if (m.Name != "Equals" || m.Parameters.Length != 2 || m.ContainingType.OriginalDefinition.ToDisplayString() != "System.Collections.Generic.EqualityComparer<T>"
                 || inv.Expression is not MemberAccessExpressionSyntax { Expression: var comparer } || _model.GetSymbolInfo(comparer, _ct).Symbol is not IPropertySymbol { Name: "Default" }) return null;
             var (key, why) = Equality(Underlying(m.ContainingType.TypeArguments[0])!);

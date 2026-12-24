@@ -24,7 +24,7 @@ namespace Blazor.AutoGen.Generator
         // The function that gives equal values of a type one key, and the one that orders them, for the types whose values are
         // objects of the script's own; null for those JavaScript compares as they are.
         private static string? OwnKey(ITypeSymbol? t) => IsDecimalType(t) ? "$dkey" : TimeOf(t) switch { Time.DateTime => "$dtKey", Time.Offset => "$doKey", _ => null };
-        private string? OwnOrder(ITypeSymbol? t) => IsTuple(t) && !IsNullable(t) ? TupleOrder(t!) : OwnCompare(t) is { } own ? own : IsString(t) ? "$collate" : IsDecimalType(t) ? "$dcmp" : TimeOf(t) switch { Time.DateTime => "$dtCmp", Time.Offset => "$doCmp", _ => null };
+        private string? OwnOrder(ITypeSymbol? of) => (of is null ? null : Closed(of)) is var t && IsTuple(t) && !IsNullable(t) ? TupleOrder(t!) : OwnCompare(t) is { } own ? own : IsString(t) ? "$collate" : IsDecimalType(t) ? "$dcmp" : TimeOf(t) switch { Time.DateTime => "$dtCmp", Time.Offset => "$doCmp", _ => null };
 
         // (a, b), by a, then b: as ValueTuple compares, each by its type's own order.
         private string TupleOrder(ITypeSymbol t) => "(($a, $b) => " + string.Join(" || ", Elements(t).Select(f => (OwnOrder(f.Type) ?? "$compare") + "($a." + ItemName(f) + ", $b." + ItemName(f) + ")")) + ")";
@@ -125,7 +125,7 @@ namespace Blazor.AutoGen.Generator
                 return m.Name == "Parse" ? "$tsParse(" + Expr(spanText) + ", " + by + ")" : "$tryParse($tsParse, " + Expr(spanText) + ", " + by + (OutTarget(ArgumentSyntaxFor(operation, m.Parameters.Length - 1), inv) is { Length: > 0 } given ? given : ", undefined") + ", 0n)";
             }
             if (m.Name is "Parse" or "TryParse")
-                return Error(inv, $"{name}.{m.Name} takes a text in many forms, which JavaScript can't read as .NET does; say its format: {name}.{m.Name}Exact(s, \"yyyy-MM-dd\", CultureInfo.InvariantCulture{(m.Name == "TryParse" ? ", DateTimeStyles.None, out var d" : "")})");
+                return Error(inv, $"{name}.{m.Name} takes a text in many forms, which JavaScript can't read as .NET does; say its format: {name}.{m.Name}Exact(s, \"{(t == Time.Clock ? "HH:mm" : t == Time.Offset ? "yyyy-MM-ddTHH:mm:sszzz" : "yyyy-MM-dd")}\", CultureInfo.InvariantCulture{(m.Name == "TryParse" ? ", DateTimeStyles.None, out var d" : "")})");
             if (m.Name is not ("ParseExact" or "TryParseExact")) return null;
             if (t == Time.Span) return Error(inv, "TimeSpan.ParseExact isn't supported; read its numbers, and make it with new TimeSpan(...)");
             if ((Argument("style") ?? Argument("styles")) is { } style && _model.GetConstantValue(style, _ct) is not { HasValue: true, Value: 0 }) return Error(style, "only DateTimeStyles.None is supported here");

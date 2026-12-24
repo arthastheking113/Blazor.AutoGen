@@ -904,4 +904,58 @@ public sealed class ClientOnlyAuditTests
         Driver().RunGeneratorsAndUpdateCompilation(Compile("public class Other { }", ProjectKind.Server), out var none, out _);
         Assert.Null(none.GetTypeByMetadataName("BlazorAutoGenScripts"));
     }
+
+    // An app and a library it references as a DLL, each a file (or more) of C# with its own compiler options.
+    private static (Compilation Output, List<string> Refused) TwoProjects(string[] library, string app, bool checks = false)
+    {
+        var one = (CSharpCompilation)Compile(library[0], ProjectKind.PlainClient, name: "Library");
+        one = one.AddSyntaxTrees(library.Skip(1).Select((s, i) => CSharpSyntaxTree.ParseText(s, (CSharpParseOptions)one.SyntaxTrees[0].Options, path: "More" + i + ".cs")));
+        if (checks) one = one.WithOptions(one.Options.WithOverflowChecks(true));
+        Driver().RunGeneratorsAndUpdateCompilation(one, out var compiled, out _);
+        using var image = new MemoryStream();
+        var emitted = compiled.Emit(image);
+        Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app, ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Id == "CS8785"); // (the generator threw)
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        return (output, diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.GetMessage()).ToList());
+    }
+
+    private static string App(string body) => "[ClientOnly] public static partial class Ui { public static string Run() { " + body + " } }";
+
+    [Theory]
+    [InlineData("checked arithmetic", "public static class A { public static int F(int a) => a + 1; public static int G(int a) => unchecked(a + 1); public static byte B(int a) => (byte)a; public static double D(double a) => a + 1; }",
+        "var s = \"\" + A.G(int.MaxValue) + A.D(1.5); try { s += A.F(int.MaxValue); } catch (OverflowException) { s += \"ovf\"; } try { s += A.B(300); } catch (OverflowException) { s += \"ovf\"; } return s;", "-21474836482.5ovfovf", true)]
+    [InlineData("usings in a namespace", "namespace N { using T = System.Text.StringBuilder; public static class A { public static string F() => new T(\"a\").Append(1).ToString(); } }", "return N.A.F();", "a1", false)]
+    [InlineData("only constants", "internal static class K { internal const int Max = 7; internal static readonly string Name = \"n\"; } public static class A { public static string F() => K.Max + K.Name; }", "return A.F();", "7n", false)]
+    [InlineData("a static of another's", "public static class A { public static string V { get; set; } = \"v\"; public static string F() => V; }", "A.V = \"w\"; return A.F();", "w", false)]
+    public void Another_projects_code_runs_as_it_was_compiled(string what, string library, string body, string expected, bool checks)
+    {
+        var (output, refused) = TwoProjects([library], App(body), checks);
+        Assert.True(refused.Count == 0, what + ": " + string.Join("\n", refused));
+        if (InNode(Bundle(output), "Ui") is { } text) Assert.Equal(expected, text);
+    }
+
+    // C# never mixes these up: each project sees its own. A script made of both would.
+    [Theory]
+    [InlineData("'Guard', and another project here has a type of that name", "internal static class Guard { internal static int Pos(this int x) => x < 0 ? 0 : x; } public static class A { public static int F(int x) => x.Pos(); }",
+        "internal static class Guard { internal static int Pos(this int x) => x < 0 ? -100 : x; } ", "return \"\" + A.F(-1) + (-1).Pos();")]
+    [InlineData("has an overload internal to 'Library'", "public static class A { public static string F(object x) => \"o\"; internal static string F(string x) => \"s\"; }", "", "return A.F(\"x\");")]
+    [InlineData("nothing in the browser sets 'A.V'", "public static class A { public static string V { get; set; } = \"v\"; public static string F() => V; }", "", "return A.F();")]
+    [InlineData("'System.IO.File.Delete' has no JavaScript equivalent", "public static class A { public static string F(string x) { System.IO.File.Delete(x); return x; } }", "", "return A.F(\"x\");")]
+    public void Another_projects_code_that_would_be_another_here_is_refused(string reason, string library, string types, string body)
+    {
+        var (_, refused) = TwoProjects([library], types + App(body));
+        Assert.Contains(refused, r => r.Contains(reason));
+    }
+
+    // Its declaration has no code: the attribute is all there is. (Here with one, which these compilers need.)
+    [Fact]
+    public void Generated_regular_expressions_can_be_properties()
+    {
+        const string types = "public static class Rx { [System.Text.RegularExpressions.GeneratedRegex(\"^b+$\", System.Text.RegularExpressions.RegexOptions.IgnoreCase)] public static System.Text.RegularExpressions.Regex Bs => null!; } ";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types + App("return \"\" + Rx.Bs.IsMatch(\"bB\") + Rx.Bs.IsMatch(\"a\");"), ProjectKind.Server), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        if (InNode(Bundle(output), "Ui") is { } text) Assert.Equal("TrueFalse", text);
+    }
 }

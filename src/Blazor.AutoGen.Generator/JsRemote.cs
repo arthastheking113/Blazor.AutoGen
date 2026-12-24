@@ -28,6 +28,43 @@ namespace Blazor.AutoGen.Generator
                 _ => ((ExpressionSyntax?)null, (ITypeSymbol?)null),
             };
             if (on is null || Closed(on) is not INamedTypeSymbol service || !IsRemoteClient(service)) return null;
+            string? self;
+            if (receiver is not null) self = Expr(receiver);
+            else (self, _guard) = (_binding, true);
+            var args = Arguments(operation, inv);
+            // (It may be the client of an interface that derives from this one, which has endpoints of its own.)
+            var ways = new List<string>();
+            var each = new[] { service }.Concat(RemoteClients().Where(c => !SymbolEqualityComparer.Default.Equals(c, service) && c.AllInterfaces.Contains(service, SymbolEqualityComparer.Default))).ToList();
+            foreach (var c in each)
+                if (RemoteFunction(c, m, inv) is { } way) ways.Add(each.Count == 1 ? way : Str(Tag(c)) + ": " + way);
+                else return "undefined";
+            return each.Count == 1 ? "(" + ways[0] + ")(" + string.Join(", ", new[] { self }.Concat(args)) + ")"
+                : "$virtual({ " + string.Join(", ", ways) + " }, " + string.Join(", ", new[] { "$client(" + self + ")" }.Concat(args)) + ")";
+        }
+
+        // The [Remote] interfaces whose clients a script can be given: those the [ClientOnly] methods take.
+        private List<INamedTypeSymbol> RemoteClients() => _remoteClients ??= new[] { _compilation.Assembly }
+            .Concat(_compilation.SourceModule.ReferencedAssemblySymbols.Where(a => !a.Name.StartsWith("System", StringComparison.Ordinal) && !a.Name.StartsWith("Microsoft", StringComparison.Ordinal) && a.Name is not ("mscorlib" or "netstandard")))
+            .SelectMany(a => RemotesTaken.GetValue(a, x => AllTypes(x.GlobalNamespace).Where(IsClientOnly).SelectMany(t => t.GetMembers().OfType<IMethodSymbol>()).SelectMany(m => m.Parameters).Select(p => p.Type)
+                .Where(IsRemoteClient).Select(t => (INamedTypeSymbol)t.WithNullableAnnotation(NullableAnnotation.None)).ToList()))
+            .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToList();
+
+        private List<INamedTypeSymbol>? _remoteClients;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, List<INamedTypeSymbol>> RemotesTaken = new();
+
+        /// <summary>What a script has for a [Remote] interface's client: its name, as JavaScript.</summary>
+        public static string ClientValue(ITypeSymbol service) => "'" + ClrTypeName(service).Replace("\\", "\\\\").Replace("'", "\\'") + "'";
+
+        // The request a [Remote] interface's method is, as a function of the client and the arguments; null when reported.
+        private string? RemoteFunction(INamedTypeSymbol service, IMethodSymbol m, SyntaxNode inv)
+        {
+            var before = _diagnostics.Count;
+            var made = RemoteFunctionCore(service, m, inv);
+            return _diagnostics.Count > before ? null : made;
+        }
+
+        private string RemoteFunctionCore(INamedTypeSymbol service, IMethodSymbol m, SyntaxNode inv)
+        {
             var name = $"'{service.Name}.{m.Name}'";
             if (Compiled(service) is not { } declared || RemoteGenerator.Build(declared, false, _ct) is not { HasErrors: false } built) return Error(inv, $"'{service.Name}' has errors of its own (see them)");
             var model = Routes.Finish(built);
@@ -40,11 +77,7 @@ namespace Blazor.AutoGen.Generator
             if (method.StreamResult) return Error(inv, $"{name} gives a .NET stream, which isn't in the browser; link to its address, or read it with Http.Fetch(url)");
             if (method.Parameters.Any(p => p.File is not null)) return Error(inv, $"{name} takes a .NET stream or file, which isn't in the browser");
 
-            string? self;
-            if (receiver is not null) self = Expr(receiver);
-            else (self, _guard) = (_binding, true);
-            var args = Arguments(operation, inv);
-            var names = args.Select((_, i) => "$" + i).ToList();
+            var names = m.Parameters.Select((_, i) => "$" + i).ToList();
             var (query, body, token) = (new List<string>(), new List<string>(), (string?)null);
             var texts = new Dictionary<string, string>(StringComparer.Ordinal);
             var wide = _wide;
@@ -57,7 +90,7 @@ namespace Blazor.AutoGen.Generator
                 var plain = p.Name.TrimStart('@');
                 if (p.IsCancellationToken)
                 {
-                    if (operation.Arguments.Any(a => a.Parameter?.Ordinal == i && a.ArgumentKind == ArgumentKind.Explicit)) token = names[i];
+                    token = names[i]; // (none: null)
                 }
                 else if (p.InRoute) texts[p.Name] = WireText(type, names[i], inv);
                 else if (inQuery)
@@ -94,8 +127,7 @@ namespace Blazor.AutoGen.Generator
                 RemoteExceptions(inv), read ?? "null", token,
             };
             if (token is null) parts.RemoveAt(parts.Count - 1);
-            return "((" + string.Join(", ", new[] { "$s" }.Concat(names)) + ") => " + (method.Kind == ReturnKind.AsyncEnumerable ? "$remoteItems(" : "$remote(") + string.Join(", ", parts) + "))("
-                   + string.Join(", ", new[] { "$self(" + self + ")" }.Concat(args)) + ")";
+            return "(" + string.Join(", ", new[] { "$s" }.Concat(names)) + ") => ($self($s), " + (method.Kind == ReturnKind.AsyncEnumerable ? "$remoteItems(" : "$remote(") + string.Join(", ", parts) + ")" + ")";
         }
 
         // The interface as its own project compiled it: its routes come from that project's name rules (RemoteConvention).
@@ -163,15 +195,40 @@ namespace Blazor.AutoGen.Generator
                 foreach (var t in types)
                 {
                     var ctor = t.InstanceConstructors.First(c => c.DeclaredAccessibility == Accessibility.Public && c.Parameters.Length == 1 && IsString(c.Parameters[0].Type));
-                    var made = Apart(null, () => MakeException(t, ctor, "$x", node));
+                    // What it starts with is in the script only when code here names it: nothing else can read it. And one that no code
+                    // names, whose constructor can't run here, is still that exception, with the message the server sent.
+                    var before = _diagnostics.Count;
+                    var named = NamedHere(t);
+                    var made = Apart(null, () => MakeException(t, ctor, "$x", node, named));
+                    if (!named && _diagnostics.Count > before)
+                    {
+                        _diagnostics.RemoveRange(before, _diagnostics.Count - before);
+                        made = Typed(MetadataName(t), "new Error($x)");
+                    }
                     sb.Append("    ").Append(Str(t.ToDisplayString())).Append(": $x => ").Append(made).Append(",\n");
                 }
                 sb.Append("  },\n");
             });
         }
 
-        private string MakeException(INamedTypeSymbol type, IMethodSymbol ctor, string message, SyntaxNode node)
+        // Whether code that runs in the browser names a type, or one it derives from (its own members may read what it holds).
+        private bool NamedHere(INamedTypeSymbol type)
         {
+            _namedTypes ??= new HashSet<string>(InBrowser().SelectMany(n => n.DescendantNodes().OfType<SimpleNameSyntax>()).Select(n => n.Identifier.ValueText), StringComparer.Ordinal);
+            return Bases(type).Where(IsAppCode).Concat(type.AllInterfaces.Where(IsAppCode)).Any(b => _namedTypes.Contains(b.Name))
+                || Bases(type).Where(IsAppCode).SelectMany(b => b.GetMembers()).Any(m => m.IsOverride && m.Name is "Message" or "ToString");
+        }
+
+        private HashSet<string>? _namedTypes;
+
+        private string MakeException(INamedTypeSymbol type, IMethodSymbol ctor, string message, SyntaxNode node, bool whole)
+        {
+            if (!whole)
+            {
+                _messageOnly = true;
+                try { return Typed(MetadataName(type), "new Error(" + ExceptionMessage(type, ctor, new[] { message }, new ITypeSymbol?[] { ctor.Parameters[0].Type }, node, 0) + ")"); }
+                finally { _messageOnly = false; }
+            }
             if (IsDto(type)) return Construct(type, ctor, new[] { message }, node);
             var (outer, sets) = (_exceptionSets, new List<string>());
             _exceptionSets = sets;

@@ -345,17 +345,19 @@ namespace Blazor.AutoGen.Generator
             });
 
             // The code of its data types, for the methods, operators and static fields [ClientOnly] methods elsewhere use. From the
-            // syntax alone: an edit reads its own file again.
+            // syntax alone: an edit reads its own file again, and writes the group its types are in.
             var clientSources = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => ClientSources.IsRecorded(node), static (ctx, ct) => ClientSources.Read(ctx.Node, ct)).Collect();
-            var globalUsings = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => node is UsingDirectiveSyntax u && u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword), static (ctx, _) => ClientSources.GlobalUsing((UsingDirectiveSyntax)ctx.Node)).Collect();
+            var globalUsings = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => node is UsingDirectiveSyntax u && u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword), static (ctx, _) => ClientSources.GlobalUsing((UsingDirectiveSyntax)ctx.Node)).Collect()
+                .Select(static (x, _) => string.Concat(x.Distinct().OrderBy(u => u, System.StringComparer.Ordinal)));
             var compiles = context.CompilationProvider.Select(static (c, _) => (Known: c.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is not null, Nullable: c.Options.NullableContextOptions != NullableContextOptions.Disable, c.Options.CheckOverflow));
-            context.RegisterSourceOutput(clientSources.Combine(globalUsings).Combine(compiles).Combine(enabled.Combine(recordClientData)).Combine(isServerApp), static (spc, x) =>
+            var recordsSources = compiles.Select(static (x, _) => x.Known).Combine(enabled.Combine(recordClientData)).Combine(isServerApp).Select(static (x, _) => x.Left.Left && x.Left.Right.Left && x.Left.Right.Right && !x.Right);
+            context.RegisterSourceOutput(clientSources.Select(static (x, _) => x.Any(s => s.HasCode)).Combine(globalUsings).Combine(compiles).Combine(recordsSources), static (spc, x) =>
             {
-                var ((((sources, usings), options), (on, record)), serverApp) = x;
-                if (serverApp || !on || !record || !options.Known || !sources.Any(s => s.IsData)) return;
-                spc.AddSource("Blazor.AutoGen.ClientSources.g.cs", ClientSources.Emit(sources.OrderBy(s => s.Type, System.StringComparer.Ordinal).ThenBy(s => s.Code, System.StringComparer.Ordinal),
-                    string.Concat(usings.Distinct().OrderBy(u => u, System.StringComparer.Ordinal)), options.Nullable, options.CheckOverflow));
+                var (((any, usings), options), records) = x;
+                if (any && records) spc.AddSource("Blazor.AutoGen.ClientSources.g.cs", ClientSources.EmitGlobals(usings, options.Nullable, options.CheckOverflow));
             });
+            context.RegisterSourceOutput(clientSources.Combine(recordsSources).SelectMany(static (x, _) => x.Right && x.Left.Any(s => s.HasCode) ? ClientSources.Groups(x.Left) : Enumerable.Empty<ClientSourceGroup>()), static (spc, group) =>
+                spc.AddSource("Blazor.AutoGen.ClientSources." + group.Number.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".g.cs", ClientSources.EmitGroup(group)));
 
             context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default })))
                     .Combine(capabilities.Select(static (c, _) => c.IsServer)).Combine(servesNoPages),

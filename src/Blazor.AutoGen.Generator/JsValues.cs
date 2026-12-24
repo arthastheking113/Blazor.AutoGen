@@ -436,7 +436,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (Parts(type, targets.Count) is not { } parts)
             {
-                Error(whole, "deconstruction works on tuples, records' positional properties and key/value pairs: another type's Deconstruct is .NET code, which isn't in the browser");
+                Error(whole, "deconstruction works on tuples, records' positional properties and key/value pairs, and types with a Deconstruct method of their own; read this one's members, or call its Deconstruct(out var a, out var b)");
                 return "{ }";
             }
             var written = new List<string>();

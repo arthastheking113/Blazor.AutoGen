@@ -8,6 +8,7 @@ namespace Blazor.AutoGen.Generator
             // ---- types: $as names the type of an object of a hierarchy, $isa tests it; $virtual calls the method its type has.
             const $ty = Symbol("type");
             const $as = (type, o) => { if (o != null) o[$ty] = type; return o; };
+            const $client = o => typeof o === "string" ? { [$ty]: o } : o; // (a [Remote] interface's client is only its name)
             const $isa = (o, types) => o != null && types.includes(o[$ty]);
             const $virtual = (methods, o, ...a) => methods[o[$ty]](o, ...a);
             // An exception made here says its type; one the runtime (or the browser) throws is told by its message.
@@ -331,7 +332,7 @@ namespace Blazor.AutoGen.Generator
               if (c) return c === "$" ? "$" : c === "&" ? m.v : c === "`" ? m.s.slice(0, m.i) : c === "'" ? m.s.slice(m.i + m.v.length) : c === "_" ? m.s : m.g[m.g.length - 1].v;
               const g = n !== void 0 || /^\d+$/.test(name) ? m.g[+(n ?? name)] : m.g.find(x => x.name === name); return g ? g.v : all;
             });
-            const $httpNames = { 400: "BadRequest", 401: "Unauthorized", 402: "PaymentRequired", 403: "Forbidden", 404: "NotFound", 405: "MethodNotAllowed", 406: "NotAcceptable", 407: "ProxyAuthenticationRequired", 408: "RequestTimeout", 409: "Conflict", 410: "Gone", 411: "LengthRequired", 412: "PreconditionFailed", 413: "RequestEntityTooLarge", 414: "RequestUriTooLong", 415: "UnsupportedMediaType", 416: "RequestedRangeNotSatisfiable", 417: "ExpectationFailed", 421: "MisdirectedRequest", 422: "UnprocessableEntity", 423: "Locked", 424: "FailedDependency", 426: "UpgradeRequired", 428: "PreconditionRequired", 429: "TooManyRequests", 431: "RequestHeaderFieldsTooLarge", 451: "UnavailableForLegalReasons", 500: "InternalServerError", 501: "NotImplemented", 502: "BadGateway", 503: "ServiceUnavailable", 504: "GatewayTimeout", 505: "HttpVersionNotSupported", 506: "VariantAlsoNegotiates", 507: "InsufficientStorage", 508: "LoopDetected", 510: "NotExtended", 511: "NetworkAuthenticationRequired", 200: "OK" };
+            const $httpNames = { 201: "Created", 202: "Accepted", 203: "NonAuthoritativeInformation", 206: "PartialContent", 300: "MultipleChoices", 304: "NotModified", 306: "Unused", 400: "BadRequest", 401: "Unauthorized", 402: "PaymentRequired", 403: "Forbidden", 404: "NotFound", 405: "MethodNotAllowed", 406: "NotAcceptable", 407: "ProxyAuthenticationRequired", 408: "RequestTimeout", 409: "Conflict", 410: "Gone", 411: "LengthRequired", 412: "PreconditionFailed", 413: "RequestEntityTooLarge", 414: "RequestUriTooLong", 415: "UnsupportedMediaType", 416: "RequestedRangeNotSatisfiable", 417: "ExpectationFailed", 421: "MisdirectedRequest", 422: "UnprocessableEntity", 423: "Locked", 424: "FailedDependency", 426: "UpgradeRequired", 428: "PreconditionRequired", 429: "TooManyRequests", 431: "RequestHeaderFieldsTooLarge", 451: "UnavailableForLegalReasons", 500: "InternalServerError", 501: "NotImplemented", 502: "BadGateway", 503: "ServiceUnavailable", 504: "GatewayTimeout", 505: "HttpVersionNotSupported", 506: "VariantAlsoNegotiates", 507: "InsufficientStorage", 508: "LoopDetected", 510: "NotExtended", 511: "NetworkAuthenticationRequired", 200: "OK" };
             const $httpCode = e => { const s = $self(e).$status ?? /^HTTP (\d+)$/.exec($message(e))?.[1]; return s == null ? null : +s; };
             const $httpError = (m, status) => { const e = $ex("System.Net.Http.HttpRequestException", new Error(m)); e.$status = status; return e; };
             const $query = l => {
@@ -349,10 +350,12 @@ namespace Blazor.AutoGen.Generator
             };
             // A call of a [Remote] interface's method: what the generated .NET client sends, and its errors.
             const $remoteStop = c => { if (!c) return null; const a = new AbortController(), f = () => a.abort(); if (c.on) f(); else c.f.add(f); return { signal: a.signal, done: () => c.f.delete(f) }; };
+            // A connection lost: browsers have only words for it, each its own.
+            const $lost = type => e => { throw e instanceof TypeError ? $ex(type, e) : e; };
             const $remoteError = (e, c) => c?.on ? $ex("System.Threading.Tasks.TaskCanceledException", new Error("A task was canceled.")) : e;
             const $remoteSend = async (name, method, url, body, known, stop) => {
               const to = url(), init = { method, headers: { "X-Blazor-AutoGen": "1" } }; if (body) { init.headers["Content-Type"] = "application/json; charset=utf-8"; init.body = body(); } if (stop) init.signal = stop.signal;
-              const r = await fetch(to, init), kind = (r.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase(), code = r.status + " " + ($httpNames[r.status] ?? r.status);
+              const r = await fetch(to, init).catch($lost("System.Net.Http.HttpRequestException")), kind = (r.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase(), code = r.status + " " + ($httpNames[r.status] ?? r.status);
               if (r.ok) { if (kind === "text/html") throw $httpError("Remote call " + name + " got " + code + " with " + r.headers.get("content-type").split(";")[0].trim() + ", not JSON, so the request probably didn't reach its remote endpoint: a login page, a fallback page or a proxy answered. Check that the server calls MapRemoteServices() and that the HttpClient's BaseAddress points at it.", r.status); return r; }
               let m = "Remote call " + name + " failed: " + code + ".";
               if (kind === "application/problem+json") {
@@ -367,25 +370,33 @@ namespace Blazor.AutoGen.Generator
             };
             const $remote = async (name, method, url, body, known, read, c) => {
               const stop = $remoteStop(c);
-              try { const r = await $remoteSend(name, method, url, body, known, stop), t = await r.text(); if (read) return read(t); } catch (e) { throw $remoteError(e, c); } finally { stop?.done(); }
+              try { const r = await $remoteSend(name, method, url, body, known, stop), t = await r.text().catch($lost("System.Net.Http.HttpRequestException")); if (read) return read(t); } catch (e) { throw $remoteError(e, c); } finally { stop?.done(); }
             };
-            // Each item as it arrives: the array's text is cut at its own commas.
-            const $remoteItems = (...a) => ({ [Symbol.asyncIterator]: () => $remoteRead(...a) }); // (a request each time it's enumerated)
+            // Each item as soon as its text is there. (A request each time it's enumerated, to the address the call made.)
+            const $remoteItems = (name, method, url, ...a) => { let to; try { const u = url(); to = () => u; } catch (e) { to = () => { throw e; }; } return { [Symbol.asyncIterator]: () => $remoteRead(name, method, to, ...a) }; };
             const $remoteRead = async function* (name, method, url, body, known, read, c) {
               const stop = $remoteStop(c); let from;
               try {
                 from = (await $remoteSend(name, method, url, body, known, stop)).body.getReader(); const text = new TextDecoder();
-                let t = "", i = 0, at = 0, depth = 0, quoted = false, ended = false;
+                let t = "", i = 0, at = 0, depth = 0, quoted = false, ended = false, given = false;
+                const bad = () => $ex("System.Text.Json.JsonException", new Error("The text isn't valid JSON."));
                 for (;;) {
-                  const { done, value } = await from.read(); t += done ? text.decode() : text.decode(value, { stream: true });
+                  const { done, value } = await from.read().catch($lost("System.Net.Http.HttpIOException")); t += done ? text.decode() : text.decode(value, { stream: true });
                   for (; i < t.length; i++) {
-                    const h = t[i];
-                    if (quoted) { if (h === "\\") { if (i + 1 >= t.length) break; i++; } else if (h === "\"") quoted = false; continue; }
-                    if (h === "\"") quoted = true; else if (h === "[" || h === "{") { if (depth++ === 0) at = i + 1; }
-                    else if (h === "," && depth === 1 || (h === "]" || h === "}") && --depth === 0) { const item = t.slice(at, i); at = i + 1; if (h === "]") ended = true; if (h === "," || item.trim()) yield read(item); }
+                    const h = t[i]; let whole = false; // (whole: h is an item's own last character; another ends at what follows it)
+                    if (quoted) { if (h === "\\") { if (i + 1 >= t.length) break; i++; continue; } if (h !== "\"") continue; quoted = false; if (depth > 1) continue; whole = true; }
+                    else if (h === "\"") { quoted = true; continue; }
+                    else if (h === "[" || h === "{") { if (depth++ === 0) at = i + 1; continue; }
+                    else if (h === "]" || h === "}") { if (--depth > 1) continue; whole = depth === 1; }
+                    else if (depth !== 1 || h !== "," && h.trim()) continue;
+                    const item = t.slice(at, whole ? i + 1 : i), some = item.trim() !== "";
+                    if (some && given) throw bad();
+                    if (some || h === "," && !given) { at = i + (whole ? 1 : 0); given = true; yield read(item); }
+                    if (h === "," && !whole) { at = i + 1; given = false; }
+                    if (depth === 0) { if (h === "]") ended = true; at = i + 1; }
                   }
                   t = t.slice(at); i -= at; at = 0;
-                  if (done) { if (!ended && t.trim() !== "null") throw $ex("System.Text.Json.JsonException", new Error("The text isn't valid JSON.")); return; }
+                  if (done) { if (!ended && t.trim() !== "null") throw bad(); return; }
                 }
               } catch (e) { throw $remoteError(e, c); } finally { stop?.done(); from?.cancel().catch(() => { }); }
             };
@@ -515,12 +526,25 @@ namespace Blazor.AutoGen.Generator
             };
             const $Cts = class {
               constructor(ms) { this.on = false; this.f = new Set(); if (ms !== void 0) this.after(ms); }
-              cancel() { if (this.on) return; this.on = true; clearTimeout(this.t); for (const f of [...this.f]) f(); this.f.clear(); }
-              after(ms) { clearTimeout(this.t); if (ms >= 0 && !this.on) this.t = setTimeout(() => this.cancel(), ms); }
-              stop() { clearTimeout(this.t); }
+              cancel() { if (this.live().on) return; this.on = true; clearTimeout(this.t); for (const f of [...this.f]) f(); this.f.clear(); }
+              after(ms) { clearTimeout(this.live().t); if (ms >= 0 && !this.on) this.t = setTimeout(() => this.cancel(), ms); }
+              live() { if (this.gone) throw $ex("ObjectDisposedException", new Error("The CancellationTokenSource has been disposed.")); return this; }
+              stop() { clearTimeout(this.t); this.gone = true; }
               check() { if (this.on) throw $ex("OperationCanceledException", new Error("The operation was canceled.")); }
             };
             const $noToken = new $Cts();
+            const $tsWait = (t, name) => { const ms = Number(t / 10000n); if (ms < -1 || ms > 4294967294) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values. (Parameter '" + name + "')")); return ms; };
+            const $unescData = s => $notNull(s, "stringToUnescape").replace(/(?:%[0-9a-f]{2})+/gi, run => {
+              let made = "";
+              next: for (let i = 0; i < run.length;) {
+                for (let n = 3; n <= 12 && i + n <= run.length; n += 3) try { made += decodeURIComponent(run.slice(i, i + n)); i += n; continue next; } catch { }
+                made += run.slice(i, i + 3); i += 3;
+              }
+              return made;
+            });
+            const $htmlEnc = s => s == null ? s : s.replace(/[&<>"'\u00a0-\u00ff]|[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[c] ?? (c.length === 1 && c >= "\ud800" ? "\ufffd" : "&#" + c.codePointAt(0) + ";"));
+            const $urlEnc = s => s == null ? s : encodeURIComponent(s.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, c => c.length > 1 ? c : "\ufffd")).replace(/%20/g, "+").replace(/['~]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+            const $replaceCi = (s, a, b) => { const up = $ci(s), of = $ci($nonEmpty(a, "oldValue")); let made = "", at = 0; for (let i; (i = up.indexOf(of, at)) >= 0; at = i + of.length) made += s.slice(at, i) + (b ?? ""); return made + s.slice(at); };
             const $delayed = (ms, c) => new Promise((y, n) => {
               const no = () => { clearTimeout(t); n($ex("System.Threading.Tasks.TaskCanceledException", new Error("A task was canceled."))); };
               let t; if (c.on) return no();

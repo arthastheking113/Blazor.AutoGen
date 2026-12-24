@@ -48,12 +48,7 @@ namespace Blazor.AutoGen.Generator
         private string? RegexCall(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
         {
             if (GeneratedRegex(m) is { } generated)
-            {
-                // (Its cases are the invariant culture's, unless it names another.)
-                var culture = generated.ConstructorArguments.Length > 2 ? generated.ConstructorArguments[generated.ConstructorArguments.Length - 1].Value as string : null;
-                if (!string.IsNullOrEmpty(culture)) return Error(inv, "a [GeneratedRegex] with a culture's name isn't supported; leave it out, and its cases are the invariant culture's");
-                return RegexCode(generated.ConstructorArguments[0].Value as string, generated.ConstructorArguments.Skip(1).FirstOrDefault() is { Kind: TypedConstantKind.Enum, Value: int how } ? how | 512 : 512, inv);
-            }
+                return GeneratedCode(generated, inv);
             if (!m.IsStatic || !IsRegex(m.ContainingType, "Regex") || m.Name == "Escape" || operation is null) return null;
             if (m.Parameters.Length < 2 || m.Parameters[1].Name != "pattern" || m.Parameters.Any(p => p.Type.Name is "ReadOnlySpan" or "TimeSpan")) return Error(inv, NotInBrowser(m));
             string? pattern = null;
@@ -72,7 +67,16 @@ namespace Blazor.AutoGen.Generator
             return Regexes.TryGetValue(key, out var template) ? CallTemplate(template, RegexCode(pattern, options, inv), rest, inv) : Error(inv, NotInBrowser(m));
         }
 
-        private static AttributeData? GeneratedRegex(ISymbol m) => m.GetAttributes().FirstOrDefault(a => IsRegex(a.AttributeClass, "GeneratedRegexAttribute") && a.ConstructorArguments.Length > 0);
+        // What a method, or a property, marked [GeneratedRegex] gives.
+        private string GeneratedCode(AttributeData generated, SyntaxNode inv)
+        {
+            // (Its cases are the invariant culture's, unless it names another.)
+            var culture = generated.ConstructorArguments.Length > 2 ? generated.ConstructorArguments[generated.ConstructorArguments.Length - 1].Value as string : null;
+            if (!string.IsNullOrEmpty(culture)) return Error(inv, "a [GeneratedRegex] with a culture's name isn't supported; leave it out, and its cases are the invariant culture's");
+            return RegexCode(generated.ConstructorArguments[0].Value as string, generated.ConstructorArguments.Skip(1).FirstOrDefault() is { Kind: TypedConstantKind.Enum, Value: int how } ? how | 512 : 512, inv);
+        }
+
+        public static AttributeData? GeneratedRegex(ISymbol m) => m.GetAttributes().FirstOrDefault(a => IsRegex(a.AttributeClass, "GeneratedRegexAttribute") && a.ConstructorArguments.Length > 0);
 
         private bool Constant(ExpressionSyntax e, out string? text)
         {

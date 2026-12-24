@@ -238,7 +238,7 @@ namespace Blazor.AutoGen.Generator
                 if (IntRange(type) is null || !SymbolEqualityComparer.Default.Equals(type, _model.GetTypeInfo(flag, _ct).Type)) return Error(inv, "HasFlag works on an enum of int or smaller here, with a flag of the same enum");
                 return "(($v, $f) => ($v & $f) === ($f | 0))(" + Expr(value) + ", " + Expr(flag) + ")";
             }
-            if (d.IsGenericMethod && m.TypeArguments[0] is INamedTypeSymbol { TypeKind: TypeKind.Enum } e && IntRange(e) is not null)
+            if (d.IsGenericMethod && Closed(m.TypeArguments[0]) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e && IntRange(e) is not null)
             {
                 // In .NET's order: by value, as unsigned; members of one value in no order that's promised.
                 var members = e.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)

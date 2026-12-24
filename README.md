@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,040 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,090 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1441,7 +1441,8 @@ public static partial class Ui
 ```
 
 **Calling your services.** The interface your InteractiveAuto components use works here too: take it as a parameter, anywhere in the
-method's list, and call it. See [Calling a `[Remote]` interface](#calling-a-remote-interface-from-the-browser) below. For any other
+method's list, and call it. (`IProductService` is a `[Remote]` interface of yours, with a class behind it on the server, as in
+[Quick start](#quick-start).) See [Calling a `[Remote]` interface](#calling-a-remote-interface-from-the-browser) below. For any other
 URL there is `Http` (`await Http.GetJson<Weather>("https://...")`).
 
 The generator translates each method to JavaScript when you build. What it can't translate as .NET would run it
@@ -1455,6 +1456,8 @@ otherwise add it to the server's `Program.cs`:
 app.MapStaticAssets();
 app.MapRemoteServices();
 ```
+
+Methods that call a `[Remote]` interface need its endpoints too, so `builder.Services.AddRemoteServices();` as for your components.
 
 Then load the script in `App.razor`, once, after `blazor.web.js`:
 
@@ -1517,14 +1520,17 @@ The call becomes a `fetch` that sends what the generated .NET client sends: the 
 type, `HttpRequestException` with its `StatusCode` and message, a `CancellationToken` that aborts the request, and `IAsyncEnumerable<T>`
 item by item. So the endpoint's `[Authorize]`, validation and filters on the server apply as ever.
 
-Only the parameter needs the interface. You can pass it on to other methods, or to a class of yours that takes it in its constructor
-(`new OrderStore(orders)`). Code of yours that the method calls is translated with it, wherever it is: static classes don't need
+Only the parameter needs the interface. You can pass it on to other methods, to a class of yours that takes it in its constructor
+(`new OrderStore(orders)`), or as an interface it derives from (`ICrud<T, K>`). Code of yours that the method calls is translated with it, wherever it is: static classes don't need
 `[ClientOnly]`, extension methods and other projects' included (with Blazor.AutoGen in them).
 
 What the browser doesn't have is your .NET client's setup: an `IRemoteCallFilter`, an `HttpClient` of your own (another base address, a
 bearer token) and JSON options given to `AddRemoteClients` don't apply. The call goes to the page's own site with web-default JSON. Methods
 with a `Stream` or a file, those marked `[Remote(Exclude = true)]`, and interfaces without `[Remote]` are build errors: a service the browser can't
 reach can't be made to run there.
+
+Anyone can read the script. It has your `[RemoteException]` types' names and how they make their messages, and what else they start with
+when your browser code names them: keep secrets out of exceptions, as out of everything a browser gets.
 
 #### What a client-only method can do
 
@@ -1625,9 +1631,10 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   is a build error. So is a project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>`.
 
   Their methods, operators, indexers and static fields work too: the project's DLL carries the C# of its data types and of its `[ClientOnly]`
-  and other static classes, without comments (`Blazor.AutoGen.Generated.ClientSources`); not the static classes that set up the host. Keep that in mind
-  for a DLL you hand out: a decompiler shows much the same, but not the names of local variables. Only what your methods
-  use gets into the script. The same setting turns it off.
+  and other static classes, without comments, compressed (`Blazor.AutoGen.Generated.ClientSources`); not the static classes that set up the host. Keep that in mind
+  for a DLL you hand out, or a WebAssembly client the browser downloads: a decompiler shows much the same, but not the names of local variables. Only what your methods
+  use gets into the script. The same setting turns it off. Code that names a type of which two projects have different ones under one full
+  name (an `internal static class Guard` in each) is a build error: a script can't keep them apart.
 
 Where that can't reach:
 * **Projects and packages without Blazor.AutoGen.** Reference the package in every project that holds data types these
@@ -1900,7 +1907,7 @@ The generator runs in both projects and decides what to emit from what the proje
 | Any project with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing, but the BAG diagnostics still run; a `[ClientOnly]` class keeps its `Js` helpers and script (your markup calls them); with public data types that need records (below), one `[ClientDefault]` record saying they aren't recorded |
 | Any project with `[ClientOnly]` classes | their `Js` helpers and their translated scripts, as `[ClientScript]` attributes of a type it adds; a server project also serves every script it can see from `MapRemoteServices()` ([Client-only methods](#client-only-methods-clientonly-opt-in)) |
 | Any project with data types, but for a server app | `Blazor.AutoGen.Generated.ClientDefaults`, a type that says so, with their property initializers and the constructors that run code, translated, as `[ClientDefault]` attributes, so `[ClientOnly]` methods elsewhere make them and read JSON as .NET does (off with `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>`: then one record saying so, and `[ClientOnly]` code elsewhere that uses the types is BAG032) |
-| The same projects | `Blazor.AutoGen.Generated.ClientSources`, a type that carries the C# of their data types and `[ClientOnly]` classes, without comments, as attributes, for the methods, operators and static fields `[ClientOnly]` methods elsewhere use (off with the same setting) |
+| The same projects | `Blazor.AutoGen.Generated.ClientSources`, a type that carries the C# of their data types and static classes, without comments, compressed, as attributes, for the methods, operators and static fields `[ClientOnly]` methods elsewhere use (off with the same setting) |
 | A project that can see a referenced project's generated code (`InternalsVisibleTo`, as test projects often get) and declares no `[Remote]` interfaces of its own | nothing; it uses that project's `AddRemoteServices()`, `MapRemoteServices()` or `AddRemoteClients()` |
 | The same, with `[Remote]` interfaces of its own | its own copy, so those get code too, and BAG022 at each of them, since calls to the extensions are then ambiguous |
 

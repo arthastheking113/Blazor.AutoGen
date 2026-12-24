@@ -83,12 +83,126 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
             var expected = await dotnet();
             var sent = Sent();
             _requests.Clear();
+            var names = string.Join(", ", typeof(RemoteFromBrowser).GetMethod(method)!.GetParameters().Select(p => "'" + p.ParameterType.FullName + "'")); // (as the Js helper passes them)
             var script = "{ const f = fetch; globalThis.fetch = (u, i) => f(new URL(u, '" + _app.Urls.First() + "/'), i); }\n" + BlazorAutoGenScripts.Script
-                         + "\nBlazorAutoGen.Test = { Run: () => BlazorAutoGen['TestClient.RemoteFromBrowser']." + method + "(1, 1, 1, 1, 1, 1) };";
+                         + "\nBlazorAutoGen.Test = { Run: () => BlazorAutoGen['TestClient.RemoteFromBrowser']." + method + "(" + names + ") };";
             if (await Task.Run(() => ClientOnlyTests.InNode(script, "Test")) is not { } result) return; // no node here
             Assert.Equal(expected.Replace("\r\n", "\n"), result);
             Assert.Equal(sent, Sent());
         }
         finally { CultureInfo.CurrentCulture = culture; }
+    }
+
+    // ---- What the shared contracts don't have: the script of these, with a server that is a few lines of JavaScript.
+
+    private const string Shapes = """
+        using System.Net.Http;
+        using Blazor.AutoGen.Browser;
+        public interface ICrud<T, K> { Task<string> GetAsync(K id); Task<string> SaveAsync(T item); }
+        public record Aa(int X);
+        [Remote] public interface IAs : ICrud<Aa, int> { }
+        [Remote("bees")] public interface IBs : ICrud<string, string> { }
+        [Remote] public interface IReads { Task<string> GetOneAsync(int id); }
+        [Remote] public interface IWrites : IReads { Task<string> AddAsync(string x); }
+        [Remote] public interface ITicks { IAsyncEnumerable<int> GetIntsAsync(int[] of); IAsyncEnumerable<Aa> AsAsync(); IAsyncEnumerable<string> TextsAsync(); Task FailAsync(string how); }
+        [RemoteException] public class NamedException(string m) : Exception(m + "!") { public string Hint { get; } = "HINT-1"; }
+        [RemoteException] public class OtherException : Exception { public string Where { get; } = "SECRET-1"; public OtherException(string m) : base(m + "?") { Where = Environment.MachineName; } }
+        public static class More { public static async Task<string> Both<T, K>(ICrud<T, K> c, K id, T item) => await c.GetAsync(id) + await c.SaveAsync(item); }
+
+        """;
+
+    private static string? Shaped(string method, string fetch, string arguments)
+    {
+        GeneratorTests.Driver().RunGeneratorsAndUpdateCompilation(GeneratorTests.Compile(Shapes + "[ClientOnly] public static partial class Ui { " + method + " }", ProjectKind.Server), out var output, out var diagnostics);
+        Assert.True(diagnostics.All(d => d.Severity != Microsoft.CodeAnalysis.DiagnosticSeverity.Error), string.Join("\n", diagnostics));
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+        var script = ClientOnlyTests.Bundle(output);
+        Assert.DoesNotContain("SECRET-1", script);
+        return ClientOnlyTests.InNode("globalThis.fetch = " + fetch + ";\n" + script + "\nBlazorAutoGen.Test = { Run: () => BlazorAutoGen.Ui.Run(" + arguments + ") };", "Test");
+    }
+
+    // The server says what it was asked.
+    private const string Echo = "async (u, i) => new Response(JSON.stringify(i.method + ' ' + u + ' ' + (i.body ?? '') + ';'), { headers: { 'content-type': 'application/json' } })";
+
+    // A client passed as an interface that isn't [Remote], or as a [Remote] one it derives from: its own endpoint, as in .NET.
+    [Fact]
+    public void A_client_seen_as_a_base_interface_calls_its_own_endpoints()
+    {
+        const string code = """
+            public static async Task<string> Run(IAs a, IBs b, IReads r, IWrites w)
+            {
+                ICrud<Aa, int> crud = a;
+                IReads read = w;
+                var all = await More.Both(a, 1, new Aa(2)) + await More.Both(b, "k", "v") + await crud.GetAsync(3);
+                foreach (var x in new List<IReads> { r, read }) all += await x.GetOneAsync(4) + (x is IWrites) + (x is IWrites q ? await q.AddAsync("z") : "");
+                return all;
+            }
+            """;
+        if (Shaped(code, Echo, "'IAs', 'IBs', 'IReads', 'IWrites'") is { } text)
+            Assert.Equal("GET _remote/IAs/GetAsync?id=1 ;POST _remote/IAs/SaveAsync {\"item\":{\"x\":2}};GET bees/GetAsync?id=k ;POST bees/SaveAsync {\"item\":\"v\"};GET _remote/IAs/GetAsync?id=3 ;"
+                + "GET _remote/IReads/GetOneAsync?id=4 ;FalseGET _remote/IWrites/GetOneAsync?id=4 ;TruePOST _remote/IWrites/AddAsync {\"x\":\"z\"};", text);
+    }
+
+    // The server flushes an item (with a space after it) and makes the next: the item is there at once, not with the next comma;
+    // and those before an error aren't lost.
+    [Fact]
+    public void A_streamed_item_arrives_before_the_next_is_made()
+    {
+        const string code = """
+            public static async Task<string> Run(ITicks t)
+            {
+                var log = "";
+                var of = new[] { 1 };
+                var ints = t.GetIntsAsync(of);
+                of[0] = 2; // (the body is written when enumeration starts, as in .NET)
+                try { await foreach (var i in ints) log += i + ";"; } catch (System.IO.IOException e) { log += e.GetType().Name + ";"; }
+                await foreach (var a in t.AsAsync()) log += a.X + ";";
+                await foreach (var s in t.TextsAsync()) log += s + ";";
+                return log + await JsObject.Global("window").CallAsync<string>("seen");
+            }
+            """;
+        const string server = """
+            async (u, i) => {
+              const parts = u.includes("Ints") ? ["[1 ", ",22 ", ", 3 ", null] : u.includes("AsAsync") ? ["[{\"x\":1}", ",{\"x\":2} ", "]"] : ["[\"a,\\", "\"]\" ", ",\"b\"", "]"];
+              const e = new TextEncoder(), log = globalThis.log ??= [];
+              log.push(i.method + " " + u + (i.body ?? "")); globalThis.seen = async () => log.join("|");
+              return new Response(new ReadableStream({ async pull(c) { const p = parts.shift(); if (p === void 0) return c.close(); if (p === null) return c.error(new TypeError("lost")); c.enqueue(e.encode(p)); await new Promise(r => setTimeout(r, 30)); } }, { highWaterMark: 0 }), { headers: { "content-type": "application/json" } });
+            }
+            """;
+        if (Shaped(code, server, "'ITicks'") is { } text)
+            Assert.Equal("1;22;3;HttpIOException;1;2;a,\"];b;POST _remote/ITicks/GetIntsAsync{\"of\":[2]}|POST _remote/ITicks/AsAsync{}|POST _remote/ITicks/TextsAsync{}", text);
+    }
+
+    // An exception no code here names is still itself, though its constructor can't run here; and the script (which anyone can read)
+    // has what an exception starts with only when code here names it.
+    [Fact]
+    public void Remote_exceptions_that_cant_be_made_here_dont_stop_the_calls()
+    {
+        const string code = """
+            public static async Task<string> Run(ITicks t)
+            {
+                var log = "";
+                try { await t.FailAsync("a"); } catch (NamedException e) { log += e.Message + e.Hint + ";"; }
+                try { await t.FailAsync("b"); } catch (HttpRequestException) { log += "http"; } catch (Exception e) { log += e.GetType().Name + ":" + e.Message; }
+                return log;
+            }
+            """;
+        const string server = "async (u, i) => new Response(JSON.stringify({ detail: 'd', exception: i.body.includes('a') && !i.body.includes('b') ? 'NamedException' : 'OtherException' }), { status: 400, headers: { 'content-type': 'application/problem+json' } })";
+        if (Shaped(code, server, "'ITicks'") is { } text) Assert.Equal("d!HINT-1;OtherException:d?", text);
+    }
+
+    // Whatever words the browser has for it.
+    [Theory]
+    [InlineData("async () => { throw new TypeError('some words'); }")]
+    [InlineData("async () => new Response(new ReadableStream({ pull(c) { c.error(new TypeError('other words')); } }), { headers: { 'content-type': 'application/json' } })")]
+    public void A_connection_lost_is_an_HttpRequestException(string server)
+    {
+        const string code = """
+            public static async Task<string> Run(IReads r)
+            {
+                try { return await r.GetOneAsync(1); } catch (HttpRequestException e) { return "lost" + (e.StatusCode is null); }
+            }
+            """;
+        if (Shaped(code, server, "'IReads'") is { } text) Assert.Equal("lostTrue", text);
     }
 }

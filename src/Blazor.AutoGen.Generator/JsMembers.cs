@@ -124,6 +124,7 @@ namespace Blazor.AutoGen.Generator
                 break;
             }
             if (!CanOwn) { Error(node, NotInBrowser(m)); return null; }
+            if (declaration is not null && ClientSources.Clash(declaration.SyntaxTree) is { } clash) { Error(node, $"'{m.ContainingType.Name}.{m.Name}' can't be translated: " + clash); return null; }
             // { get; set => field = value.Trim(); }: the one without code reads, or sets, the field.
             if (declaration is null && m.AssociatedSymbol is IPropertySymbol auto && UsesField(auto))
             {
@@ -178,6 +179,7 @@ namespace Blazor.AutoGen.Generator
             // base.M() is the base's own, whatever the object is.
             var atBase = node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } };
             if (atBase || Overriding(m, node) is not { } table) return OwnMethod(m, node) is { } own ? own + "(" + string.Join(", ", all) + ")" : "undefined";
+            if (type.TypeKind == TypeKind.Interface && Tagged(type).Any(t => t.TypeKind == TypeKind.Interface)) all = new[] { "$client(" + target + ")" }.Concat(args);
             return table.Length == 0 ? "undefined" : "$virtual(" + table + ", " + string.Join(", ", all) + ")";
         }
 
@@ -299,8 +301,8 @@ namespace Blazor.AutoGen.Generator
             m = Closed(m);
             var open = m.ContainingType.TypeKind == TypeKind.Interface;
             if (!open && !(m.IsVirtual || m.IsAbstract || m.IsOverride)) return null;
-            var types = Tagged(m.ContainingType).Where(t => !t.IsAbstract).ToList();
-            var methods = types.Select(t => (Type: t, Method: open ? t.FindImplementationForInterfaceMember(m.ConstructedFrom) is IMethodSymbol found ? Override(t, found) ?? found : null : Override(t, m.ConstructedFrom))).ToList();
+            var types = Tagged(m.ContainingType).Where(t => !t.IsAbstract || t.TypeKind == TypeKind.Interface).ToList();
+            var methods = types.Select(t => (Type: t, Method: t.TypeKind == TypeKind.Interface ? m : open ? t.FindImplementationForInterfaceMember(m.ConstructedFrom) is IMethodSymbol found ? Override(t, found) ?? found : null : Override(t, m.ConstructedFrom))).ToList();
             if (!open && !m.IsAbstract && methods.All(x => SymbolEqualityComparer.Default.Equals(x.Method, m.ConstructedFrom))) return null;
             // (A generic method's, for the same types.)
             if (m.IsGenericMethod) methods = methods.Select(x => (x.Type, x.Method?.ConstructedFrom.Construct(m.TypeArguments.ToArray()))).ToList();
@@ -308,6 +310,12 @@ namespace Blazor.AutoGen.Generator
             var entries = new List<string>();
             foreach (var (t, method) in methods)
             {
+                if (t.TypeKind == TypeKind.Interface)
+                {
+                    if (RemoteFunction(t, m, node) is not { } sent) return "";
+                    entries.Add(Str(Tag(t)) + ": " + sent);
+                    continue;
+                }
                 if (method is null || !IsDto(method.ContainingType) && !(method.ContainingType.TypeKind == TypeKind.Interface && IsAppCode(method.ContainingType) && !method.IsAbstract)) { Error(node, $"'{t.Name}' has '{m.Name}' from .NET code that can't be translated"); return ""; }
                 if (OwnMethod(method, node) is not { } own) return "";
                 entries.Add(Str(Tag(t)) + ": " + own);
@@ -457,25 +465,85 @@ namespace Blazor.AutoGen.Generator
 
         // ---------------------------------------------------------------- which type an object is
 
-        private static string Tag(INamedTypeSymbol t) => MetadataName(t);
+        // (A generic type's with the types it's of: Box`1[System.Int32]. An error's class is told by $g: see ExceptionTest.)
+        private string Tag(INamedTypeSymbol t) => t.IsGenericType && !IsException(t) && Closed(t) is INamedTypeSymbol closed ? OfTypes(closed) : MetadataName(t);
+
+        private static string OfTypes(INamedTypeSymbol t)
+        {
+            var given = new List<ITypeSymbol>();
+            for (var x = t; x is not null; x = x.ContainingType) given.InsertRange(0, x.TypeArguments);
+            return MetadataName(t) + "[" + string.Join(",", given.Select(ClrTypeName)) + "]";
+        }
+
+        // The generic types of the app's that objects are made of here, by their tags; and whether what's translated depended on them
+        // (an object seen as something that doesn't say what they're of): it's translated again then, until there are no more.
+        private Dictionary<string, INamedTypeSymbol> _made = new(StringComparer.Ordinal);
+        private bool _askedMade;
+
+        private IEnumerable<INamedTypeSymbol> Made(INamedTypeSymbol open)
+        {
+            if (!_askedMade)
+            {
+                _askedMade = true;
+                // (Other [ClientOnly] classes', whose objects may come here.)
+                foreach (var node in InBrowser())
+                    foreach (var e in node.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
+                        if (Model(e.SyntaxTree).GetTypeInfo(e, _ct).Type is INamedTypeSymbol { IsGenericType: true } type && IsAppCode(type)) NoteMade(type);
+            }
+            return _made.Values.Where(t => SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, open.OriginalDefinition)).ToList();
+        }
+
+        private void NoteMade(INamedTypeSymbol t)
+        {
+            if (t.IsGenericType && Closed(t) is INamedTypeSymbol closed && !Open(closed) && Depth(closed) <= 10) _made[OfTypes(closed)] = closed;
+        }
+
+        private static bool Open(ITypeSymbol t) => t is ITypeParameterSymbol || t is IArrayTypeSymbol a && Open(a.ElementType) || t is INamedTypeSymbol n && (n.TypeArguments.Any(Open) || n.ContainingType is { } outer && Open(outer));
+
+        // A type as another compilation of the same project has it.
+        private static ITypeSymbol In(Compilation compilation, ITypeSymbol t)
+        {
+            if (t is IArrayTypeSymbol a) return compilation.CreateArrayTypeSymbol(In(compilation, a.ElementType), a.Rank);
+            if (t is not INamedTypeSymbol n || n.IsAnonymousType) return t;
+            if (n.IsTupleType && n.TupleElements.Length > 1) return compilation.CreateTupleTypeSymbol(System.Collections.Immutable.ImmutableArray.CreateRange(n.TupleElements.Select(e => In(compilation, e.Type))), System.Collections.Immutable.ImmutableArray.CreateRange(n.TupleElements.Select(e => (string?)e.Name)));
+            var there = n.ContainingType is { IsGenericType: true } outer ? ((INamedTypeSymbol)In(compilation, outer)).GetTypeMembers(n.Name, n.Arity).FirstOrDefault() : compilation.GetTypeByMetadataName(FullMetadataName(n.OriginalDefinition));
+            return there is null ? t : n.Arity == 0 ? there : there.Construct(n.TypeArguments.Select(x => In(compilation, x)).ToArray());
+        }
 
         // Whether an object of this type says which it is: a class (or record) that derives from another, that another derives
         // from, or that implements an interface of the app's. Others are only ever what their static type says.
         private bool IsTagged(INamedTypeSymbol t) => (t.TypeKind == TypeKind.Class || t.TypeKind == TypeKind.Struct && !IsTuple(t)) && !t.IsAnonymousType && IsDto(t)
             && (t.IsValueType ? TestedFor(t) : TestedFor(t) || DtoBase(t) is not null || t.AllInterfaces.Any(IsAppCode) || Below(t, _ => true));
 
-        private string AsTagged(INamedTypeSymbol t, string code) => IsTagged(t) ? "$as(" + Str(Tag(t)) + ", " + code + ")" : code;
+        private string AsTagged(INamedTypeSymbol t, string code)
+        {
+            if (!IsTagged(t)) return code;
+            NoteMade(t);
+            return "$as(" + Str(Tag(t)) + ", " + code + ")";
+        }
 
         // The types an object seen as t can be: t and those deriving from it, or that implement it.
         private List<INamedTypeSymbol> Tagged(INamedTypeSymbol t)
         {
+            IEnumerable<INamedTypeSymbol> found;
             if (t.IsGenericType && Closed(t) is INamedTypeSymbol closed)
-                return (t.TypeKind == TypeKind.Interface ? Enumerable.Empty<INamedTypeSymbol>() : new[] { closed })
-                    .Concat(AppTypes().Select(x => As(x, closed)).OfType<INamedTypeSymbol>().Where(x => !SymbolEqualityComparer.Default.Equals(x, closed))).ToList();
+                found = (t.TypeKind == TypeKind.Interface ? Enumerable.Empty<INamedTypeSymbol>() : new[] { closed })
+                    .Concat(AppTypes().Where(x => Bases(x).Skip(1).Concat(x.AllInterfaces).Any(b => SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, closed.OriginalDefinition)))
+                        .SelectMany(x => As(x, closed) is { } one ? new[] { one } : Made(x).Where(y => Is(y, closed))).Where(x => !SymbolEqualityComparer.Default.Equals(x, closed)));
+            else if (t.TypeKind == TypeKind.Interface)
+                found = AppTypes().Where(x => x.AllInterfaces.Contains(t, SymbolEqualityComparer.Default)).SelectMany(Each);
+            else
+            {
+                Below(t, _ => false); // (fills _derived)
+                found = new[] { t }.Concat(_derived.TryGetValue(t, out var below) ? below.SelectMany(Each) : Enumerable.Empty<INamedTypeSymbol>());
+            }
+            // (A class that implements a [Remote] interface is the server's: none is made in the browser. Its clients may be here.)
             if (t.TypeKind == TypeKind.Interface)
-                return AppTypes().Where(x => x.AllInterfaces.Contains(t, SymbolEqualityComparer.Default)).ToList();
-            Below(t, _ => false); // (fills _derived)
-            return new[] { t }.Concat(_derived.TryGetValue(t, out var below) ? below : Enumerable.Empty<INamedTypeSymbol>()).ToList();
+                found = found.Where(x => !x.AllInterfaces.Any(IsRemoteInterface)).Concat(RemoteClients().Where(c => Is(c, (INamedTypeSymbol)Closed(t))));
+            return found.Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToList();
+
+            IEnumerable<INamedTypeSymbol> Each(INamedTypeSymbol x) => Open(x) ? x.IsAbstract ? Enumerable.Empty<INamedTypeSymbol>() : Made(x) : new[] { x };
+            static bool Is(INamedTypeSymbol x, INamedTypeSymbol of) => Bases(x).Concat(x.AllInterfaces).Any(b => SymbolEqualityComparer.Default.Equals(b, of));
         }
 
         // A type that derives from (or implements) a closed generic one, itself closed: Repo<T> : IRepo<T> as an IRepo<int> is
@@ -516,8 +584,8 @@ namespace Blazor.AutoGen.Generator
             // (Any value of a type that derives from T is one.)
             if (input is INamedTypeSymbol { TypeKind: TypeKind.Class } && !Untyped(input) && _compilation.ClassifyConversion(input, to) is { IsReference: true, IsImplicit: true }) return code + " != null";
             if (IsException(to)) return ExceptionTest(code, to);
-            if (to is INamedTypeSymbol n && IsAppCode(n) && (n.TypeKind == TypeKind.Interface || IsDto(n)) && Tagged(n) is var types && types.Where(t => !t.IsAbstract).All(IsTagged) && types.Count > 0)
-                return "$isa(" + code + ", [" + string.Join(", ", types.Where(t => !t.IsAbstract).Select(t => Str(Tag(t)))) + "])";
+            if (to is INamedTypeSymbol n && IsAppCode(n) && (n.TypeKind == TypeKind.Interface || IsDto(n)) && Tagged(n).Where(t => !t.IsAbstract || t.TypeKind == TypeKind.Interface).ToList() is { Count: > 0 } types && types.All(t => t.TypeKind == TypeKind.Interface || IsTagged(t)))
+                return "$isa(" + (types.Any(t => t.TypeKind == TypeKind.Interface) ? "$client(" + code + ")" : code) + ", [" + string.Join(", ", types.Select(t => Str(Tag(t)))) + "])";
             why = "type tests work between your classes and records that derive from one another (or implement an interface of yours), and on exceptions: another JavaScript value doesn't carry its .NET type";
             return null;
         }
@@ -547,7 +615,7 @@ namespace Blazor.AutoGen.Generator
             "System.ArgumentException", "System.ArgumentNullException", "System.ArgumentOutOfRangeException", "System.ArithmeticException", "System.DivideByZeroException", "System.OverflowException", "System.FormatException",
             "System.IndexOutOfRangeException", "System.InvalidCastException", "System.InvalidOperationException", "System.NullReferenceException", "System.NotSupportedException", "System.NotImplementedException", "System.ObjectDisposedException",
             "System.Collections.Generic.KeyNotFoundException", "System.TimeoutException", "System.UnauthorizedAccessException", "System.OperationCanceledException", "System.Threading.Tasks.TaskCanceledException", "System.ApplicationException",
-            "System.IO.IOException", "System.IO.FileNotFoundException", "System.Net.Http.HttpRequestException", "System.Text.Json.JsonException", "System.ComponentModel.DataAnnotations.ValidationException", "System.Runtime.CompilerServices.SwitchExpressionException",
+            "System.IO.IOException", "System.IO.FileNotFoundException", "System.Net.Http.HttpRequestException", "System.Net.Http.HttpIOException", "System.Text.Json.JsonException", "System.ComponentModel.DataAnnotations.ValidationException", "System.Runtime.CompilerServices.SwitchExpressionException",
             "System.IO.DirectoryNotFoundException", "System.IO.EndOfStreamException", "System.IO.PathTooLongException", "System.IO.DriveNotFoundException", "System.IO.FileLoadException", "System.IO.InvalidDataException",
             "System.Net.WebException", "System.Net.ProtocolViolationException", "System.NotFiniteNumberException", "System.Globalization.CultureNotFoundException", "System.PlatformNotSupportedException", "System.UriFormatException",
             "System.RankException", "System.ArrayTypeMismatchException", "System.DuplicateWaitObjectException", "System.MissingMemberException", "System.MissingMethodException", "System.MissingFieldException", "System.Security.SecurityException",

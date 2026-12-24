@@ -1397,4 +1397,155 @@ public sealed partial class ClientOnlySameTests
         L("abcdef".Short(3) + Hx.Short("ab", 3) + Hx.Uses + Hx.Seen + Hx.K); L("" + new[] { 1, 5, 7 }.Pick(x => x > 3, 0) + "" + Hx.Seen.Length + new Tool { N = "tools" }.Up()); L(string.Join(",", new[] { "aaaa", "b" }.Select(x => x.Short(1)))); string? z = null; L("" + z?.Short(1) + "."); Func<string, int, string> f = Hx.Short; L(f("qwerty", 2));
         """)]
     public void Static_classes_of_dotnet_code_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Static_classes_of_dotnet_codeTypes, body);
+
+    // What an audit found: an empty dictionary in an initializer finds its keys by value; foreach by an extension GetEnumerator.
+    private const string Initial_dictionaries_and_extension_enumeratorsTypes = """
+        public static class A { public static readonly Dictionary<(int,int),string> m = new(); public static Dictionary<DateTime,int> D { get; } = new(); public static readonly Dictionary<decimal,int> E = new Dictionary<decimal,int>() { }; }
+        public record Pk(int A, string B); public class Cart { public Dictionary<Pk,int> A {get;set;} = new(); public Dictionary<(int,int),int> B {get;} = new(); public IDictionary<Pk,int> C = new Dictionary<Pk,int>(); }
+        public class G<T> where T : notnull { public static readonly Dictionary<T,int> M = new(); }
+        public static class R { public static IEnumerator<int> GetEnumerator(this Range r) { for (var i=r.Start.Value;i<r.End.Value;i++) yield return i; } public static IEnumerator<char> GetEnumerator(this (string A, string B) t) { foreach (var c in t.A + t.B) yield return c; } }
+        public interface IHas { static abstract string Kind {get;} static abstract int Of(int x); static virtual string Def => "d"; } public class Hc : IHas { public static string Kind => "K"; public static int Of(int x) => x * 2; } public class Hd : IHas { public static string Kind { get; } = "D"; public static int Of(int x) => x + 1; public static string Def => "own"; }
+        public static class St { public static string D<T>() where T:IHas => T.Kind + T.Of(4) + T.Def; } public record Rw(int A); public class Ts { public override string ToString() => "ts"; }
+        """;
+
+    [Theory]
+    [InlineData("dict", """
+        A.m[(1,2)]="a"; L(A.m[(1,2)]); A.D[new DateTime(2025,1,2)] = 4; L("" + A.D[new DateTime(2025,1,2)] + A.D.ContainsKey(default)); A.E[1.0m] = 3; L("" + A.E[1m]);
+        var c = new Cart(); c.A[new(1,"x")] = 5; c.B[(3,4)] = 6; c.C[new(2,"y")] = 7; L("" + c.A[new(1,"x")] + c.B[(3,4)] + c.C[new(2,"y")]); G<Pk>.M[new(1,"q")] = 8; L("" + G<Pk>.M[new(1,"q")]);
+        """)]
+    [InlineData("foreach ext", """
+        foreach (var i in 1..4) L("" + i); foreach (var c in ("ab", "c")) L("" + c);
+        """)]
+    [InlineData("builder", """
+        L(new StringBuilder("abcdef") { Length = 2 }.Append("x").ToString());
+        """)]
+    public void Initial_dictionaries_and_extension_enumerators_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Initial_dictionaries_and_extension_enumeratorsTypes, body);
+
+    // A generic class seen as an interface or a base that doesn't say what it's of; and generic local functions, each written out for its types.
+    private const string Generic_types_seen_as_what_isnt_genericTypes = """
+        public record Rv(int A); public struct Sv { public int X; }
+        public interface INm { string Nm(); string? P { get; } } public class Kd<K,T>(K k, T v) : IRp<T> { public T Get() => v; public string Key => "" + k; } public interface IRp<T> { T Get(); string Key { get; } }
+        public class Hs<T>(T v) : INm { public string Nm() => typeof(T).Name + v; public string? P => "" + v; } public abstract class Rs { public abstract string D(); public virtual int N => 0; } public class Ok<T>(T v) : Rs { public T V => v; public override string D() => "ok" + v; public override int N => 1; } public class Er : Rs { public override string D() => "er"; }
+        public static class Mk { public static Rs Of<T>(T v) => v is null ? new Er() : new Ok<T>(v); public static INm Nested<T>(T v) => new Hs<List<T>>([v]); }
+        public record Bx<T>(T V) : INm { public string Nm() => "bx"; public string? P => null; } public abstract record Sh; public record Ci<T>(T R) : Sh; public record Sq(int A) : Sh;
+        """;
+
+    [Theory]
+    [InlineData("lf multi", """
+        T Id<T>(T x) => x; string S<T>(T x) => "" + x + typeof(T).Name; L("" + Id(1) + Id("a") + Id(1.5m) + S(2) + S("b") + S(1.0m) + S(2f));
+        """)]
+    [InlineData("lf struct", """
+        T[] Fill<T>(T[] a, T v) { for (int i = 0; i < a.Length; i++) a[i] = v; return a; } var s = Fill(new Sv[2], new Sv { X = 1 }); s[0].X = 7; L("" + s[1].X); L("" + Fill(new int[2], 3)[1]);
+        """)]
+    [InlineData("lf rec", """
+        string Dp<T>(T x, int n) => n == 0 ? "" + x : Dp(x, n - 1) + "!"; L(Dp(1.10m, 2) + Dp('c', 1)); bool Eq<T>(T a, T b) => EqualityComparer<T>.Default.Equals(a, b); L("" + Eq(new Rv(1), new Rv(1)) + Eq(1, 2) + Eq(1.0m, 1.00m));
+        """)]
+    [InlineData("lf group", """
+        string W<T>(T x) => "<" + x + ">"; L(string.Join("", new[] { 1, 2 }.Select(W)) + string.Join("", new[] { 1.10m }.Select(W<decimal>))); T? Df<T>() => default; L("" + Df<int>() + (Df<string>() is null) + Df<DateTime>().Year);
+        """)]
+    [InlineData("lf has", """
+        bool Has<T>(T[] a, T v) => a.Contains(v); L("" + Has(new[] { 1 }, 1) + Has(new[] { new Rv(1) }, new Rv(1)));
+        """)]
+    [InlineData("lf in lambda", """
+        Func<int, string> f = x => { string Q<T>(T y) => "" + y + x; return Q("a") + Q(2.0m); }; L(f(5));
+        """)]
+    [InlineData("lf unused", """
+        T Un<T>(T x) => x; L("k");
+        """)]
+    [InlineData("iface keyed", """
+        IRp<int> r = new Kd<string, int>("a", 5); L(r.Get() + r.Key); IRp<int> r2 = new Kd<decimal, int>(1.10m, 6); L(r2.Get() + r2.Key); foreach (var x in new[] { r, r2 }) L(x.Key);
+        """)]
+    [InlineData("iface nongeneric", """
+        INm[] a = [new Hs<int>(1), new Hs<decimal>(1.10m), new Hs<string>("s")]; foreach (var x in a) L(x.Nm() + x.P); L("" + (a[0] is Hs<int>) + (a[1] is Hs<int>) + (a[1] is INm)); L(a[1].GetType().Name);
+        """)]
+    [InlineData("res", """
+        Rs[] a = [new Ok<int>(1), new Er(), new Ok<decimal>(1.0m), Mk.Of("x"), Mk.Of<string>(null!), Mk.Of(2.50m)]; foreach (var x in a) L(x.D() + x.N); L(string.Join(",", a.Select(x => x switch { Ok<int> o => "i" + o.V, Ok<decimal> d => "d" + d.V, Ok<string> => "s", _ => "?" }))); L(Mk.Nested(3).Nm());
+        """)]
+    [InlineData("cast msg", """
+        try { INm b = new Hs<int>(1); var z = (Hs<string>)b; } catch (InvalidCastException e) { L(e.Message.Split('.')[0]); }
+        """)]
+    public void Generic_types_seen_as_what_isnt_generic_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Generic_types_seen_as_what_isnt_genericTypes, body);
+
+    // Members everyday code calls, and a struct in a static that its own methods change.
+    private const string Everyday_members_a_second_audit_missedTypes = """
+        public static class Mut { public static StM F; public static StM G; public static int H; } public struct StM { public int X; public void Up() => X++; } public record Ro(int A); public partial class Hk { partial void Hook(int x); public int Go() { var n = 0; Hook(n++); return n; } }
+        """;
+
+    [Theory]
+    [InlineData("static struct", """
+        Mut.F.Up(); Mut.F.X += 2; Mut.G.X = 4; L("" + Mut.F.X + Mut.G.X);
+        """)]
+    [InlineData("hook", """
+        L("" + new Hk().Go());
+        """)]
+    [InlineData("replace ci", """
+        L("Hello hELlo".Replace("HELLO", "x", StringComparison.OrdinalIgnoreCase) + "|" + "aAa".Replace("a", null, StringComparison.Ordinal) + "|" + "abab".Replace("AB", "ba", StringComparison.OrdinalIgnoreCase)); try { "a".Replace("", "b", StringComparison.OrdinalIgnoreCase); } catch (ArgumentException e) { L(e.Message); }
+        """)]
+    [InlineData("case", """
+        L("iİıI ß".ToUpper(System.Globalization.CultureInfo.InvariantCulture) + "İI".ToLower(System.Globalization.CultureInfo.InvariantCulture) + "ii".ToUpper(System.Globalization.CultureInfo.CurrentCulture));
+        """)]
+    [InlineData("conv", """
+        L("" + Convert.ToDecimal("1.50", System.Globalization.CultureInfo.InvariantCulture) + Convert.ToDecimal((string?)null) + Convert.ToDouble("2.5", System.Globalization.CultureInfo.InvariantCulture) + Convert.ToDouble((string?)null)); try { Convert.ToDecimal("x"); } catch (FormatException e) { L(e.Message); }
+        """)]
+    [InlineData("unesc", """
+        foreach (var s in new[] { "a%20b", "%C3%A9%zz%", "%C3x", "%f0%9f%98%80%41", "%E9%20", "+%2B", "%ff%C3%A9", "%00", "" }) L(Uri.UnescapeDataString(s));
+        """)]
+    [InlineData("html", """
+        foreach (var s in new[] { "<a href=\"x\">'&é ÿĀ\u00a0", "😀", "a\ud83dz", "\ude00", "\u007f\u0080", "" }) { L(System.Net.WebUtility.HtmlEncode(s)); L(System.Net.WebUtility.UrlEncode(s)); } L(System.Net.WebUtility.UrlEncode("a b-_.!*()~'/+é%")); L("" + (System.Net.WebUtility.HtmlEncode(null) is null));
+        """)]
+    [InlineData("obj equals", """
+        L("" + object.Equals(1, 1) + object.Equals("a", "a") + Equals(new Ro(1), new Ro(1)) + object.Equals(1.0m, 1m) + object.Equals((int?)null, (int?)null) + object.Equals(new DateTime(2020,1,1), new DateTime(2020,1,1)));
+        """)]
+    [InlineData("group", """
+        string W<T>(T x) => "<" + x + ">"; L(string.Join("", new[] { 1.10m }.Select(W<decimal>)) + string.Join("", new[] { 1, 2 }.Select(W)));
+        """)]
+    public void Everyday_members_a_second_audit_missed_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Everyday_members_a_second_audit_missedTypes, body);
+
+    // Generic code that orders, compares or names its T: by what T stands for.
+    private const string Code_for_any_T_that_orders_and_comparesTypes = """
+        public enum Ec { Aa, Bb = 5, Cc } public record Rq(int A); public class Os<T>(List<T> l) where T : notnull { public T? Mx() => l.Max(); public string Srt() { var c = l.ToList(); c.Sort(); return string.Join(",", c) + "|" + string.Join(",", l.OrderByDescending(x => x)) + "|" + string.Join(",", l.Order()) + l.Min(); } public string Arr() { var a = l.ToArray(); Array.Sort(a); return string.Join(",", a); } public int Fi(T x) => l.FindIndex(y => y.Equals(x)); }
+        public static class En { public static string All<T>() where T : struct, Enum => string.Join(",", Enum.GetValues<T>()) + string.Join(",", Enum.GetNames<T>()); public static T P<T>(string s) where T : struct, Enum => Enum.Parse<T>(s, true); public static T? Tp<T>(string s) where T : struct, Enum => Enum.TryParse<T>(s, true, out var v) && Enum.IsDefined(v) ? v : null; public static bool Same<T>(T a, T b) where T : IEquatable<T> => a.Equals(b); public static bool Same2<T>(T a, T b) => a!.Equals(b); public static string Kind<T>(T x) => typeof(T) == typeof(int) ? "int" : typeof(T) == typeof(string) ? "str" : typeof(T) != typeof(decimal) ? "?" : "dec"; public static T Clamp<T>(T v, T lo, T hi) where T : IComparable<T> => v.CompareTo(lo) < 0 ? lo : v.CompareTo(hi) > 0 ? hi : v; }
+        """;
+
+    [Theory]
+    [InlineData("order", """
+        L(new Os<int>([3, 10, 2]).Srt() + new Os<int>([3, 10]).Mx()); L(new Os<string>(["b", "A", "c"]).Srt() + new Os<string>(["b", "A"]).Mx()); L(new Os<decimal>([1.10m, 0.5m, 20m]).Srt()); L(new Os<long>([10, 9, long.MaxValue]).Srt()); L(new Os<Ec>([Ec.Cc, Ec.Aa]).Srt()); L(new Os<DateTime>([new(2025, 1, 1), new(2024, 1, 1)]).Mx().Year + ""); L(new Os<double>([10.5, 9, double.NaN]).Srt()); L(new Os<char>(['b', 'a']).Arr() + new Os<decimal>([2m, 10m, 1.0m]).Arr());
+        """)]
+    [InlineData("order local", """
+        string Srt<T>(IEnumerable<T> l) => string.Join(",", l.OrderByDescending(y => y)); L(Srt([1, 20, 3]) + Srt(["a", "b"]) + Srt([1.5m, 10m])); int S<T>(List<T> l, Func<T, int> f) => l.Sum(f); L("" + S([1, 2], x => x) + S(["a", "bb"], x => x.Length));
+        """)]
+    [InlineData("enum t", """
+        L(En.All<Ec>() + En.P<Ec>("bb") + En.Tp<Ec>("cc") + (En.Tp<Ec>("zz") is null) + (En.Tp<Ec>("77") is null));
+        """)]
+    [InlineData("eq t", """
+        L("" + En.Same(1, 1) + En.Same("a", "b") + En.Same(1.0m, 1m) + En.Same(new Rq(1), new Rq(1)) + En.Same(double.NaN, double.NaN) + En.Same2(new Rq(1), new Rq(2)) + En.Same2("x", "x") + new Os<Rq>([new(1), new(2)]).Fi(new(2))); try { En.Same<string>(null!, "a"); } catch (NullReferenceException) { L("nre"); } L("" + En.Same<string>("a", null!));
+        """)]
+    [InlineData("typeof", """
+        L(En.Kind(1) + En.Kind("a") + En.Kind(1.5m) + En.Kind(2L)); L("" + En.Clamp(5, 1, 3) + En.Clamp(1.5m, 2m, 3m) + En.Clamp("b", "c", "d"));
+        """)]
+    public void Code_for_any_T_that_orders_and_compares_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Code_for_any_T_that_orders_and_comparesTypes, body);
+
+    // A timer's token, spans of time, and a source that's gone: a search box that cancels the search before.
+    [Fact]
+    public void Cancellation_runs_as_in_dotnet() => Same("cancellation",
+        "public class Srch { private CancellationTokenSource? _c; public async Task<string> Go(string q) { _c?.Cancel(); _c?.Dispose(); _c = new CancellationTokenSource(); var t = _c.Token; try { await Task.Delay(5, t); return q; } catch (OperationCanceledException) { return \"-\"; } } }", """
+        public static async Task<string> Run()
+        {
+            var o = "";
+            await Task.Delay(TimeSpan.FromMilliseconds(5));
+            using var c = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
+            try { await Task.Delay(TimeSpan.FromSeconds(50), c.Token); } catch (OperationCanceledException) { o += "c"; }
+            using var d = new CancellationTokenSource();
+            d.CancelAfter(TimeSpan.FromMilliseconds(10));
+            try { await Task.Delay(50000, d.Token); } catch (OperationCanceledException) { o += d.IsCancellationRequested; }
+            try { await Task.Delay(TimeSpan.FromSeconds(-5)); } catch (ArgumentOutOfRangeException e) { o += e.ParamName; }
+            var b = new CancellationTokenSource(); var t = b.Token;
+            b.Dispose(); b.Dispose();
+            try { b.Cancel(); } catch (ObjectDisposedException e) { o += e.Message; }
+            try { _ = b.Token; } catch (ObjectDisposedException) { o += "token"; }
+            try { b.CancelAfter(5); } catch (ObjectDisposedException) { o += "after"; }
+            var s = new Srch(); var first = s.Go("a"); var next = s.Go("b");
+            return o + b.IsCancellationRequested + t.IsCancellationRequested + await first + await next + await s.Go("c");
+        }
+        """);
 }

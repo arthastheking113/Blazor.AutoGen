@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -10,8 +12,12 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Blazor.AutoGen.Generator
 {
-    /// <summary>One type a project declares, as code for the projects that reference it: its name, the usings it's under, itself.</summary>
-    internal sealed record ClientSourceModel(string Type, string Usings, string Code, bool IsData = false);
+    /// <summary>One type a project declares, as code for the projects that reference it: its name, and itself in its namespaces with their usings.</summary>
+    /// <param name="HasCode">Not an interface that only says what others do: a project of those records nothing.</param>
+    internal sealed record ClientSourceModel(string Type, string Code, bool HasCode = true);
+
+    /// <summary>The code of some of a project's types: a file of its own, so an edit writes one of them again.</summary>
+    internal sealed record ClientSourceGroup(int Number, EquatableArray<ClientSourceModel> Types);
 
     /// <summary>
     /// The code of a project's data types, for [ClientOnly] methods of the projects that reference it: compiled code keeps
@@ -24,7 +30,7 @@ namespace Blazor.AutoGen.Generator
         internal const string PathPrefix = "<Blazor.AutoGen>/";
 
         // Not data: what derives from these is a page, a table's context, an endpoint.
-        private static readonly string[] Frameworks = { "ComponentBase", "DbContext", "Controller", "ControllerBase", "Hub", "Attribute", "BackgroundService", "PageModel", "JsonSerializerContext", "Migration" };
+        private static readonly string[] Frameworks = { "ComponentBase", "LayoutComponentBase", "OwningComponentBase", "DbContext", "Controller", "ControllerBase", "Hub", "Attribute", "BackgroundService", "PageModel", "JsonSerializerContext", "Migration" };
 
         /// <summary>Whether a node is a type to record: declared in a namespace or a file, with code data types may use.</summary>
         public static bool IsRecorded(SyntaxNode node)
@@ -36,7 +42,9 @@ namespace Blazor.AutoGen.Generator
             var bases = type.BaseList?.Types.Select(b => Last(b.Type)) ?? Enumerable.Empty<string>();
             if (bases.Any(b => Frameworks.Contains(b) || b.EndsWith("DbContext", StringComparison.Ordinal))) return false;
             // (Of a static class, what sets the app up is left out: see Read.)
-            return !IsStatic(type) || Has(type, "ClientOnly") || Has(type, "BrowserType") || type.Members.Any(IsUsable);
+            if (!IsStatic(type) || Has(type, "ClientOnly") || Has(type, "BrowserType")) return type.Identifier.ValueText != "Program";
+            // (What's left of a class that sets the app up is for that.)
+            return type.Members.All(IsUsable) ? type.Members.Count > 0 : type.Members.Any(m => m is MethodDeclarationSyntax && IsUsable(m));
         }
 
         private static bool IsStatic(TypeDeclarationSyntax type) => type.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword));
@@ -57,23 +65,28 @@ namespace Blazor.AutoGen.Generator
             _ => "",
         };
 
-        public static ClientSourceModel Read(SyntaxNode node, CancellationToken ct)
+        // By the tree: it depends on nothing else, and the pipeline asks for every type again at each edit of any file.
+        private static readonly ConditionalWeakTable<SyntaxTree, System.Collections.Concurrent.ConcurrentDictionary<int, ClientSourceModel>> Reads = new();
+
+        public static ClientSourceModel Read(SyntaxNode node, CancellationToken ct) =>
+            Reads.GetValue(node.SyntaxTree, static _ => new()).GetOrAdd(node.SpanStart, _ => ReadCode(node, ct));
+
+        private static ClientSourceModel ReadCode(SyntaxNode node, CancellationToken ct)
         {
-            var usings = new List<string>();
-            var names = new List<string>();
+            var name = node switch { TypeDeclarationSyntax t => t.Identifier.ValueText + (t.Arity > 0 ? "`" + t.Arity : ""), BaseTypeDeclarationSyntax e => e.Identifier.ValueText, _ => ((DelegateDeclarationSyntax)node).Identifier.ValueText };
+            var code = Text(node is ClassDeclarationSyntax c && IsStatic(c) && !Has(c, "ClientOnly") && !Has(c, "BrowserType")
+                ? c.WithMembers(SyntaxFactory.List(c.Members.Where(IsUsable))) : node);
+            // (Each namespace with the usings in it, where they are: what they name depends on it.)
             for (var p = node.Parent; p is not null; p = p.Parent)
             {
                 ct.ThrowIfCancellationRequested();
-                var here = p switch { BaseNamespaceDeclarationSyntax n => n.Usings, CompilationUnitSyntax u => u.Usings, _ => default };
-                usings.InsertRange(0, here.Where(u => !u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)).Select(Text));
-                if (p is BaseNamespaceDeclarationSyntax ns) names.Insert(0, ns.Name.ToString());
+                var (externs, usings) = p switch { BaseNamespaceDeclarationSyntax n => (n.Externs, n.Usings), CompilationUnitSyntax u => (u.Externs, u.Usings), _ => (default, default) };
+                code = string.Concat(externs.Select(Text)) + string.Concat(usings.Where(u => !u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)).Select(Text)) + code;
+                if (p is not BaseNamespaceDeclarationSyntax ns) continue;
+                code = "namespace " + ns.Name + "\n{\n" + code + "}\n";
+                name = ns.Name + "." + name;
             }
-            var name = node switch { TypeDeclarationSyntax t => t.Identifier.ValueText + (t.Arity > 0 ? "`" + t.Arity : ""), BaseTypeDeclarationSyntax e => e.Identifier.ValueText, _ => ((DelegateDeclarationSyntax)node).Identifier.ValueText };
-            var code = node is ClassDeclarationSyntax c && IsStatic(c) && !Has(c, "ClientOnly") && !Has(c, "BrowserType")
-                ? c.WithMembers(SyntaxFactory.List(c.Members.Where(IsUsable))) : node;
-            return new ClientSourceModel(string.Join(".", names.Concat(new[] { name })), string.Concat(usings), Text(code),
-                node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax && (!IsStatic((TypeDeclarationSyntax)node)
-                || !Has((TypeDeclarationSyntax)node, "ClientOnly") && !Has((TypeDeclarationSyntax)node, "BrowserType") && ((TypeDeclarationSyntax)node).Members.Any(x => x is MethodDeclarationSyntax && IsUsable(x))));
+            return new ClientSourceModel(name, code, node is not InterfaceDeclarationSyntax i || i.Members.Any(m => !m.IsKind(SyntaxKind.MethodDeclaration) || m is MethodDeclarationSyntax { Body: not null } or MethodDeclarationSyntax { ExpressionBody: not null }));
         }
 
         /// <summary>A global using, for the types of every file.</summary>
@@ -104,20 +117,56 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
-        public static string Emit(IEnumerable<ClientSourceModel> sources, string globals, bool nullable, bool overflow)
+        /// <summary>
+        /// The types in groups: one, or for a project with many, some by their names, so an edit's is written again and the others stay.
+        /// </summary>
+        public static IEnumerable<ClientSourceGroup> Groups(IReadOnlyCollection<ClientSourceModel> types)
         {
-            static string Quote(string s) => SymbolDisplay.FormatLiteral(s, quote: true);
+            const int Few = 100, Many = 16;
+            static int Of(string name) { var hash = 17; foreach (var c in name) hash = unchecked(hash * 31 + c); return (hash & int.MaxValue) % Many; }
+            return types.GroupBy(t => types.Count <= Few ? 0 : Of(t.Type)).OrderBy(g => g.Key)
+                .Select(g => new ClientSourceGroup(g.Key, new EquatableArray<ClientSourceModel>(g.OrderBy(t => t.Type, StringComparer.Ordinal).ThenBy(t => t.Code, StringComparer.Ordinal))));
+        }
+
+        // The rows of the carrier: ("", "nullable checked", the global usings), and each group ("*", "", its types' code, compressed: as
+        // text it would double the DLL).
+        public static string EmitGlobals(string globals, bool nullable, bool overflow)
+        {
             var sb = new StringBuilder("// <auto-generated/> by Blazor.AutoGen\n");
-            ClientOnly.Carrier(sb, TypeName, "the code of this project's data types, for [ClientOnly] methods", new[] { new ClientSourceModel("", globals, (nullable ? "nullable " : "") + (overflow ? "checked " : "")) }
-                .Concat(sources).Select(s => "global::Blazor.AutoGen.ClientDefaultAttribute(" + Quote(s.Type) + ", " + Quote(s.Usings) + ", " + Quote(s.Code) + ")"));
+            ClientOnly.Carrier(sb, TypeName, "the code of this project's data types and static classes, for [ClientOnly] methods", new[] { Row("", (nullable ? "nullable " : "") + (overflow ? "checked " : ""), globals) });
             return sb.ToString();
+        }
+
+        public static string EmitGroup(ClientSourceGroup group) =>
+            "// <auto-generated/> by Blazor.AutoGen\nnamespace " + ClientOnly.CarrierNamespace + "\n{\n    [" + Row("*", "", Pack(group.Types)) + "]\n    public static partial class " + TypeName + " { }\n}\n";
+
+        private static string Row(string type, string kind, string text) =>
+            "global::Blazor.AutoGen.ClientDefaultAttribute(" + string.Join(", ", new[] { type, kind, text }.Select(s => SymbolDisplay.FormatLiteral(s, quote: true))) + ")";
+
+        private static string Pack(IEnumerable<ClientSourceModel> types)
+        {
+            using var bytes = new MemoryStream();
+            using (var writer = new BinaryWriter(new DeflateStream(bytes, CompressionLevel.Optimal, leaveOpen: true), Encoding.UTF8))
+                foreach (var t in types) { writer.Write(t.Type); writer.Write(t.Code); }
+            return Convert.ToBase64String(bytes.ToArray());
+        }
+
+        private static IEnumerable<ClientSourceModel> Unpack(string text)
+        {
+            var found = new List<ClientSourceModel>();
+            using var bytes = new MemoryStream();
+            using (var packed = new DeflateStream(new MemoryStream(Convert.FromBase64String(text)), CompressionMode.Decompress)) packed.CopyTo(bytes);
+            bytes.Position = 0;
+            using var reader = new BinaryReader(bytes, Encoding.UTF8);
+            while (bytes.Position < bytes.Length) found.Add(new ClientSourceModel(reader.ReadString(), reader.ReadString()));
+            return found;
         }
 
         private sealed class Merged { public readonly Dictionary<string, List<Compilation>> Compilations = new(StringComparer.Ordinal); }
 
         // (One for the compilation, whatever number of classes asks; each project's code parsed once while its reference stays.)
         private static readonly ConditionalWeakTable<Compilation, Merged> Compilations = new();
-        private static readonly ConditionalWeakTable<MetadataReference, Tuple<ParseOptions?, List<(string Name, SyntaxTree Tree)>>> Parsed = new();
+        private static readonly ConditionalWeakTable<MetadataReference, Tuple<ParseOptions?, List<(string Name, string Code, SyntaxTree Tree)>>> Parsed = new();
 
         /// <summary>
         /// The compilation with the recorded types of the projects it references as its own; none when they recorded none. Then
@@ -145,7 +194,7 @@ namespace Blazor.AutoGen.Generator
             var options = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
             var trees = new List<SyntaxTree>();
             var from = new List<MetadataReference>();
-            var known = new HashSet<string>(StringComparer.Ordinal);
+            var known = new Dictionary<string, List<string>>(StringComparer.Ordinal); // (a type's name, and its code: one tree, or a partial one's)
             foreach (var reference in compilation.References)
             {
                 ct.ThrowIfCancellationRequested();
@@ -156,11 +205,24 @@ namespace Blazor.AutoGen.Generator
                     Parsed.Remove(reference);
                     Parsed.GetValue(reference, _ => parsed);
                 }
-                // (A type two projects have, or this one too: the first's.)
-                var mine = parsed.Item2.Where(t => !known.Contains(t.Name) && compilation.Assembly.GetTypeByMetadataName(t.Name) is null).ToList();
-                trees.AddRange(mine.Select(t => t.Tree));
+                // A type two projects have, or this one too, internal in each: one compilation holds the first's. A file both compile
+                // is the same; where they differ, the code of this project that names it can't be translated here (see Clash).
+                var mine = new List<SyntaxTree>();
+                var others = new List<string>();
+                foreach (var type in parsed.Item2.GroupBy(t => t.Name))
+                {
+                    var code = type.Select(t => t.Tree.ToString()).ToList();
+                    if (compilation.Assembly.GetTypeByMetadataName(type.Key) is { } own)
+                    {
+                        if (!own.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).Select(n => Read(n, ct).Code).OrderBy(x => x, StringComparer.Ordinal)
+                                .SequenceEqual(type.Select(t => t.Code).OrderBy(x => x, StringComparer.Ordinal))) others.Add(type.Key);
+                    }
+                    else if (!known.TryGetValue(type.Key, out var first)) { known[type.Key] = type.Select(t => t.Code).ToList(); mine.AddRange(type.Select(t => t.Tree)); }
+                    else if (!first.SequenceEqual(type.Select(t => t.Code))) others.Add(type.Key);
+                }
+                if (others.Count > 0) NoteClashes(mine, others, parsed.Item2.Where(t => others.Contains(t.Name)).Select(t => t.Tree), ct);
+                trees.AddRange(mine);
                 if (mine.Count > 0) from.Add(reference);
-                foreach (var t in mine) known.Add(t.Name);
             }
             if (trees.Count == 0 && framework.Count == 0) return new List<Compilation>();
             var merged = compilation.AddSyntaxTrees(trees.Concat(framework.Select(f => CSharpSyntaxTree.ParseText(ClientFramework.Code(f), options, PathPrefix + ClientFramework.Project + "/" + f, Encoding.UTF8, ct))));
@@ -170,22 +232,45 @@ namespace Blazor.AutoGen.Generator
             return made;
         }
 
-        private static List<(string, SyntaxTree)> Parse(IAssemblySymbol assembly, CSharpParseOptions? options, CancellationToken ct)
+        private static List<(string, string, SyntaxTree)> Parse(IAssemblySymbol assembly, CSharpParseOptions? options, CancellationToken ct)
         {
-            var found = new List<(string, SyntaxTree)>();
+            var found = new List<(string, string, SyntaxTree)>();
             var rows = ClientOnly.Carried(assembly, TypeName).Where(a => a.ConstructorArguments.Length == 3)
-                .Select(a => (Type: a.ConstructorArguments[0].Value as string ?? "", Usings: a.ConstructorArguments[1].Value as string ?? "", Code: a.ConstructorArguments[2].Value as string ?? "")).ToList();
-            var all = rows.FirstOrDefault(r => r.Type.Length == 0);
-            // (Where integers that overflow throw, the script's wouldn't.)
-            if (all.Code?.Contains("checked") == true) return found;
+                .Select(a => (Type: a.ConstructorArguments[0].Value as string ?? "", Kind: a.ConstructorArguments[1].Value as string ?? "", Text: a.ConstructorArguments[2].Value as string ?? "")).ToList();
+            var (_, kind, globals) = rows.FirstOrDefault(r => r.Type.Length == 0);
             var n = 0;
-            foreach (var (type, usings, code) in rows.Where(r => r.Type.Length > 0))
+            foreach (var t in rows.Where(r => r.Type == "*").SelectMany(r => Unpack(r.Text)).OrderBy(t => t.Type, StringComparer.Ordinal).ThenBy(t => t.Code, StringComparer.Ordinal))
             {
-                var dot = type.LastIndexOf('.');
-                var body = dot < 0 ? code : "namespace " + type.Substring(0, dot) + "\n{\n" + code + "}\n";
-                found.Add((type, CSharpSyntaxTree.ParseText((all.Code?.Contains("nullable") == true ? "#nullable enable\n" : "") + all.Usings + usings + body, options, PathPrefix + assembly.Name + "/" + type + "/" + n++, Encoding.UTF8, ct)));
+                var tree = CSharpSyntaxTree.ParseText((kind?.Contains("nullable") == true ? "#nullable enable\n" : "") + globals + t.Code, options, PathPrefix + assembly.Name + "/" + t.Type + "/" + n++, Encoding.UTF8, ct);
+                if (kind?.Contains("checked") == true) Checked.Add(tree, tree);
+                found.Add((t.Type, t.Code, tree));
             }
             return found;
+        }
+
+        // The code of projects where integers that overflow throw.
+        private static readonly ConditionalWeakTable<SyntaxTree, object> Checked = new();
+
+        /// <summary>Whether a project's recorded code is compiled with overflow checks there.</summary>
+        public static bool IsChecked(SyntaxTree tree) => Checked.TryGetValue(tree, out _);
+
+        private static readonly ConditionalWeakTable<SyntaxTree, string> Clashes = new();
+
+        /// <summary>Why recorded code can't be translated here: it names a type of its project's that another here has too; null when it can.</summary>
+        public static string? Clash(SyntaxTree tree) => Clashes.TryGetValue(tree, out var why) ? why : null;
+
+        private static void NoteClashes(List<SyntaxTree> trees, List<string> types, IEnumerable<SyntaxTree> declared, CancellationToken ct)
+        {
+            // (By its name, or for its extension methods by theirs.)
+            var names = types.GroupBy(t => t.Substring(t.LastIndexOf('.') + 1).Split('`')[0]).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            foreach (var m in declared.SelectMany(t => t.GetRoot(ct).DescendantNodes().OfType<MethodDeclarationSyntax>()))
+                if (m.ParameterList.Parameters.FirstOrDefault()?.Modifiers.Any(SyntaxKind.ThisKeyword) == true && !names.ContainsKey(m.Identifier.ValueText)) names[m.Identifier.ValueText] = types.First(t => t.EndsWith(((TypeDeclarationSyntax)m.Parent!).Identifier.ValueText, StringComparison.Ordinal));
+            foreach (var tree in trees)
+            {
+                var used = tree.GetRoot(ct).DescendantTokens().FirstOrDefault(t => t.IsKind(SyntaxKind.IdentifierToken) && names.ContainsKey(t.ValueText));
+                Clashes.Remove(tree);
+                if (used.RawKind != 0) Clashes.Add(tree, $"it uses '{names[used.ValueText]}', and another project here has a type of that name too: the script can't tell them apart; rename one");
+            }
         }
 
         /// <summary>The project a tree's code was recorded by; null for this project's own.</summary>

@@ -218,6 +218,7 @@ namespace Blazor.AutoGen.Generator
         {
             var type = s.ContainingType;
             type = (INamedTypeSymbol)Closed(type);
+            if (Source(type).Select(r => ClientSources.Clash(r.SyntaxTree)).FirstOrDefault(x => x is not null) is { } clash) return Error(node, $"'{type.Name}.{s.Name}' can't be translated: {clash}");
             if (StaticConstructor(type) is { } made && Reaches(made, type) is { } what) return Error(node, $"'{type.Name}' has a static constructor that uses {what}, which .NET runs when the type is first used in any way; do that in a method");
             s = type.GetMembers(s.Name).FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, s.OriginalDefinition)) ?? s; // (List<int>'s, of a List<T>)
             NoteStatic(s.OriginalDefinition, node);
@@ -243,9 +244,12 @@ namespace Blazor.AutoGen.Generator
         }
 
         // Whether a name is what an assignment, ++ or a ref argument writes.
-        private static bool Sets(SyntaxNode node)
+        private static bool Sets(SyntaxNode node, SemanticModel? model = null)
         {
             while (node.Parent is MemberAccessExpressionSyntax ma && ma.Name == node || node.Parent is ParenthesizedExpressionSyntax or TupleExpressionSyntax || node.Parent is ArgumentSyntax { Parent: TupleExpressionSyntax }) node = node.Parent!;
+            // (S.X = 1 and S.Up() change the struct a static holds.)
+            if (node is not IdentifierNameSyntax { Parent: null } && node.Parent is MemberAccessExpressionSyntax on && on.Expression == node && model?.GetTypeInfo(node).Type is { IsValueType: true, SpecialType: SpecialType.None, TypeKind: TypeKind.Struct } held && !held.IsReadOnly)
+                return Sets(on, model) || on.Parent is InvocationExpressionSyntax && model.GetSymbolInfo(on).Symbol is IMethodSymbol { IsReadOnly: false, IsStatic: false } called && IsAppCode(called.ContainingType);
             return node.Parent is AssignmentExpressionSyntax a && a.Left == node || node.Parent is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } arg && !arg.RefKindKeyword.IsKind(SyntaxKind.InKeyword)
                 || node.Parent?.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression or SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression;
         }
@@ -254,12 +258,13 @@ namespace Blazor.AutoGen.Generator
         // its first value without a word. Refused, when it can be set outside its type or code there that isn't translated sets it.
         private void UnsetStatics()
         {
-            var own = new Lazy<List<SyntaxNode>>(() => AppTypes().Where(x => IsClientOnly(x)).SelectMany(x => Source(x)).Select(r => r.GetSyntax(_ct)).ToList());
+            // (What every [ClientOnly] class can run: its code, and that of the static classes and data types it names, and they name.)
+            var own = new Lazy<List<SyntaxNode>>(() => InBrowser());
             foreach (var (s, read) in _staticReads.Select(x => (x.Key, x.Value)).ToList())
             {
                 if (read is not { } at) continue;
                 bool Set(IEnumerable<SyntaxNode> where) => where.SelectMany(n => n.DescendantNodes().OfType<IdentifierNameSyntax>())
-                    .Any(n => n.Identifier.ValueText == s.Name && Sets(n) && n.FirstAncestorOrSelf<ConstructorDeclarationSyntax>()?.Modifiers.Any(SyntaxKind.StaticKeyword) != true
+                    .Any(n => n.Identifier.ValueText == s.Name && Sets(n, Model(n.SyntaxTree)) && n.FirstAncestorOrSelf<ConstructorDeclarationSyntax>()?.Modifiers.Any(SyntaxKind.StaticKeyword) != true
                               && SymbolEqualityComparer.Default.Equals(Model(n.SyntaxTree).GetSymbolInfo(n, _ct).Symbol?.OriginalDefinition, s));
                 var setter = s is IPropertySymbol p ? p.SetMethod!.DeclaredAccessibility : s.DeclaredAccessibility;
                 if (setter == Accessibility.Private && !Set(Source(s.ContainingType).Select(r => r.GetSyntax(_ct))) || Set(own.Value)) continue;
@@ -267,6 +272,23 @@ namespace Blazor.AutoGen.Generator
                 Error(at.Node, $"nothing in the browser sets '{s.ContainingType.Name}.{s.Name}', and what .NET code sets it to isn't there: the page has a copy of its own; pass the value as a parameter, or make it readonly");
             }
             _asked = null;
+        }
+
+        private List<SyntaxNode> InBrowser()
+        {
+            var found = new List<SyntaxNode>();
+            var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            var next = new Stack<INamedTypeSymbol>(AllTypes(_compilation.Assembly.GlobalNamespace).Where(IsClientOnly));
+            foreach (var t in next) seen.Add(t);
+            while (next.Count > 0)
+                foreach (var node in Source(next.Pop()).Select(r => r.GetSyntax(_ct)))
+                {
+                    found.Add(node);
+                    var model = Model(node.SyntaxTree);
+                    foreach (var name in node.DescendantNodes().OfType<SimpleNameSyntax>())
+                        if (model.GetSymbolInfo(name, _ct).Symbol is { } s && ((s as INamedTypeSymbol ?? s.ContainingType)?.OriginalDefinition) is { } of && IsAppCode(of) && Source(of).Length > 0 && seen.Add(of)) next.Push(of);
+                }
+            return found;
         }
 
         private EqualsValueClauseSyntax? StaticInitializer(ISymbol s) => s switch

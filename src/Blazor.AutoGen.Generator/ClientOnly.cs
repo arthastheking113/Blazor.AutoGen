@@ -63,7 +63,9 @@ namespace Blazor.AutoGen.Generator
                 switch (member)
                 {
                     case IMethodSymbol { MethodKind: MethodKind.Ordinary } m:
-                        if (m.IsGenericMethod) { } // written out where it's called, for the types it's called with
+                        if (JsTranslator.GeneratedRegex(m) is not null) { } // made where it's called
+                        else if (m.IsGenericMethod) { } // written out where it's called, for the types it's called with
+                        else if (m.IsPartialDefinition && m.PartialImplementationPart is null && JsTranslator.Dropped(m)) { } // C# drops its calls
                         else if (m.IsPartialDefinition && m.PartialImplementationPart is null) Problem(m, $"[ClientOnly] method '{name}.{m.Name}' needs a body to translate.");
                         else methods.Add(m);
                         break;
@@ -95,8 +97,10 @@ namespace Blazor.AutoGen.Generator
                 {
                     var again = JsTranslator.Translate(here[0].ContainingType, here, merged, ct);
                     static int Errors(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id);
-                    // (As many: the first's say what the project recorded, unless one is that it doesn't record this.)
-                    if (Errors(again.Diagnostics) < Errors(translation) || Errors(again.Diagnostics) == Errors(translation) && translation.Any(d => d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere)))) (script, translation) = again;
+                    // (What only says that the code is elsewhere, or isn't found, is no reason once it's here.)
+                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.EndsWith(JsTranslator.Unresolved, System.StringComparison.Ordinal)));
+                    var (before, after) = (Vague(translation), Vague(again.Diagnostics));
+                    if (Errors(again.Diagnostics) == 0 || after < before || after == before && Errors(again.Diagnostics) < Errors(translation)) (script, translation) = again;
                 }
             }
             }
@@ -115,8 +119,7 @@ namespace Blazor.AutoGen.Generator
                     {
                         "global::Blazor.AutoGen.Browser.Element" => "this",
                         "global::Blazor.AutoGen.Browser.Event" => "event",
-                        // (A [Remote] interface's calls need no object: any value that isn't null.)
-                        _ => JsTranslator.IsRemoteClient(p.Type) ? "1" : null,
+                        _ => JsTranslator.IsRemoteClient(p.Type) ? JsTranslator.ClientValue(p.Type) : null,
                     };
                     var encoder = special is null ? Encoder(p.Type) : null;
                     if (special is null && encoder is null) { unsupported = p; break; }
@@ -367,7 +370,7 @@ namespace Blazor.AutoGen.Generator
             sb.Append("namespace ").Append(CarrierNamespace).Append("\n{\n    /// <summary>Generated: ").Append(holds).Append(", for the projects that reference it. Not for your code.</summary>\n");
             foreach (var a in attributes) sb.Append("    [").Append(a).Append("]\n");
             sb.Append("    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]\n    [global::System.CodeDom.Compiler.GeneratedCode(\"Blazor.AutoGen\", null)]\n")
-                .Append("    public static class ").Append(type).Append("\n    {\n").Append(body).Append("    }\n}\n");
+                .Append("    public static ").Append(type == ClientSources.TypeName ? "partial " : "").Append("class ").Append(type).Append("\n    {\n").Append(body).Append("    }\n}\n");
         }
 
         /// <summary>Whether an assembly was compiled with a Blazor.AutoGen that records its data types (or says it doesn't).</summary>
