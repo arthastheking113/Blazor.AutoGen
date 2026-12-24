@@ -1090,18 +1090,19 @@ public sealed class ClientOnlyTests
     [Fact]
     public async Task Comparisons_run_dotnets_side_on_one_thread()
     {
-        static async Task<string> Go()
+        static async Task<string> Go(int wait)
         {
             var n = 1;
-            async Task Later() { await Task.Delay(1); n = 2; }
+            using var did = new ManualResetEventSlim();
+            async Task Later() { await Task.Delay(1); n = 2; did.Set(); }
             var later = Later();
-            Thread.Sleep(100);
+            did.Wait(wait); // (the thread is held: only another could go on)
             var before = n;
             await later;
             return before + "," + n;
         }
-        Assert.Equal("1,2", OneThread.Run(Go));
-        Assert.Equal("2,2", await Task.Run(Go)); // (the thread pool, as before)
+        Assert.Equal("1,2", OneThread.Run(() => Go(100)));
+        Assert.Equal("2,2", await Task.Run(() => Go(60_000))); // (the thread pool, as before)
     }
 
     // What the script's Run() gives in node; null without node. Its Intl has the current culture's collation only: the text of numbers
