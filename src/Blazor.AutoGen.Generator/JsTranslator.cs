@@ -171,6 +171,9 @@ namespace Blazor.AutoGen.Generator
             : (IsWide(Underlying(p.Type)) || WideEnum(p.Type) is not null) && p.ExplicitDefaultValue is { } given && WideLiteral(given, WideEnum(p.Type) ?? Underlying(p.Type)!) is { } wide ? wide
             : Literal(p.ExplicitDefaultValue, node);
 
+        // An enum of a long (or a null one) as the long it counts with; another type as itself.
+        private ITypeSymbol? Counted(ITypeSymbol? t) => WideEnum(t) is not { } of ? t : IsNullable(t) ? _compilation.GetSpecialType(SpecialType.System_Nullable_T).Construct(of) : of;
+
         // The long or ulong an enum is of; null for any other type.
         private static ITypeSymbol? WideEnum(ITypeSymbol? t) => Underlying(t) is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } of } && IsWide(of) ? of : null;
 
@@ -518,14 +521,15 @@ namespace Blazor.AutoGen.Generator
                     if (_model.GetTypeInfo(l.Expression, _ct).Type is INamedTypeSymbol { Name: "Lock" } own && WrittenAgain(own) && own.GetMembers("Enter").FirstOrDefault() is IMethodSymbol enters && own.GetMembers("Exit").FirstOrDefault() is IMethodSymbol exits)
                     {
                         var held = "$k" + _temp++;
-                        w.Line("const " + held + " = $notNull(" + Expr(l.Expression) + ", \"obj\");");
+                        w.Line("const " + held + " = $self(" + Expr(l.Expression) + ");");
                         w.Line(OwnCall(enters, held, new List<string>(), l) + ";");
                         w.Line("try {");
                         Embedded(l.Statement, w);
                         w.Line("} finally { " + OwnCall(exits, held, new List<string>(), l) + "; }");
                         break;
                     }
-                    w.Line("$notNull(" + Expr(l.Expression) + ", \"obj\");");
+                    if (_model.GetTypeInfo(l.Expression, _ct).Type?.ToDisplayString() == "System.Threading.Lock") w.Line("$self(" + Expr(l.Expression) + ");");
+                    else w.Line("if ((" + Expr(l.Expression) + ") == null) throw " + Typed("System.ArgumentNullException", "new Error(\"Value cannot be null.\")") + ";");
                     w.Line("{");
                     Embedded(l.Statement, w);
                     w.Line("}");
@@ -874,6 +878,15 @@ namespace Blazor.AutoGen.Generator
             return Plainly(e, info, statement);
         }
 
+        // Whether this is the source of a Cast<T>() or an OfType<T>(), or of a query's from int x in xs, which convert the items from their own type.
+        private bool CastsItems(ExpressionSyntax e)
+        {
+            var o = Outermost(e);
+            var call = o.Parent is MemberAccessExpressionSyntax on && on.Expression == o ? on.Parent as InvocationExpressionSyntax : o.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax given } ? given : null;
+            if (call is not null) return _model.GetSymbolInfo(call, _ct).Symbol is IMethodSymbol { Name: "Cast" or "OfType" } m && m.ContainingType.ToDisplayString() == "System.Linq.Enumerable";
+            return (o.Parent switch { FromClauseSyntax f => f.Type, JoinClauseSyntax j when j.InExpression == o => j.Type, _ => null }) is { } typed && _model.GetTypeInfo(typed, _ct).Type is { } to && Closed(to).IsValueType;
+        }
+
         private string Plainly(ExpressionSyntax e, TypeInfo info, bool statement)
         {
             // A collection as a plain IEnumerable gives each as object; as an ICollection or an IList, which says more, it can't.
@@ -881,7 +894,8 @@ namespace Blazor.AutoGen.Generator
             if (Outermost(e).Parent is not CommonForEachStatementSyntax && info.ConvertedType is { SpecialType: SpecialType.System_Collections_IEnumerable } or { Name: "ICollection" or "IList", ContainingNamespace: { Name: "Collections", ContainingNamespace.Name: "System" } }
                 && info.Type is { } typed && typed.AllInterfaces.Concat(typed is INamedTypeSymbol itself ? new[] { itself } : Array.Empty<INamedTypeSymbol>()).FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0] is { } item && Held(Closed(item), _compilation.ObjectType))
                 return info.ConvertedType.SpecialType != SpecialType.System_Collections_IEnumerable ? Error(e, $"a '{typed.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat)}' as an '{info.ConvertedType.Name}' doesn't say its items' type in the browser; keep it as its own type, or an IEnumerable")
-                    : "$qSelect(" + (IsChar(Closed(item)) ? "$chars(" + ExprCore(e, statement) + ")" : Sequenced(typed, ExprCore(e, statement), e)) + ", $v => " + Box("$v", item) + ")";
+                    : (IsChar(Closed(item)) ? "$chars(" + ExprCore(e, statement) + ")" : Sequenced(typed, ExprCore(e, statement), e)) is var items && CastsItems(e) ? items
+                    : "$qSelect(" + items + ", $v => " + Box("$v", item) + ")";
             if (IsView(info.ConvertedType) && IsNullLiteral(e)) return "[]";
             // An array, or text, as a span: itself; a null one is empty.
             if (IsView(info.ConvertedType) && info.Type is { } viewed && !IsView(viewed) && viewed.TypeKind != TypeKind.Pointer)
@@ -1027,6 +1041,16 @@ namespace Blazor.AutoGen.Generator
 
         // An operation the checked context makes throw where the translation would wrap. Not / and % (int.MinValue / -1
         // throws either way, as $div and $mod do), nor a conversion that can't overflow ((double)i, (long)b).
+        // A cast from or to an enum, which Roslyn's operation doesn't say is checked.
+        private bool CheckedEnum(IOperation operation)
+        {
+            if (operation is not IConversionOperation { Operand.Type: { } from, Type: { } to } || Underlying(from)?.TypeKind != TypeKind.Enum && Underlying(to)?.TypeKind != TypeKind.Enum) return false;
+            foreach (var n in operation.Syntax.Ancestors())
+                if (n.Kind() is SyntaxKind.CheckedExpression or SyntaxKind.CheckedStatement) return true;
+                else if (n.Kind() is SyntaxKind.UncheckedExpression or SyntaxKind.UncheckedStatement) return false;
+            return ClientSources.ProjectOf(operation.Syntax.SyntaxTree) is null ? _compilation.Options.CheckOverflow : ClientSources.IsChecked(operation.Syntax.SyntaxTree);
+        }
+
         private static bool IsChecked(IOperation operation) => Checks(operation) is not { } project ? Checked(operation, null) : project && Checked(operation, true);
 
         // Whether another project's code that says neither checked nor unchecked is checked: as that project's setting has it. Null for this one's.
@@ -1141,7 +1165,7 @@ namespace Blazor.AutoGen.Generator
 
             // Where C# checks (checked(...), <CheckForOverflowUnderflow>), an integer that overflows throws; elsewhere it wraps.
             var over = _over;
-            _over = e is BinaryExpressionSyntax or AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax or CastExpressionSyntax && _model.GetOperation(e, _ct) is { } counted && IsChecked(counted);
+            _over = e is BinaryExpressionSyntax or AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax or CastExpressionSyntax && _model.GetOperation(e, _ct) is { } counted && (IsChecked(counted) || CheckedEnum(counted));
             try { return Written(e, info, statement); }
             finally { _over = over; }
         }
@@ -1432,7 +1456,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         // A copy of a data object, null as it is: its properties, and copies of the structs among them.
-        private string Copy(ITypeSymbol type, string code)
+        private string Copy(ITypeSymbol type, string code, bool getters = false)
         {
             type = Closed(type); // (the T of a generic type)
             if (IsTuple(type))
@@ -1444,7 +1468,8 @@ namespace Blazor.AutoGen.Generator
             var nested = Underlying(type) is INamedTypeSymbol t ? Members(t).Where(p => IsData(p) && IsStructDto(p.Type)).Select(p => (Key: PropertyKey(p), p.Type, Access: Access(p)))
                 .Concat(Slots(t).Where(s => IsStructDto(s.Type)).Select(s => (Key: s.Access, s.Type, s.Access))).ToList() : new();
             if (nested.Count == 0) return "$copy(" + code + ")";
-            return "(($s) => $s == null ? $s : { ...$s, " + string.Join(", ", nested.Select(p => p.Key + ": " + Copy(p.Type, "$s" + p.Access))) + " })(" + code + ")";
+            // (getters: what's computed stays so, which the spread would write as its value.)
+            return "(($s) => $s == null ? $s : " + (getters ? "Object.assign($clone($s), { " : "{ ...$s, ") + string.Join(", ", nested.Select(p => p.Key + ": " + Copy(p.Type, "$s" + p.Access))) + (getters ? " })" : " }") + ")(" + code + ")";
         }
 
         // new Dictionary<TKey, TValue>(...) and new HashSet<T>(...): with StringComparer.Ordinal or OrdinalIgnoreCase or none,
@@ -1521,7 +1546,7 @@ namespace Blazor.AutoGen.Generator
             return (collection is IArrayTypeSymbol || collection is not null && IsListLike(collection) ? Wrap(code) : "[..." + code + "]") + ".map($v => " + Copy(element!, "$v") + ")";
         }
 
-        private static bool IsWritten(ExpressionSyntax e) => e.Parent is AssignmentExpressionSyntax a && a.Left == e || e.Parent is PostfixUnaryExpressionSyntax or ArgumentSyntax { RefKindKeyword.RawKind: not 0 }
+        private static bool IsWritten(ExpressionSyntax e) => e.Parent is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } bang ? IsWritten(bang) : e.Parent is AssignmentExpressionSyntax a && a.Left == e || e.Parent is PostfixUnaryExpressionSyntax or ArgumentSyntax { RefKindKeyword.RawKind: not 0 }
             || e.Parent is PrefixUnaryExpressionSyntax p && p.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression;
 
 
@@ -1561,10 +1586,14 @@ namespace Blazor.AutoGen.Generator
 
         // Why a method can't be called from the browser: the server's, the app's own .NET code, or a framework member.
         // What to write for a method of .NET's people often reach for, that isn't here.
+        private const string OneCulture = "a browser has CultureInfo.InvariantCulture and CultureInfo.CurrentCulture (its own language), and no others";
+
         private static string? Instead(IMethodSymbol m) => (m.ContainingType.OriginalDefinition.ToDisplayString() + "." + m.Name) switch
         {
             "System.IFormattable.ToString" => "ask for the types the value may be: o switch { double d => d.ToString(\"N2\"), DateTime t => t.ToString(\"d\"), _ => o.ToString() }",
             "System.TimeZoneInfo.ConvertTimeFromUtc" or "System.TimeZoneInfo.ConvertTime" or "System.TimeZoneInfo.ConvertTimeToUtc" or "System.TimeZoneInfo.FindSystemTimeZoneById" => "the browser's own time zone is there with ToLocalTime() and ToUniversalTime(), and a known difference with DateTimeOffset.ToOffset",
+            "object.MemberwiseClone" => "copy the properties into a new object, or make the type a record and write x with { }",
+            "System.Globalization.CultureInfo.GetCultureInfo" or "System.Globalization.CultureInfo.CreateSpecificCulture" => OneCulture,
             "System.Threading.Thread.Sleep" => "it would stop the page; await Task.Delay(...)",
             "System.Exception.ToString" => "it has .NET's stack trace; write its Message (and GetType().Name)",
             "System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation" => "give the token to the method that makes the stream, as an argument",
@@ -1632,14 +1661,14 @@ namespace Blazor.AutoGen.Generator
             : Key(method.OriginalDefinition) == "string.CompareOrdinal(string, string)" ? "$ordinal" // names.Sort(string.CompareOrdinal)
             : IsClientOnly(method.ContainingType) && method.IsStatic
                 ? method.ReducedFrom is not null ? Error(node, "an extension method of a value can't be passed around; write a lambda: x => value.Method(x)") : NoScript(method, node) ?? Ref(method, node)
-                : OwnGroup(method, node) ?? FrameworkGroup(method, node) ?? Error(node, $"'{method.Name}' can only be called here, not passed around; write a lambda{Calling(method)}");
+                : OwnGroup(method, node) ?? FrameworkGroup(method, node) ?? Error(node, $"'{method.Name}' can only be called here, not passed around; write a lambda{Calling(method, node)}");
 
         // : (a, b) => String.Compare(a, b).
-        private static string Calling(IMethodSymbol m)
+        private static string Calling(IMethodSymbol m, SyntaxNode node)
         {
             if (m.Parameters.Any(p => p.RefKind != RefKind.None)) return " that calls it";
             var names = string.Join(", ", m.Parameters.Select(p => p.Name));
-            return ": " + (m.Parameters.Length == 1 ? names : "(" + names + ")") + " => " + (m.IsStatic ? m.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat) : "value") + "." + m.Name + "(" + names + ")";
+            return ": " + (m.Parameters.Length == 1 ? names : "(" + names + ")") + " => " + (m.IsStatic ? m.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat) : (node as MemberAccessExpressionSyntax ?? node.Parent as MemberAccessExpressionSyntax)?.Expression.ToString() ?? "value") + "." + m.Name + "(" + names + ")";
         }
 
         // A [ClientOnly] class compiled in another project without its script (the generator didn't run there): the call
@@ -1898,6 +1927,12 @@ namespace Blazor.AutoGen.Generator
                 // (One of the framework's a method elsewhere may have the code of: see ClientFramework.)
                 if (t is INamedTypeSymbol framework && !IsAppCode(framework) && ClientFramework.Named(new[] { t.ToDisplayString() }).Any())
                     return Error(node, $"'{t.ToDisplayString()}' can't be read in the browser: .NET reads it its own way, which the script doesn't; ignore the property ([JsonIgnore]), or use a class of yours");
+                if (t is INamedTypeSymbol pair && IsPair(pair))
+                {
+                    var parts = new[] { "Key", "Value" }.Select(n => (IPropertySymbol)pair.GetMembers(n)[0]).ToList();
+                    return "$obj(" + (_json.AnyCase ? "$fa" : "$same") + ", [" + string.Join(", ", parts.Select(p => "[" + Str(p.Name == "Key" ? "key" : "value") + ", " + (Read(p.Type, pair) ?? "0") + ", 1, " + Str(TextName(p)) + "]"))
+                        + "], ($j) => ({ key: \"key\" in $j ? $j.key : " + Default(parts[0].Type, node) + ", value: \"value\" in $j ? $j.value : " + Default(parts[1].Type, node) + " }))";
+                }
                 if (t is not INamedTypeSymbol dto || !IsDto(dto) || IsException(dto)) return null;
                 return ObjectOf(dto);
             }
@@ -2027,7 +2062,7 @@ namespace Blazor.AutoGen.Generator
                 INamedTypeSymbol n when IsTime(n) => (TimeOf(n) == Time.Clock ? "time" : "date", null),
                 INamedTypeSymbol n when n.ToDisplayString() == "System.Guid" => ("g", null),
                 INamedTypeSymbol n when ClrTypeName(n) == "System.Uri" || TextDefault(n) is not null => ("s", null),
-                INamedTypeSymbol n when IsDictionary(n) => ("o", null),
+                INamedTypeSymbol n when IsDictionary(n) || IsPair(n) => ("o", null),
                 INamedTypeSymbol n when IsDto(n) && !IsException(n) => ("o", null),
                 _ => (null, null),
             };
@@ -2149,7 +2184,7 @@ namespace Blazor.AutoGen.Generator
                 }
                 if (IsTuple(t)) { Error(node, $"'{t.ToDisplayString()}' can't be sent from the browser: .NET's JSON leaves out a tuple's items (they are fields); use a class or a record"); return null; }
                 if (t is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte }) return _json.Text ? "(($x) => $jsonPlus($bytesOut($x)))" : "$bytesOut";
-                if (names || t is INamedTypeSymbol named && StringEnumType(named)) return TextOf(t) is { Write: { } text } ? "$wnames(" + text + ")" : Error(node, TextOf(t).Why!);
+                if (names || t is INamedTypeSymbol named && StringEnumType(named)) return TextOf(t) is { Write: { } text } ? "$wnames(" + text + (WideEnum(t) is not null && (_wide = true) ? ", $wbig" : "") + ")" : Error(node, TextOf(t).Why!);
                 if (JsonForm(t, node, out var formed, true) is { } form) return Write(formed!) is { } writes ? "(($x) => " + writes + "(" + form + "($x)))" : "(($x) => " + form + "($x))";
                 if (Polymorphic(t) is { } family)
                 {
@@ -2213,7 +2248,7 @@ namespace Blazor.AutoGen.Generator
                     return "$wo";
 
                     // (What's seen as an interface: its items are written as the interface's, unless their list's could be of another type.)
-                    bool Same(ITypeSymbol t) => ((INamedTypeSymbol)t).TypeArguments.Last() is var item && (item.IsValueType || item.IsSealed || IsString(item) || item.SpecialType == SpecialType.System_Object || item is INamedTypeSymbol app && IsAppCode(app) && IsDto(app) && !Below(app, _ => true));
+                    bool Same(ITypeSymbol t) => ((INamedTypeSymbol)t).TypeArguments.Last() is var item && (item.IsValueType || item.IsSealed || IsString(item) || item.SpecialType == SpecialType.System_Object || item is INamedTypeSymbol app && IsAppCode(app) && IsDto(app) && !Below(app, _ => true) || Enumerated(item) is { } within && Same(within));
                 }
                 if (Untyped(t) && ElementType(t) is null && !IsDictionary(t))
                 {
@@ -2502,7 +2537,7 @@ namespace Blazor.AutoGen.Generator
                 var known = sides.OfType<INamedTypeSymbol>().Any(t => t.TypeKind == TypeKind.Class && !IsString(t) && t.SpecialType != SpecialType.System_Object && IsDto(t));
                 if (sides.FirstOrDefault(t => t.IsValueType || IsString(t) || t.SpecialType == SpecialType.System_Object && !known) is { } valued)
                     return Error(inv, $"references to '{valued.ToDisplayString()}' values can't be compared: JavaScript has only the values");
-                return "((" + Expr(one) + " ?? null) === (" + Expr(two) + " ?? null))";
+                return sides.Any(t => t is IArrayTypeSymbol || Gathered(t)) ? "($eid(" + Expr(one) + ") === $eid(" + Expr(two) + "))" : "((" + Expr(one) + " ?? null) === (" + Expr(two) + " ?? null))";
             }
             // n.CompareTo(n++): .NET passes where the number is, and reads it after the arguments; the script passes its value.
             if (symbol is { IsStatic: false, ReducedFrom: null, ContainingType.IsValueType: true } && inv.Expression is MemberAccessExpressionSyntax { Expression: var valueOf } && inv.ArgumentList.Arguments.Count > 0
@@ -2999,15 +3034,27 @@ namespace Blazor.AutoGen.Generator
                         var to = m.TypeArguments.FirstOrDefault() is { } asked ? Closed(asked) : null;
                         // (They take a plain IEnumerable: the items' type is the argument's.)
                         var from = given is not null && (ItemType(given) ?? given.AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0]) is { } items ? Closed(items) : null;
+                        if (given?.SpecialType == SpecialType.System_Collections_IEnumerable || given?.SpecialType == SpecialType.System_Array) from = _compilation.ObjectType; // (each as object)
                         var conversion = from is not null && to is not null ? _compilation.ClassifyConversion(from, to) : default;
                         if (name == "OfType" && conversion.IsExplicit && conversion.IsReference && TypeTest("$v", from, to!, out _) is { } isOne) return Call("$qWhere", Arg(0), "$v => " + isOne);
                         if (name == "Cast" && conversion.IsExplicit && conversion.IsReference && Checked(() => "$v", from!, to!) is { } cast) return Call("$qSelect", Arg(0), "$v => " + cast);
                         if (IsObject(from) && to is { IsValueType: true })
                             return name == "Cast" ? Unbox("$v", to) is { } each ? Call("$qSelect", Arg(0), "$v => " + each) : Error(inv, UntypedReason)
                                 : TypeTest("$v", from, to, out var whyOf) is { } fits ? Call("$qSelect", Call("$qWhere", Arg(0), "$v => " + fits), "$v => " + Unboxed("$v", to)) : Error(inv, whyOf!);
+                        // (int? to int: OfType leaves the nulls out, and Cast throws at one.)
+                        if (IsNullable(from) && !IsNullable(to) && SymbolEqualityComparer.Default.Equals(Underlying(from), to))
+                            return Copied(name == "Cast" ? Call("$qSelect", Arg(0), "$v => $self($v)") : Call("$qWhere", Arg(0), "$v => $v != null"));
+                        // (An enum's values unboxed as its numbers, and the other way.)
+                        if (name == "Cast" && conversion.IsEnumeration && !IsNullable(from) && !IsNullable(to) && SymbolEqualityComparer.Default.Equals((from as INamedTypeSymbol)?.EnumUnderlyingType ?? from, (to as INamedTypeSymbol)?.EnumUnderlyingType ?? to))
+                            return Call("$qSelect", Arg(0), "$v => $v");
                         if (!conversion.Exists || !conversion.IsImplicit || conversion.IsUserDefined || conversion.IsNumeric)
                             return Error(inv, $"{name}<T>() tests each item's .NET type, which JavaScript values don't carry; select or filter by a property");
-                        return name == "Cast" || from!.IsValueType && !IsNullable(from) ? Call("$qSelect", Arg(0), "$v => " + Converted("$v", from, to)) : Call("$qWhere", Arg(0), "$v => $v != null");
+                        var each1 = Converted("$v", from, to);
+                        return Copied(name == "Cast" || from!.IsValueType && !IsNullable(from) ? Call("$qSelect", Arg(0), "$v => " + each1)
+                            : from.IsValueType && each1 != "$v" ? Call("$qSelect", Call("$qWhere", Arg(0), "$v => $v != null"), "$v => " + each1) : Call("$qWhere", Arg(0), "$v => $v != null"));
+
+                        // (They take a plain IEnumerable, so the structs aren't copied yet.)
+                        string Copied(string items) => IsStructDto(from) && IsStructDto(to) ? "$qCopies(" + items + ", $v => " + Copy(from!, "$v") + ")" : items;
                     }
                     case "ToDictionary": case "ToHashSet": case "GroupBy": case "DistinctBy": case "Union": case "Intersect": case "Except":
                     case "UnionBy": case "IntersectBy": case "ExceptBy":
@@ -3235,6 +3282,7 @@ namespace Blazor.AutoGen.Generator
                     "" or "G" or "g" or "F" or "f" when e is not null => TextOf(type!) is { Write: { } name } ? name + "(" + Code() + ")" : Error(node, TextOf(type!).Why!),
                     "D" or "d" when IntRange(e) is not null || IsWide(e.EnumUnderlyingType) => "$numI(" + Code() + ", true)",
                     // (All its type's digits, in capitals, whichever case the x is.)
+                    "X" or "x" when WideEnum(e) is not null => "(($n) => $n == null ? \"\" : BigInt.asUintN(64, $n).toString(16).toUpperCase().padStart(16, \"0\"))(" + Code() + ")",
                     "X" or "x" when IntRange(e) is not null => "$enumHex(" + Code() + ", " + (e.EnumUnderlyingType!.SpecialType switch { SpecialType.System_Byte or SpecialType.System_SByte => 2, SpecialType.System_Int16 or SpecialType.System_UInt16 => 4, _ => 8 }) + ")",
                     _ => Error(node, $"the format \"{spec}\" of an enum isn't supported; use G, D or X"),
                 };
@@ -3252,9 +3300,10 @@ namespace Blazor.AutoGen.Generator
             switch (letter)
             {
                 case 'G' or 'R':
-                    if (letter == 'R' && (integral || wide)) return NumberText(type) + "(" + code + ", " + inv + ")";
+                    if (digits == 0 && IsDecimalType(type)) return "$ng(" + code + ", 29, \"" + (spec[0] is 'g' or 'r' ? "e" : "E") + "\", " + inv + ", " + kind + ")";
+                    if (letter == 'R' && (integral || wide) && digits is null or 0) return NumberText(type) + "(" + code + ", " + inv + ")";
                     if (digits is not null and not 0)
-                        return letter == 'R' ? Error(node, $"\"{spec}\" isn't supported: R without digits writes the number as ToString() does") : "$ng(" + code + ", " + digits.Value.ToString(CultureInfo.InvariantCulture) + ", \"" + (spec[0] == 'g' ? "e" : "E") + "\", " + inv + ", " + kind + ")";
+                        return letter == 'R' && !integral && !wide ? Error(node, $"\"{spec}\" isn't supported: R without digits writes the number as ToString() does") : "$ng(" + code + ", " + digits.Value.ToString(CultureInfo.InvariantCulture) + ", \"" + (spec[0] == 'g' ? "e" : "E") + "\", " + inv + ", " + kind + ")";
                     return NumberText(type) + "(" + code + ", " + inv + ")" + (spec[0] is 'g' or 'r' && IsReal(type) ? ".replace(\"E\", \"e\")" : "");
                 case 'D' or 'X' or 'B' when !integral:
                     return Error(node, $"\"{spec}\" is for integers: .NET throws for {type!.ToDisplayString()}");
@@ -3663,6 +3712,7 @@ namespace Blazor.AutoGen.Generator
         // int.MinValue / -1), and a nullable operand that is null makes the result null.
         private string Arithmetic(SyntaxKind kind, ITypeSymbol? type, string a, string b)
         {
+            type = Counted(type);
             string Core(string x, string y)
             {
                 var op = Operators[kind];
@@ -3738,6 +3788,7 @@ namespace Blazor.AutoGen.Generator
                 return ReadWrite(operand, target, null, node, (t, read) => postfix ? "(($o) => (" + t + " = " + Next("$o") + ", $o))(" + read + ")" : "(" + t + " = " + Next(read) + ")")
                        ?? Error(node, "assign it to a local first: ++ and -- read it twice");
             }
+            type = Counted(type);
             var op = increment ? "++" : "--";
             if (IntRange(type) is null && !IsFloat(type) && !IsNullable(type) && !IsWide(type)) return postfix ? Wrap(target) + op : op + Wrap(target);
             var kind = increment ? SyntaxKind.AddExpression : SyntaxKind.SubtractExpression;
@@ -3889,7 +3940,7 @@ namespace Blazor.AutoGen.Generator
                 && ElementAccess((ElementAccessExpressionSyntax)UnwrapParens(a.Left), write: true, byRef: true) is { } element
                 && element.StartsWith("$ref(", StringComparison.Ordinal) && element.EndsWith(").v", StringComparison.Ordinal))
                 return "$set(" + element.Substring(5, element.Length - 8) + ", " + value + ")";
-            if (Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsWide(leftType) || IsNullable(leftType) && !IsBool(leftType)))
+            if (Compound.TryGetValue(a.Kind(), out var binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsWide(Underlying(Counted(leftType))) || IsNullable(leftType) && !IsBool(leftType)))
                 return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = " + Arithmetic(binary, leftType, r, value))
                        ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x op y");
             return target + " " + a.OperatorToken.Text + " " + value;
@@ -3936,7 +3987,7 @@ namespace Blazor.AutoGen.Generator
         private string Place(ExpressionSyntax e)
         {
             e = UnwrapParens(e);
-            if (e is ElementAccessExpressionSyntax { ArgumentList.Arguments: { Count: 1 } index } element) return "$slot(" + Expr(element.Expression) + ", " + Expr(index[0].Expression) + ")";
+            if (e is ElementAccessExpressionSyntax { ArgumentList.Arguments: { Count: 1 } index } element) return IsIndex(_model.GetTypeInfo(index[0].Expression, _ct).Type) ? "(($a, $i) => $slot($a, $placed($a, $i)))(" + Expr(element.Expression) + ", " + Expr(index[0].Expression) + ")" : "$slot(" + Expr(element.Expression) + ", " + Expr(index[0].Expression) + ")";
             if (e is MemberAccessExpressionSyntax ma && _model.GetSymbolInfo(ma, _ct).Symbol is IFieldSymbol f && IsOwnField(f))
                 return f.ContainingType.IsValueType ? "(($h) => () => $h()" + SlotAccess(f) + ")(" + Place(ma.Expression) + ")" : "(($h) => () => $h" + SlotAccess(f) + ")($self(" + Expr(ma.Expression) + "))";
             return "() => " + Expr(e);
@@ -3957,7 +4008,7 @@ namespace Blazor.AutoGen.Generator
                 value = Value(a.Right);
                 result = Compound.TryGetValue(a.Kind(), out var binary) && IsBool(leftType) && binary is SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression or SyntaxKind.ExclusiveOrExpression
                     ? BoolOp(binary, IsNullable(leftType), "$o", "$x")
-                    : Compound.TryGetValue(a.Kind(), out binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsWide(leftType) || IsNullable(leftType) && !IsBool(leftType))
+                    : Compound.TryGetValue(a.Kind(), out binary) && (IntRange(leftType) is not null || IsFloat(leftType) || IsWide(Underlying(Counted(leftType))) || IsNullable(leftType) && !IsBool(leftType))
                     ? Arithmetic(binary, leftType, "$o", "$x") : "$o " + a.OperatorToken.Text.TrimEnd('=') + " $x";
             }
             return "(($e) => (($o, $x) => " + write + " = " + result + ")(" + Member(member, member.Expression, write: false, receiverCode: "$e()") + ", " + value + "))(" + slot + ")";
@@ -4015,7 +4066,7 @@ namespace Blazor.AutoGen.Generator
                         return "(($a) => $a == null ? null : " + (u.IsKind(SyntaxKind.UnaryMinusExpression) ? "$tsNeg($a)" : "$a") + ")(" + Expr(u.Operand) + ")";
                     if (OperatorOf(u) is IMethodSymbol operation && IsOwnOperator(operation)) return OperatorCall(operation, u, new[] { Value(u.Operand) }, new[] { _model.GetTypeInfo(u.Operand, _ct).ConvertedType });
                     if (UserOperator(u, OperatorOf(u)) is { } refused) return refused;
-                    var type = _model.GetTypeInfo(u, _ct).Type;
+                    var type = Counted(_model.GetTypeInfo(u, _ct).Type);
                     // -int.MinValue and ~ on a uint wrap; a null operand gives null (JavaScript has -null === -0, !null === true).
                     string Core(string x) => u.IsKind(SyntaxKind.UnaryPlusExpression) ? x
                         : IsWide(Underlying(type)) ? Underlying(type)!.SpecialType == SpecialType.System_Decimal ? "$dneg(" + x + ")" : Wrap64(Underlying(type)!, u.OperatorToken.Text + Wrap(x))
@@ -4077,9 +4128,9 @@ namespace Blazor.AutoGen.Generator
             if (TimeOf(from) == Time.DateTime && TimeOf(to) == Time.Offset) return Converted(IsNullable(from) && !IsNullable(to) ? "$value(" + value + ")" : value, IsNullable(to) ? from : Underlying(from), to);
             // (int)x of a null int? throws, as reading .Value does; to a nullable type, null stays null.
             if (IsNullable(from) && !IsNullable(to) && to?.IsValueType == true) value = "$value(" + value + ")";
-            if (_over && !IsDecimalType(from) && Bounds(to) is var (low, high))
+            if (_over && !IsDecimalType(from) && Bounds(Counted(to)) is var (low, high))
             {
-                string Checked(string x) => (IsChar(to) ? "String.fromCharCode(" : "") + "$chkTo(" + (IsChar(from) ? Wrap(x) + ".charCodeAt(0)" : x) + ", " + low + ", " + high + (IsWide(Underlying(to)) ? ", true" : "") + ")" + (IsChar(to) ? ")" : "");
+                string Checked(string x) => (IsChar(to) ? "String.fromCharCode(" : "") + "$chkTo(" + (IsChar(from) ? Wrap(x) + ".charCodeAt(0)" : x) + ", " + low + ", " + high + (IsWide(Underlying(Counted(to))) ? ", true" : "") + ")" + (IsChar(to) ? ")" : "");
                 return IsNullable(to) ? "(($a) => $a == null ? $a : " + Checked("$a") + ")(" + value + ")" : Checked(value);
             }
             if (IsWide(Underlying(from)) || IsWide(Underlying(to)) || WideEnum(from) is not null || WideEnum(to) is not null)
@@ -4337,7 +4388,7 @@ namespace Blazor.AutoGen.Generator
                 case ListPatternSyntax l:
                 {
                     var listType = _model.GetOperation(pattern, _ct) is IPatternOperation { InputType: var lt } ? Underlying(lt) : null;
-                    if (listType is null || !(IsString(listType) || listType is IArrayTypeSymbol || IsList(listType) || IsSpan(listType) || Collected(listType) && listType.Name is "IReadOnlyList" or "IList"))
+                    if (listType is null || !(IsString(listType) || listType is IArrayTypeSymbol || IsList(listType) || IsSpan(listType) || Collected(listType) && listType.Name is "IReadOnlyList" or "IList" || listType.Name == "ReadOnlyCollection" && IsListLike(listType)))
                         return Error(pattern, "list patterns work on strings, arrays and lists");
                     var slice = l.Patterns.Select((x, i) => (x, i)).FirstOrDefault(x => x.x is SlicePatternSyntax);
                     var sliced = l.Patterns.Any(x => x is SlicePatternSyntax);
@@ -4709,7 +4760,7 @@ namespace Blazor.AutoGen.Generator
                     else if (!IsNested(x)) Error(x, "only 'Property = value' is supported in an object initializer");
                 return Nested("Object.assign(" + made + ", { " + string.Join(", ", sets) + " })", oc.Initializer);
             }
-            return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript");
+            return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript" + (type.ToDisplayString() == "System.Globalization.CultureInfo" ? ": " + OneCulture : ""));
         }
 
         // The Message .NET gives an exception made with this constructor: the message (or the type's default), then the
@@ -5568,7 +5619,7 @@ namespace Blazor.AutoGen.Generator
                 return Error(we, $"'with' on '{type.Name}', whose '{far.Name}' {Elsewhere} and computed by a virtual getter, isn't supported; make the object with 'new'");
             // The structs it holds are copied too, as .NET copies their fields.
             var source = Expr(we.Expression);
-            if (Underlying(type) is INamedTypeSymbol copied && (Members(copied).Any(p => IsData(p) && IsStructDto(p.Type)) || Slots(copied).Any(s => IsStructDto(s.Type)))) source = Copy(copied, source);
+            if (Underlying(type) is INamedTypeSymbol copied && (Members(copied).Any(p => IsData(p) && IsStructDto(p.Type)) || Slots(copied).Any(s => IsStructDto(s.Type)))) source = Copy(copied, source, computed);
             if (type is { IsReferenceType: true }) source = "$self(" + source + ")"; // null with { ... } throws
             if (IsTuple(type))
             {

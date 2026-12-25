@@ -154,7 +154,7 @@ namespace Blazor.AutoGen.Generator
             var type = _model.GetTypeInfo(set.Left, _ct).Type;
             var target = Member(set.Left, null, write: false, receiverCode: owner);
             if (type is null) { Error(set, "the property's type can't be resolved"); return; }
-            if (braces.IsKind(SyntaxKind.ObjectInitializerExpression) && !IsHash(type))
+            if (braces.IsKind(SyntaxKind.ObjectInitializerExpression) && !IsHash(type) && !(type.TypeKind == TypeKind.Interface && IsDictionary(type)))
             {
                 if (IsStructDto(type)) { Error(set, "a struct's property can't be set in place"); return; }
                 foreach (var x in braces.Expressions)
@@ -164,9 +164,14 @@ namespace Blazor.AutoGen.Generator
                 return;
             }
             foreach (var x in braces.Expressions)
-                if (IsHash(type) && HashAdd(target, x, ((INamedTypeSymbol)type).TypeArguments.Length == 1) is { } add) steps.Add(add);
+                if (type.TypeKind == TypeKind.Interface && IsDictionary(type) && HashAdd("$self(" + target + ")", x, false) is { } put) steps.Add(put);
+                else if (type is INamedTypeSymbol { TypeKind: TypeKind.Interface, TypeArguments.Length: 1 } some && some.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.ISet<T>" && x is not (InitializerExpressionSyntax or AssignmentExpressionSyntax))
+                    steps.Add("(($l, $x) => Array.isArray($l) ? $bump($grows($l)).push($x) : $l instanceof $Hash ? $l.put($x, undefined, 2) : $throw($untold(\"what it is\")))($self(" + target + "), " + DataValue(some.TypeArguments[0], x) + ")");
+                else if (type is INamedTypeSymbol dto && IsDto(dto) && _model.GetCollectionInitializerSymbolInfo(x, _ct).Symbol is IMethodSymbol { ReducedFrom: null } added && (x is InitializerExpressionSyntax { RawKind: (int)SyntaxKind.ComplexElementInitializerExpression } many ? many.Expressions.ToList() : new List<ExpressionSyntax> { x }) is var given
+                         && added.Parameters.Length == given.Count && !added.Parameters.Any(p => p.IsParams) && OwnCall(added, "$self(" + target + ")", given.Select((g, i) => DataValue(added.Parameters[i].Type, g)).ToList(), x) is { } call) steps.Add(call);
+                else if (IsHash(type) && HashAdd(target, x, ((INamedTypeSymbol)type).TypeArguments.Length == 1) is { } add) steps.Add(add);
                 else if (IsList(type) && x is not InitializerExpressionSyntax) steps.Add("$bump(" + target + ").push(" + Value(x) + ")");
-                else Error(x, "a nested { ... } adds to a List, a Dictionary or a HashSet");
+                else Error(x, $"a nested {{ ... }} can't add to a '{type.ToDisplayString()}' here; add to it once the object is made");
         }
 
         // One element of a dictionary's or a set's initializer; null for a form they don't have.

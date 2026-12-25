@@ -3380,4 +3380,191 @@ public sealed partial class ClientOnlySameTests
             var k = new Lock(); lock (k) { L("" + k.IsHeldByCurrentThread); lock (k) L("" + k.IsHeldByCurrentThread); L("" + k.IsHeldByCurrentThread); } L("" + k.IsHeldByCurrentThread); try { lock (k) throw new Exception("q"); } catch (Exception) { L("" + k.IsHeldByCurrentThread); } L("" + F(k) + k.IsHeldByCurrentThread); static bool F(Lock l) { lock (l) return l.IsHeldByCurrentThread; }
             """), false), "C") is { } text) Assert.Equal("True\nTrue\nTrue\nFalse\nFalse\nTrueFalse\n", text);
     }
+
+    // What attacks on the last audit's fixes found: pairs read from JSON, checked casts and counting of enums of a long, held pairs and groups, identity of views.
+    private const string Fixes_attackedTypes = """
+        public enum Big : long { A = 1, B = 5000000000, C = -1 } public enum Perm : ulong { N = 0, X = 1 } public record Rc(IReadOnlyCollection<int> L); public class Pr { public KeyValuePair<string, int> P { get; set; } public Dictionary<string, KeyValuePair<string, DateTime>> D { get; set; } = new(); } public enum It { A, B }
+        [JsonConverter(typeof(JsonStringEnumConverter))] public enum Nm : long { Y = 1 } [Flags, JsonConverter(typeof(JsonStringEnumConverter))] public enum Fl : ulong { A = 1, B = 2 } public record Rs(IReadOnlySet<int> S);
+        """;
+
+    [Theory]
+    [InlineData("pair json", """
+        var s = JsonSerializer.Serialize(new List<KeyValuePair<string,int>> { new("a", 1) }); var b = JsonSerializer.Deserialize<List<KeyValuePair<string,int>>>(s)!; L(b[0].Key + b[0].Value + b[0]); var p = JsonSerializer.Deserialize<KeyValuePair<string,int>>("{\"Key\":\"z\"}"); L("" + p + p.Key.Length); L("" + JsonSerializer.Deserialize<KeyValuePair<string,int>>("{}"));
+        var q = new Pr { P = new("k", 2) }; q.D["x"] = new("m", new DateTime(2024, 1, 2)); var r = JsonSerializer.Deserialize<Pr>(JsonSerializer.Serialize(q))!; L("" + r.P + r.D["x"].Value.Year); L("" + JsonSerializer.Deserialize<KeyValuePair<string,int>>("{\"KEY\":\"a\",\"value\":3}", JsonSerializerOptions.Web)); L("" + JsonSerializer.Deserialize<KeyValuePair<string,int>>("{\"key\":\"a\",\"value\":3}"));
+        try { L("" + JsonSerializer.Deserialize<List<KeyValuePair<string,int>>>("[{\"Key\":\"a\",\"Value\":null}]")![0]); } catch (JsonException e) { L("json " + e.GetType().Name); }
+        """)]
+    [InlineData("checked", """
+        var b = Big.B; var c = Big.C; M(() => "" + checked((int)b)); M(() => "" + checked((ulong)c)); M(() => "" + checked((uint)c)); M(() => "" + checked((byte)c)); M(() => "" + checked((Perm)c)); M(() => "" + checked((It)c)); M(() => "" + checked((It)b)); M(() => "" + checked((int)c)); var um = ulong.MaxValue; M(() => "" + checked((Big)um)); var d = 1e30; M(() => "" + checked((Big)d)); M(() => "" + checked((long)Perm.X));
+        """)]
+    [InlineData("inc", """
+        Big? n = Big.A; n++; L("" + n); ++n; L("" + n); n--; L("" + n); n = null; n++; L("" + (n == null)); Perm p = 0; p--; L("" + (ulong)p); p++; L("" + (ulong)p); Big m = (Big)long.MaxValue; m++; L("" + (long)m); Perm q = (Perm)ulong.MaxValue; q += 2; L("" + (ulong)q); q -= 5; L("" + (ulong)q); L("" + (ulong)(q + 7));
+        """)]
+    [InlineData("noname", """
+        L(JsonSerializer.Serialize(new { a = Nm.Y, b = (Nm)3, c = (Fl)0, d = Fl.A | Fl.B, e = (Fl)8 }));
+        """)]
+    [InlineData("conv", """
+        object o0 = 2; object s = "1.5"; object d = 2.5; L("" + Convert.ToSingle(o0) + Convert.ToSingle(d) + Convert.ToInt32(o0, CultureInfo.InvariantCulture) + Convert.ToDouble(s, CultureInfo.InvariantCulture) + Convert.ToDecimal(s, CultureInfo.InvariantCulture)); M(() => "" + Convert.ToSingle((object?)null));
+        """)]
+    [InlineData("ident", """
+        var d = new Dictionary<int, int> { [1] = 2 }; L("" + (new Rc(d.Values) == new Rc(d.Values)) + (new Rc(d.Keys) == new Rc(d.Keys)) + ReferenceEquals(d.Keys, d.Keys)); IReadOnlyList<int> f = [], g = Array.Empty<int>(); L("" + ReferenceEquals(f, g) + (f == g));
+        """)]
+    [InlineData("rfmt", """
+        var f = "R2"; L(1234.ToString(f) + "|" + 2.50m.ToString(f) + "|" + 12L.ToString(f) + "|" + (-98765L).ToString(f)); L(1234.ToString("R2") + 2.50m.ToString("R2") + 7L.ToString("R1"));
+        """)]
+    [InlineData("held pair", """
+        var dict = new Dictionary<string, int> { ["a"] = 1 }; object x = dict.First(); L(x + ""); L($"{x}"); L("" + x.Equals(dict.First()) + (x is KeyValuePair<string, int>) + (x is KeyValuePair<string, int> { Key: "a" } kv ? kv.Value : 0) + ((KeyValuePair<string, int>)x).Key);
+        """)]
+    [InlineData("held groups", """
+        var xs = new[] { "a", "bb", "c" }; object x = xs.GroupBy(s => s.Length); L(JsonSerializer.Serialize(new { x })); object y = xs.GroupBy(s => s.Length).ToList(); L(JsonSerializer.Serialize(new { y }));
+        """)]
+    [InlineData("text X", """
+        L($"{Big.B:X}|{Big.B:D}|{Big.C:X}|{Perm.X:X}|{Big.A:G}" + Big.B.ToString("X") + Big.B.ToString("D"));
+        """)]
+    [InlineData("set eq", """
+        var s = new HashSet<int> { 1 }; L("" + (new Rs(s) == new Rs(s)) + (new Rs(s) == new Rs(new HashSet<int> { 1 })));
+        """)]
+    [InlineData("streams", """
+        var cts = new CancellationTokenSource(); await foreach (var x in Tk("a)", 2).WithCancellation(cts.Token)) L("" + x); await foreach (var x in T1("a)").WithCancellation(cts.Token)) L("" + x); await foreach (var x in Tk("a", 2).ConfigureAwait(false).WithCancellation(cts.Token)) L("" + x);
+        static async IAsyncEnumerable<string> T1(string s, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default) { await Task.Delay(1, ct); yield return s; }
+        static async IAsyncEnumerable<string> Tk(string s, int n, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default) { for (var i = 0; i < n; i++) { ct.ThrowIfCancellationRequested(); await Task.Delay(1, ct); yield return s + i; } }
+        """)]
+    [InlineData("dictpairs", """
+        var d = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 }; IDictionary<string, int> i = d; L("" + i.Contains(new("a", 1)) + i.Contains(new("a", 2)) + i.Remove(new KeyValuePair<string, int>("a", 9)) + i.Remove(new KeyValuePair<string, int>("a", 1)) + i.Count);
+        """)]
+    [InlineData("exh", """
+        IReadOnlyList<int> a = [1]; var r = new List<int> { 1, 2 }.AsReadOnly(); L("" + (r is [1, var z] ? z : 0)); var to = new int[3]; var l1 = r; L("" + ((1, a) == (1, a)));
+        """)]
+    [InlineData("lockn", """
+        object o1 = null!; M(() => { lock (o1) { } return ""; });
+        """)]
+    [InlineData("rangeex", """
+        var a = new[] { 1, 2 }; M(() => { Array.Reverse(a, 0, -1); return ""; }); M(() => { Array.Sort(a, 0, -1); return ""; }); M(() => { Array.Sort(a, -1, 1); return ""; });  M(() => { Array.Sort(a, 1, 5); return ""; });
+        """)]
+    [InlineData("exact", """
+        M(() => "" + DateTime.ParseExact("2020", ["", "yyyy"], null, DateTimeStyles.None).Year); L("" + DateTime.TryParseExact("2020", ["", "yyyy"], null, DateTimeStyles.None, out var x1)); M(() => "" + DateTime.ParseExact("2020", (string[])null!, null, DateTimeStyles.None).Year); M(() => "" + DateOnly.ParseExact("2020", new string[0], null, DateTimeStyles.None).Year); M(() => "" + DateTime.ParseExact("2020", [null!, "yyyy"], null, DateTimeStyles.None).Year); M(() => "" + DateTime.ParseExact("2020", new string[0], null, DateTimeStyles.None).Year);  L("" + DateTime.TryParseExact("2020", (string[]?)null, null, DateTimeStyles.None, out var x2) + DateTime.TryParseExact("2020", new string[0], null, DateTimeStyles.None, out var x3));
+        """)]
+    [InlineData("flags of a long", """
+        Perm p = Perm.X; p |= (Perm)0x8000000000000000; L("" + (ulong)p); p &= ~Perm.X; L("" + (ulong)p); p ^= Perm.X; L("" + (ulong)p + (ulong)~p); Perm? n = p; n |= Perm.X; n &= ~Perm.X; L("" + (ulong)n!); n = null; n |= Perm.X; L("" + (n is null)); var h = new Dictionary<string, Perm> { ["a"] = 0 }; h["a"] -= 1; h["a"]++; h["a"]--; L("" + (ulong)h["a"]); Big b = Big.A; b -= 3; L("" + (long)b + (long)~b + (Big.B - Big.A)); It i = It.B; var i3 = (It)300; M(() => "" + checked((byte)i3)); M(() => "" + unchecked((byte)i3)); checked { M(() => "" + (sbyte)i3); }
+        """)]
+    public void Fixes_attacked_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Fixes_attackedTypes, body);
+
+    // What an ordinary reader's code found: Cast and OfType of values, ThrowIf's exceptions, nested initializers, items found through an interface.
+    private const string Items_cast_and_foundTypes = """
+        public class Line { public int Quantity { get; set; } public decimal Price { get; set; } }
+        public interface IShape { }
+        public record Sq(int A) : IShape;
+        public struct Sv { public int I { get; set; } public int F; }
+        public enum Gr { Red, Green, Blue }
+        public record Pb(Sv Pos) { public virtual string Both => "b"; }
+        public record Pr(Sv Pos, string N) : Pb(Pos) { public int K { get; set; } public override string Both => base.Both + N + K + Pos.I; }
+        public class Bag2 { public System.Collections.ObjectModel.ObservableCollection<string> O { get; } = new(); public SortedSet<int> S { get; } = new(); public List<int> L { get; } = new(); public Dictionary<string, int> H { get; } = new(); public IList<int> N { get; set; } = null!; }
+        public struct Ts : IShape { public int V { get; set; } }
+        public class Ow : IShape { public int Id { get; set; } public override bool Equals(object? o) => o is Ow w && w.Id == Id; public override int GetHashCode() => Id; }
+        public abstract record Ba(int B) : IShape;
+        public record Bb(int B, IShape? In) : Ba(B);
+        public interface INode { }
+        public class No : INode { }
+        public record Ho(INode N, int K);
+        public class Ci : IShape { }
+        public class Bag { public IList<int> A { get; } = new List<int>(); public ICollection<string> B { get; } = new List<string>(); public ISet<int> C { get; } = new HashSet<int>(); public IDictionary<string, int> H { get; } = new Dictionary<string, int>(); public List<int> L1 { get; } = new(); public int N { get; set; } }
+        """;
+
+    [Theory]
+    [InlineData("cast", """
+        L("" + new List<int> { 1, 2 }.Cast<int>().Sum()); L("" + (from int x in new List<int> { 1, 2 } select x).Sum()); L("" + (new[] { 5 }.Cast<int?>().First() + 1)); L("" + new List<int> { 5, 6 }.OfType<int>().ToList().Contains(5)); L("" + new[] { 1, 12, 3 }.Cast<int?>().Max()); L("" + (new[] { true, false }.Cast<bool?>().ToList()[1] ?? true)); L(string.Join(",", Enum.GetValues<DayOfWeek>().Cast<DayOfWeek>().Where(d => d != DayOfWeek.Sunday).Select(d => d + ":" + (int)d)));
+        """)]
+    [InlineData("cast others", """
+        L("" + new List<decimal> { 2.5m }.Cast<decimal>().First()); var ds = new List<DateOnly> { new(2025, 1, 1) }; L(ds.Cast<DateOnly?>().FirstOrDefault()?.ToString("yyyy-MM-dd") ?? "none"); L("" + "abc".Cast<char>().Last()); L("" + new[] { new DateTime(2025, 1, 2) }.Cast<DateTime?>().First()!.Value.Day); L("" + new[] { 1, 2 }.Cast<object>().OfType<int>().Sum()); L("" + new List<object> { 1, "a", 2 }.OfType<int>().Sum()); L("" + new[] { TimeSpan.FromHours(1) }.OfType<TimeSpan>().First().TotalMinutes); IEnumerable<int> e = new[] { 3, 4 }; L("" + e.Cast<int>().Aggregate((a, b) => a + b));
+        """)]
+    [InlineData("oftype nullable", """
+        L(string.Join(",", new List<int?> { 1, null, 2 }.OfType<int>())); L("" + new List<decimal?> { 1.5m, null }.OfType<decimal>().Sum());
+        """)]
+    [InlineData("throwif", """
+        var l = new Line { Quantity = -1 }; var a = new[] { 0 }; int i = 0;
+        M(() => { ArgumentOutOfRangeException.ThrowIfNegative(l.Quantity); return ""; }); try { ArgumentOutOfRangeException.ThrowIfNegative(l.Quantity); } catch (ArgumentOutOfRangeException e) { L(e.GetType().Name + e.ParamName); } try { ArgumentOutOfRangeException.ThrowIfZero(a[0]); } catch (ArgumentException e) { L(e.GetType().Name + e.ParamName); } try { ArgumentOutOfRangeException.ThrowIfNegativeOrZero(i + -1); } catch (Exception e) { L(e.GetType().Name); } try { ArgumentOutOfRangeException.ThrowIfGreaterThan(a.Length, 0); } catch (Exception e) { L(e.GetType().Name); } try { ArgumentOutOfRangeException.ThrowIfEqual(a[0], 0); } catch (Exception e) { L(e.GetType().Name); }
+        """)]
+    [InlineData("bag", """
+        var b = new Bag { A = { 1, 2 }, B = { "x" }, C = { 1, 1, 3 } }; L(b.A.Count + "," + b.B.Count + "," + b.C.Count);
+        """)]
+    [InlineData("bagd", """
+        var b = new Bag { H = { ["a"] = 1 } }; L("" + b.H["a"]);
+        """)]
+    [InlineData("iface advice", """
+        var a = new Ci(); var xs = new List<IShape> { a, new Sq(1) }; IShape q = new Sq(1); L("" + xs.Any(x => x.Equals(q)) + xs.RemoveAll(x => x.Equals(new Sq(1))) + xs.Count + xs.Any(x => x.Equals(a)));
+        """)]
+    [InlineData("bag observable", """
+        var b = new Bag2 { O = { "a", "b" }, S = { 3, 1, 3 }, L = { 1 }, H = { { "k", 2 }, { "j", 3 } } }; L(string.Join(",", b.O) + b.S.Min + b.S.Count + b.L.Count + b.H["j"]); M(() => { var n = new Bag2 { N = { 1 } }; return "" + n.N.Count; }); M(() => { var n = new Bag2 { H = { { "k", 2 }, { "k", 3 } } }; return ""; });
+        """)]
+    [InlineData("group fixed", """
+        var start = new DateOnly(2025, 1, 1); L("" + string.Join(",", new[] { 1, 2 }.Select(value => start.AddDays(value).Day)));
+        """)]
+    [InlineData("edges", """
+        var a = new Sv[2]; M(() => { a[^0].F = Math.Abs(1); return ""; }); M(() => { a[-1].F = Math.Abs(1); return ""; }); M(() => { a[^3].F += Math.Abs(1); return ""; }); foreach (var v in a.Cast<Sv>()) { var w = v; w.F = 9; } var c = a.Cast<Sv>().ToList(); var d0 = a.OfType<Sv>().ToArray(); d0[0].F = 5; L("" + a[0].F + c[0].F); var e = a.Cast<Sv?>().First(); L("" + e!.Value.F);
+        """)]
+    [InlineData("parens args", """
+        object o1 = (5); L(string.Format("{0} {1}", (1), (DayOfWeek.Friday)) + string.Concat((1), ("a")) + string.Join(",", (1), (DayOfWeek.Monday)) + new List<object> { (1) }.Count); var sb = new StringBuilder(); sb.Append((DayOfWeek.Monday)).AppendFormat("{0}", (1.5m)); L(sb.ToString() + o1.Equals((5)) + HashCode.Combine((1)).Equals(3)); L("" + string.Format("{0}", (object)(2)) + DayOfWeek.Friday.Equals(DayOfWeek.Friday!) + Object.Equals((o1), (5)));
+        """)]
+    [InlineData("lazy effects", """
+        var log = new List<string>(); IEnumerable<int> S() { try { for (var i = 0; i < 6; i++) { log.Add("" + i); yield return i; } } finally { log.Add("end"); } } foreach (var x in S().SkipLast(2)) { log.Add("x" + x); if (x == 1) break; } foreach (var x in S().Take(1..3)) log.Add("t" + x); foreach (var x in S().Take(1..^2)) log.Add("m" + x); L(string.Join(",", log)); log.Clear(); L("" + S().Take(9..12).Count() + S().Take(2..).Count() + S().Take(..0).Count() + S().Take(^2..).Sum()); L(string.Join(",", log)); M(() => { IEnumerable<int> n = null!; return "" + n.Take(3..1).Count(); }); var ls = new List<int> { 1, 2, 3 }; M(() => { foreach (var x in ls.SkipLast(1)) ls.Add(x); return ""; });
+        """)]
+    [InlineData("g0 run", """
+        foreach (var f in new[] { "G0", "g0", "R0", "G00", "G" }) { L(1.10m.ToString(f) + " " + 0.000000012m.ToString(f) + " " + 12.ToString(f) + " " + 1.5.ToString(f) + " " + 7L.ToString(f) + (-0.50m).ToString(f)); }
+        """)]
+    [InlineData("getvalues", """
+        foreach (Gr g in Enum.GetValues(typeof(Gr))) L("" + g + (int)g); foreach (var g in Enum.GetValues(typeof(Gr))) L("" + g); L("" + Enum.GetValues(typeof(Gr)).Length + Enum.GetValues(typeof(Gr)).Cast<Gr>().Max() + Enum.GetValues(typeof(Gr)).Cast<int>().Sum());
+        """)]
+    [InlineData("with more", """
+        var p = new Pr(new Sv { I = 1 }, "a") { K = 2 }; var q = p with { N = "b" }; q.K = 7; L(q.Both + p.Both + (p with { K = 2 } == p)); Pr n = null!; M(() => (n with { N = "" }).N); var r = p with { Pos = new Sv { I = 5 } }; L("" + r.Both + p.Pos.I);
+        """)]
+    [InlineData("iface all", """
+        var c = new Ci(); IShape q = new Sq(1); var xs = new List<IShape> { c, q, new Ts { V = 1 }, new Ow { Id = 1 }, new Bb(1, new Sq(2)), new Bb(1, null) }; L("" + xs.Contains(c) + xs.Contains(new Ci()) + xs.Contains(new Sq(1)) + xs.Contains(new Sq(2)) + xs.Contains(new Ts { V = 1 }) + xs.Contains(new Ts { V = 2 }) + xs.Contains(new Ow { Id = 1 }) + xs.Contains(new Bb(1, new Sq(2))) + xs.Contains(new Bb(1, new Sq(3))) + xs.IndexOf(new Bb(1, null)) + xs.Contains(null!)); xs.AddRange(xs.ToList()); L("" + xs.Distinct().Count() + xs.GroupBy(x => x).Count() + new HashSet<IShape>(xs).Count + xs.Remove(new Ow { Id = 1 }) + xs.Count + xs.ToHashSet().Contains(new Sq(1))); var d = new Dictionary<IShape, int> { [q] = 3 }; L("" + d[new Sq(1)] + d.ContainsKey(new Ci())); L("" + q.Equals(new Sq(1)) + q.Equals(c) + c.Equals(q) + EqualityComparer<IShape>.Default.Equals(q, new Sq(1)));
+        """)]
+    [InlineData("iface objects", """
+        var n = new No(); INode m = n; var a = new Ho(n, 1); L("" + (a == new Ho(n, 1)) + (a == new Ho(new No(), 1)) + m.Equals(n) + m.Equals(new No()) + new List<Ho> { a }.Contains(new Ho(m, 1))); var j = JsonSerializer.Deserialize<Sq>("{\"A\":1}")!; var l = new List<IShape> { j }; L("" + l.Contains(new Sq(1)) + l.IndexOf(j) + l.Remove(new Sq(1)));
+        """)]
+    public void Items_cast_and_found_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Items_cast_and_foundTypes, body);
+
+    // What random programs found: with and computed properties, a[^1].F = f(), arguments in parentheses, queries that stream, G0.
+    private const string Random_programs_foundTypes = """
+        public struct Sv { public int I { get; set; } public int F; }
+        public readonly record struct Pt(int X, int Y);
+        public abstract record Shape(Sv Pos) { public abstract int Area { get; } }
+        public record Sq2(Sv Pos, int R) : Shape(Pos) { public override int Area => R * R; }
+        public abstract record Ev((int A, int B) T) { public virtual string Name => "ev" + T.A; }
+        public record Ev2((int A, int B) T, Pt? P, string N) : Ev(T) { public override string Name => base.Name + N; }
+        public enum Gr { Red, Green, Blue }
+        """;
+
+    [Theory]
+    [InlineData("with frozen", """
+        var b = new Sq2(new Sv { I = 1 }, 2) with { R = 5 }; L("" + b.Area); L(b.ToString()); L(JsonSerializer.Serialize(b)); var e = new Ev2((1, 2), new Pt(1, 2), "a"); var f = e with { N = "z", T = (7, 8) }; L(f.Name + e.Name); Ev g = f with { }; L(g.Name + (g == f)); var h = f with { N = "q" }; L(h.Name);
+        """)]
+    [InlineData("struct from end", """
+        static int C(int x) => x; var a = new Sv[3]; a[^1].F = C(1); int i = 2; a[^i].F = C(2); a[^1].I = C(3); a[^1].F += C(4); var ix = ^3; a[ix].F = Math.Max(5, 6); a[^1].F = a[^2].F = C(9); L(string.Join(",", a.Select(x => x.F + "/" + x.I)));
+        """)]
+    [InlineData("parens", """
+        var d = DayOfWeek.Friday; L("" + d.Equals((DayOfWeek.Friday)) + d.CompareTo((DayOfWeek.Monday))); bool t = true; var e = Gr.Green; L("" + e.Equals((t ? Gr.Green : Gr.Red)) + e.Equals((e)) + e.Equals(((Gr)1))); int? ni = 3; L("" + ni.Equals((3))); L("" + object.Equals(e, (Gr.Green)) + Equals(1.5m, (1.5m))); int n = 3; L("" + Equals((n), 3));
+        """)]
+    [InlineData("lazy", """
+        IEnumerable<int> Inf() { for (var i = 0; ; i++) { if (i > 1000) throw new Exception("ran on"); yield return i; } } M(() => string.Join(",", Inf().SkipLast(1).Take(3))); M(() => string.Join(",", Inf().Take(2..4))); M(() => string.Join(",", Inf().Take(1..^1).Take(3))); M(() => string.Join(",", Enumerable.Range(0, 9).Take(^3..^1)) + "|" + string.Join(",", Enumerable.Range(0, 9).Take(^3..8)) + "|" + string.Join(",", Enumerable.Range(0, 9).SkipLast(7)) + "|" + string.Join(",", Enumerable.Range(0, 9).SkipLast(-1).Take(2))+ "|" + string.Join(",", Enumerable.Range(0, 5).Take(3..^1)) + "|" + string.Join(",", Enumerable.Range(0, 5).Take(4..2)) + "|" + Enumerable.Range(0, 5).Take(1..^9).Count());
+        """)]
+    [InlineData("g0", """
+        L(1.10m.ToString("G0") + " " + 0.00000001m.ToString("G0") + " " + 1.10m.ToString("G00") + " " + 1.10m.ToString("G") + $" {2.500m:G0}" + " " + 100m.ToString("g0") + " " + 0.00000001m.ToString("g0"));
+        """)]
+    [InlineData("asspan", """
+        var a = new[] { 1, 2, 3, 4 }; L("abcd".AsSpan(1..3).ToString() + a.AsSpan(1..)[0] + a.AsSpan(..^1).Length);
+        """)]
+    [InlineData("bang", """
+        int n = 5; int? m = 5; string s = "a"; L("" + n.Equals(n!) + m.Equals(m!) + s.Equals(s!));
+        """)]
+    [InlineData("enums cast", """
+        L(string.Join(",", new[] { Gr.Blue, Gr.Red }.Cast<int>()) + string.Join(",", Enum.GetValues<Gr>().Cast<int>()) + string.Join(",", Enum.GetValues(typeof(Gr)).Cast<Gr>()) + string.Join(",", Enum.GetNames(typeof(Gr))));
+        """)]
+    [InlineData("span sort", """
+        var a = new[] { 1, 2 }; M(() => { Array.Sort(a, 0, -1); return ""; });
+        """)]
+    [InlineData("cast more", """
+        L("" + "hello".Cast<char>().Count(x => x == 'l')); L("" + new Dictionary<string, int> { ["a"] = 2 }.Cast<KeyValuePair<string, int>>().Sum(p => p.Value)); L("" + new List<int> { 1, 2 }.Cast<object>().Cast<int>().Sum()); static IEnumerable<T> G<T>(IEnumerable<T> s) => s.OfType<T>(); L("" + G(new[] { 1, 2 }).Sum() + G(new[] { "a", null }).Count()); L("" + new[] { (1, 2) }.Cast<(int, int)>().First().Item2 + new List<int>().Cast<int>().Count() + new Queue<int>(new[] { 4 }).Cast<int>().First()); M(() => "" + new int?[] { 1, null }.Cast<int>().Sum()); L("" + new[] { 1, 2, 2 }.OfType<int>().Distinct().Count() + new[] { 1 }.OfType<object>().First() + new int?[] { 1, null }.OfType<object>().Count() + (from object x in new[] { 1, 2 } select x.ToString()).First() + (from int? x in new[] { 1, 2 } select x).Last() + (from a in new[] { 1, 2 } join int b in new List<int> { 2 } on a equals b select b).Single()); List<int>? nl = null; L("" + (nl?.Cast<int>().Count() is null)); nl = new() { 3 }; L("" + nl?.Cast<int>().Sum()); System.Collections.IEnumerable pl = nl; L("" + pl.Cast<int>().Sum() + pl.OfType<int>().Sum());
+        """)]
+    public void Random_programs_found_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Random_programs_foundTypes, body);
 }

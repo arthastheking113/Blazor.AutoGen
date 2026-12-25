@@ -128,6 +128,8 @@ namespace Blazor.AutoGen.Generator
                 {
                     "Clear" => Wrap(receiver()) + ".clear()",
                     "Add" => "(($d, $p) => $d.put($p.key, $p.value, 1))($self(" + receiver() + "), " + Arguments(operation, inv)[0] + ")",
+                    "Contains" or "Remove" when Equality(((INamedTypeSymbol)item).TypeArguments[1]) is (var by, null) =>
+                        "(($d, $p) => $d.has($p.key) && " + (by is null ? "$qSame($d.get($p.key), $p.value)" : by + "($d.get($p.key)) === " + by + "($p.value)") + (d.Name == "Remove" ? " && $d.del($p.key)" : "") + ")($self(" + receiver() + "), " + Arguments(operation, inv)[0] + ")",
                     _ => null,
                 } : null;
             string? key = null;
@@ -157,8 +159,11 @@ namespace Blazor.AutoGen.Generator
         // has for it ([EnumeratorCancellation]), which is what .NET gives its value to. Null for another method.
         private string? Stream(IMethodSymbol d, InvocationExpressionSyntax inv)
         {
-            if (d.ContainingType.ToDisplayString() != "System.Threading.Tasks.TaskAsyncEnumerableExtensions" || inv.Expression is not MemberAccessExpressionSyntax { Expression: var source } || inv.ArgumentList.Arguments.Count != 1) return null;
+            // (stream.ConfigureAwait(false).WithCancellation(token) is the stream's.)
+            var configured = d.Name == "WithCancellation" && d.ContainingType.Name == "ConfiguredCancelableAsyncEnumerable";
+            if (!configured && d.ContainingType.ToDisplayString() != "System.Threading.Tasks.TaskAsyncEnumerableExtensions" || inv.Expression is not MemberAccessExpressionSyntax { Expression: var source } || inv.ArgumentList.Arguments.Count != 1) return null;
             if (d.Name == "ConfigureAwait") return Expr(source);
+            while (configured && UnwrapParens(source) is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait", Expression: var within } }) source = within;
             if (d.Name != "WithCancellation" || UnwrapParens(source) is not InvocationExpressionSyntax call || _model.GetSymbolInfo(call, _ct).Symbol is not IMethodSymbol made || !IsAppCode(made.ContainingType) || !made.IsStatic || made.ReducedFrom is not null) return null;
             var takes = made.Parameters.FirstOrDefault(p => p.GetAttributes().Any(a => a.AttributeClass?.Name == "EnumeratorCancellationAttribute"));
             // (An iterator with nowhere for it doesn't see it.)
@@ -343,6 +348,14 @@ namespace Blazor.AutoGen.Generator
                     return false;
                 }
                 string Table() => EnumTable(e);
+            }
+            // Enum.GetValues(typeof(Color)), whose items are objects, and GetNames(typeof(Color)).
+            if (d.Name is "GetValues" or "GetNames" && !d.IsGenericMethod && ArgumentSyntaxFor(operation, 0) is { } typed && UnwrapParens(typed) is TypeOfExpressionSyntax { Type: var named }
+                && _model.GetTypeInfo(named, _ct).Type is { } asked && Closed(asked) is INamedTypeSymbol { TypeKind: TypeKind.Enum } listed && IntRange(listed) is not null
+                && _compilation.GetSpecialType(SpecialType.System_Enum).GetMembers(d.Name).OfType<IMethodSymbol>().FirstOrDefault(x => x.IsGenericMethod && x.Parameters.Length == 0) is { } generic)
+            {
+                var all = EnumCall(generic.Construct(listed), generic, null, inv);
+                return d.Name == "GetNames" ? all : all + ".map($v => " + Box("$v", listed) + ")";
             }
             return Error(inv, $"'Enum.{d.Name}' with these arguments isn't supported; the generic forms are, for an enum of int or smaller: Enum.GetValues<T>(), GetNames<T>(), IsDefined(value), Parse<T>(text), TryParse<T>(text, out var value)");
         }

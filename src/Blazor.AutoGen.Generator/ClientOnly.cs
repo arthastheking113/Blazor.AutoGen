@@ -607,7 +607,7 @@ namespace Blazor.AutoGen.Generator
             "  const n = l.length - k; $bump(l).length = k; return n;\n" +
             "};\n" +
             "const $forEach = (l, f, c) => { $notNull(f, \"action\"); const v = l[$ver]; for (let i = 0; i < l.length; i++) { if (l[$ver] !== v) break; f(c ? c(l[i]) : l[i]); } if (l[$ver] !== v) throw new Error(\"Collection was modified; enumeration operation may not execute.\"); };\n" +
-            "const $rangeArgs = (l, i, n) => { if (i < 0) throw new Error(\"Non-negative number required. (Parameter 'index')\"); if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'count')\"); if (l.length - i < n) throw new Error(\"Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.\"); };\n" +
+            "const $rangeArgs = (l, i, n, of) => { if (i < 0) throw new Error(\"Non-negative number required. (Parameter 'index')\"); if (n < 0) throw new Error(\"Non-negative number required. (Parameter '\" + (of ?? \"count\") + \"')\"); if (l.length - i < n) throw new Error(\"Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.\"); };\n" +
             "const $getRange = (l, i, n) => { $rangeArgs(l, i, n); return $newList(l.slice(i, i + n)); };\n" +
             "const $removeRange = (l, i, n) => { $rangeArgs(l, i, n); if (n > 0) $bump(l).splice(i, n); };\n" +
             // A list or an array is inserted at once, a query item by item (as .NET's InsertRange does an ICollection<T>, or not).
@@ -767,9 +767,9 @@ namespace Blazor.AutoGen.Generator
             "const $roOf = l => { $self(l); const own = { [$ro]: 1 }; return new Proxy(l, { get: (t, k) => k in own && typeof k === \"symbol\" ? own[k] : t[k], has: (t, k) => k in t || typeof k === \"symbol\" && k in own, set: (t, k, v) => { if (typeof k !== \"symbol\") $readOnly(); own[k] = v; return true; }, deleteProperty: $readOnly }); };\n" +
             // Which object a collection is, where empty arrays are one in .NET ([], Array.Empty<T>(), an empty ToArray()).
             "const $eid = o => Array.isArray(o) && !o.length && !($ver in o) && !o[$ro] ? -1 : typeof o === \"object\" ? $id(o) : o;\n" +
-            "const $turnPart = (l, i, n) => { $rangeArgs(l, i, n); for (let j = i + n - 1; i < j; i++, j--) [l[i], l[j]] = [l[j], l[i]]; };\n" +
+            "const $turnPart = (l, i, n) => { $rangeArgs(l, i, n, \"length\"); for (let j = i + n - 1; i < j; i++, j--) [l[i], l[j]] = [l[j], l[i]]; };\n" +
             "const $noView = v => { throw $ex(\"NotSupportedException\", new Error(\"Mutating a \" + v.view + \" collection derived from a dictionary is not allowed.\")); };\n" +
-            "const $sortPart = (l, i, n, compare, nans) => { $rangeArgs(l, i, n); if (n > 1) $sort(l, compare, undefined, true, nans, i, n); if ($ver in l) $bump(l); };\n" +
+            "const $sortPart = (l, i, n, compare, nans) => { $rangeArgs(l, i, n, $ver in l ? \"count\" : \"length\"); if (n > 1) $sort(l, compare, undefined, true, nans, i, n); if ($ver in l) $bump(l); };\n" +
             "const $insert = (l, i, x) => { if (!(i <= l.length && i >= 0)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $hashCap = n => ($cap(n), n);\n" +
@@ -956,7 +956,7 @@ namespace Blazor.AutoGen.Generator
             "  [Symbol.iterator]() { return this.s ? this.walk(i => this.k[i]) : this.walk(i => ({ key: this.k[i], value: this.v[i] })); }\n" +
             // (As a library takes it: a dictionary as an object, a set as an array.)
             "  $js() { if (this.s) return [...this]; const o = {}; for (const p of this) o[p.key] = p.value; return o; }\n" +
-            "  view(w) { const d = this; return { view: w ? \"value\" : \"key\", has: w ? undefined : k => d.has(k), get length() { return d.length; }, [Symbol.iterator]: () => d.walk(i => (w ? d.v : d.k)[i]) }; }\n" +
+            "  view(w) { const d = this; return this[w ? \"vv\" : \"kv\"] ??= { view: w ? \"value\" : \"key\", has: w ? undefined : k => d.has(k), get length() { return d.length; }, [Symbol.iterator]: () => d.walk(i => (w ? d.v : d.k)[i]) }; }\n" +
             "};\n" +
             // d[k] written: compound assignments read it, then write it.
             "const $hashRef = (d, k) => ({ get v() { return d.get(k); }, set v(x) { d.put(k, x, 0); } });\n" +

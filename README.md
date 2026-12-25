@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,515 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,562 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1753,9 +1753,9 @@ Of .NET's own members, these work:
   conversions, bases, hex and base64 text too; the types' own static functions (`int.Clamp`, `double.IsInteger`, `int.PopCount`,
   `BitOperations`...). A `ToString(format)`'s format can be one known only when it runs. With a `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`,
   `Float | AllowThousands`), `Float`, and the hex ones.
-* **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()`, `GetNames<T>()`, `IsDefined`,
+* **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()` (or `GetValues(typeof(T))`), `GetNames<T>()`, `IsDefined`,
   `Parse<T>` and `TryParse<T>`; `ArgumentNullException.ThrowIfNull`, `ArgumentException.ThrowIfNullOrEmpty`,
-  `ArgumentOutOfRangeException.ThrowIfNegative` and the like, with .NET's messages.
+  `ArgumentOutOfRangeException.ThrowIfNegative` and the like, with .NET's exceptions and messages; `numbers.OfType<int>()` of an `int?[]`, which leaves the nulls out.
 * **Lists and arrays:** all of `List<T>`'s everyday methods (`AsReadOnly()` is a view that can't be changed), and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find`,
   `Copy`, `CopyTo`, `Resize`, `Clone` and the like (keys and items sorted together too, but not by `double` keys); arrays of more dimensions (`int[,]`); `Index` and `Range` values. In
   C# 14, an array's span methods too (`IndexOf`, `StartsWith`, `Sort`...).
@@ -1801,7 +1801,7 @@ Of .NET's own members, these work:
 and never in its JSON), computed properties (`Total => Qty * Price`), methods, indexers, operators and conversions, virtual and interface calls
 (properties and default methods too), `ToString`, `Deconstruct`, and the order of an `IComparable<T>`. Generic ones (`Cache<T>`,
 `Result<T>.Map<U>(...)`) are written out for each set of types they're used with, structs and tuples too. An object of a class that derives from another, or that another derives from, knows its
-type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfType<Circle>()`, `shape.GetType().Name` and overrides work. Types of another
+type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfType<Circle>()`, `shape.GetType().Name` and overrides work, and a `List<IShape>` or `HashSet<IShape>` finds each by its own `Equals`. Types of another
 project work the same, its internal and private members included: that project's DLL carries its data types' code for this (see below), unless
 integers there throw when they overflow (`<CheckForOverflowUnderflow>`). Build that project with the same version of Blazor.AutoGen:
 what an older one recorded is used where it still means the same, and is a build error where it doesn't. Its code is read with your
@@ -1852,7 +1852,7 @@ compiles runs:
 * **Which empty array it is:** `==` on arrays, or on records that hold one, takes every empty array for the same, as .NET does for `[]`,
   `Array.Empty<T>()` and an empty query's `ToArray()`; in .NET a `new T[0]` or an empty `List<T>`'s `ToArray()` is another.
 * **Statements and types:** a `goto` to a label within a `switch` section, generic methods called with an anonymous type, an array used as an array of its base
-  type.
+  type, arithmetic on a `T : INumber<T>`, a list pattern on a type of yours, `[]` for an `ObservableCollection<T>` or a `SortedSet<T>` (write `new()`).
 * **Data types** whose property hides another (`new`), or that have two properties of one JSON
   name ignoring case (`URL` and `Url`); and in JSON: a `JsonConverterFactory`, `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, and
   an interface without `[JsonDerivedType]`.

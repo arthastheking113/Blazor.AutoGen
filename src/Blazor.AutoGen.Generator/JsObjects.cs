@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -170,6 +171,11 @@ namespace Blazor.AutoGen.Generator
 
         // Whether the object is one only for .NET's own method or operator, whose translation reads the value as it is: "" + 5,
         // string.Format("{0}", 5), Console.WriteLine(5). (A state is given back: see Task.ContinueWith.)
+        // The parameter an argument is for. (Roslyn has no operation of its own for one written (x) or x!: see Written.)
+        private IParameterSymbol? ParameterOf(ArgumentSyntax argument) => (_model.GetOperation(argument, _ct) as IArgumentOperation)?.Parameter
+            ?? (argument.Parent?.Parent is ExpressionSyntax call ? (_model.GetOperation(call, _ct) switch { IInvocationOperation i => i.Arguments, IObjectCreationOperation o => o.Arguments, _ => ImmutableArray<IArgumentOperation>.Empty })
+                .FirstOrDefault(a => a.ArgumentKind == ArgumentKind.Explicit && argument.Span.Contains(a.Syntax.Span))?.Parameter : null);
+
         private bool AsItIs(ExpressionSyntax e)
         {
             e = Outermost(e);
@@ -177,7 +183,7 @@ namespace Blazor.AutoGen.Generator
             // (string.Format(f, new object[] { a, b }): written out like string.Format(f, a, b).)
             if (e.Parent is InitializerExpressionSyntax { Parent: ArrayCreationExpressionSyntax { Parent: ArgumentSyntax list } } && list.Parent?.Parent is InvocationExpressionSyntax formats
                 && (_model.GetSymbolInfo(formats, _ct).Symbol as IMethodSymbol) is { Name: "Format" or "AppendFormat" } f && !IsAppCode(f.ContainingType)) return true;
-            if (e.Parent is not ArgumentSyntax argument || _model.GetOperation(argument, _ct) is var operation && (operation as IArgumentOperation)?.Parameter is not { } p
+            if (e.Parent is not ArgumentSyntax argument || ParameterOf(argument) is not { } p
                 && (argument.Parent?.Parent is not ExpressionSyntax call || (_model.GetSymbolInfo(call, _ct).Symbol as IMethodSymbol)?.Parameters.LastOrDefault() is not { IsParams: true } rest || (p = rest) is null)) return false;
             return p.Name != "state" && p.ContainingSymbol is IMethodSymbol m && (IsObject(p.OriginalDefinition.Type) || p.IsParams && ((p.OriginalDefinition.Type as IArrayTypeSymbol)?.ElementType ?? (p.OriginalDefinition.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault()) is { } item && IsObject(item))
                 && m.MethodKind != MethodKind.DelegateInvoke && (!IsAppCode(m.ContainingType) || IsBrowserType(m.ContainingType) || Attribute(m.OriginalDefinition, TemplateAttributeName) is not null) && !WrittenAgain(m.ContainingType) && StandIn(m) is null;

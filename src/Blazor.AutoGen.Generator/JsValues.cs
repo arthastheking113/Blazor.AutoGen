@@ -39,7 +39,7 @@ namespace Blazor.AutoGen.Generator
             if (Unkeyed(type) is { } why) return (null, why);
             if (type is IArrayTypeSymbol || Collected(type)) return ("$eid", null);
             if (OwnKey(type) is { } own) return (own, null);
-            if (!ByMembers(type)) return (null, null);
+            if (!ByMembers(type) && !Faced(type)) return (null, null);
             var making = new Making();
             var code = making.Whole(KeyCode(type, making, out var inner));
             return inner is not null ? (null, inner) : code.Contains("$uniq(") ? (Uniques(code), null) : ("$keyed(" + Str(TypeId(type)) + ", () => " + code + ")", null);
@@ -120,7 +120,7 @@ namespace Blazor.AutoGen.Generator
 
         private string? EqualityKey(ITypeSymbol? type) => type is null ? null : Equality(type).Key;
 
-        private bool ByMembers(ITypeSymbol t) => IsStructDto(t) || t.IsAnonymousType || RecordType(Underlying(t));
+        private bool ByMembers(ITypeSymbol t) => IsPair(t) || IsStructDto(t) || t.IsAnonymousType || RecordType(Underlying(t));
 
         // A record, or a record struct (which one compiled elsewhere shows only by the == the compiler wrote for it).
         private static bool RecordType(ITypeSymbol? t) => t is { IsRecord: true } || t is INamedTypeSymbol { TypeKind: TypeKind.Struct, DeclaringSyntaxReferences.Length: 0, SpecialType: SpecialType.None } s
@@ -155,20 +155,25 @@ namespace Blazor.AutoGen.Generator
         }
 
         // An interface of the app's that only classes implement whose objects equal themselves alone (as [Remote] clients do).
+        // An interface of the app's that a record, a struct or a class with an Equals may be seen as: each is compared its own way.
+        private bool Faced(ITypeSymbol? type) => type is INamedTypeSymbol { TypeKind: TypeKind.Interface } t && CanOwn && IsAppCode(t) && !OnlyObjects(t) && !IsRemoteInterface(t);
+
         private bool OnlyObjects(ITypeSymbol? type) => type is INamedTypeSymbol { TypeKind: TypeKind.Interface } t && CanOwn && IsAppCode(t)
             && Tagged(t).All(x => x.TypeKind == TypeKind.Interface || x.TypeKind == TypeKind.Class && !x.IsRecord && !HasOwnEquals(x));
 
         // A list, an array or a query seen as an interface (IReadOnlyList<string>): .NET compares which one it is, as of a List. (Not of chars,
         // which a text may be, nor where a collection of the app's own that has an Equals may be one.)
-        private bool Collected(ITypeSymbol? t) => t is INamedTypeSymbol i && Gathered(i) && !i.TypeArguments.Any(IsChar)
+        private bool Collected(ITypeSymbol? t) => t is INamedTypeSymbol i && (Gathered(i) || i.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.ISet<T>" or "System.Collections.Generic.IReadOnlySet<T>") && !i.TypeArguments.Any(IsChar)
             && !AppTypes().Any(x => x.AllInterfaces.Any(b => b.SpecialType == SpecialType.System_Collections_IEnumerable) && HasOwnEquals(x));
 
         private string? Unkeyed(ITypeSymbol item)
         {
             if (IsDelegate(item)) return DelegateEquality;
             if (Collected(item)) return null;
+            if (OnlyObjects(item) || Faced(item)) return null; // (see KeyCode)
             if (Untyped(item)) return UntypedReason;
-            if (IsTuple(item)) return null;
+            if (item.ToDisplayString() == "System.Type") return "a Type isn't found by value in the browser; use its name: typeof(T).FullName";
+            if (IsTuple(item) || IsPair(item) && !IsNullable(item)) return null;
             // (A record equals only one of its own type, which the objects of a family say: see KeyCode.)
             if (!CanOwn && item is INamedTypeSymbol { IsRecord: true } record && Below(record, _ => true))
                 return $"records of types deriving from '{record.Name}' may be among these, and records of two types aren't equal in .NET: a JavaScript object doesn't carry its type; compare their properties";
@@ -191,6 +196,22 @@ namespace Blazor.AutoGen.Generator
             var id = TypeId(Underlying(type)!) + (exact && Below((INamedTypeSymbol)Underlying(type)!, _ => true) ? "!" : "");
             if (making.TryGetValue(id, out var known)) return known;
             if (making.Depth > 30) { why = $"'{type.ToDisplayString().Split('<')[0]}' holds types of itself without end"; return "0"; }
+            // An interface: the type of what's seen as it, and what that type compares.
+            if (Faced(type))
+            {
+                var face = (INamedTypeSymbol)type;
+                NoteKinds(face, Tagged(face), "Equals");
+                var by = making.Start(id, "$k");
+                var ways = new List<string>();
+                foreach (var one in Tagged(face).Where(x => !x.IsAbstract))
+                {
+                    var (its, unlike) = OwnEquality(one) is { } mine ? mine : (null, Unkeyed(one));
+                    if (unlike is null && its is null) its = ByMembers(one) ? KeyCode(one, making, out unlike, exact: true) : "$id";
+                    if (unlike is not null) { why = $"'{face.Name}' may be a '{one.Name}': {unlike}"; return "0"; }
+                    ways.Add(Str(Tag(one)) + ": " + its);
+                }
+                return making.End(by, "$v == null ? null : $vk($v[$ty], $virtual({ " + string.Join(", ", ways) + " }, $v))");
+            }
             // A record others derive from: its own type's name, and what that type compares.
             if (!exact && type is INamedTypeSymbol { IsRecord: true, TypeKind: TypeKind.Class, IsAnonymousType: false } root) NoteKinds(root, Tagged(root));
             if (!exact && type is INamedTypeSymbol { IsRecord: true, TypeKind: TypeKind.Class } family && Below(family, _ => true))
@@ -212,6 +233,7 @@ namespace Blazor.AutoGen.Generator
             var name = making.Start(id, "$k");
             List<(ITypeSymbol Type, string Access)> members;
             if (IsTuple(type)) members = Elements(type).Select(f => (f.Type, "." + ItemName(f))).ToList();
+            else if (IsPair(type)) members = new() { (((INamedTypeSymbol)type).TypeArguments[0], ".key"), (((INamedTypeSymbol)type).TypeArguments[1], ".value") };
             else
             {
                 var t = (INamedTypeSymbol)Underlying(type)!;
@@ -227,7 +249,7 @@ namespace Blazor.AutoGen.Generator
                     continue;
                 }
                 if (Unkeyed(memberType) is { } inner) { why = $"'{type.ToDisplayString()}' has '{access.TrimStart('.')}': {inner}"; return "0"; }
-                if (ByMembers(memberType))
+                if (ByMembers(memberType) || Faced(memberType))
                 {
                     parts.Add(KeyCode(memberType, making, out why) + "($v" + access + ")");
                     if (why is not null) return "0";
@@ -270,11 +292,12 @@ namespace Blazor.AutoGen.Generator
                 if (IsChar(x.Type) != IsChar(y.Type)) return Error(node, "a char and a number aren't compared inside tuples; compare the elements");
                 var (key, why) = Equality(x.Type);
                 if (IsWide(Underlying(x.Type)) != IsWide(Underlying(y.Type))) why = "tuples of these types can't be compared here; compare the elements";
-                if (OwnKey(x.Type) is not null && why is null) key = null;
+                if ((OwnKey(x.Type) is not null || key == "$eid" && (y.Type is IArrayTypeSymbol || Collected(y.Type))) && why is null) key = null;
                 if (why is null && key is not null && (!RecordType(Underlying(x.Type)) || !SymbolEqualityComparer.Default.Equals(Underlying(x.Type), Underlying(y.Type))))
                     why = "tuples of these types can't be compared here; compare the elements";
                 if (why is not null) return Error(node, why);
                 if (OwnKey(x.Type) is { } own) { parts.Add(own + "(" + p + ") === " + own + "(" + q + ")"); continue; }
+                if (key is null && why is null && (x.Type is IArrayTypeSymbol || Collected(x.Type))) key = "$eid";
                 parts.Add(key is not null ? key + "(" + p + ") === " + key + "(" + q + ")" : "(" + p + " ?? null) === (" + q + " ?? null)");
             }
             return "(" + string.Join(" && ", parts) + ")";
@@ -665,16 +688,16 @@ namespace Blazor.AutoGen.Generator
                 return write is null ? Error(call.Node, why!) : write + "(" + Self() + ")";
             }
             if (symbol.Name != "Equals" || symbol.Parameters.Length != 1 || IsNullable(type) || call.Argument is not { } other
-                || !(ByMembers(type) || IsNumeric(type) || IsWide(type) || IsBool(type) || IsChar(type) || type.TypeKind == TypeKind.Enum)) return null;
+                || !(ByMembers(type) || Faced(type) || OnlyObjects(type) || IsNumeric(type) || IsWide(type) || IsBool(type) || IsChar(type) || type.TypeKind == TypeKind.Enum)) return null;
             if (IsNullLiteral(other)) return "((" + Self() + "), false)";
             // (An identity conversion: a tuple's names don't matter.)
             // (A record of a type deriving from it, or the other way round: as two of the base.)
             if (_model.GetTypeInfo(other, _ct).Type is not { } given) return Error(other, "Equals with a value of another type isn't supported; convert it first");
             if (RecordType(type) && type.IsReferenceType && RecordType(given) && _compilation.ClassifyConversion(type, given) is { IsImplicit: true, IsReference: true }) type = given;
-            else if (!(_compilation.ClassifyConversion(given, type) is var same && (same.IsIdentity || RecordType(type) && same is { IsImplicit: true, IsReference: true }))) return Error(other, "Equals with a value of another type isn't supported; convert it first");
+            else if (!(_compilation.ClassifyConversion(given, type) is var same && (same.IsIdentity || type.TypeKind == TypeKind.Interface && same is { IsImplicit: true, IsReference: true } || RecordType(type) && same is { IsImplicit: true, IsReference: true }))) return Error(other, "Equals with a value of another type isn't supported; convert it first");
             var (key, unequal) = Equality(type);
             if (unequal is not null) return Error(call.Node, unequal);
-            return key is null ? "$qSame(" + Self() + ", " + Expr(other) + ")" : "(($k, $a, $b) => $k($a) === $k($b))(" + key + ", " + Self() + ", " + Expr(other) + ")";
+            return key is null && OnlyObjects(type) ? "(" + Self() + " === " + Expr(other) + ")" : key is null ? "$qSame(" + Self() + ", " + Expr(other) + ")" : "(($k, $a, $b) => $k($a) === $k($b))(" + key + ", " + Self() + ", " + Expr(other) + ")";
         }
 
         private readonly struct IInvocationOperationView
