@@ -228,7 +228,7 @@ namespace Blazor.AutoGen.Generator
                     : holds is IArrayTypeSymbol ? null : "$at(" + Receiver() + ", " + Arg(0) + ")";
             if (d.ContainingType.ToDisplayString() == "System.ArgumentOutOfRangeException" && d.Name.StartsWith("ThrowIf", StringComparison.Ordinal))
             {
-                var type = m.Parameters[0].Type;
+                var type = Closed(m.Parameters[0].Type);
                 if (type.TypeKind == TypeKind.Enum || IsNullable(type) || IntRange(type) is null && !IsWide(type) && !IsReal(type)) return Error(inv, $"{d.Name} checks numbers here; write the if and the throw");
                 var how = Str(d.Name.Substring(7));
                 if (IntRange(type) is null) how = "[" + how + ", " + NumberText(type) + ", \"" + (IsReal(type) ? "f" : IsDecimalType(type) ? "d" : "") + "\"]";
@@ -343,7 +343,7 @@ namespace Blazor.AutoGen.Generator
                 // In .NET's order: by value, as unsigned; members of one value in no order that's promised.
                 var members = e.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
                     .Select(f => (f.Name, Value: Convert.ToInt64(f.ConstantValue, CultureInfo.InvariantCulture))).OrderBy(f => unchecked((ulong)f.Value)).ToList();
-                if (members.Select(f => f.Value).Distinct().Count() != members.Count && d.Name != "IsDefined") return Error(inv, $"'{e.Name}' has members of one value, whose order .NET doesn't promise; list them");
+                if (members.Select(f => f.Value).Distinct().Count() != members.Count && d.Name is not ("IsDefined" or "Parse" or "TryParse")) return Error(inv, $"'{e.Name}' has members of one value, whose order .NET doesn't promise; list them");
                 string Number(long v) => v.ToString(CultureInfo.InvariantCulture);
                 switch (d.Name, d.Parameters.Length)
                 {
@@ -388,8 +388,8 @@ namespace Blazor.AutoGen.Generator
                 switch (d.Name)
                 {
                     // (As an object it says its name wherever it's written.)
-                    case "Parse" or "TryParse" when twice && !(inv.Parent is CastExpressionSyntax into && SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(into, _ct).Type, x)):
-                        return Error(inv, alike);
+                    case "Parse" or "TryParse" when twice && !(inv.Ancestors().SkipWhile(n => n is ParenthesizedExpressionSyntax).FirstOrDefault() is CastExpressionSyntax into && SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(into, _ct).Type, x)):
+                        return Error(inv, $"'{x.Name}' has members of one value, and which name an object says isn't promised; write " + (d.Name == "Parse" ? $"({x.Name})Enum.Parse(...), or Enum.Parse<{x.Name}>(text)" : $"Enum.TryParse<{x.Name}>(text, out var value)"));
                     case "Parse" when IsString(d.Parameters[1].Type):
                         return Box("$parseEnum(" + EnumTable(x) + ", " + Arg(1) + ", " + ignores + ")", x);
                     case "TryParse" when IsString(d.Parameters[1].Type):

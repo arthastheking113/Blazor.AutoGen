@@ -280,7 +280,7 @@ namespace Blazor.AutoGen.Generator
                 var setter = s is IPropertySymbol p ? p.SetMethod!.DeclaredAccessibility : s.DeclaredAccessibility;
                 if (setter == Accessibility.Private && !Set(Source(s.ContainingType).Select(r => r.GetSyntax(_ct))) || Set(own.Value)) continue;
                 _asked = at.Asked;
-                Error(at.Node, $"nothing in the browser sets '{s.ContainingType.Name}.{s.Name}', and what .NET code sets it to isn't there: the page has a copy of its own; pass the value as a parameter, or make it readonly");
+                Error(at.Node, $"nothing in the browser sets '{s.ContainingType.Name}.{s.Name}', and what .NET code sets it to isn't there: the page has a copy of its own; pass the value as a parameter, or, when only its initializer sets it, make it readonly or private");
             }
             _asked = null;
         }

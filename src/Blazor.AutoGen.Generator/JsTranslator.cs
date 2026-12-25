@@ -1627,6 +1627,14 @@ namespace Blazor.AutoGen.Generator
         {
             "System.IFormattable.ToString" => "ask for the types the value may be: o switch { double d => d.ToString(\"N2\"), DateTime t => t.ToString(\"d\"), _ => o.ToString() }",
             "System.TimeZoneInfo.ConvertTimeFromUtc" or "System.TimeZoneInfo.ConvertTime" or "System.TimeZoneInfo.ConvertTimeToUtc" or "System.TimeZoneInfo.FindSystemTimeZoneById" => "the browser's own time zone is there with ToLocalTime() and ToUniversalTime(), and a known difference with DateTimeOffset.ToOffset",
+            "System.Threading.CancellationTokenSource.CancelAsync" => "write Cancel()",
+            "System.Convert.ToDateTime" => "write DateTime.ParseExact(text, format, CultureInfo.InvariantCulture)",
+            "System.IComparable.CompareTo" => "it doesn't say in JavaScript which type it is; compare values of their own types (for a choice of columns: a function for each, that orders the items)",
+            "System.Delegate.Combine" or "System.Delegate.Remove" => "write a += b, or a -= b",
+            "System.IO.Path.Combine" => "write folder + \"/\" + file",
+            "System.Net.WebUtility.HtmlDecode" => "let the browser read it: set an element's InnerHtml, and read its TextContent",
+            "System.Collections.Generic.CollectionExtensions.GetValueOrDefault" => "write d.TryGetValue(key, out var value) ? value : other",
+            "System.ComponentModel.DataAnnotations.Validator.TryValidateObject" or "System.ComponentModel.DataAnnotations.Validator.ValidateObject" => "attributes are read by reflection, which isn't in the browser; write the checks in a method",
             "object.MemberwiseClone" => "copy the properties into a new object, or make the type a record and write x with { }",
             "System.Globalization.CultureInfo.GetCultureInfo" or "System.Globalization.CultureInfo.CreateSpecificCulture" => OneCulture,
             "System.BitConverter.ToString" => "write Convert.ToHexString(bytes)",
@@ -3213,6 +3221,7 @@ namespace Blazor.AutoGen.Generator
             if (IsWide(Underlying(t))) return null;
             if (IsTime(t)) return null;
             if (Untyped(t)) return $"a value held as '{t.ToDisplayString()}' doesn't say in JavaScript which .NET type it is, and so not how it's ordered; order by a value of its own type (for a choice of columns: a function for each, that orders the items)";
+            if (Underlying(t)?.ToDisplayString() == "System.Guid") return "Guids aren't ordered here; to shuffle, write OrderBy(_ => Random.Shared.Next()), or Random.Shared.Shuffle(array)";
             return $"'{t.ToDisplayString()}' is ordered by its own .NET code (IComparable), which isn't in the browser; order by one of its properties, " + (Source(t).Length > 0 ? $"or have it implement IComparable<{Underlying(t)?.Name}>" : "or by several with ThenBy");
         }
 
@@ -3434,6 +3443,8 @@ namespace Blazor.AutoGen.Generator
                     break;
                 }
             var result = new List<string>();
+            // (Those of a params list are the ones no other parameter takes: by position, or by the list's name.)
+            var given = new HashSet<SyntaxNode>(arguments.Where(a => a.ArgumentKind == ArgumentKind.Explicit).Select(a => a.Syntax is ArgumentSyntax ? a.Syntax : a.Syntax.FirstAncestorOrSelf<ArgumentSyntax>() ?? a.Syntax));
             foreach (var a in arguments.Where(a => a.Parameter is not null).OrderBy(a => a.Parameter!.Ordinal))
             {
                 var p = a.Parameter!;
@@ -3457,7 +3468,7 @@ namespace Blazor.AutoGen.Generator
                     // A params list written out: its items, as an array.
                     IEnumerable<SyntaxNode> items = a.Value is IArrayCreationOperation { Initializer: { } init }
                         ? init.ElementValues.Select(v => v.Syntax)
-                        : list?.Arguments.Skip(p.Ordinal).Where(x => x.NameColon is null).Select(x => (SyntaxNode)x.Expression) ?? Enumerable.Empty<SyntaxNode>();
+                        : list?.Arguments.Where(x => !given.Contains(x)).Select(x => (SyntaxNode)x.Expression) ?? Enumerable.Empty<SyntaxNode>();
                     result.Add(Gathered(items.Select(x => x is ArgumentSyntax arg ? Value(arg.Expression) : x is ExpressionSyntax ex ? Value(ex) : Error(x, "unsupported argument")).ToList(), Closed(p.Type), a.Syntax));
                 }
             }
@@ -3901,7 +3912,7 @@ namespace Blazor.AutoGen.Generator
             var held = "$h" + _temp++;
             string holder, heldTarget, heldRead;
             if (left is MemberAccessExpressionSyntax ma && ma.Expression is not BaseExpressionSyntax
-                && IsMemberValue(_model.GetSymbolInfo(ma, _ct).Symbol))
+                && _model.GetSymbolInfo(ma, _ct).Symbol is var held0 && (IsMemberValue(held0) || held0 is IFieldSymbol { IsStatic: false, ContainingType.IsTupleType: true }))
             {
                 holder = Wrap(Expr(ma.Expression));
                 heldTarget = Member(ma, ma.Expression, write: true, receiverCode: held);
@@ -4012,7 +4023,7 @@ namespace Blazor.AutoGen.Generator
                 // null + "x" is "x" in .NET and "nullx" in JavaScript.
                 var text = Wrap(Text(a.Right));
                 if (!MayBeNull(a.Left)) return target + " += " + text;
-                return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = (" + r + " ?? \"\") + " + text) ?? target + " += " + text;
+                return ReadWrite(a.Left, target, a.Right, a, (t, r) => t + " = (" + r + " ?? \"\") + " + text) ?? Error(a, "assign it to a local first: this compound assignment reads it twice; write x = x + y");
             }
             if (IsTime(leftType) && Compound.TryGetValue(a.Kind(), out var timed))
             {
@@ -4076,6 +4087,9 @@ namespace Blazor.AutoGen.Generator
             if (e is ElementAccessExpressionSyntax { ArgumentList.Arguments: { Count: 1 } index } element) return IsIndex(_model.GetTypeInfo(index[0].Expression, _ct).Type) ? "(($a, $i) => $slot($a, $placed($a, $i)))(" + Expr(element.Expression) + ", " + Expr(index[0].Expression) + ")" : "$slot(" + Expr(element.Expression) + ", " + Expr(index[0].Expression) + ")";
             if (e is MemberAccessExpressionSyntax ma && _model.GetSymbolInfo(ma, _ct).Symbol is IFieldSymbol f && IsOwnField(f))
                 return f.ContainingType.IsValueType ? "(($h) => () => $h()" + SlotAccess(f) + ")(" + Place(ma.Expression) + ")" : "(($h) => () => $h" + SlotAccess(f) + ")($self(" + Expr(ma.Expression) + "))";
+            // (A cell of a T[,]: its place is found once.)
+            if (e is ElementAccessExpressionSyntax grid && ElementAccess(grid, write: true, byRef: true) is { } cell && cell.StartsWith("$gridRef(", StringComparison.Ordinal))
+                return "($r => () => $r.v)(" + cell.Substring(0, cell.Length - 2) + ")";
             return "() => " + Expr(e);
         }
 
@@ -4177,7 +4191,7 @@ namespace Blazor.AutoGen.Generator
             var from = _model.GetTypeInfo(c.Expression, _ct).Type;
             if (to is not null && _model.ClassifyConversion(c.Expression, to, isExplicitInSource: true) is { IsUserDefined: true, MethodSymbol: { } conversion } && IsAppCode(conversion.ContainingType))
                 // (The expression comes as what C# converts it to first, implicitly: the 5 of (Eur)5 as a decimal.)
-                return IsOwnOperator(conversion) ? OwnConversion(conversion, Value(c.Expression), OwnConverted(c.Expression) is null && from is not null && _model.GetTypeInfo(c.Expression, _ct).ConvertedType is { } first && _compilation.ClassifyConversion(from, first).IsImplicit ? first : from, to, c) : UserOperator(c, conversion) ?? "undefined";
+                return IsOwnOperator(OfInterface(conversion)) ? OwnConversion(conversion, Value(c.Expression), OwnConverted(c.Expression) is null && from is not null && _model.GetTypeInfo(c.Expression, _ct).ConvertedType is { } first && _compilation.ClassifyConversion(from, first).IsImplicit ? first : from, to, c) : UserOperator(c, conversion) ?? "undefined";
             // ((T)item, in code written out for each T.)
             if (to is ITypeParameterSymbol && Closed(to) is var known and not ITypeParameterSymbol && from is not null)
             {
@@ -4283,7 +4297,7 @@ namespace Blazor.AutoGen.Generator
         private static bool IsDelegate(ITypeSymbol? t) =>
             t is { TypeKind: TypeKind.Delegate } || t?.ToDisplayString() is "System.Delegate" or "System.MulticastDelegate";
 
-        private const string DelegateEquality = "delegates compare by their method and target in .NET, where a lambda that captures nothing is made once, and by reference in JavaScript, where each evaluation makes a new function; compare something else";
+        private const string DelegateEquality = "delegates compare by their method and target in .NET, where a lambda that captures nothing is made once, and by reference in JavaScript, where each evaluation makes a new function; keep each with an id of its own, or ask ReferenceEquals(a, b)";
 
         // A class that overrides Equals or implements IEquatable<T> (itself or a base): List.Contains and IndexOf use it.
         private static bool HasOwnEquals(ITypeSymbol t)
@@ -4422,7 +4436,7 @@ namespace Blazor.AutoGen.Generator
                 case RelationalPatternSyntax r when untyped && _model.GetTypeInfo(r.Expression, _ct).Type is { } ordered:
                     return "(" + TypeTest(subject, _compilation.ObjectType, ordered, out _) + " && " + (IsDecimalType(ordered) ? "$dcmp(" + Unboxed(subject, ordered, copy: false) + ", " + ExprCore(r.Expression, false) + ") " + r.OperatorToken.Text + " 0)" : Unboxed(subject, ordered, copy: false) + " " + r.OperatorToken.Text + " " + Wrap(ExprCore(r.Expression, false)) + ")");
                 case ConstantPatternSyntax or RelationalPatternSyntax when _model.GetOperation(pattern, _ct) is IPatternOperation { InputType: var input } && Untyped(input):
-                    return Error(pattern, UntypedReason);
+                    return Error(pattern, input is ITypeParameterSymbol ? "a constant in a pattern is of one type, and matches a T only when it's that very type in .NET; compare them: x == T.CreateChecked(100), or EqualityComparer<T>.Default.Equals(x, y)" : UntypedReason);
                 case ConstantPatternSyntax c when IsNaN(c.Expression):
                     return "Number.isNaN(" + subject + ")"; // NaN matches NaN in a pattern, never with ===
                 case ConstantPatternSyntax c when IsDecimalPattern(pattern):
@@ -6866,7 +6880,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var saved = _model;
                 Use(init.SyntaxTree);
-                var code = InitialValue(p, init);
+                var code = Closing((INamedTypeSymbol)Closed(p.ContainingType), null, () => InitialValue(p, init));
                 _model = saved;
                 if (code is not null) return code;
             }

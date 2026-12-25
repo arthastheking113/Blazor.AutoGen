@@ -877,11 +877,15 @@ namespace Blazor.AutoGen.Generator
             private static bool Same(SyntaxNode a, SyntaxNode b)
             {
                 if (a.IsEquivalentTo(b)) return true;
+                // (Which of a primary constructor's parameters are kept is said by what the bodies name.)
+                if (a is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax { ParameterList: not null } } && !Names(a).SetEquals(Names(b))) return false;
                 if (a.RawKind != b.RawKind || a is not (CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax or MethodDeclarationSyntax)) return false;
                 var (left, right) = (Parts(a), Parts(b));
                 return left.Count == right.Count && left.Zip(right, static (l, r) =>
                     l.AsNode() is { } m && r.AsNode() is { } n ? Same(m, n) : l.IsToken && r.IsToken && l.AsToken().IsEquivalentTo(r.AsToken())).All(same => same);
             }
+
+            private static HashSet<string> Names(SyntaxNode node) => new(node.DescendantTokens().Where(static t => t.IsKind(SyntaxKind.IdentifierToken)).Select(static t => t.ValueText));
 
             // A method's all but its body. (With a directive in it, #nullable or #if, the body reaches the code after it.)
             private static List<SyntaxNodeOrToken> Parts(SyntaxNode node) =>

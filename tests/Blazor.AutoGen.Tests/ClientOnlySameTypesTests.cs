@@ -4555,4 +4555,91 @@ public sealed partial class ClientOnlySameTests
         var i = new int[2, 2]; i[0, 0] += 4; i[0, 0] <<= 2; i[1, 1]--; L(i[0, 0] + " " + i[1, 1]++ + i[1, 1]); var s = new string[1, 1]; s[0, 0] += null; L("[" + s[0, 0] + "]"); s[0, 0] += 'c'; L(s[0, 0]); var h = new short[1, 1]; h[0, 0] = short.MaxValue; h[0, 0]++; L("" + h[0, 0]); var f = new float[1, 1]; f[0, 0] += 0.1f; L("" + f[0, 0]); var ch = new char[1, 1]; ch[0, 0] = 'a'; ch[0, 0]++; L("" + ch[0, 0]);
         """)]
     public void Grids_run_as_in_dotnet(string name, string body) => SameElsewhere(name, GridsTypes, body);
+
+    // From the twelfth audit: tuples in arrays, computed properties of a generic type read in generic code, initializers with T.One read from JSON.
+    private const string Audited12Types = """
+        public struct P { public int X; public string S; }
+        public static class U { public static void Add(ref int a) { a += 3; } }
+        public class Pt<T> where T : struct, System.Numerics.INumber<T> { public T X { get; set; } = T.One; }
+        public enum Dup { A = 1, B = 1, C = 2 }
+        public static class H { public static string F<T>(T x) where T : struct { var s = new System.Collections.Generic.SortedSet<T> { x }; return "" + s.Min; } public static T G<T>(T x) { var s = new System.Collections.Generic.SortedSet<T> { x }; return s.Max!; } public static string La<T>(T x) where T : struct { var s = new Lazy<T>(() => x); return "" + s.Value; } }
+        public class Bx<T> where T : struct { public System.Collections.Generic.SortedSet<T> S = new(); public T M() => S.Min; }
+        public static class H4 { public static string A<T>(T x) where T : struct { var s = new System.Collections.Generic.SortedSet<T> { x }; return "" + s.Count; } public static T B<T>(T x) where T : struct { var s = new System.Collections.Generic.SortedSet<T> { x }; var m = s.Min; return m; } public static T Cc<T>(T x) { var s = new Bag12<T>(); s.Add(x); return s.Min!; } public static T Dd<T>(System.Collections.Generic.SortedSet<T> s) => s.Min!; public static T Ee<T>(System.Collections.Generic.SortedSet<T> s) { return s.First(); } }
+        public class Bag12<T> { List<T> _i = new(); public void Add(T x) => _i.Add(x); public T? Min => _i.Count == 0 ? default : _i[0]; }
+        """;
+
+    [Theory]
+    [InlineData("tup", """
+        var a = new (int, string)[2]; a[0].Item2 += "y"; L(a[0].Item2); var g = new (int A, string B)[2, 2]; g[1, 1].B += "z"; g[1, 1].A += 4; L(g[1, 1].B + g[1, 1].A);
+        """)]
+    [InlineData("refg", """
+        int i = 0; var a = new P[3, 3]; U.Add(ref a[i++, 2].X); L(i + " " + a[0, 2].X + a[1, 2].X); a[0, i++].S += "k"; L(a[0, 1].S + i);
+        """)]
+    [InlineData("json", """
+        L("" + JsonSerializer.Deserialize<Pt<int>>("{}")!.X); var p = JsonSerializer.Deserialize<Pt<decimal>>("{\"X\":2.5}")!; L("" + p.X + new Pt<long>().X + JsonSerializer.Serialize(new Pt<long>()));
+        """)]
+    [InlineData("enum", """
+        L("" + (int)Enum.Parse<Dup>("A") + Enum.TryParse<Dup>("B", out var d) + (int)d + (int)((Dup)(Enum.Parse(typeof(Dup), "C"))) + Enum.TryParse<Dup>("x", out _));
+        """)]
+    [InlineData("ss1", """
+        L(H.F(3));
+        """)]
+    [InlineData("ss2", """
+        L("" + H.G(3));
+        """)]
+    [InlineData("ss3", """
+        var b = new Bx<int>(); b.S.Add(4); L("" + b.M());
+        """)]
+    [InlineData("lz", """
+        L(H.La(3));
+        """)]
+    [InlineData("min a", """
+        L(H4.A(3));
+        """)]
+    [InlineData("min b", """
+        L("" + H4.B(3));
+        """)]
+    [InlineData("min c", """
+        L("" + H4.Cc(3));
+        """)]
+    [InlineData("min d", """
+        L("" + H4.Dd(new System.Collections.Generic.SortedSet<int> { 4 }));
+        """)]
+    [InlineData("min e", """
+        L("" + H4.Ee(new System.Collections.Generic.SortedSet<int> { 4 }));
+        """)]
+    public void Audited12_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited12Types, body);
+
+    // What takes a T as the number it is, in the class's own generic methods.
+    private const string GenericInClass12Types = """
+        public interface IFrom<TSelf> where TSelf : IFrom<TSelf> { static abstract explicit operator TSelf(int a); static abstract explicit operator int(TSelf a); }
+        public record Fr(int V) : IFrom<Fr> { public static explicit operator Fr(int a) => new Fr(a); public static explicit operator int(Fr a) => a.V; }
+        """;
+
+    [Theory]
+    [InlineData("thr", """
+        static void F<T>(T x, T y) where T : struct, System.Numerics.INumber<T> { ArgumentOutOfRangeException.ThrowIfNegative(x); ArgumentOutOfRangeException.ThrowIfGreaterThan(x, y); ArgumentOutOfRangeException.ThrowIfZero(y); }
+        public static string Run() { var o = ""; foreach (var (a, b) in new[] { (1, 2), (-1, 2), (3, 2), (0, 0) }) try { F(a, b); o += "ok|"; } catch (Exception e) { o += e.Message + "|"; } try { F(-1.5m, 2m); } catch (Exception e) { o += e.Message; } return o; }
+        """)]
+    [InlineData("anon", """
+        static string F<T>(T x, T y) where T : struct, System.Numerics.INumber<T> => string.Join(";", new[] { x, y }.Select((v, i) => new { v, i }).Select(q => "" + q)) + new { x }.Equals(new { x });
+        public static string Run() => F(1, 2) + F(1.5m, 2m);
+        """)]
+    [InlineData("ser", """
+        static string F<T>(T x) where T : struct, System.Numerics.INumber<T> => JsonSerializer.Serialize(new { V = x });
+        public static string Run() => F(1) + F(1.5m) + F(7L);
+        """)]
+    [InlineData("tup", """
+        static string F<T>(T x, T y) where T : struct, System.Numerics.INumber<T> => "" + ((x, y) == (y, x)) + ((x, 1) == (y, 1)) + ((x, y) != (x, y));
+        public static string Run() => F(1, 1) + F(1.5m, 2m);
+        """)]
+    [InlineData("ss", """
+        static string F<T>(T x, T y) where T : struct, System.Numerics.INumber<T> { var s = new SortedSet<T> { x, y }; var z = new Lazy<T>(() => x); return s.Min + "," + s.Max + "," + z.Value + new SortedSet<T>().Max; }
+        public static string Run() => F(3, 1) + F(1.5m, 2m);
+        """)]
+    [InlineData("conv", """
+        static string D<T>(int n) where T : IFrom<T> { var b = (T)n; return b + "" + (int)b; }
+        public static string Run() => D<Fr>(4);
+        """)]
+    public void GenericInClass12_run_as_in_dotnet(string name, string body) => SameElsewhere(name, GenericInClass12Types, body);
 }

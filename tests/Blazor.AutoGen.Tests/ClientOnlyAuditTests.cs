@@ -1253,4 +1253,21 @@ public sealed class ClientOnlyAuditTests
             old.Add(new WeakReference(tree));
         }
     }
+
+    // Which of a primary constructor's parameters an object keeps is said by its methods' bodies: typing one in changes what's
+    // recorded for other projects.
+    [Fact]
+    public void An_edit_that_uses_a_primary_constructors_parameter_records_it()
+    {
+        var compilation = Compile("public class Other;", ProjectKind.BlazorWasm);
+        SyntaxTree Tree(string body) => CSharpSyntaxTree.ParseText("public class Pager(int size) { public int Page { get; set; } = 1; public int Skip() { return " + body + "; } }", (CSharpParseOptions)compilation.SyntaxTrees[0].Options, "Pager.cs");
+        var before = Tree("0");
+        compilation = compilation.AddSyntaxTrees(before);
+        var driver = Driver().RunGenerators(compilation);
+        compilation = compilation.ReplaceSyntaxTree(before, Tree("size * Page"));
+        driver = driver.RunGenerators(compilation);
+        string Made(GeneratorDriver d) => string.Join("\n", d.GetRunResult().GeneratedTrees.Select(t => t.ToString()));
+        Assert.Contains("Pager.(size", Made(driver));
+        Assert.Equal(Made(Driver().RunGenerators(compilation)), Made(driver));
+    }
 }

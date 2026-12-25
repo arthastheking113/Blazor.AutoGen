@@ -26,6 +26,8 @@ namespace Blazor.AutoGen.Generator
                     var outer = n.ContainingType is { IsGenericType: true } ? ((INamedTypeSymbol)Closed(n.ContainingType)).GetTypeMembers(n.Name, n.Arity).First() : n.OriginalDefinition;
                     if (n.Arity == 0) return outer;
                     return outer.Construct(n.TypeArguments.Select(Closed).ToArray());
+                case INamedTypeSymbol { IsAnonymousType: true } made when made.GetMembers().OfType<IPropertySymbol>().ToList() is var had && had.Any(p => !SymbolEqualityComparer.Default.Equals(Closed(p.Type), p.Type)):
+                    return _compilation.CreateAnonymousTypeSymbol(System.Collections.Immutable.ImmutableArray.CreateRange(had.Select(p => Closed(p.Type))), System.Collections.Immutable.ImmutableArray.CreateRange(had.Select(p => p.Name)));
                 default: return type;
             }
         }

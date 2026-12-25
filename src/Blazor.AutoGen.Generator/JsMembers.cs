@@ -102,6 +102,8 @@ namespace Blazor.AutoGen.Generator
                 return script;
             }
             var closed = (INamedTypeSymbol)Closed(p.ContainingType);
+            // (Its getter is written later, when what the T of the code that reads it stands for is gone.)
+            if (!SymbolEqualityComparer.Default.Equals(closed, p.ContainingType) && closed.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, p.OriginalDefinition)) is { } given) p = given;
             if (!CanOwn) return Closing(closed, null, Get) is { } inline ? "(" + inline + ")" : null;
             return OwnName("get " + p.OriginalDefinition.ToDisplayString() + " of " + closed.ToDisplayString(), (name, sb) =>
             {
@@ -852,7 +854,8 @@ namespace Blazor.AutoGen.Generator
             }
             // (A T that stands for a type that's never the other: x is int, where T is string.)
             if (input is not null && !Untyped(input) && input is not ITypeParameterSymbol && !_compilation.ClassifyConversion(input, to).Exists) return "(" + code + ", false)";
-            why = "type tests work between your classes and records that derive from one another (or implement an interface of yours), and on exceptions: another JavaScript value doesn't carry its .NET type";
+            why = to is INamedTypeSymbol { TypeKind: TypeKind.Interface } unmade && IsAppCode(unmade) ? $"nothing that the browser's code makes implements '{unmade.Name}', so an object can't say whether it does; make one here, or ask for a property of your base class"
+                : "type tests work between your classes and records that derive from one another (or implement an interface of yours), and on exceptions: another JavaScript value doesn't carry its .NET type";
             return null;
         }
 

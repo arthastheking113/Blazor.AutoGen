@@ -176,7 +176,7 @@ namespace Blazor.AutoGen.Generator
             if (Collected(item)) return null;
             if (OnlyObjects(item) || Faced(item)) return null; // (see KeyCode)
             if (Untyped(item)) return UntypedReason;
-            if (item.ToDisplayString() == "System.Type") return "a Type isn't found by value in the browser; use its name: typeof(T).FullName";
+            if (item.ToDisplayString() == "System.Type") return "a Type isn't found by value in the browser; use its name: typeof(T).Name";
             if (IsTuple(item) || IsPair(item) && !IsNullable(item)) return null;
             // (A record equals only one of its own type, which the objects of a family say: see KeyCode.)
             if (!CanOwn && item is INamedTypeSymbol { IsRecord: true } record && Below(record, _ => true))
@@ -295,6 +295,7 @@ namespace Blazor.AutoGen.Generator
         private string Pairwise(ITypeSymbol left, ITypeSymbol right, string a, string b, SyntaxNode node)
         {
             var parts = new List<string>();
+            (left, right) = (Closed(left), Closed(right));
             foreach (var (x, y) in Elements(left).Zip(Elements(right), (x, y) => (x, y)))
             {
                 var (p, q) = (a + "." + ItemName(x), b + "." + ItemName(y));
@@ -384,7 +385,7 @@ namespace Blazor.AutoGen.Generator
             if (IsRange(t)) return "($r => $indexText($r.Start) + \"..\" + $indexText($r.End))";
             if (TextDefault(t) is not null || Untyped(t) && !(t is INamedTypeSymbol { TypeKind: TypeKind.Interface } faced && IsAppCode(faced) && CanOwn && Tagged(faced).Any(x => !x.IsAbstract)) || IsDelegate(t) || IsBrowserType(t) || IsTask(t))
             {
-                why = $"'{type.ToDisplayString()}' has no text form in JavaScript" + (Gathered(t) ? ", as it may be a list, an array or a query, each with a name of its own in .NET; write its items (string.Join), or declare it as a List<T> or an array" : "");
+                why = $"'{type.ToDisplayString()}' has no text form in JavaScript" + (Gathered(t) ? ", as it may be a list, an array or a query, each with a name of its own in .NET; write its items (string.Join), or declare it as a List<T> or an array" : IsException(t) ? ": .NET writes its stack trace too; write its Message (and GetType().Name)" : "");
                 return "0";
             }
             var id = TypeId(t) + (exact && Below((INamedTypeSymbol)t, _ => true) ? "!" : "");
@@ -451,7 +452,7 @@ namespace Blazor.AutoGen.Generator
             if (IsBuilder(t)) return "($v => $v?.s ?? \"\")";
             // Any other class or struct writes its type's name; a query, one of .NET's internal types.
             if (t is IArrayTypeSymbol || IsList(t) || IsHash(t) || t is INamedTypeSymbol m2 && IsAppCode(m2)) return "($v => $v == null ? \"\" : " + Str(ClrTypeName(t)) + ")";
-            why = $"'{type.ToDisplayString()}' has no text form in JavaScript";
+            why = $"'{type.ToDisplayString()}' has no text form in JavaScript" + (IsException(t) ? ": .NET writes its stack trace too; write its Message (and GetType().Name)" : "");
             return "0";
 
             string Written(string start, IEnumerable<(string Label, ITypeSymbol Type, string Access)> members, string end, out string? bad)
