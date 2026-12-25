@@ -118,7 +118,7 @@ namespace Blazor.AutoGen.Generator
             string? get;
             try { get = t.GetterFunction(p, node); }
             catch (InsufficientExecutionStackException) { return "!" + TooDeep; }
-            if (get is null || t._diagnostics.Count > 0) return "!" + (t._diagnostics.FirstOrDefault()?.Arguments.LastOrDefault() ?? "it can't be translated");
+            if (get is null || t._diagnostics.Count > 0) return "!" + (t._diagnostics.FirstOrDefault()?.Arguments.ElementAtOrDefault(1) ?? "it can't be translated");
             return JsMinifier.Minify("($this) => (" + get + ")()");
         }
 
@@ -220,7 +220,9 @@ namespace Blazor.AutoGen.Generator
                 if (self.Length > 0 && self[0] == Binding) { _guard = true; self = self.Substring(1); }
                 args.Insert(0, self);
             }
-            if (Source(m.OriginalDefinition).Length == 0) return Error(node, NotInBrowser(m));
+            if (Source(m.OriginalDefinition) is not { Length: > 0 } code) return Error(node, NotInBrowser(m));
+            if (!m.IsStatic && code[0].GetSyntax(_ct).Ancestors().FirstOrDefault(IsExtensionBlock) is TypeDeclarationSyntax { ParameterList: { Parameters.Count: 1 } on } && on.Parameters[0].Modifiers.Any(SyntaxKind.RefKeyword) && !on.Parameters[0].Modifiers.Any(SyntaxKind.ReadOnlyKeyword))
+                return Error(node, $"'{m.Name}' extends a ref '{on.Parameters[0].Type}', which an extension block can't in the browser; write a method with a ref parameter");
             return OwnMethod(m, node) is { } made ? made + "(" + string.Join(", ", args) + ")" : "undefined";
         }
 
@@ -241,6 +243,10 @@ namespace Blazor.AutoGen.Generator
             var all = new[] { target }.Concat(args);
             // base.M() is the base's own, whatever the object is.
             var atBase = node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } };
+            // (A converter of JSON is just the one its attribute names, see JsonConverting: not another one of the same T.)
+            if (m.IsAbstract && ClientSources.ProjectOf(node.SyntaxTree) == ClientFramework.Project && node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: var by } }
+                && _model.GetTypeInfo(by, _ct).Type is ITypeParameterSymbol { ConstraintTypes.Length: > 0 } just && Closed(just) is INamedTypeSymbol exact && Override(exact, Closed(m).ConstructedFrom) is { } known)
+                return OwnMethod(known, node) is { } its ? its + "(" + string.Join(", ", all) + ")" : "undefined";
             if (atBase || Overriding(m, node) is not { } table) return OwnMethod(m, node) is { } own ? own + "(" + string.Join(", ", all) + ")" : "undefined";
             if (type.TypeKind == TypeKind.Interface && Tagged(type).Any(t => t.TypeKind == TypeKind.Interface)) all = new[] { "$client(" + target + ")" }.Concat(args);
             return table.Length == 0 ? "undefined" : "$virtual(" + table + ", " + string.Join(", ", all) + ")";
@@ -366,7 +372,8 @@ namespace Blazor.AutoGen.Generator
             if (!open && !(m.IsVirtual || m.IsAbstract || m.IsOverride)) return null;
             var types = Tagged(m.ContainingType).Where(t => !t.IsAbstract || t.TypeKind == TypeKind.Interface).ToList();
             var methods = types.Select(t => (Type: t, Method: t.TypeKind == TypeKind.Interface ? m : open ? Implementation(t, m.ConstructedFrom) is IMethodSymbol found ? Override(t, found) ?? found : null : Override(t, m.ConstructedFrom))).ToList();
-            if (!open && !m.IsAbstract && methods.All(x => SymbolEqualityComparer.Default.Equals(x.Method, m.ConstructedFrom))) return null;
+            if (!open && !m.IsAbstract && methods.All(x => SymbolEqualityComparer.Default.Equals(x.Method, m.ConstructedFrom))) { NoteKinds(m.ContainingType, types, m.Name); return null; }
+            NoteKinds(m.ContainingType, types);
             // (A generic method's, for the same types.)
             if (m.IsGenericMethod) methods = methods.Select(x => (x.Type, x.Method?.ConstructedFrom.Construct(m.TypeArguments.ToArray()))).ToList();
             if (methods.Count == 0) { Error(node, $"no class of this app that the browser can make implements '{m.ContainingType.Name}.{m.Name}' (an interface marked [Remote] is called on the server)"); return ""; }
@@ -390,6 +397,7 @@ namespace Blazor.AutoGen.Generator
         private string Through(IPropertySymbol p, string self, bool write, SyntaxNode node)
         {
             var types = Tagged(p.ContainingType).Where(t => !t.IsAbstract).ToList();
+            NoteKinds(p.ContainingType, types);
             p = (IPropertySymbol)AsClosed(p);
             if (types.Count == 0) return Error(node, $"no type here implements '{p.ContainingType.Name}'");
             if (self[0] == Binding) { _guard = true; self = self.Substring(1); }
@@ -733,7 +741,7 @@ namespace Blazor.AutoGen.Generator
         // Whether an object of this type says which it is: a class (or record) that derives from another, that another derives
         // from, or that implements an interface of the app's. Others are only ever what their static type says.
         private bool IsTagged(INamedTypeSymbol t) => (t.TypeKind == TypeKind.Class || t.TypeKind == TypeKind.Struct && !IsTuple(t)) && !t.IsAnonymousType && IsDto(t)
-            && (t.IsValueType ? TestedFor(t) || t.AllInterfaces.Any(IsAppCode) : TestedFor(t) || DtoBase(t) is not null || t.AllInterfaces.Any(IsAppCode) || Below(t, _ => true));
+            && (_varied.ContainsKey(Tag(t)) || t.IsValueType ? _varied.ContainsKey(Tag(t)) || TestedFor(t) || t.AllInterfaces.Any(IsAppCode) : TestedFor(t) || DtoBase(t) is not null || t.AllInterfaces.Any(IsAppCode) || Below(t, _ => true));
 
         private string AsTagged(INamedTypeSymbol t, string code)
         {
@@ -813,7 +821,12 @@ namespace Blazor.AutoGen.Generator
             if (IsObject(input) && to is { IsValueType: true } && Underlying(to) is { } boxed && !(boxed is INamedTypeSymbol { TypeKind: TypeKind.Struct } own && IsAppCode(own) && IsDto(own)))
                 return "$isa(" + code + ", [" + Str(ClrTypeName(boxed)) + "])";
             if (to is INamedTypeSymbol n && IsAppCode(n) && (n.TypeKind == TypeKind.Interface || IsDto(n)) && Tagged(n).Where(t => !t.IsAbstract || t.TypeKind == TypeKind.Interface).ToList() is { Count: > 0 } types && types.All(t => t.TypeKind == TypeKind.Interface || IsTagged(t)))
+            {
+                NoteKinds(n, types);
                 return "$isa(" + (types.Any(t => t.TypeKind == TypeKind.Interface) ? "$client(" + code + ")" : code) + ", [" + string.Join(", ", types.Select(t => Str(Tag(t)))) + "])";
+            }
+            // (A T that stands for a type that's never the other: x is int, where T is string.)
+            if (input is not null && !Untyped(input) && input is not ITypeParameterSymbol && !_compilation.ClassifyConversion(input, to).Exists) return "(" + code + ", false)";
             why = "type tests work between your classes and records that derive from one another (or implement an interface of yours), and on exceptions: another JavaScript value doesn't carry its .NET type";
             return null;
         }

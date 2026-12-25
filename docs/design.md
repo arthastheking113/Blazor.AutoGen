@@ -338,6 +338,11 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   be, it is again in a compilation that has the recorded types as its own (then once more with the projects' compiled types out of sight, since
   an extension method found twice is ambiguous), and the result with the fewest errors is kept. An error in recorded code is
   reported at the code of this project that uses it. An edit reads its own file again.
+- **A library's script knows the library's types** (`JsBoundary`). What tells objects apart (an overridden method, `is`, a record's equality) is written for
+  the types the class's own project has. The script says which (`ClientScript.Kinds`), and a call that may give it another type is an error in the
+  first translation, which starts the second: there the method is translated again, in the class that calls it. One of a class with static fields that change
+  stays an error, since there would be two of each. An object made in a project where nothing derives from its type doesn't say which it is; it's the
+  type it's seen as (`$virtual` takes the first).
 - **Framework types written again in C#** (`ClientFramework`): sorted collections, `LinkedList`, `PriorityQueue`, a seeded `Random`, `Lazy`, `Tuple`,
   `Version`, `ObservableCollection`... are classes in their .NET namespaces that the translator treats as the app's own. They join that second
   compilation only when an error names one, so a build that uses none pays nothing, and a member that isn't written is an error as any

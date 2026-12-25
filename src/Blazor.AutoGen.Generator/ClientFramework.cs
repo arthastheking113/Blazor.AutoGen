@@ -14,7 +14,7 @@ namespace Blazor.AutoGen.Generator
         /// <summary>The path of these types' code. (No project has this name.)</summary>
         internal const string Project = "*framework";
 
-        private const string Usings = "#nullable enable\nusing System;\nusing System.Collections;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Collections.Immutable;\nusing System.Text;\nusing System.Threading;\nusing System.Threading.Tasks;\nusing Blazor.AutoGen.Browser;\n";
+        private const string Usings = "using System;\nusing System.Collections;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Collections.Immutable;\nusing System.Text;\nusing System.Threading;\nusing System.Threading.Tasks;\nusing Blazor.AutoGen.Browser;\n";
 
         /// <summary>The types named in these texts, a build's messages: what the code needs of this.</summary>
         public static IEnumerable<string> Named(IEnumerable<string> texts)
@@ -23,8 +23,11 @@ namespace Blazor.AutoGen.Generator
             return Types.Concat(ClientTypes.Types).Concat(ClientNumbers.Types).Concat(ClientMembers.Types).Where(t => t.Value.Asked.Any(name => all.Contains(name))).Select(t => t.Key);
         }
 
-        public static string Code(string type) => Types.TryGetValue(type, out var whole) || ClientTypes.Types.TryGetValue(type, out whole) || ClientNumbers.Types.TryGetValue(type, out whole) ? Usings + whole.Code
-            : Usings + "namespace " + ClientMembers.Namespace + "\n{\n" + ClientMembers.Types[type].Code + "\n}\n";
+        // (The usings inside each namespace: a class of the app's named Task or Math, or a global using of one, isn't .NET's.)
+        public static string Code(string type) => "#nullable enable\n" + Usings + System.Text.RegularExpressions.Regex.Replace(
+            Types.TryGetValue(type, out var whole) || ClientTypes.Types.TryGetValue(type, out whole) || ClientNumbers.Types.TryGetValue(type, out whole) ? whole.Code
+                : "namespace " + ClientMembers.Namespace + "\n{\n" + ClientMembers.Types[type].Code + "\n}\n",
+            @"^([ \t]*namespace [\w.]+\s*\{)", m => m.Value + "\n" + Usings, System.Text.RegularExpressions.RegexOptions.Multiline);
 
         private static readonly Dictionary<string, (string[] Asked, string Code)> Types = new(StringComparer.Ordinal)
         {

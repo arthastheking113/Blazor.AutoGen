@@ -1662,6 +1662,9 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   use gets into the script. The same setting turns it off. Code that names a type of which two projects have different ones under one full
   name (an `internal static class Guard` in each) is a build error: a script can't keep them apart.
 
+  A library's `[ClientOnly]` method can be given a class of yours that derives from one of the library's: its override runs. Only a library
+  class with static fields that change can't take one when its methods tell such classes apart (a build error), since its script is made with the library.
+
 Where that can't reach:
 * **Projects and packages without Blazor.AutoGen.** Reference the package in every project that holds data types these
   methods use, a shared class library too. A type compiled without it gives a missing property its type's default (`0`,
@@ -1769,11 +1772,13 @@ Of .NET's own members, these work:
   project: `JsonSerializerOptions.Web`, or `new() { ... }` with `WriteIndented`, `PropertyNameCaseInsensitive`, `PropertyNamingPolicy`
   (`CamelCase`) and `NumberHandling` (`AllowReadingFromString`). The types it takes are those `Http` does, and a `JsonException` for
   text that isn't JSON doesn't say where.
-* **Spans:** `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `stackalloc`, and `MemoryExtensions`' methods, over arrays and strings.
+* **Spans:** `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `stackalloc`, `"text"u8`, and `MemoryExtensions`' methods but `BinarySearch`,
+  `EnumerateLines`, `Split` and `SequenceCompareTo`, over arrays and strings.
 * **Immutable collections:** `ImmutableArray`, `ImmutableList`, `ImmutableDictionary`, `ImmutableHashSet`, the sorted ones, `ImmutableQueue` and
-  `ImmutableStack`, with their builders; and `ReadOnlyDictionary`.
+  `ImmutableStack`, with their builders; and `ReadOnlyDictionary`. The hash ones take no comparer, and one of these is its own type or an
+  `IEnumerable<T>`, not an `IReadOnlyList<T>`, an `IReadOnlyDictionary<TKey, TValue>` or a list pattern's.
 * **Big and small numbers:** `BigInteger`, `Int128`, `UInt128` and `Half`.
-* **`Uri` and `UriBuilder`.**
+* **`Uri` and `UriBuilder`**, for the web's addresses and files' (`C:\\a.txt`, as on Windows); not `GetComponents`, `Compare` or `IsWellFormedUriString`.
 * **Streams in memory:** `MemoryStream`, `StreamReader` and `StreamWriter` (UTF-8), `StringReader` and `StringWriter`.
 * **Values held as `object`:** `o is int n`, `switch` on types, unboxing, `o.Equals(5)`, `ToString`, `GetType().Name`, `OfType<int>()`. A boxed `5`, `5L`
   and `5.0` are different values, as in .NET.

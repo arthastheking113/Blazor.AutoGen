@@ -611,7 +611,8 @@ namespace Blazor.AutoGen.Generator
                     public static System.Collections.Immutable.ImmutableSortedDictionary<TKey, TValue>? System_Collections_Immutable_ImmutableSortedDictionary_2<TKey, TValue>(Dictionary<TKey, TValue>? made) where TKey : notnull => made == null ? null : System.Collections.Immutable.ImmutableSortedDictionary.CreateRange(made);
                     public static System.Collections.Immutable.ImmutableArray<T> System_Collections_Immutable_ImmutableArray_1<T>(List<T> made) => System.Collections.Immutable.ImmutableArray.CreateRange(made);
                     public static Uri? System_Uri(string? made) => made == null ? null : new Uri(made, UriKind.RelativeOrAbsolute);
-                    public static Version? System_Version(string? made) => made == null ? null : Version.Parse(made);
+                    [JsTemplate("(() => { throw $jsonNull({1}, {0}); })()")] private static Version NotOne(string path, string type) => throw null!;
+                    public static Version? System_Version(string? made, string path, string type) => made == null ? null : made.Length > 0 && char.IsAsciiDigit(made[0]) && char.IsAsciiDigit(made[made.Length - 1]) && Version.TryParse(made, out var version) ? version : NotOne(path, type);
                     public static string? Text(Uri? value) => value?.OriginalString;
                     public static string? Text(Version? value) => value?.ToString();
                     private static C Filled<C, T>(C into, List<T> made) where C : System.Collections.ObjectModel.Collection<T> { foreach (var item in made) into.Add(item); return into; }

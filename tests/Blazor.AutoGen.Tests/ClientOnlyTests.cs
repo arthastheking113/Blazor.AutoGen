@@ -1758,8 +1758,8 @@ public sealed class ClientOnlyTests
         Assert.True(compiled.Emit(image).Success);
         var app = "[ClientOnly] public static partial class Ui { public static async Task<int> R() { await Task.Delay(1); return " + use + "; } }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app, ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
-        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && d.GetMessage().Contains("couldn't translate")), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
-        Assert.DoesNotContain(diagnostics, d => d.Id == "BAG032" && !d.GetMessage().Contains("couldn't translate"));
+        Assert.True(fails == diagnostics.Any(d => d.Id == "BAG032" && d.GetMessage().Contains("LD.A'") && d.GetMessage().Contains("'System.Environment.ProcessorCount' has no JavaScript equivalent")), string.Join("; ", diagnostics.Select(d => d.GetMessage())));
+        Assert.DoesNotContain(diagnostics, d => d.Id == "BAG032" && !d.GetMessage().Contains("ProcessorCount"));
     }
 
     // C#'s order: a call's receiver and arguments, then the call (which throws for a null receiver); an element write's
@@ -3209,7 +3209,7 @@ public sealed class ClientOnlyTests
         Assert.True(compiled.Emit(image).Success);
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "[ClientOnly] public static partial class Ui { public static async Task<int> R() => (await Http.GetJson<T.D>(\"d\")).X; }",
             ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
-        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("'T.D's constructor runs code that can't be translated"));
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("'D.D()': 'System.Environment.ProcessorCount' has no JavaScript equivalent"));
     }
 
     // What System.Text.Json 10 makes of these, its messages ending at the path.

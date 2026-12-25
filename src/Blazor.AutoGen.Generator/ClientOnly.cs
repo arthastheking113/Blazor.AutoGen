@@ -28,7 +28,7 @@ namespace Blazor.AutoGen.Generator
             try { return ReadClass(type, compilation, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                return new ClientOnlyModel("", type.Name, JsTranslator.ScriptName(type), null, false, default, new EquatableArray<DiagnosticInfo>(new[] { new DiagnosticInfo(Diagnostics.InvalidClientOnly.Id,
+                return new ClientOnlyModel("", type.Name, JsTranslator.ScriptName(type), null, "", false, default, new EquatableArray<DiagnosticInfo>(new[] { new DiagnosticInfo(Diagnostics.InvalidClientOnly.Id,
                     LocationInfo.From(type), new EquatableArray<string>(new[] { $"[ClientOnly] class '{type.ToDisplayString()}' couldn't be translated, a bug in Blazor.AutoGen: {e.GetType().Name}: {e.Message} Please report it at https://github.com/arthastheking113/Blazor.AutoGen/issues" })) }));
             }
         }
@@ -76,14 +76,14 @@ namespace Blazor.AutoGen.Generator
             // Source order, so the script reads like the class.
             methods = methods.OrderBy(m => m.Locations.FirstOrDefault()?.SourceTree?.FilePath, System.StringComparer.Ordinal)
                 .ThenBy(m => m.Locations.FirstOrDefault()?.SourceSpan.Start ?? 0).ToList();
-            var (script, translation) = JsTranslator.Translate(type, methods, compilation, ct);
+            var (script, translation, kinds) = JsTranslator.Translate(type, methods, compilation, ct);
             // It uses code of another project's data types: again, with that code (see ClientSources).
-            var framework = new List<string>();
+            var (framework, needed) = (new List<string>(), new List<string>());
             for (var first = true; translation.Any(d => d.Id == Diagnostics.NotTranslatable.Id); first = false)
             {
             // (And with the framework's types it names whose code is in ClientFramework; those of code found so, next.)
             var known = framework.Count;
-            framework = framework.Union(ClientFramework.Named(translation.SelectMany(d => d.Arguments))).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+            framework = framework.Union(needed).Union(ClientFramework.Named(translation.SelectMany(d => d.Arguments))).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
             if (!first && framework.Count == known) break;
             foreach (var merged in ClientSources.With(compilation, framework, ct))
             {
@@ -93,11 +93,15 @@ namespace Blazor.AutoGen.Generator
                 if (here.Count > 0)
                 {
                     var again = JsTranslator.Translate(here[0].ContainingType, here, merged, ct);
+                    // (What that code needs of the framework's, even when it's no better yet.)
+                    needed.AddRange(ClientFramework.Named(again.Diagnostics.SelectMany(d => d.Arguments)));
                     static int Errors(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id);
                     // (What only says that the code is elsewhere, or isn't found, is no reason once it's here.)
-                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.EndsWith(JsTranslator.Unresolved, System.StringComparison.Ordinal)));
+                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && (d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.EndsWith(JsTranslator.Unresolved, System.StringComparison.Ordinal))
+                        // (Nor is a type of .NET's not being here, once it is: what it has no member for is.)
+                        || !d.Arguments.Any(a => a.StartsWith(JsTranslator.NotTheirs, System.StringComparison.Ordinal)) && ClientFramework.Named(d.Arguments).Any()));
                     var (before, after) = (Vague(translation), Vague(again.Diagnostics));
-                    if (Errors(again.Diagnostics) == 0 || after < before || after == before && (framework.Count > 0 ? Errors(again.Diagnostics) <= Errors(translation) : Errors(again.Diagnostics) < Errors(translation))) (script, translation) = again;
+                    if (Errors(again.Diagnostics) == 0 || after < before || after == before && (framework.Count > 0 ? Errors(again.Diagnostics) <= Errors(translation) : Errors(again.Diagnostics) < Errors(translation))) (script, translation, kinds) = again;
                 }
             }
             }
@@ -141,7 +145,7 @@ namespace Blazor.AutoGen.Generator
             var hasErrors = diagnostics.Any(d => d.Id != Diagnostics.NoClientOnlyHelper.Id && d.Id != Diagnostics.UnknownInitializers.Id);
             return new ClientOnlyModel(
                 type.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() : "",
-                type.Name, JsTranslator.ScriptName(type), hasErrors ? null : JsMinifier.Minify(script), canEmit,
+                type.Name, JsTranslator.ScriptName(type), hasErrors ? null : JsMinifier.Minify(script), kinds, canEmit,
                 new EquatableArray<HelperModel>(helpers), new EquatableArray<DiagnosticInfo>(diagnostics));
         }
 
@@ -198,7 +202,7 @@ namespace Blazor.AutoGen.Generator
             var sb = new StringBuilder(Shared.Header);
             if (models.Any(m => m.Script is not null))
                 Carrier(sb, ScriptsType, "the scripts of this project's [ClientOnly] classes", models.Where(m => m.Script is not null).Select(m =>
-                    "global::Blazor.AutoGen.ClientScriptAttribute(" + SymbolDisplay.FormatLiteral(m.ScriptName, quote: true) + ", " + SymbolDisplay.FormatLiteral(m.Script!, quote: true) + ")"),
+                    "global::Blazor.AutoGen.ClientScriptAttribute(" + SymbolDisplay.FormatLiteral(m.ScriptName, quote: true) + ", " + SymbolDisplay.FormatLiteral(m.Script!, quote: true) + (m.Kinds.Length == 0 ? "" : ", Kinds = " + SymbolDisplay.FormatLiteral(m.Kinds, quote: true)) + ")"),
                     served ? "" : "        /// <summary>Changes with the scripts, so that Hot Reload restarts the app that serves them.</summary>\n        public const string Version = \""
                                   + Version(string.Concat(models.Select(m => m.Script))) + "\";\n");
             foreach (var m in models.Where(m => m.CanEmit))
@@ -1008,6 +1012,7 @@ namespace Blazor.AutoGen.Generator
             "const $qJs = (v, seen = new Set()) => {\n" +
             "  if (typeof v === \"bigint\") return Number(v.toString());\n" +
             "  if (v == null || typeof v !== \"object\" || seen.has(v)) return v;\n" +
+            "  if ($bv in v) return $qJs($bare(v), seen);\n" +
             "  if (v.$js) return $qJs(v.$js(), seen);\n" +
             "  if (v[$qIs]) return [...v].map(x => $qJs(x, seen));\n" +
             "  const list = Array.isArray(v), proto = Object.getPrototypeOf(v);\n" +
@@ -1019,7 +1024,7 @@ namespace Blazor.AutoGen.Generator
             "const $qCopying = (f, cs) => f == null ? f : (...a) => f(...a.map((x, i) => cs[i] ? cs[i](x) : x));\n" +
             // Math where .NET throws, or gives another value.
             "const $abs = (x, min) => { if (x === min) throw new Error(\"Negating the minimum value of a twos complement number is invalid.\"); return Math.abs(x); };\n" +
-            "const $mathSign = x => { if (Number.isNaN(x)) throw new Error(\"Function does not accept floating point Not-a-Number values.\"); return Math.sign(x) + 0; };\n" +
+            "const $mathSign = x => { if (Number.isNaN(x)) throw $ex(\"ArithmeticException\", new Error(\"Function does not accept floating point Not-a-Number values.\")); return Math.sign(x) + 0; };\n" +
             "const $clamp = (x, min, max, f = $num) => { if (min > max) throw new Error(\"'\" + f(min) + \"' cannot be greater than \" + f(max) + \".\"); return x < min ? min : x > max ? max : x; };\n" +
             // Math.Round: mode 0 to even, 1 away from zero, 2 toward zero, 3 down, 4 up (MidpointRounding's numbers).
             "const $round = (x, digits, mode = 0) => {\n" +
@@ -1342,8 +1347,8 @@ namespace Blazor.AutoGen.Generator
         public static IEnumerable<ClientScriptModel> FromAssembly(IAssemblySymbol assembly) =>
             Carried(assembly, ScriptsType)
                 .Where(a => a.AttributeClass?.ToDisplayString() == ScriptAttributeName && a.ConstructorArguments.Length == 2)
-                .Select(a => (Name: a.ConstructorArguments[0].Value as string, Script: a.ConstructorArguments[1].Value as string))
+                .Select(a => (Name: a.ConstructorArguments[0].Value as string, Script: a.ConstructorArguments[1].Value as string, Kinds: a.NamedArguments.FirstOrDefault(n => n.Key == "Kinds").Value.Value as string))
                 .Where(x => x.Name is not null && x.Script is not null)
-                .Select(x => new ClientScriptModel(x.Name!, x.Script!));
+                .Select(x => new ClientScriptModel(x.Name!, x.Script!, x.Kinds));
     }
 }

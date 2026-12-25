@@ -77,6 +77,7 @@ namespace Blazor.AutoGen.Generator
             if (e.ContainingType.TypeKind == TypeKind.Interface)
             {
                 var types = Tagged(e.ContainingType).Where(t => !t.IsAbstract).ToList();
+                NoteKinds(e.ContainingType, types);
                 if (types.Count == 0) return Error(a, $"no type here implements '{e.ContainingType.Name}'");
                 var puts = new List<string>();
                 foreach (var t in types)
@@ -92,6 +93,7 @@ namespace Blazor.AutoGen.Generator
                     for (var o = x; o is not null; o = o.OverriddenEvent) if (SymbolEqualityComparer.Default.Equals(o.OriginalDefinition, e.OriginalDefinition)) return true;
                     return false;
                 });
+                NoteKinds(e.ContainingType, Tagged(e.ContainingType), "add_" + e.Name);
                 if (Below(e.ContainingType, d => d.GetMembers(e.Name).OfType<IEventSymbol>().Any(x => x.IsOverride)))
                 {
                     var ways = new List<string>();

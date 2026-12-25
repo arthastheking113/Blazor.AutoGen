@@ -956,6 +956,20 @@ public sealed class ClientOnlyAuditTests
         Assert.Contains(refused, r => r.Contains(reason));
     }
 
+    // A library's script tells apart the types its project knows. One of the app's is another: the method is translated again with it, which
+    // one with state can't be (there would be two of it). One that overrides nothing it calls is fine.
+    [Theory]
+    [InlineData("D.Show(new Own())", "doesn't know 'Own', and what's given here may be one: its script would take it for another 'Solo'. (It's translated again here where it can be: not when it has static fields that change")]
+    [InlineData("D.Show(new Solo())", null)]
+    [InlineData("D.Show(new Plain())", null)]
+    public void A_librarys_script_with_state_isnt_given_types_it_doesnt_know(string call, string? reason)
+    {
+        var (_, refused) = TwoProjects([Usings + "public class Solo { public string Id = \"i\"; public virtual string Tx() => \"solo\"; } [ClientOnly] public static partial class D { static int _n; public static string Show(Solo b) => b.Tx() + ++_n; public static string Id(Solo b) => b.Id; }"],
+            "public class Own : Solo { public override string Tx() => \"own\"; } public class Plain : Solo { } " + App("return " + call + ";"));
+        if (reason is null) Assert.Empty(refused);
+        else Assert.Contains(refused, r => r.Contains(reason));
+    }
+
     // Its declaration has no code: the attribute is all there is. (Here with one, which these compilers need.)
     [Fact]
     public void Generated_regular_expressions_can_be_properties()

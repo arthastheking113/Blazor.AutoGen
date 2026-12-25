@@ -2496,4 +2496,416 @@ public sealed partial class ClientOnlySameTests
         L(string.Format("{0}|{1:0.0}", new object[] { 5, 2.0 })); L(string.Format("{0}{1}{2}{3}", new object[] { 'a', 1.5m, true, "z" })); var sb = new StringBuilder(); sb.AppendFormat("{0}-{1}", new object[] { Co.G, 2 }); sb.AppendFormat("{0}", false); L(sb.ToString()); int i = 0; L(string.Format("{0}{1}", new object?[] { ++i, null }));
         """)]
     public void Text_added_to_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Text_added_toTypes, body);
+
+    // What an audit found: values seen as another type, ??, catch when, a timer, a semaphore.
+    private const string Values_of_other_typesTypes = """
+        public record Rc(int A, string B); public record R2(int A) : Rc(A, "d"); public class Pa { public int X { get; set; } public override string ToString() => "pa" + X; public override bool Equals(object? o) => o is Pa p && p.X == X; public override int GetHashCode() => X; } public class Pb : Pa { public override string ToString() => "pb" + X; } public class Ho { public object? V { get; set; } } public static class Sx { public static string Kind<T>(T x) => x is int i ? "i" + i : x is string s ? "s" + s : "?"; }
+        """;
+
+    [Theory]
+    [InlineData("coalesce", """
+        object? a = null; L("" + (a ?? 0)); object d = (object?)null ?? 'x'; L(d.GetType().Name); var m = new Dictionary<string, object?> { ["n"] = null }; L("" + (m["n"] ?? 0) + (a ?? false) + (a ?? new Rc(1, "x"))); L("" + ((a ?? 5) is int)); object q = a ?? 2.5; L(q.GetType().Name);
+        """)]
+    [InlineData("catch", """
+        object o1 = 5; try { var s = (long)o1; } catch (InvalidCastException) { L("b"); } try { var s = (long)o1; } catch (Exception e) when (e is InvalidCastException) { L("c" + e.GetType().Name); } try { L("" + new object[] { "a" }.Cast<int>().Sum()); } catch (InvalidCastException e) { L("d" + e.Message); }
+        """)]
+    [InlineData("tuple", """
+        var t = (1, 2); object u = t; t.Item1 = 5; L("" + u); var p = (N: 0, S: "a"); var list = new List<object>(); for (var i = 0; i < 3; i++) { p.N++; list.Add(p); } L(string.Join(",", list)); object[] a = { t, t }; t.Item2 = 9; L("" + a[0]);
+        """)]
+    [InlineData("virtual", """
+        foreach (object z in new List<Pa> { new Pb { X = 1 }, new Pa() }) L("" + z + z.Equals(new Pa { X = 1 })); foreach (object z in new Rc[] { new R2(4) }) L("" + z);
+        """)]
+    [InlineData("variance", """
+        IReadOnlyList<object> r = new List<Rc> { new(1, "a") }; L("" + r[0]); L("" + r[0].Equals(new Rc(1, "a")) + r[0].GetType().Name);
+        """)]
+    [InlineData("variancef", """
+        Func<Rc> g = () => new Rc(2, "b"); Func<object> f = g; L("" + f());
+        """)]
+    [InlineData("variancea", """
+        Action<object> lg = x => L("" + x); Action<Rc> a = lg; a(new Rc(3, "c"));
+        """)]
+    [InlineData("group", """
+        void Lg(object x) => L("" + x); string Ds(object x) => "<" + x + ">"; var list = new List<Rc> { new(1, "a") }; list.ForEach(Lg); L(string.Concat(list.Select(Ds))); new List<string> { "q" }.ForEach(Lg);
+        """)]
+    [InlineData("variancep", """
+        string All(IEnumerable<object> xs) => string.Join(",", xs); L(All(new List<Rc> { new(1, "a") }) + All(new[] { "x" }));
+        """)]
+    [InlineData("nullspan", """
+        ReadOnlySpan<char> n = null; L("" + n.Length); Span<int> s = null; L("" + s.Length); Memory<int> m = null; L("" + m.Length); s = default; L("" + s.IsEmpty);
+        """)]
+    [InlineData("timer", """
+        using var t = new PeriodicTimer(TimeSpan.FromMilliseconds(50)); using var c = new CancellationTokenSource(1); try { await t.WaitForNextTickAsync(c.Token); } catch (Exception e) { L(e.GetType().Name + e.Message); }
+        """)]
+    [InlineData("sem", """
+        var s = new SemaphoreSlim(1); s.Dispose(); try { s.Release(); } catch (Exception e) { L(e.GetType().Name + e.Message); }
+        """)]
+    [InlineData("oftype", """
+        var d = new Dictionary<string, object> { ["a"] = 1, ["b"] = "x" }; L("" + d.Values.OfType<int>().Count() + d.Values.OfType<string>().First() + d.Select(p => p.Value).OfType<int>().Sum());
+        """)]
+    [InlineData("kind", """
+        L(Sx.Kind(5) + Sx.Kind("a") + Sx.Kind(2.5) + Sx.Kind((string?)null));
+        """)]
+    [InlineData("eqobj", """
+        L("" + 5.Equals((object)5) + 5.Equals((object)5L) + "a".Equals((object)"a") + 'c'.Equals((object)"c"));
+        """)]
+    [InlineData("wait0", """
+        var s = new SemaphoreSlim(1); L("" + s.Wait(0)); L("" + s.Wait(0)); L("" + await s.WaitAsync(0));
+        """)]
+    public void Values_of_other_types_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Values_of_other_typesTypes, body);
+
+    // Uri: a disk's files, another machine's, and hosts in other alphabets.
+    private const string Files_as_urisTypes = """
+
+        """;
+
+    [Theory]
+    [InlineData("files", """
+        foreach (var s in new[] { @"C:\a\b.txt", "C:/a/b c.txt", @"C:\a b\é#1?.txt", @"c:\", "C:", "C:a", @"C:\a\..\..\x", @"\\server\share\x y.txt", @"\\server", "//cdn.x.com/a.js", "file:///C:/x/y%20z.txt", "file:///c:/a?q=1#f", "file://host/x/y", "file:///etc/hosts", "file:/etc/x", "file:", "file://", @"C:\a%20b", "file:C:/x", @"C:\a\.\b\", "//", @"\\", "file:///", "x:\\y", @"C:\\a", "https://münchen.de/x", "http://BÜCHER.example/ä?ö#ü", "https://пример.рф", "https://例え.jp:8080/a", "http://a.é.com", "https://straße.de" }) {
+          var ok = Uri.TryCreate(s, UriKind.Absolute, out var u); L(s + " " + ok); if (!ok) { try { new Uri(s); } catch (UriFormatException e) { L(e.Message); } L("" + Uri.TryCreate(s, UriKind.RelativeOrAbsolute, out var r) + r?.IsAbsoluteUri); continue; }
+          L(u!.AbsoluteUri + "|" + u + "|" + u.Host + "|" + u.LocalPath + "|" + u.AbsolutePath + "|" + u.Scheme + "|" + u.IsFile + u.IsUnc + u.IsLoopback + "|" + u.Port + "|" + u.HostNameType + "|" + u.IdnHost + "|" + u.PathAndQuery + u.Fragment + "|" + string.Join(" ", u.Segments) + "|" + u.IsDefaultPort + u.Authority + "|" + u.GetLeftPart(UriPartial.Authority) + "|" + new Uri(u, "z.txt")); }
+        """)]
+    public void Files_as_uris_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Files_as_urisTypes, body);
+
+    // "text"u8, and the bytes back.
+    private const string Utf8_literalsTypes = """
+        using System.Text;
+        """;
+
+    [Theory]
+    [InlineData("u8", """
+        ReadOnlySpan<byte> a = "aé€😀\n"u8; L(a.Length + " " + a[1]); L(Encoding.UTF8.GetString(a)); var b = "xyz"u8.ToArray(); b[0] = 65; L(Encoding.UTF8.GetString(b) + a.SequenceEqual("aé€😀\n"u8)); L("" + "abc"u8[1..].Length); foreach (var x in "hi"u8) L("" + x); L("" + ""u8.IsEmpty);
+        """)]
+    public void Utf8_literals_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Utf8_literalsTypes, body);
+
+    // The To... methods, on their own in a method.
+    private const string Collections_made_immutableTypes = """
+        using System.Collections.Immutable; using System.Numerics;
+        """;
+
+    [Theory]
+    [InlineData("chararr5", """
+        var x = "hello".ToImmutableArray(); L("" + x.Length);
+        """)]
+    [InlineData("p13", """
+        var q = new[] { 1, 2 }.ToImmutableArray(); L("" + q.Any(x => x > 1)); L("" + q.Aggregate(0, (a, b) => a + b));
+        """)]
+    [InlineData("opts", """
+        var h = new[] { 3, 1, 2 }.ToImmutableSortedSet(); L("" + h.Min);
+        """)]
+    [InlineData("p3", """
+        var e = new[] { "x", "X" }.ToImmutableHashSet(); L("" + e.Count); var b = e.ToBuilder(); b.Add("q"); L("" + b.Count);
+        """)]
+    [InlineData("end", """
+        var d = ImmutableList.Create(1, 2, 3); L("" + d[^1]);
+        """)]
+    [InlineData("coal", """
+        ImmutableDictionary<string,int>? d = ImmutableDictionary<string,int>.Empty.Add("a", 1); L("" + d?["a"]);
+        """)]
+    public void Collections_made_immutable_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Collections_made_immutableTypes, body);
+
+    // Keys that are equal but not the same: 0 and -0, 1.0 and 1.00.
+    private const string Keys_that_are_equalTypes = """
+        using System.Collections.Immutable; using System.Numerics;
+        public record Pr(int A, string B); public enum Co { Red, Green, Blue } public struct Sv { public int X; public Sv(int x) { X = x; } } public class LenCmp : IComparer<string> { public int Compare(string? a, string? b) => (a ?? "").Length.CompareTo((b ?? "").Length); }
+        """;
+
+    [Theory]
+    [InlineData("dict double", """
+        void T(string n, Func<string> f) { try { L(n + "=" + f()); } catch (Exception e) { L(n + " " + e.GetType().Name + ": " + e.Message.Replace("\n","~")); } } string J<X>(IEnumerable<X> x) => string.Join(",", x); var x = ImmutableDictionary<double, Co>.Empty; string D(IEnumerable<KeyValuePair<double,Co>> z) => J(z); 
+        T("0", () => { x = x.RemoveRange(new double[] { 0.0, -7.25 }); return D(x); }); T("q0", () => ""+x.First());
+        T("1", () => { x = x.SetItems(new Dictionary<double,Co> { [2.0] = Co.Green, [-0.0] = Co.Blue, [-0.0] = Co.Green, [-0.0] = Co.Green, [0.0] = Co.Blue, [0.0] = Co.Green }); return D(x); }); T("q1", () => ""+x.ContainsValue(Co.Red));
+        T("2", () => { x = x.SetItem(2.0,Co.Red); return D(x); }); T("q2", () => ""+x.First());
+        T("3", () => { x = x.RemoveRange(new double[] { -0.0, double.NaN, 1.5, 2.0 }); return D(x); }); T("q3", () => ""+x.GetValueOrDefault(double.NaN));
+        T("4", () => { x = x.SetItems(new Dictionary<double,Co> { [1.5] = Co.Blue, [0.0] = Co.Red, [0.0] = Co.Blue, [2.0] = Co.Blue, [-0.0] = Co.Blue }); return D(x); }); T("q4", () => ""+x.TryGetValue(1.5, out var o)+o);
+        T("5", () => { x = x.SetItem(-7.25,Co.Blue); return D(x); }); T("q5", () => ""+x.Count);
+        T("6", () => { x = x.Remove(0.0); return D(x); }); T("q6", () => ""+x.TryGetValue(1.5, out var o)+o);
+        T("7", () => { x = x.SetItem(-0.0,Co.Red); return D(x); }); T("q7", () => ""+x.ContainsValue(Co.Red));
+        T("8", () => { x = x.SetItem(0.0,Co.Green); return D(x); }); T("q8", () => ""+x.First());
+        T("b8", () => { var b = x.ToBuilder(); b.Add(-7.25,Co.Red); b.AddRange(new Dictionary<double,Co> { [-7.25] = Co.Green, [2.0] = Co.Red }); b[2.0] = Co.Red; b[2.0] = Co.Red; var z = b.ToImmutable(); b[-0.0] = Co.Blue; return D(z)+"|"+D(b)+b.Count; });
+        T("9", () => { x = x.Add(-0.0,Co.Red); return D(x); }); T("q9", () => ""+x.ContainsKey(-0.0));
+        T("10", () => { x = x.SetItems(new Dictionary<double,Co> { [-0.0] = Co.Blue, [-7.25] = Co.Green }); return D(x); }); T("q10", () => ""+x.First());
+        T("b10", () => { var b = x.ToBuilder(); b.Remove(0.0); b.Add(2.0,Co.Green); b.AddRange(new Dictionary<double,Co> { [double.NaN] = Co.Green, [1.5] = Co.Red }); b[1.5] = Co.Blue; var z = b.ToImmutable(); b[-7.25] = Co.Blue; return D(z)+"|"+D(b)+b.Count; });
+        T("11", () => { x = x.SetItem(double.NaN,Co.Green); return D(x); }); T("q11", () => ""+x.GetValueOrDefault(-0.0));
+        T("12", () => { x = x.Add(double.NaN,Co.Green); return D(x); }); T("q12", () => ""+x.GetValueOrDefault(double.NaN));
+        T("13", () => { x = x.AddRange(new Dictionary<double,Co> { [2.0] = Co.Red, [1.5] = Co.Blue, [1.5] = Co.Red }); return D(x); }); T("q13", () => ""+x.ContainsKey(-0.0));
+        T("14", () => { x = x.Add(2.0,Co.Blue); return D(x); }); T("q14", () => ""+x.First());
+        T("b14", () => { var b = x.ToBuilder(); b[1.5] = Co.Blue; b.AddRange(new Dictionary<double,Co> { [double.NaN] = Co.Red, [-7.25] = Co.Red, [0.0] = Co.Blue, [2.0] = Co.Green, [2.0] = Co.Red, [-7.25] = Co.Red, [2.0] = Co.Red }); b.Remove(-7.25); b.AddRange(new Dictionary<double,Co> { [double.NaN] = Co.Red, [-7.25] = Co.Red, [0.0] = Co.Blue, [2.0] = Co.Green, [2.0] = Co.Red, [-7.25] = Co.Red, [2.0] = Co.Red }); var z = b.ToImmutable(); b[double.NaN] = Co.Red; return D(z)+"|"+D(b)+b.Count; });
+        T("15", () => { x = x.SetItem(-7.25,Co.Red); return D(x); }); T("q15", () => ""+x.ContainsValue(Co.Green));
+        T("16", () => { x = x.AddRange(new Dictionary<double,Co> { [2.0] = Co.Blue, [double.NaN] = Co.Red, [1.5] = Co.Blue, [double.NaN] = Co.Green, [2.0] = Co.Red, [-0.0] = Co.Red }); return D(x); }); T("q16", () => ""+J(x.OrderBy(p => p.Value.ToString()).Select(p => p.Key)));
+        T("17", () => { x = x.Add(0.0,Co.Red); return D(x); }); T("q17", () => ""+x[-7.25]);
+        T("18", () => { x = x.SetItems(new Dictionary<double,Co> { [-7.25] = Co.Green, [double.NaN] = Co.Blue, [2.0] = Co.Green, [2.0] = Co.Blue, [2.0] = Co.Green }); return D(x); }); T("q18", () => ""+x[0.0]);
+        T("19", () => { x = x.SetItem(0.0,Co.Green); return D(x); }); T("q19", () => ""+x[1.5]);
+        T("b19", () => { var b = x.ToBuilder(); b.Remove(2.0); b[0.0] = Co.Green; b.Add(0.0,Co.Green); b.Add(0.0,Co.Green); var z = b.ToImmutable(); b[0.0] = Co.Blue; return D(z)+"|"+D(b)+b.Count; });
+        T("20", () => { x = x.Add(0.0,Co.Red); return D(x); }); T("q20", () => ""+x.First());
+        T("21", () => { x = x.SetItem(0.0,Co.Blue); return D(x); }); T("q21", () => ""+x.First());
+        """)]
+    [InlineData("sdict double", """
+        void T(string n, Func<string> f) { try { L(n + "=" + f()); } catch (Exception e) { L(n + " " + e.GetType().Name + ": " + e.Message.Replace("\n","~")); } } string J<X>(IEnumerable<X> x) => string.Join(",", x); var x = ImmutableSortedDictionary<double, char>.Empty; 
+        T("0", () => { x = x.SetItem(-7.25,'y'); return J(x); }); T("q0", () => ""+x.GetValueOrDefault(double.NaN));
+        T("1", () => { x = x.Remove(-7.25); return J(x); }); T("q1", () => ""+x[0.0]);
+        T("2", () => { x = x.SetItem(0.0,'B'); return J(x); }); T("q2", () => ""+x[0.0]);
+        T("3", () => { x = x.SetItem(double.NaN,'z'); return J(x); }); T("q3", () => ""+x.ContainsKey(-7.25));
+        T("4", () => { x = x.Remove(1.5); return J(x); }); T("q4", () => ""+x.Count);
+        T("5", () => { x = x.SetItem(1.5,'x'); return J(x); }); T("q5", () => ""+x.ContainsKey(-0.0));
+        T("6", () => { x = x.Remove(-7.25); return J(x); }); T("q6", () => ""+x.ContainsKey(-0.0));
+        T("7", () => { x = x.Add(1.5,'b'); return J(x); }); T("q7", () => ""+x.GetValueOrDefault(-7.25));
+        T("8", () => { x = x.Remove(double.NaN); return J(x); }); T("q8", () => ""+x[double.NaN]);
+        T("9", () => { x = x.SetItem(-0.0,'c'); return J(x); }); T("q9", () => ""+x.GetValueOrDefault(1.5));
+        T("10", () => { x = x.SetItem(double.NaN,'z'); return J(x); }); T("q10", () => ""+J(x.Keys)+J(x.Values));
+        T("11", () => { x = x.SetItem(-0.0,'B'); return J(x); }); T("q11", () => ""+x.GetValueOrDefault(2.0));
+        T("12", () => { x = x.Add(double.NaN,'C'); return J(x); }); T("q12", () => ""+x.TryGetValue(0.0, out var o)+o);
+        T("13", () => { x = x.Remove(double.NaN); return J(x); }); T("q13", () => ""+x.Count);
+        T("14", () => { x = x.SetItem(0.0,'C'); return J(x); }); T("q14", () => ""+x[-0.0]);
+        T("15", () => { x = x.Add(-0.0,'c'); return J(x); }); T("q15", () => ""+x.ContainsKey(double.NaN));
+        T("16", () => { x = x.Add(2.0,'B'); return J(x); }); T("q16", () => ""+x.TryGetValue(2.0, out var o)+o);
+        T("17", () => { x = x.SetItem(double.NaN,'z'); return J(x); }); T("q17", () => ""+J(x.Keys)+J(x.Values));
+        """)]
+    [InlineData("dict decimal", """
+        void T(string n, Func<string> f) { try { L(n + "=" + f()); } catch (Exception e) { L(n + " " + e.GetType().Name + ": " + e.Message.Replace("\n","~")); } } string J<X>(IEnumerable<X> x) => string.Join(",", x); var x = ImmutableDictionary<decimal, Guid>.Empty; string D(IEnumerable<KeyValuePair<decimal,Guid>> z) => J(z); 
+        T("0", () => { x = x.Remove(-3.5m); return D(x); }); T("q0", () => ""+x.GetValueOrDefault(-3.5m));
+        T("1", () => { x = x.Remove(-3.5m); return D(x); }); T("q1", () => ""+x.ContainsValue(new Guid("00000001-0000-0000-0000-000000000000")));
+        T("2", () => { x = x.Remove(-3.5m); return D(x); }); T("q2", () => ""+x.ContainsValue(new Guid("00000000-0000-0000-0000-000000000000")));
+        T("3", () => { x = x.SetItem(-3.5m,new Guid("00000008-0000-0000-0000-000000000000")); return D(x); }); T("q3", () => ""+J(x.OrderBy(p => p.Value.ToString()).Select(p => p.Key)));
+        T("b3", () => { var b = x.ToBuilder(); b.Remove(-3.5m); b.Add(2m,new Guid("00000004-0000-0000-0000-000000000000")); b[-3.5m] = new Guid("00000001-0000-0000-0000-000000000000"); b.Add(2m,new Guid("00000004-0000-0000-0000-000000000000")); var z = b.ToImmutable(); b[1.00m] = new Guid("00000004-0000-0000-0000-000000000000"); return D(z)+"|"+D(b)+b.Count; });
+        T("4", () => { x = x.SetItem(1.00m,new Guid("00000006-0000-0000-0000-000000000000")); return D(x); }); T("q4", () => ""+x.ContainsKey(1.0m));
+        T("5", () => { x = x.SetItem(1.0m,new Guid("00000008-0000-0000-0000-000000000000")); return D(x); }); T("q5", () => ""+J(x.Keys)+J(x.Values));
+        T("6", () => { x = x.SetItem(1.0m,new Guid("00000004-0000-0000-0000-000000000000")); return D(x); }); T("q6", () => ""+x.ContainsKey(-3.5m));
+        T("7", () => { x = x.SetItem(1.00m,new Guid("00000001-0000-0000-0000-000000000000")); return D(x); }); T("q7", () => ""+x.GetValueOrDefault(2m,new Guid("00000002-0000-0000-0000-000000000000")));
+        T("8", () => { x = x.SetItem(1.0m,new Guid("00000009-0000-0000-0000-000000000000")); return D(x); }); T("q8", () => ""+x.Count);
+        T("9", () => { x = x.SetItem(1.0m,new Guid("00000008-0000-0000-0000-000000000000")); return D(x); }); T("q9", () => ""+x.GetValueOrDefault(2m));
+        T("10", () => { x = x.SetItems(new Dictionary<decimal,Guid> { [2m] = new Guid("00000001-0000-0000-0000-000000000000"), [2m] = new Guid("00000004-0000-0000-0000-000000000000"), [2m] = new Guid("00000001-0000-0000-0000-000000000000"), [2m] = new Guid("00000008-0000-0000-0000-000000000000"), [2m] = new Guid("00000004-0000-0000-0000-000000000000"), [1.0m] = new Guid("00000008-0000-0000-0000-000000000000"), [1.00m] = new Guid("00000005-0000-0000-0000-000000000000"), [1.00m] = new Guid("00000006-0000-0000-0000-000000000000") }); return D(x); }); T("q10", () => ""+x.TryGetValue(1.0m, out var o)+o);
+        T("11", () => { x = x.Add(1.0m,new Guid("00000007-0000-0000-0000-000000000000")); return D(x); }); T("q11", () => ""+x.Count);
+        T("12", () => { x = x.SetItem(-3.5m,new Guid("00000004-0000-0000-0000-000000000000")); return D(x); }); T("q12", () => ""+J(x.Keys)+J(x.Values));
+        T("13", () => { x = x.SetItems(new Dictionary<decimal,Guid> { [2m] = new Guid("00000001-0000-0000-0000-000000000000"), [1.00m] = new Guid("00000004-0000-0000-0000-000000000000"), [-3.5m] = new Guid("00000001-0000-0000-0000-000000000000"), [1.0m] = new Guid("00000004-0000-0000-0000-000000000000"), [1.00m] = new Guid("00000000-0000-0000-0000-000000000000"), [2m] = new Guid("00000006-0000-0000-0000-000000000000"), [2m] = new Guid("00000008-0000-0000-0000-000000000000") }); return D(x); }); T("q13", () => ""+x.TryGetValue(1.00m, out var o)+o);
+        T("14", () => { x = x.Add(-3.5m,new Guid("00000007-0000-0000-0000-000000000000")); return D(x); }); T("q14", () => ""+x.ContainsKey(1.0m));
+        T("15", () => { x = x.AddRange(new Dictionary<decimal,Guid> {  }); return D(x); }); T("q15", () => ""+x.ContainsKey(-3.5m));
+        T("16", () => { x = x.SetItem(-3.5m,new Guid("00000004-0000-0000-0000-000000000000")); return D(x); }); T("q16", () => ""+J(x.OrderBy(p => p.Value.ToString()).Select(p => p.Key)));
+        T("17", () => { x = x.SetItems(new Dictionary<decimal,Guid> { [1.0m] = new Guid("00000005-0000-0000-0000-000000000000"), [1.0m] = new Guid("00000002-0000-0000-0000-000000000000"), [1.0m] = new Guid("00000005-0000-0000-0000-000000000000"), [-3.5m] = new Guid("00000004-0000-0000-0000-000000000000") }); return D(x); }); T("q17", () => ""+x.First());
+        T("18", () => { x = x.AddRange(new Dictionary<decimal,Guid> { [1.0m] = new Guid("00000008-0000-0000-0000-000000000000"), [-3.5m] = new Guid("00000000-0000-0000-0000-000000000000"), [2m] = new Guid("00000008-0000-0000-0000-000000000000"), [1.00m] = new Guid("00000000-0000-0000-0000-000000000000"), [-3.5m] = new Guid("00000006-0000-0000-0000-000000000000"), [1.0m] = new Guid("00000000-0000-0000-0000-000000000000") }); return D(x); }); T("q18", () => ""+x.GetValueOrDefault(1.0m));
+        T("19", () => { x = x.SetItems(new Dictionary<decimal,Guid> { [1.0m] = new Guid("00000009-0000-0000-0000-000000000000"), [1.00m] = new Guid("00000003-0000-0000-0000-000000000000"), [1.0m] = new Guid("00000004-0000-0000-0000-000000000000"), [2m] = new Guid("00000008-0000-0000-0000-000000000000"), [1.0m] = new Guid("00000001-0000-0000-0000-000000000000"), [1.0m] = new Guid("00000004-0000-0000-0000-000000000000"), [2m] = new Guid("00000007-0000-0000-0000-000000000000") }); return D(x); }); T("q19", () => ""+J(x.OrderBy(p => p.Value.ToString()).Select(p => p.Key)));
+        T("20", () => { x = x.Add(-3.5m,new Guid("00000008-0000-0000-0000-000000000000")); return D(x); }); T("q20", () => ""+J(x.OrderBy(p => p.Value.ToString()).Select(p => p.Key)));
+        T("b20", () => { var b = x.ToBuilder(); b.Remove(-3.5m); b.AddRange(new Dictionary<decimal,Guid> {  }); b.Remove(-3.5m); b[1.0m] = new Guid("00000006-0000-0000-0000-000000000000"); var z = b.ToImmutable(); b[1.00m] = new Guid("00000004-0000-0000-0000-000000000000"); return D(z)+"|"+D(b)+b.Count; });
+        T("21", () => { x = x.SetItem(-3.5m,new Guid("00000003-0000-0000-0000-000000000000")); return D(x); }); T("q21", () => ""+x.ContainsKey(1.0m));
+        T("b21", () => { var b = x.ToBuilder(); b.Remove(2m); b.AddRange(new Dictionary<decimal,Guid> { [2m] = new Guid("00000003-0000-0000-0000-000000000000"), [2m] = new Guid("00000001-0000-0000-0000-000000000000") }); b.AddRange(new Dictionary<decimal,Guid> { [2m] = new Guid("00000003-0000-0000-0000-000000000000"), [2m] = new Guid("00000001-0000-0000-0000-000000000000") }); b[-3.5m] = new Guid("00000006-0000-0000-0000-000000000000"); var z = b.ToImmutable(); b[2m] = new Guid("00000008-0000-0000-0000-000000000000"); return D(z)+"|"+D(b)+b.Count; });
+        """)]
+    public void Keys_that_are_equal_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Keys_that_are_equalTypes, body);
+
+    // Immutable collections of chars, and a key said another way.
+    private const string Keys_ignoring_caseTypes = """
+        using System.Collections.Immutable; using System.Numerics;
+        public enum Co { Red, Green }
+        """;
+
+    [Theory]
+    [InlineData("ignorecase2", """
+        var d = ImmutableSortedDictionary.Create<string, int>(StringComparer.OrdinalIgnoreCase); d = d.Add("a", 1); d = d.SetItem("A", 2); L(string.Join(",", d)); d = d.SetItem("a", 2); L(string.Join(",", d));
+        """)]
+    [InlineData("chararr5", """
+        var x = "hello".ToImmutableArray(); L(string.Join(",", x)); L("" + x.IndexOf('l') + x.LastIndexOf('l') + x[1]);
+        """)]
+    [InlineData("charlist", """
+        var x = ImmutableList.Create('b','x', 'b'); x = x.AddRange("abc"); x = x.InsertRange(0, "zz"); L(string.Join(",", x)); var s = "hello".ToImmutableList(); L("" + s.Count); var h = "hello".ToImmutableHashSet(); L(string.Join(",", h)); var q = ImmutableQueue.CreateRange("abc"); L("" + q.Peek()); var ss = "hello".ToImmutableSortedSet(); L(string.Join(",", ss) + ss.IndexOf('l'));
+        """)]
+    public void Keys_ignoring_case_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Keys_ignoring_caseTypes, body);
+
+    // checked conversions of Half, Int128 and UInt128, and Half as a key.
+    private const string Checked_big_numbersTypes = """
+        using System.Collections.Immutable; using System.Numerics;
+        public enum Co { Red }
+        """;
+
+    [Theory]
+    [InlineData("chk", """
+        void T(Func<string> f) { try { L(f()); } catch (Exception e) { L(e.GetType().Name); } } Half h = (Half)300, n = (Half)(-1); T(() => "" + checked((byte)h)); T(() => "" + checked((byte)n)); T(() => "" + checked((int)Half.NaN)); T(() => "" + checked((sbyte)h)); T(() => "" + (UInt128)(-1.5m)); T(() => "" + checked((UInt128)(-1.5f))); T(() => "" + checked((Int128)float.NaN)); T(() => "" + checked((Int128)double.NaN)); T(() => "" + Int128.MinValue % -1); T(() => "" + checked((int)(System.Numerics.BigInteger)1e10)); T(() => "" + checked((UInt128)(-0.5)));
+        """)]
+    [InlineData("order Half", """
+        var x = ImmutableHashSet.Create<Half>((Half)1.5, (Half)2, (Half)(-3), (Half)0.1); L(string.Join(";", x)); var d = ImmutableDictionary<Half, int>.Empty; foreach (var k in new Half[] { (Half)1.5, (Half)2, (Half)(-3), (Half)0.1 }) d = d.Add(k, 1); L(string.Join(";", d.Keys));
+        """)]
+    public void Checked_big_numbers_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Checked_big_numbersTypes, body);
+
+    // JSON: what an audit found.
+    private const string Json_converters_of_one_typeTypes = """
+        public class SafeEnum<T> : JsonConverter<T> where T : struct, Enum { public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) { if (reader.TokenType == JsonTokenType.String && Enum.TryParse<T>(reader.GetString(), true, out var v)) return v; if (reader.TokenType == JsonTokenType.Number) return (T)(object)reader.GetInt32(); return default; } public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) => writer.WriteStringValue(value.ToString().ToLowerInvariant()); }
+        public class SafeEnum2<T> : JsonConverter<T> where T : struct, Enum { public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => Enum.TryParse<T>(reader.GetString(), true, out var v) ? v : default; public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) => writer.WriteStringValue(value.ToString()); }
+        public enum Status { Unknown, Active, Closed }
+        public class T1 { [JsonConverter(typeof(SafeEnum<Status>))] public Status S { get; set; } } public class T2 { [JsonConverter(typeof(SafeEnum2<Status>))] public Status S { get; set; } [JsonConverter(typeof(SafeEnum2<Status>))] public Status? N { get; set; } }
+        public class DateOnlyJsonConverter : JsonConverter<DateOnly> { private const string Format = "yyyy-MM-dd"; public override DateOnly Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) { return DateOnly.ParseExact(reader.GetString()!, Format, CultureInfo.InvariantCulture); } public override void Write(Utf8JsonWriter writer, DateOnly value, JsonSerializerOptions options) { writer.WriteStringValue(value.ToString(Format, CultureInfo.InvariantCulture)); } }
+        public record Trip([property: JsonConverter(typeof(DateOnlyJsonConverter))] DateOnly From, [property: JsonConverter(typeof(DateOnlyJsonConverter))] DateOnly? To, [property: JsonPropertyName("t"), JsonConverter(typeof(SafeEnum2<Status>))] Status St = Status.Closed);
+        public class CsvConverter : JsonConverter<List<string>> { public override List<string> Read(ref Utf8JsonReader reader, Type t, JsonSerializerOptions o) => reader.GetString()!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(); public override void Write(Utf8JsonWriter writer, List<string> value, JsonSerializerOptions o) => writer.WriteStringValue(string.Join(",", value)); }
+        public class SingleOrArray : JsonConverter<List<string>> { public override List<string> Read(ref Utf8JsonReader reader, Type t, JsonSerializerOptions o) { var list = new List<string>(); if (reader.TokenType == JsonTokenType.StartArray) { while (reader.Read() && reader.TokenType != JsonTokenType.EndArray) list.Add(reader.GetString()!); } else list.Add(reader.GetString()!); return list; } public override void Write(Utf8JsonWriter writer, List<string> value, JsonSerializerOptions o) { if (value.Count == 1) { writer.WriteStringValue(value[0]); return; } writer.WriteStartArray(); foreach (var v in value) writer.WriteStringValue(v); writer.WriteEndArray(); } }
+        public class Tags { [JsonConverter(typeof(CsvConverter))] public List<string> A { get; set; } = new(); [JsonConverter(typeof(SingleOrArray))] public List<string>? B { get; set; } }
+        public abstract class ShapeB { public string Id { get; set; } = ""; } 
+        [JsonConverter(typeof(NodeConv))] public abstract class Node { public string Id { get; set; } = ""; } public class TextNode : Node { public string Text { get; set; } = ""; } public class NumNode : Node { public decimal Value { get; set; } }
+        public class NodeConv : JsonConverter<Node> { public override Node? Read(ref Utf8JsonReader reader, Type t, JsonSerializerOptions o) { string id = "", type = ""; string? text = null; decimal val = 0; while (reader.Read() && reader.TokenType != JsonTokenType.EndObject) { if (reader.TokenType != JsonTokenType.PropertyName) throw new JsonException("bad"); var p = reader.GetString(); reader.Read(); switch (p?.ToLower()) { case "id": id = reader.GetString() ?? ""; break; case "type": type = reader.GetString()!; break; case "text": text = reader.GetString(); break; case "value": val = reader.GetDecimal(); break; default: reader.Skip(); break; } } return type switch { "text" => new TextNode { Id = id, Text = text ?? "" }, "num" => new NumNode { Id = id, Value = val }, _ => throw new JsonException($"Unknown type {type}") }; } public override void Write(Utf8JsonWriter w, Node v, JsonSerializerOptions o) { w.WriteStartObject(); w.WriteString("id", v.Id); if (v is TextNode tn) { w.WriteString("type", "text"); w.WriteString("text", tn.Text); } else if (v is NumNode n) { w.WriteString("type", "num"); w.WriteNumber("value", n.Value); } w.WriteEndObject(); } }
+        public class Tree { public List<Node> Nodes { get; set; } = new(); public Node? Root { get; set; } public Dictionary<string, Node> By { get; set; } = new(); } public class Holder { public TextNode? T { get; set; } }
+        public class IntMapConv : JsonConverter<Dictionary<int, string>> { public override Dictionary<int, string> Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) { var d = new Dictionary<int, string>(); while (r.Read() && r.TokenType == JsonTokenType.PropertyName) { var k = int.Parse(r.GetString()!); r.Read(); d[k] = r.GetString()!; } return d; } public override void Write(Utf8JsonWriter w, Dictionary<int, string> v, JsonSerializerOptions o) { w.WriteStartObject(); foreach (var (k, x) in v) w.WriteString(k.ToString(), x); w.WriteEndObject(); } } public class Mp { [JsonConverter(typeof(IntMapConv))] public Dictionary<int, string> D { get; set; } = new(); }
+        public abstract class BaseConv<T> : JsonConverter<T> { protected abstract T Parse(string s); protected abstract string Format(T v); public override T Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => Parse(r.GetString() ?? throw new JsonException("empty")); public override void Write(Utf8JsonWriter w, T v, JsonSerializerOptions o) => w.WriteStringValue(Format(v)); } public class TsConv : BaseConv<TimeSpan> { protected override TimeSpan Parse(string s) => TimeSpan.FromMinutes(int.Parse(s, CultureInfo.InvariantCulture)); protected override string Format(TimeSpan v) => ((int)v.TotalMinutes).ToString(CultureInfo.InvariantCulture); } [JsonConverter(typeof(UserIdConv))] public readonly record struct UserId(Guid Value); public class UserIdConv : JsonConverter<UserId> { public override UserId Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => new(r.GetGuid()); public override void Write(Utf8JsonWriter w, UserId v, JsonSerializerOptions o) => w.WriteStringValue(v.Value); }
+        public class Usr { public UserId Id { get; init; } public required UserId? Boss { get; init; } public UserId[] Friends { get; init; } = []; [JsonConverter(typeof(TsConv))] public TimeSpan Dur { get; init; } }
+        """;
+
+    [Theory]
+    [InlineData("strong id", """
+        //json a = {"id":"0f8fad5b-d9cb-469f-a165-70867728950e","boss":null,"friends":["0f8fad5b-d9cb-469f-a165-70867728950e"],"dur":"90"}
+        //json b = {"id":"x","boss":null}
+        //json c = {"id":"0f8fad5b-d9cb-469f-a165-70867728950e"}
+        //json d = {"boss":null,"friends":[null]}
+        //json e = {"boss":null,"dur":null}
+        //json f = {"boss":null,"dur":"x"}
+        foreach (var k in "abcdef") try { var x = await Http.GetJson<Usr>("" + k); L("" + x.Id + x.Boss + x.Friends.Length + x.Dur); L(await Http.PostJson<string>("sent", x)); } catch (Exception e) { L(k + e.GetType().Name + e.Message.Split(" | ")[0].TrimEnd('.')); }
+        """)]
+    [InlineData("csv", """
+        //json a = {"a":"x, y,,z","b":"one"}
+        //json b = {"a":null,"b":["1","2"]}
+        //json c = {"a":"","b":[]}
+        //json d = {"a":"","b":[1]}
+        //json e = {"a":"","b":[["x"]]}
+        //json f = {"a":[],"b":null}
+        //json g = {"b":["q",null]}
+        foreach (var k in "abcdefg") try { var x = await Http.GetJson<Tags>("" + k); L("" + x.A?.Count + x.B?.Count); L(await Http.PostJson<string>("sent", x)); L(JsonSerializer.Serialize(x)); } catch (Exception e) { L(k + e.GetType().Name + e.Message.Split(" | ")[0].TrimEnd('.')); }
+        """)]
+    public void Json_converters_of_one_type_run_as_in_dotnet(string name, string body) => SameJson(name, Json_converters_of_one_typeTypes, body);
+
+    // Converters that name properties and compare texts as "text"u8.
+    private const string Json_converters_with_utf8Types = """
+        public record Px(int X, int Y);
+        public class PxConv : JsonConverter<Px>
+        {
+            public override Px Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) { int x = 0, y = 0; while (r.Read() && r.TokenType != JsonTokenType.EndObject) { var isX = r.ValueTextEquals("x"u8); r.Read(); if (isX) x = r.GetInt32(); else y = r.GetInt32(); } return new(x, y); }
+            public override void Write(Utf8JsonWriter w, Px v, JsonSerializerOptions o) { w.WriteStartObject(); w.WriteNumber("x"u8, v.X); w.WritePropertyName("y"u8); w.WriteNumberValue(v.Y); w.WriteString("né"u8, "é€"u8.ToArray().Length.ToString()); w.WriteEndObject(); }
+        }
+        public class HasPx { [JsonConverter(typeof(PxConv))] public Px? P { get; set; } }
+        """;
+
+    [Theory]
+    [InlineData("both ways", """
+        //json a = {"p":{"x":3,"y":4}}
+        //json b = {"p":null}
+        foreach (var k in new[] { "a", "b" }) { var h = await Http.GetJson<HasPx>(k); L("" + h.P); L(await Http.PostJson<string>("s", h)); }
+        """)]
+    public void Json_converters_with_utf8_run_as_in_dotnet(string name, string body) => SameJson(name, Json_converters_with_utf8Types, body);
+
+    // JSON: what an audit found.
+    private const string Json_errors_of_parametersTypes = """
+        public class Pt { public int X { get; set; } } [JsonConverter(typeof(CelsiusConv))] public class Celsius { public Celsius(double v) { V = v; } public double V { get; } } public class CelsiusConv : JsonConverter<Celsius> { public override Celsius? Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) { if (r.TryGetDouble(out var d)) return new Celsius(d); return null; } public override void Write(Utf8JsonWriter w, Celsius v, JsonSerializerOptions o) => w.WriteNumberValue(Math.Round(v.V, 1)); }
+        [JsonConverter(typeof(MetaConv))] public class Meta { public int A { get; set; } public string B { get; set; } = ""; } public class MetaConv : JsonConverter<Meta> { public override Meta Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) { var m = new Meta(); if (reader.TokenType != JsonTokenType.StartObject) { throw new JsonException(); } while (reader.Read()) { if (reader.TokenType == JsonTokenType.EndObject) { return m; } if (reader.TokenType != JsonTokenType.PropertyName) { throw new JsonException(); } string? propertyName = reader.GetString(); reader.Read(); switch (propertyName) { case "a": m.A = reader.GetInt32(); break; case "b": m.B = reader.GetString() ?? ""; break; } } throw new JsonException(); } public override void Write(Utf8JsonWriter writer, Meta value, JsonSerializerOptions options) { writer.WriteStartObject(); writer.WriteNumber("a", value.A); writer.WriteString("b", value.B); writer.WriteEndObject(); } }
+        public class Everything { public Celsius T { get; set; } = new(20); public Meta? M { get; set; } public Meta[] Ms { get; set; } = []; public Dictionary<string, Celsius> D { get; set; } = new(); public Dictionary<int, Meta> DI { get; set; } = new(); public HashSet<Celsius>? H { get; set; } public object? O { get; set; } }
+        public record Rv(Version V, Uri U, [property: JsonConverter(typeof(JsonStringEnumConverter))] DayOfWeek D); [JsonDerivedType(typeof(LineA), "a")] public abstract record Line(Meta M) { public Celsius? C { get; init; } } public record LineA(Meta M, Version? V, DayOfWeek Day, [property: JsonConverter(typeof(JsonStringEnumConverter))] DayOfWeek? D2 = DayOfWeek.Friday) : Line(M); public struct Sx { public Meta M { get; set; } [JsonConverter(typeof(JsonStringEnumConverter))] public DayOfWeek D { get; init; } }
+        [JsonConverter(typeof(OptConv))] public struct Opt { public bool Has; public int Val; } public class OptConv : JsonConverter<Opt> { public override Opt Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) => r.TokenType == JsonTokenType.Null ? default : new Opt { Has = true, Val = r.GetInt32() }; public override void Write(Utf8JsonWriter w, Opt v, JsonSerializerOptions o) { if (v.Has) w.WriteNumberValue(v.Val); else w.WriteNullValue(); } } public class Ho { public Opt A { get; set; } public Opt? B { get; set; } [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public Opt C { get; set; } }
+        """;
+
+    [Theory]
+    [InlineData("rv", """
+        //json a = {"v":"1.2","u":"/x","d":"monday"}
+        //json b = {"v":"q"}
+        //json c = {"v":5}
+        //json d = {"u":5}
+        //json e = {"d":"zz"}
+        //json f = {"d":null}
+        //json g = {}
+        foreach (var k in "abcdefg") try { var x = await Http.GetJson<Rv>("" + k); L("" + x); L(await Http.PostJson<string>("sent", x)); } catch (Exception e) { L(k + e.GetType().Name + e.Message.Split(" | ")[0].TrimEnd('.')); }
+        """)]
+    [InlineData("line", """
+        //json a = {"$type":"a","m":{"a":1},"v":"1.0.3","day":2,"c":3,"d2":"Sunday"}
+        //json b = {"$type":"a"}
+        //json c = {"$type":"a","m":{"a":"q"}}
+        //json d = {"$type":"a","m":5,"day":"Monday"}
+        //json e = {"$type":"a","day":"Monday"}
+        foreach (var k in "abcde") try { var x = await Http.GetJson<Line>("" + k); var y = (LineA)x; L($"{y.M?.A} {y.V} {y.Day} {y.D2} {y.C?.V}"); L(await Http.PostJson<string>("sent", x)); L(JsonSerializer.Serialize(x with { C = null })); } catch (Exception e) { L(k + e.GetType().Name + e.Message.Split(" | ")[0].TrimEnd('.')); }
+        """)]
+    public void Json_errors_of_parameters_run_as_in_dotnet(string name, string body) => SameJson(name, Json_errors_of_parametersTypes, body);
+
+    // JSON: what an audit found.
+    private const string Json_of_unnamed_derived_typesTypes = """
+        [JsonConverter(typeof(JsonStringEnumConverter))] public enum Size { S, M, L } [JsonConverter(typeof(JsonStringEnumConverter))] public enum Sb : byte { Off, On, Enabled = 1 } [JsonConverter(typeof(JsonNumberEnumConverter<Nn>))] public enum Nn { A, B } [Flags, JsonConverter(typeof(JsonStringEnumConverter))] public enum Fl { None, A1 = 1, B2 = 2, AB = 3, C = 8 }
+        [JsonConverter(typeof(MoneyConv))] public readonly record struct Money(decimal Amount, string Cur); public class MoneyConv : JsonConverter<Money> { public override Money Read(ref Utf8JsonReader r, Type t, JsonSerializerOptions o) { var p = r.GetString()!.Split(' '); return new(decimal.Parse(p[0], CultureInfo.InvariantCulture), p[1]); } public override void Write(Utf8JsonWriter w, Money v, JsonSerializerOptions o) => w.WriteStringValue(v.Amount.ToString(CultureInfo.InvariantCulture) + " " + v.Cur); }
+        public class Sets { public List<Size?> L { get; set; } = []; public Dictionary<string, Size> D { get; set; } = new(); public Size[]? A { get; set; } public Sb B { get; set; } } public class Nh { public Nn N { get; set; } } public class Ff { public Fl F { get; set; } }
+        [JsonDerivedType(typeof(Mid), "mid")] [JsonDerivedType(typeof(Leaf), "leaf")] public abstract class Top { public int T { get; set; } } [JsonDerivedType(typeof(Leaf), "lf")] public class Mid : Top { public int M { get; set; } } public class Leaf : Mid { public Money? P { get; set; } } public class Hold { public Top? A { get; set; } public Mid? B { get; set; } public Leaf? C { get; set; } }
+        [JsonDerivedType(typeof(NoD1))] public class NoD { public int A { get; set; } } public class NoD1 : NoD { public int B { get; set; } }
+        [JsonPolymorphic(TypeDiscriminatorPropertyName = "t")] [JsonDerivedType(typeof(Ga<int>), "int")] [JsonDerivedType(typeof(Ga<string>), "str")] public abstract record Gen; public record Ga<T>(T Value) : Gen;
+        [JsonDerivedType(typeof(Evt1), nameof(Evt1))] [JsonDerivedType(typeof(Evt2), nameof(Evt2))] public abstract record Evt(Guid Id, DateTimeOffset At); public record Evt1(Guid Id, DateTimeOffset At, string Who) : Evt(Id, At); public record Evt2(Guid Id, DateTimeOffset At, IReadOnlyList<Evt> Inner) : Evt(Id, At) { public int Count => Inner.Count; }
+        """;
+
+    [Theory]
+    [InlineData("nodisc", """
+        //json a = {"a":1,"b":2}
+        //json b = {"$type":"x","a":1}
+        L(await Http.PostJson<string>("sent", new List<NoD> { new NoD1 { A = 1, B = 2 }, new NoD() })); foreach (var k in "ab") try { L((await Http.GetJson<NoD>("" + k)).GetType().Name); } catch (Exception e) { L(e.GetType().Name + e.Message.Split(" | ")[0]); }
+        """)]
+    public void Json_of_unnamed_derived_types_run_as_in_dotnet(string name, string body) => SameJson(name, Json_of_unnamed_derived_typesTypes, body);
+
+    // Uri: slashes that aren't there or are too many, dots in a relative one, and UriBuilder.
+    private const string Uris_joined_and_builtTypes = """
+        using System.Text;
+        """;
+
+    [Theory]
+    [InlineData("slashes", """
+        foreach (var s in new[] { "http:///rel/x", "http:////rel/x", "https:///a.com", "http:/rel", "http:\\\\a.com\\b", "http://///", "ftp:///x/y", "ws:///x/y", "foo:///x/y", "http:///" }) { try { L(s + "=" + new Uri(s).AbsoluteUri); } catch (UriFormatException e) { L(s + " " + e.Message); } try { L("b " + new UriBuilder(s)); } catch (UriFormatException e) { L(s + " " + e.Message); } }
+        foreach (var s in new[] { "/a", "//a/b", "a.com", "a.com:80/x", "a.com/x?y#z", "x y", "" }) { try { L(s + "=" + new UriBuilder(s)); } catch (UriFormatException e) { L(s + " " + e.Message); } }
+        """)]
+    [InlineData("join", """
+        foreach (var b in new[] { "http://e.com", "http://e.com/a/b?q", "foo://h/a/b" }) foreach (var r in new[] { "../x", "./x?../y#../z", "/../x", "/a/./b", "a/../b", "..", "x/..", "/" }) { var u = new Uri(new Uri(b), r); L(b + r + " " + u.OriginalString + " " + u + " " + u.AbsoluteUri); }
+        """)]
+    [InlineData("build", """
+        foreach (var s in new[] { "tel:+45", "urn:x:y", "foo:bar", "foo://h/x", "http://h/x" }) { var b = new UriBuilder(s); L(b.ToString()); b.Query = "a=1"; L(b.ToString()); b.Path = "p?q"; L(b.ToString()); try { L(b.Uri.AbsoluteUri); } catch (UriFormatException e) { L(e.Message); } }
+        var n = new UriBuilder(); L(n + ""); n.Scheme = "foo"; L(n + ""); n.Host = ""; L(n + ""); n.Scheme = "mailto"; n.Host = "h"; n.UserName = "u"; L(n + ""); n.Scheme = "file"; L(n + ""); n.Host = ""; L(n + "");
+        """)]
+    [InlineData("more", """
+        foreach (var s in new[] { "http:/\\a.com", "http:\\/a.com", "http://\\a.com", "http://a.com\\b\\c", "http://", "http:////", "https:\\\\a", "http:///?q", "foo:////a" }) { try { L(s + "=" + new Uri(s).AbsoluteUri); } catch (UriFormatException e) { L(s + " " + e.Message); } }
+        var b = new UriBuilder("http://h/x"); b.Path = "a#b?c\\d e%20é"; L(b.Path); L(b + ""); L(b.Uri + "");
+        """)]
+    public void Uris_joined_and_built_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Uris_joined_and_builtTypes, body);
+
+    // A library's [ClientOnly] class doesn't know the types of the projects that call it, nor do its objects know that others derive from theirs.
+    private const string Libraries_given_types_of_the_appTypes = """
+        public class Msg0 { public string Id { get; set; } = "i"; public virtual string Tx() => "msg " + Id; public string Plain() => "p" + Id; }
+        public class Known : Msg0 { public override string Tx() => "known " + Id; }
+        public class Msg<T> : Msg0 { public T Body { get; set; } = default!; public override string Tx() => "of " + Body; }
+        public class Solo { public int N { get; set; } = 1; public virtual string Tx() => "solo " + N; public virtual int V => N; }
+        public record Rec(int A);
+        public interface IB { string N(); }
+        public class Oth : IB { public string N() => "oth"; }
+        public class Holder { public Solo S { get; set; } = new(); public List<Solo> L { get; set; } = new(); }
+        [ClientOnly] public static partial class Lib
+        {
+            static readonly string[] Names = { "a", "b" };
+            static string Help(Solo b) => b.Tx() + Names[1];
+            public static string Show(Msg0 b) => b.Tx();
+            public static string Show(Solo b, int n = 2) => Help(b) + b.V + n;
+            public static string Show(IB b) => b.N();
+            public static string Show(Rec b) => b.ToString() + (b == new Rec(1));
+            public static string All(List<Solo> b) => string.Join(",", b.Select(x => x.Tx()));
+            public static string Held(Holder b) => b.S.Tx() + b.L.Count;
+            public static string Is(object b) => b is Solo ? "s" : "o";
+            public static string Ext(this Solo b) => b.Tx();
+            public static string Made(Func<Solo> b, Action<Solo> done) { var s = b(); done(s); return s.Tx(); }
+            public static async Task<string> Each(IEnumerable<IB> b) { await Task.Yield(); var s = ""; foreach (var x in b) s += x.N(); return s; }
+            public static Solo Make() => new Solo { N = 4 };
+            public static Rec Record() => new Rec(1);
+        }
+        [ClientOnly] public static partial class Other { public static string Show(Solo b) => Lib.Show(b); }
+        """;
+
+    [Theory]
+    [InlineData("overridden", """
+        public static string Run() { return Lib.Show(new OwnMsg()) + Lib.Show(new Known()) + Lib.Show(new Msg<int> { Body = 3 }) + Lib.Show(new OwnSolo()) + Lib.Show(new OwnSolo(), 3) + new OwnSolo().Ext() + Other.Show(new OwnSolo()); }
+        public class OwnMsg : Msg0 { public override string Tx() => "own " + Id; } public class OwnSolo : Solo { public override string Tx() => "own"; public override int V => 9; }
+        """)]
+    [InlineData("interfaces", """
+        public static async Task<string> Run() { return Lib.Show(new Own()) + await Lib.Each([new Own(), new Oth()]); }
+        public class Own : IB { public string N() => "own"; }
+        """)]
+    [InlineData("records", """
+        public static string Run() { return Lib.Show(new Own(1, 2)) + Lib.Show(new Rec(1)); }
+        public record Own(int A, int B) : Rec(A);
+        """)]
+    [InlineData("held in others", """
+        public static string Run() { var t = ""; return Lib.All(new() { new Own(), new Solo() }) + Lib.Held(new Holder { S = new Own() }) + Lib.Is(new Own()) + Lib.Made(() => new Own(), x => t += x.N) + t + string.Join(",", new List<Solo> { new Own() }.Select(Lib.Ext)); }
+        public class Own : Solo { public override string Tx() => "own"; }
+        """)]
+    [InlineData("made there", """
+        public static string Run() { Solo s = Lib.Make(); Rec r = Lib.Record(); return s.Tx() + s.V + (s is Own) + s.GetType().Name + r + (r == new Rec(1)) + (r == new OwnRec(1, 2)) + (r with { A = 5 }) + r.GetHashCode().Equals(new Rec(1).GetHashCode()) + new HashSet<Rec> { r, new Rec(1), new OwnRec(1, 2) }.Count + new Own().Tx() + JsonSerializer.Serialize(s) + JsonSerializer.Serialize(r); }
+        public class Own : Solo { public override string Tx() => "own " + N; } public record OwnRec(int A, int B) : Rec(A);
+        """)]
+    public void Libraries_given_types_of_the_app_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Libraries_given_types_of_the_appTypes, body);
 }

@@ -381,7 +381,7 @@ public sealed class ClientOnlyLinqTests
     [Theory]
     [InlineData("its own .NET code", "public class K { } private static IEnumerable<K> M(K[] a) => a.OrderBy(x => x);")]
     [InlineData("has no JavaScript equivalent", "public static int M(int[] a) => a.AsParallel().Count();")]
-    [InlineData("only Dictionary<TKey, TValue>", "public static int M(SortedDictionary<string, int> d) => d.Count();")]
+    [InlineData("can't run in the browser", "public static int M(System.Collections.Concurrent.ConcurrentDictionary<string, int> d) => d.Count();")]
     [InlineData("members of one value", "public enum Dup { A = 1, B = 1 } public static int M() => new Dictionary<Dup, int>().Count;")]
     [InlineData("sorting keys and items together", "public static void M(int[] k, string[] v) => MemoryExtensions.Sort<int, string>(k, v);")]
     [InlineData("finds it by value", "public class R : IEquatable<R> { public bool Equals(R? o) => true; } private static int M(R[] a, R r) => MemoryExtensions.IndexOf<R>(a, r);")]

@@ -70,6 +70,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Text.Encoding.UTF8"] = "$utf8",
             ["System.Text.Encoding.GetBytes(string)"] = "$self({this}).bytes($notNull({0}, \"s\"))",
             ["System.Text.Encoding.GetByteCount(string)"] = "$self({this}).bytes($notNull({0}, \"s\")).length",
+            ["System.Text.Encoding.GetString(System.ReadOnlySpan<byte>)"] = "$self({this}).text({0})",
             ["System.Text.Encoding.GetString(byte[])"] = "$self({this}).text($notNull({0}, \"bytes\"))",
             ["System.Globalization.CultureInfo.DateTimeFormat"] = "$dates({this})",
             ["System.Globalization.DateTimeFormatInfo.InvariantInfo"] = "$dates(true)",
@@ -138,6 +139,7 @@ namespace Blazor.AutoGen.Generator
                 if (d.Name == "Equals" && ArgumentSyntaxFor(operation, 0) is { } to)
                 {
                     if (IsNullLiteral(to)) return "(" + Receiver() + " == null)";
+                    if (IsObject(TypeOf(to))) return "$oeq(" + Box(Receiver(), _compilation.GetSpecialType(SpecialType.System_Nullable_T).Construct(type)) + ", " + Expr(to) + ")";
                     if (_model.GetTypeInfo(to, _ct).Type is not { } given || !SymbolEqualityComparer.Default.Equals(Underlying(given), type)) return Error(to, "Equals with a value of another type isn't supported; convert it first");
                     var (by, why) = Equality(type);
                     if (why is not null) return Error(inv, why);
@@ -325,8 +327,10 @@ namespace Blazor.AutoGen.Generator
             if (type is INamedTypeSymbol app && IsAppCode(app) && (IsDto(app) || app.TypeKind == TypeKind.Interface))
             {
                 var types = Tagged(app).Where(t => !t.IsAbstract).ToList();
+                if (app.TypeKind != TypeKind.Interface && !IsTagged(app)) NoteKinds(app, types);
                 if (app.TypeKind != TypeKind.Interface && !IsTagged(app)) return "($self(" + Object() + "), " + Str(app.MetadataName) + ")";
-                if (types.Count > 0 && types.All(IsTagged)) return "({ " + string.Join(", ", types.Select(t => Str(Tag(t)) + ": " + Str(t.MetadataName))) + " })[$self(" + Object() + ")[$ty]]";
+                NoteKinds(app, types);
+                if (types.Count > 0 && types.All(IsTagged)) return "({ " + string.Join(", ", types.Select(t => Str(Tag(t)) + ": " + Str(t.MetadataName))) + " })[$self(" + Object() + ")[$ty]" + (app.IsAbstract ? "" : " ?? " + Str(Tag(app))) + "]";
             }
             else if (type is INamedTypeSymbol { IsValueType: true, IsTupleType: false } v) return "(" + Object() + ", " + Str(v.MetadataName) + ")";
             return Error(node, $"a JavaScript value doesn't say which .NET type it is, and '{type.ToDisplayString()}' can be of several");

@@ -8,7 +8,7 @@ namespace Blazor.AutoGen.Generator
             // ---- JSON of a base type with [JsonDerivedType]s. types: a type's writer and its discriminator, or its name when it has none
             // here; known: the discriminators and their types' readers.
             const $polyOut = (types, name, base) => v => {
-              if (v == null) return v; const [w, d] = types[v[$ty]] ?? [];
+              if (v == null) return v; const [w, d] = types[v[$ty] ?? Object.keys(types)[0]] ?? [];
               if (typeof w !== "function") throw $ex("NotSupportedException", new Error("Runtime type '" + (w ?? v[$ty]) + "' is not supported by polymorphic type '" + base + "'."));
               return d === undefined ? w(v) : { [name]: d, ...w(v) };
             };
@@ -33,19 +33,23 @@ namespace Blazor.AutoGen.Generator
             const $bv = Symbol("value");
             const $tx = Symbol("text");
             const $ek = Symbol("equals");
-            const $box = (type, v, text, key, under) => { const o = { [$ty]: type, [$bv]: v, [$tx]: text, [$ek]: key, toString: () => $str(o), u: under ?? type }; return o; };
+            const $box = (type, v, text, key, under, sent) => { const o = { [$ty]: type, [$bv]: v, [$tx]: text, [$ek]: key, toString: () => $str(o), u: under ?? type, j: sent }; return o; };
+            const $kinds = {}; // (by type: the text and the key of objects that became object with what holds them)
+            const $know = (kinds, x) => { Object.assign($kinds, kinds); return x; };
+            const $says = (o, what, i) => o[what] ?? $kinds[o[$ty]]?.[i];
             const $seen = (type, o, text, key) => { if (o != null) { o[$ty] ??= type; o[$tx] ??= text; o[$ek] ??= key; } return o; };
             const $clr = o => typeof o === "string" ? "System.String" : o[$ty] ?? (o instanceof Error ? $xt(o) : null);
-            const $untold = what => $ex("System.NotSupportedException", new Error("In the browser a list, an array, a delegate or an object seen only as object doesn't say " + what + "; use it as its own type."));
-            const $str = o => { $self(o); if (typeof o === "string") return o; if (o[$tx]) return o[$tx]($bv in o ? o[$bv] : o); throw $untold("how it's written"); };
-            const $wheld = by => o => { if (o == null || typeof o === "string") return o; if (!($bv in Object(o)) || o[$ty].startsWith("System.ValueTuple")) throw $untold("how it's sent"); const w = by[o[$ty]]; return w ? w(o[$bv]) : o[$bv]; };
-            const $bare = o => o != null && typeof o === "object" && $bv in o ? o[$bv] : o;
+            const $untold = what => $ex("NotSupportedException", new Error("In the browser a list, an array, a delegate or an object seen only as object doesn't say " + what + "; use it as its own type."));
+            const $str = o => { $self(o); if (typeof o === "string") return o; const text = $says(o, $tx, 0); if (text) return text($bv in o ? o[$bv] : o); throw $untold("how it's written"); };
+            const $wheld = by => o => { if (o == null || typeof o === "string") return o; const w = by[o[$ty]], held = $bv in Object(o); if (w) return w(held ? o[$bv] : o); if (!held || o[$ty].startsWith("System.ValueTuple")) throw $untold("how it's sent"); return o[$bv]; };
+            const $bare = o => o != null && typeof o === "object" && $bv in o ? o.j ? o.j(o[$bv]) : o[$bv] : o;
             const $strs = o => o == null ? "" : $str(o);
-            const $unbox = (o, type, under, named) => { if (o == null) throw new Error("Object reference not set to an instance of an object."); if ($bv in Object(o) ? (under ? o.u === under : o[$ty] === type) : o[$ty] === type) return $bv in o ? o[$bv] : o; throw $ex("System.InvalidCastException", new Error("Unable to cast object of type '" + ($clr(o) ?? o.constructor.name) + "' to type '" + (named ?? type) + "'.")); };
-            const $oeq = (a, b) => { if (a === b || a == null || b == null) return a === b || a == null && b == null; if (typeof a === "string" || typeof b === "string") return false; if (Array.isArray(a) || Array.isArray(b)) return false; const x = $clr(a), y = $clr(b); if (!x || !y || a[$ek] === undefined) throw $untold("how it's compared"); if (x !== y || a[$ek] === 0) return false; const p = a[$ek]($bv in a ? a[$bv] : a), q = a[$ek]($bv in b ? b[$bv] : b); return p === q || p !== p && q !== q; };
+            const $unbox = (o, type, under, named) => { if (o == null) throw new Error("Object reference not set to an instance of an object."); if ($bv in Object(o) ? (under ? o.u === under : o[$ty] === type) : o[$ty] === type) return $bv in o ? o[$bv] : o; throw $ex("InvalidCastException", new Error("Unable to cast object of type '" + ($clr(o) ?? o.constructor.name) + "' to type '" + (named ?? type) + "'.")); };
+            const $oeq = (a, b) => { if (a === b || a == null || b == null) return a === b || a == null && b == null; if (typeof a === "string" || typeof b === "string") return false; if (Array.isArray(a) || Array.isArray(b)) return false; const x = $clr(a), y = $clr(b); const key = $says(a, $ek, 1); if (!x || !y || key === undefined) throw $untold("how it's compared"); if (key.eq) return key.eq($bv in a ? a[$bv] : a, b); if (x !== y || key === 0) return false; const p = key($bv in a ? a[$bv] : a), q = key($bv in b ? b[$bv] : b); return p === q || p !== p && q !== q; };
             const $oname = o => { const t = $clr($self(o)); if (!t) throw $untold("its type"); return t.split("[")[0].split(/[.+]/).pop(); };
             const $isa = (o, types) => o != null && types.includes(o[$ty]);
-            const $virtual = (methods, o, ...a) => methods[o[$ty]](o, ...a);
+            // (One that doesn't say its type comes from a project where nothing derives from it: it's the type it's seen as, the first.)
+            const $virtual = (methods, o, ...a) => methods[o[$ty] ?? Object.keys(methods)[0]](o, ...a);
             // An exception made here says its type; one the runtime (or the browser) throws is told by its message.
             const $ex = (type, e) => { e.$t = type; return e; };
             const $made = e => { try { Error.captureStackTrace?.(e); } catch { } return e; };
@@ -347,6 +351,10 @@ namespace Blazor.AutoGen.Generator
             const $uniq = (hash, same) => { const seen = new Map(); let n = 0; return v => { if (v == null) return null; const h = hash(v); let all = seen.get(h); if (!all) seen.set(h, all = []); for (const [x, k] of all) if (x === v || same(x, v)) return k; const k = "#" + ++n; all.push([v, k]); return k; }; };
             const $hc = v => { if (v == null) return 0; if (typeof v === "number" && (v | 0) === v) return v; let h = 17; for (const c of String(v)) h = Math.imul(h, 31) + c.codePointAt(0) | 0; return h; };
             const $hcReal = v => { if (v == null) return 0; const d = new DataView(new ArrayBuffer(8)); d.setFloat64(0, v === 0 ? 0 : v); return d.getInt32(0) ^ (v !== v ? 0 : d.getInt32(4)); };
+            const $hcTicks = v => Number(BigInt.asIntN(32, v ^ v >> 32n));
+            const $hcTime = v => v == null ? 0 : typeof v === "number" ? v : $hcTicks(typeof v === "bigint" ? v : v.t ?? v.u);
+            const $hcDec = d => { if (d == null || !d.m) return 0; let m = d.m < 0n ? -d.m : d.m, s = d.s; while (s && !(m % 10n)) { m /= 10n; s--; } return Number(BigInt.asIntN(32, m ^ m >> 32n ^ m >> 64n ^ BigInt((d.m < 0n ? 2147483648 : 0) + s * 65536))); };
+            const $hcGuid = g => { if (g == null) return 0; const h = g.replaceAll("-", ""), n = (...at) => at.reduce((x, i) => x << 8 | parseInt(h.substr(i * 2, 2), 16), 0); return n(0, 1, 2, 3) ^ n(6, 7, 4, 5) ^ n(11, 10, 9, 8) ^ n(15, 14, 13, 12); };
             const $hcMix = (...all) => all.reduce((h, x) => Math.imul(h ^ x, 16777619) + 374761393 | 0, 5381);
             // Regular expressions (see JsRegex): a class of .NET's as the units of UTF-16 it has, found once; a match with its groups by
             // .NET's numbers; what a replacement's $1 is.
@@ -524,18 +532,18 @@ namespace Blazor.AutoGen.Generator
             const $clearArray = (a, zero, i = 0, n = $notNull(a, "array").length) => { if (i < 0 || n < 0 || i > a.length - n) throw new Error("Index was outside the bounds of the array."); for (let k = i; k < i + n; k++) a[k] = zero(); };
             const $toInt32 = x => { let r = Math.round(x); if (Math.abs(x % 1) === 0.5 && r % 2) r--; if (!(r >= -2147483648 && r <= 2147483647)) throw $tooBig("Int32"); return r + 0; };
             const $toChar = n => { if (n < 0 || n > 65535) throw $tooBig("Char"); return String.fromCharCode(n); };
-            const $badBase = () => new Error("Invalid Base.");
+            const $badBase = () => $ex("ArgumentException", new Error("Invalid Base."));
             const $toBase = (n, b, bits) => { if (![2, 8, 10, 16].includes(b)) throw $badBase(); return b === 10 ? String(n) : (n >>> 0).toString(b); };
             const $fromBase = (s, b) => {
               if (![2, 8, 10, 16].includes(b)) throw $badBase();
               if (s == null) return 0;
               if (b === 10) return $parseInt(s, true);
               if (!s) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values. (Parameter 'Index was out of range. Must be non-negative and less than the size of the collection.')"));
-              if (s[0] === "-") throw new Error("String cannot contain a minus sign if the base is not 10.");
+              if (s[0] === "-") throw $ex("ArgumentException", new Error("String cannot contain a minus sign if the base is not 10."));
               const t = b === 16 ? s.replace(/^0[xX]/, "") : s, d = "0123456789abcdef".slice(0, b);
-              if (!t || !d.includes(t[0].toLowerCase())) throw new Error("Could not find any recognizable digits.");
-              if ([...t].some(c => !d.includes(c.toLowerCase()))) throw new Error("Additional non-parsable characters are at the end of the string.");
-              const n = parseInt(t, b); if (n > 4294967295) throw new Error("Value was either too large or too small for a UInt32."); return n | 0;
+              if (!t || !d.includes(t[0].toLowerCase())) throw $ex("FormatException", new Error("Could not find any recognizable digits."));
+              if ([...t].some(c => !d.includes(c.toLowerCase()))) throw $ex("FormatException", new Error("Additional non-parsable characters are at the end of the string."));
+              const n = parseInt(t, b); if (n > 4294967295) throw $ex("OverflowException", new Error("Value was either too large or too small for a UInt32.")); return n | 0;
             };
             const $fromHex = s => { $notNull(s, "s"); if (s.length % 2) throw new Error("The input is not a valid hex string as its length is not a multiple of 2."); if (/[^\da-fA-F]/.test(s)) throw new Error("The input is not a valid hex string as it contains a non-hex character."); return (s.match(/../g) ?? []).map(x => parseInt(x, 16)); };
             const $parseSmall = (type, lo, hi) => (s, inv) => { let n; try { n = $parseLong(s, inv); } catch (e) { throw /Int64/.test(e.message) ? $tooBig(type) : e; } if (n < lo || n > hi) throw $tooBig(type); return Number(n); };
@@ -717,7 +725,7 @@ namespace Blazor.AutoGen.Generator
             };
             // An enum JSON has as its names (JsonStringEnumConverter): read, a number too; written, a value without a name as its number.
             const $jvNames = e => (v, k, type, path, min, max) => { if (typeof v !== "string") return $jvInt(v, "e", type, path, min, max); let r; try { r = $enumOf(e, v, true); } catch { } if (r === undefined) throw $jsonNull(type, path); return r; };
-            const $wnames = text => v => { if (v == null) return v; const s = text(v); return /^\D?\d+$/.test(s) ? v : s; };
+            const $wnames = text => v => { if (v == null) return v; const s = text(v); return /^[^\p{L}\p{Nl}_]?\d+$/u.test(s) ? v : s; };
             const $parseEnum = (e, s, ci) => { const v = $enumOf(e, $notNull(s, "value"), ci); if (v === undefined) throw new Error("Requested value '" + s + "' was not found."); return v; };
             const $tryEnum = (e, s, ci, set) => { let v; try { v = s == null ? undefined : $enumOf(e, s, ci); } catch { } if (set) set(v ?? 0); return v !== undefined; };
             // ---- StringBuilder, Queue and Stack (st)
@@ -784,13 +792,13 @@ namespace Blazor.AutoGen.Generator
             // ---- JsonSerializer (see JsonText). Its text, escaped as .NET's encoder does. Half a surrogate pair, which no text has once
             // it's written ($wstr), stands for a + of a number or a time, which .NET doesn't escape.
             const $jsonText = s => s.replace(/\\u([\da-f]{4})|\\"|\\.|[&'+<>`\x7f-\uffff]/g, (m, h) => h === "d800" ? "+" : h ? "\\u" + (/^d[89a-f]/.test(h) ? "FFFD" : h.toUpperCase()) : m === "\\\"" ? "\\u0022" : m[0] === "\\" ? m : "\\u" + m.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
-            const $jsonPlus = s => s?.replace("+", "\ud800") ?? null;
+            const $jsonPlus = s => s?.replaceAll("+", "\ud800") ?? null;
             const $jsonReal = text => x => $fin(x) == null ? null : $tag + $jsonPlus(text(x, true));
             // (raw keeps a long's digits; it would take 01, which isn't JSON.)
             const $jsonParse = (s, raw) => { $notNull(s, "json"); try { const v = JSON.parse(s); return raw ? raw(s) : v; } catch { throw $ex("System.Text.Json.JsonException", new Error("The text isn't valid JSON.")); } };
             // A converter of the app's (see JsonConverting): its value's text and path are read; what it wrote is JSON again (plus: see $jsonPlus).
             const $convIn = (read, nullable) => (v, p) => nullable && v == null ? null : read($stringify(v ?? null), p);
-            const $convOut = (write, plus) => v => { const all = x => x instanceof $Raw ? new $Raw($jsonPlus(x.t)) : Array.isArray(x) ? x.map(all) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, all(y)])) : x; const made = $raw(write(v)); return plus ? all(made) : made; };
+            const $convOut = (write, plus, nullable) => v => { if (nullable && v == null) return null; const all = x => typeof x === "string" ? plus ? x : x.replaceAll("\ud800", "+") : x instanceof $Raw ? plus ? new $Raw($jsonPlus(x.t)) : x : Array.isArray(x) ? x.map(all) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, all(y)])) : x; return all($raw(write(v))); };
             const $jsonStrict = (read, type) => (x, q) => { if (typeof x === "string") throw $jsonNull(type, q); return read(x, q); };
             const $same = x => x;
             // A dictionary as JSON writes it: in its order. text: a key's.

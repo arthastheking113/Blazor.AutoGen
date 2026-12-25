@@ -110,8 +110,8 @@ namespace Blazor.AutoGen.Generator
                         public static ImmutableArray<T> Create<T>(ReadOnlySpan<T> items) => CreateRange(items.ToArray());
                         public static ImmutableArray<T> Create<T>(params T[]? items) => items == null ? ImmutableArray<T>.Empty : new ImmutableArray<T>(new List<T>(items).ToArray());
                         public static ImmutableArray<T> CreateRange<T>(IEnumerable<T> items) { ArgumentNullException.ThrowIfNull(items); return new ImmutableArray<T>(new List<T>(items).ToArray()); }
-                        public static ImmutableArray<T>.Builder CreateBuilder<T>() => new ImmutableArray<T>.Builder(new T[0]);
-                        public static ImmutableArray<T>.Builder CreateBuilder<T>(int initialCapacity) { if (initialCapacity < 0) throw new ArgumentOutOfRangeException("capacity"); return new ImmutableArray<T>.Builder(new T[0]); }
+                        public static ImmutableArray<T>.Builder CreateBuilder<T>() => new ImmutableArray<T>.Builder(new T[0], 8);
+                        public static ImmutableArray<T>.Builder CreateBuilder<T>(int initialCapacity) { if (initialCapacity < 0) throw new ArgumentOutOfRangeException("capacity"); return new ImmutableArray<T>.Builder(new T[0], initialCapacity); }
                     }
                     [System.Runtime.CompilerServices.CollectionBuilder(typeof(ImmutableArray), "Create")]
                     public readonly struct ImmutableArray<T> : IEnumerable<T>
@@ -129,7 +129,7 @@ namespace Blazor.AutoGen.Generator
                         public bool IsDefaultOrEmpty => _items == null || _items.Length == 0;
                         public T this[int index] => Items[index];
                         public ImmutableArray<T> Clear() => Empty;
-                        public Builder ToBuilder() => new Builder(Items);
+                        public Builder ToBuilder() => new Builder(Items, Length);
                         public IEnumerator<T> GetEnumerator() { var items = Items; return Each(items); }
                         private static IEnumerator<T> Each(T[] items) { foreach (var item in items) yield return item; }
                         public static bool operator ==(ImmutableArray<T> left, ImmutableArray<T> right) => left._items == right._items;
@@ -158,12 +158,18 @@ namespace Blazor.AutoGen.Generator
                         public sealed class Builder : IEnumerable<T>
                         {
                             private readonly List<T> _items = new();
-                            internal Builder(IEnumerable<T> items) { _items.AddRange(items); }
+                            private int _room;
+                            internal Builder(IEnumerable<T> items, int room) { _items.AddRange(items); _room = room; }
+                            private void Grow(int count) { if (_room < count) _room = Math.Max(_room * 2, count); }
+                            public int Capacity { get => _room; set { if (value < _items.Count) throw new ArgumentException("Capacity must be greater than or equal to Count.", nameof(value)); _room = value; } }
+                            public ImmutableArray<T> MoveToImmutable() { if (_room != _items.Count) throw new InvalidOperationException("MoveToImmutable can only be performed when Count equals Capacity."); return DrainToImmutable(); }
+                            public ImmutableArray<T> DrainToImmutable() { var made = ToImmutable(); _items.Clear(); _room = 0; return made; }
                             public int Count => _items.Count;
                             public T this[int index] { get { if (index < 0 || index >= _items.Count) throw new IndexOutOfRangeException(); return _items[index]; } set { if (index < 0 || index >= _items.Count) throw new IndexOutOfRangeException(); _items[index] = value; } }
-                            public void Add(T item) => _items.Add(item);
-                            public void AddRange(IEnumerable<T> items) { ArgumentNullException.ThrowIfNull(items); _items.AddRange(items); }
-                            public void Insert(int index, T item) { if (index < 0 || index > _items.Count) throw new ArgumentOutOfRangeException(nameof(index)); _items.Insert(index, item); }
+                            public void Add(T item) { Grow(_items.Count + 1); _items.Add(item); }
+                            public void AddRange(IEnumerable<T> items) { ArgumentNullException.ThrowIfNull(items); _items.AddRange(items); Grow(_items.Count); }
+                            public void AddRange(params T[] items) { ArgumentNullException.ThrowIfNull(items); _items.AddRange(items); Grow(_items.Count); }
+                            public void Insert(int index, T item) { if (index < 0 || index > _items.Count) throw new ArgumentOutOfRangeException(nameof(index)); Grow(_items.Count + 1); _items.Insert(index, item); }
                             public bool Remove(T item) => _items.Remove(item);
                             public void RemoveAt(int index) { if (index < 0 || index >= _items.Count) throw new ArgumentOutOfRangeException(nameof(index)); _items.RemoveAt(index); }
                             public void Clear() => _items.Clear();
@@ -209,7 +215,7 @@ namespace Blazor.AutoGen.Generator
                             {
                                 if (EqualityComparer<TValue>.Default.Equals(was, value)) return;
                                 if (!replace) throw new ArgumentException($"An element with the same key but a different value already exists. Key: '{key}'");
-                                _values[key] = value; return;
+                                _keys[_keys.FindIndex(k => EqualityComparer<TKey>.Default.Equals(k, key))] = key; _values[key] = value; return;
                             }
                             var hash = EqualityComparer<TKey>.Default.GetHashCode(key); int low = 0, high = _hashes.Count;
                             while (low < high) { var i = (low + high) / 2; if (_hashes[i] <= hash) low = i + 1; else high = i; }
@@ -253,6 +259,13 @@ namespace Blazor.AutoGen.Generator
                             public bool Remove(TKey key) => _of.Take(key);
                             public bool ContainsKey(TKey key) => _of.ContainsKey(key);
                             public bool TryGetValue(TKey key, out TValue value) => _of.TryGetValue(key, out value);
+                            public bool ContainsValue(TValue value) => _of.ContainsValue(value);
+                            public TValue? GetValueOrDefault(TKey key) => _of.GetValueOrDefault(key);
+                            public TValue GetValueOrDefault(TKey key, TValue defaultValue) => _of.GetValueOrDefault(key, defaultValue);
+                            public IEnumerable<TKey> Keys => _of.Keys;
+                            public IEnumerable<TValue> Values => _of.Values;
+                            public void RemoveRange(IEnumerable<TKey> keys) { ArgumentNullException.ThrowIfNull(keys); foreach (var key in new List<TKey>(keys)) _of.Take(key); }
+                            public void Clear() { foreach (var key in new List<TKey>(_of.Keys)) _of.Take(key); }
                             public ImmutableDictionary<TKey, TValue> ToImmutable() => _of.Copied();
                             public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() { foreach (var p in _of) yield return p; }
                             IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -264,6 +277,7 @@ namespace Blazor.AutoGen.Generator
                         public static ImmutableHashSet<T> Create<T>(T item) => ImmutableHashSet<T>.Empty.Add(item);
                         public static ImmutableHashSet<T> Create<T>(ReadOnlySpan<T> items) => CreateRange(items.ToArray());
                         public static ImmutableHashSet<T> Create<T>(params T[] items) => ImmutableHashSet<T>.Empty.Union(items);
+                        public static ImmutableHashSet<T>.Builder CreateBuilder<T>() => ImmutableHashSet<T>.Empty.ToBuilder();
                         public static ImmutableHashSet<T> CreateRange<T>(IEnumerable<T> items) => ImmutableHashSet<T>.Empty.Union(items);
                     }
                     [System.Runtime.CompilerServices.CollectionBuilder(typeof(ImmutableHashSet), "Create")]
@@ -299,8 +313,31 @@ namespace Blazor.AutoGen.Generator
                         public bool IsSubsetOf(IEnumerable<T> other) => _set.IsSubsetOf(other);
                         public bool IsSupersetOf(IEnumerable<T> other) => _set.IsSupersetOf(other);
                         public bool Overlaps(IEnumerable<T> other) => _set.Overlaps(other);
+                        public bool IsProperSubsetOf(IEnumerable<T> other) => _set.IsProperSubsetOf(other);
+                        public bool IsProperSupersetOf(IEnumerable<T> other) => _set.IsProperSupersetOf(other);
+                        public ImmutableHashSet<T> SymmetricExcept(IEnumerable<T> other) { ArgumentNullException.ThrowIfNull(other); var both = Empty.Union(other); var made = Empty.Copied(); foreach (var item in _items) if (!both.Contains(item)) made.Put(item); foreach (var item in both) if (!_set.Contains(item)) made.Put(item); return made; }
+                        public Builder ToBuilder() => new Builder(Copied());
                         public IEnumerator<T> GetEnumerator() { foreach (var item in _items) yield return item; }
                         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+                        public sealed class Builder : IEnumerable<T>
+                        {
+                            private ImmutableHashSet<T> _of;
+                            internal Builder(ImmutableHashSet<T> of) { _of = of; }
+                            public int Count => _of.Count;
+                            public bool Add(T item) => _of.Put(item);
+                            public bool Remove(T item) => _of.Take(item);
+                            public bool Contains(T item) => _of.Contains(item);
+                            public void Clear() { _of = Empty.Copied(); }
+                            public void UnionWith(IEnumerable<T> other) { ArgumentNullException.ThrowIfNull(other); foreach (var item in other) _of.Put(item); }
+                            public void ExceptWith(IEnumerable<T> other) { ArgumentNullException.ThrowIfNull(other); foreach (var item in new List<T>(other)) _of.Take(item); }
+                            public void IntersectWith(IEnumerable<T> other) { _of = _of.Intersect(other).Copied(); }
+                            public void SymmetricExceptWith(IEnumerable<T> other) { _of = _of.SymmetricExcept(other).Copied(); }
+                            public bool SetEquals(IEnumerable<T> other) => _of.SetEquals(other);
+                            public bool Overlaps(IEnumerable<T> other) => _of.Overlaps(other);
+                            public ImmutableHashSet<T> ToImmutable() => _of.Copied();
+                            public IEnumerator<T> GetEnumerator() { foreach (var item in _of) yield return item; }
+                            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+                        }
                     }
                 }
                 public static class ImmutableHashExtensions
@@ -323,6 +360,9 @@ namespace Blazor.AutoGen.Generator
                     public static class ImmutableSortedDictionary
                     {
                         public static ImmutableSortedDictionary<TKey, TValue> Create<TKey, TValue>() where TKey : notnull => ImmutableSortedDictionary<TKey, TValue>.Empty;
+                        public static ImmutableSortedDictionary<TKey, TValue> Create<TKey, TValue>(IComparer<TKey>? keyComparer) where TKey : notnull => ImmutableSortedDictionary<TKey, TValue>.Empty.WithComparers(keyComparer);
+                        public static ImmutableSortedDictionary<TKey, TValue>.Builder CreateBuilder<TKey, TValue>() where TKey : notnull => ImmutableSortedDictionary<TKey, TValue>.Empty.ToBuilder();
+                        public static ImmutableSortedDictionary<TKey, TValue>.Builder CreateBuilder<TKey, TValue>(IComparer<TKey>? keyComparer) where TKey : notnull => ImmutableSortedDictionary<TKey, TValue>.Empty.WithComparers(keyComparer).ToBuilder();
                         public static ImmutableSortedDictionary<TKey, TValue> CreateRange<TKey, TValue>(IEnumerable<KeyValuePair<TKey, TValue>> items) where TKey : notnull => ImmutableSortedDictionary<TKey, TValue>.Empty.AddRange(items);
                     }
                     public sealed class ImmutableSortedDictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>> where TKey : notnull
@@ -338,7 +378,7 @@ namespace Blazor.AutoGen.Generator
                             if (i < 0) { _keys.Insert(~i, key); _values.Insert(~i, value); return; }
                             if (EqualityComparer<TValue>.Default.Equals(_values[i], value)) return;
                             if (!replace) throw new ArgumentException($"An element with the same key but a different value already exists. Key: '{key}'");
-                            _values[i] = value;
+                            _keys[i] = key; _values[i] = value;
                         }
                         public ImmutableSortedDictionary<TKey, TValue> WithComparers(IComparer<TKey>? keyComparer) { var made = new ImmutableSortedDictionary<TKey, TValue>(new List<TKey>(), new List<TValue>(), keyComparer ?? Comparer<TKey>.Default); foreach (var p in this) made.Put(p.Key, p.Value, false); return made; }
                         public int Count => _keys.Count;
@@ -357,6 +397,32 @@ namespace Blazor.AutoGen.Generator
                         public ImmutableSortedDictionary<TKey, TValue> Clear() => new ImmutableSortedDictionary<TKey, TValue>(new List<TKey>(), new List<TValue>(), _by);
                         public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() { for (var i = 0; i < _keys.Count; i++) yield return new KeyValuePair<TKey, TValue>(_keys[i], _values[i]); }
                         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+                        public bool ContainsValue(TValue value) => _values.Contains(value);
+                        public ImmutableSortedDictionary<TKey, TValue> SetItems(IEnumerable<KeyValuePair<TKey, TValue>> items) { ArgumentNullException.ThrowIfNull(items); var made = Copied(); foreach (var p in items) made.Put(p.Key, p.Value, true); return made; }
+                        public ImmutableSortedDictionary<TKey, TValue> RemoveRange(IEnumerable<TKey> keys) { ArgumentNullException.ThrowIfNull(keys); var made = Copied(); foreach (var key in keys) made.Take(key); return made.Count == Count ? this : made; }
+                        private bool Take(TKey key) { var i = Find(key); if (i < 0) return false; _keys.RemoveAt(i); _values.RemoveAt(i); return true; }
+                        public Builder ToBuilder() => new Builder(Copied());
+                        public sealed class Builder : IEnumerable<KeyValuePair<TKey, TValue>>
+                        {
+                            private ImmutableSortedDictionary<TKey, TValue> _of;
+                            internal Builder(ImmutableSortedDictionary<TKey, TValue> of) { _of = of; }
+                            public int Count => _of.Count;
+                            public TValue this[TKey key] { get => _of[key]; set => _of.Put(key, value, true); }
+                            public void Add(TKey key, TValue value) => _of.Put(key, value, false);
+                            public void AddRange(IEnumerable<KeyValuePair<TKey, TValue>> items) { ArgumentNullException.ThrowIfNull(items); foreach (var p in items) _of.Put(p.Key, p.Value, false); }
+                            public bool Remove(TKey key) => _of.Take(key);
+                            public void Clear() { _of = _of.Clear(); }
+                            public bool ContainsKey(TKey key) => _of.ContainsKey(key);
+                            public bool ContainsValue(TValue value) => _of.ContainsValue(value);
+                            public bool TryGetValue(TKey key, out TValue value) => _of.TryGetValue(key, out value);
+                            public TValue? GetValueOrDefault(TKey key) => _of.GetValueOrDefault(key);
+                            public TValue GetValueOrDefault(TKey key, TValue defaultValue) => _of.GetValueOrDefault(key, defaultValue);
+                            public IEnumerable<TKey> Keys => _of.Keys;
+                            public IEnumerable<TValue> Values => _of.Values;
+                            public ImmutableSortedDictionary<TKey, TValue> ToImmutable() => _of.Copied();
+                            public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() { foreach (var p in _of) yield return p; }
+                            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+                        }
                     }
                     public static class ImmutableSortedSet
                     {
@@ -364,6 +430,10 @@ namespace Blazor.AutoGen.Generator
                         public static ImmutableSortedSet<T> Create<T>(T item) => ImmutableSortedSet<T>.Empty.Add(item);
                         public static ImmutableSortedSet<T> Create<T>(ReadOnlySpan<T> items) => CreateRange(items.ToArray());
                         public static ImmutableSortedSet<T> Create<T>(params T[] items) => ImmutableSortedSet<T>.Empty.Union(items);
+                        public static ImmutableSortedSet<T> Create<T>(IComparer<T>? comparer) => ImmutableSortedSet<T>.Empty.WithComparer(comparer);
+                        public static ImmutableSortedSet<T> CreateRange<T>(IComparer<T>? comparer, IEnumerable<T> items) => ImmutableSortedSet<T>.Empty.WithComparer(comparer).Union(items);
+                        public static ImmutableSortedSet<T>.Builder CreateBuilder<T>() => ImmutableSortedSet<T>.Empty.ToBuilder();
+                        public static ImmutableSortedSet<T>.Builder CreateBuilder<T>(IComparer<T>? comparer) => ImmutableSortedSet<T>.Empty.WithComparer(comparer).ToBuilder();
                         public static ImmutableSortedSet<T> CreateRange<T>(IEnumerable<T> items) => ImmutableSortedSet<T>.Empty.Union(items);
                     }
                     [System.Runtime.CompilerServices.CollectionBuilder(typeof(ImmutableSortedSet), "Create")]
@@ -387,6 +457,30 @@ namespace Blazor.AutoGen.Generator
                         public ImmutableSortedSet<T> Except(IEnumerable<T> other) { ArgumentNullException.ThrowIfNull(other); var made = new ImmutableSortedSet<T>(new List<T>(_items), _by); foreach (var item in other) { var i = made.Find(item); if (i >= 0) made._items.RemoveAt(i); } return made; }
                         public ImmutableSortedSet<T> Clear() => new ImmutableSortedSet<T>(new List<T>(), _by);
                         public IEnumerable<T> Reverse() { for (var i = _items.Count - 1; i >= 0; i--) yield return _items[i]; }
+                        public ImmutableSortedSet<T> Intersect(IEnumerable<T> other) { ArgumentNullException.ThrowIfNull(other); var made = Clear(); foreach (var item in other) if (Contains(item)) made = made.Add(_items[Find(item)]); return made; }
+                        private bool Put(T item) { var i = Find(item); if (i >= 0) return false; _items.Insert(~i, item); return true; }
+                        private bool Take(T item) { var i = Find(item); if (i < 0) return false; _items.RemoveAt(i); return true; }
+                        public Builder ToBuilder() => new Builder(new ImmutableSortedSet<T>(new List<T>(_items), _by));
+                        public sealed class Builder : IEnumerable<T>
+                        {
+                            private ImmutableSortedSet<T> _of;
+                            internal Builder(ImmutableSortedSet<T> of) { _of = of; }
+                            public int Count => _of.Count;
+                            public T this[int index] => _of[index];
+                            public T? Min => _of.Min;
+                            public T? Max => _of.Max;
+                            public bool Add(T item) => _of.Put(item);
+                            public bool Remove(T item) => _of.Take(item);
+                            public bool Contains(T item) => _of.Contains(item);
+                            public int IndexOf(T item) => _of.IndexOf(item);
+                            public void Clear() { _of = _of.Clear(); }
+                            public void UnionWith(IEnumerable<T> other) { ArgumentNullException.ThrowIfNull(other); foreach (var item in other) _of.Put(item); }
+                            public void ExceptWith(IEnumerable<T> other) { ArgumentNullException.ThrowIfNull(other); foreach (var item in new List<T>(other)) _of.Take(item); }
+                            public void IntersectWith(IEnumerable<T> other) { _of = _of.Intersect(other).ToBuilder()._of; }
+                            public ImmutableSortedSet<T> ToImmutable() => new ImmutableSortedSet<T>(new List<T>(_of._items), _of._by);
+                            public IEnumerator<T> GetEnumerator() { foreach (var item in _of) yield return item; }
+                            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+                        }
                         public IEnumerator<T> GetEnumerator() { foreach (var item in _items) yield return item; }
                         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
                     }
@@ -394,6 +488,14 @@ namespace Blazor.AutoGen.Generator
                 public static class ImmutableSortedExtensions
                 {
                     public static ImmutableSortedDictionary<TKey, TValue> ToImmutableSortedDictionary<TKey, TValue>(this IEnumerable<KeyValuePair<TKey, TValue>> source) where TKey : notnull { ArgumentNullException.ThrowIfNull(source); return ImmutableSortedDictionary<TKey, TValue>.Empty.AddRange(source); }
+                    public static ImmutableSortedDictionary<TKey, TValue> ToImmutableSortedDictionary<TSource, TKey, TValue>(this IEnumerable<TSource> source, Func<TSource, TKey> keySelector, Func<TSource, TValue> elementSelector) where TKey : notnull
+                    {
+                        ArgumentNullException.ThrowIfNull(source); ArgumentNullException.ThrowIfNull(keySelector); ArgumentNullException.ThrowIfNull(elementSelector);
+                        var made = new List<KeyValuePair<TKey, TValue>>();
+                        foreach (var x in source) made.Add(new KeyValuePair<TKey, TValue>(keySelector(x), elementSelector(x)));
+                        return ImmutableSortedDictionary<TKey, TValue>.Empty.AddRange(made);
+                    }
+                    public static ImmutableSortedSet<TSource> ToImmutableSortedSet<TSource>(this IEnumerable<TSource> source, IComparer<TSource>? comparer) { ArgumentNullException.ThrowIfNull(source); return ImmutableSortedSet<TSource>.Empty.WithComparer(comparer).Union(source); }
                     public static ImmutableSortedSet<TSource> ToImmutableSortedSet<TSource>(this IEnumerable<TSource> source) { ArgumentNullException.ThrowIfNull(source); return ImmutableSortedSet<TSource>.Empty.Union(source); }
                 }
                 """),
@@ -465,7 +567,7 @@ namespace Blazor.AutoGen.Generator
                             if (maxCount <= 0) throw new ArgumentOutOfRangeException(nameof(maxCount), maxCount, "The maximumCount argument must be a positive number. If a maximum is not required, use the constructor without a maxCount parameter.");
                             _count = initialCount; _max = maxCount;
                         }
-                        private void Check() { if (_gone) throw new ObjectDisposedException("SemaphoreSlim", "The semaphore has been disposed."); }
+                        private void Check() { if (_gone) throw new ObjectDisposedException("System.Threading.SemaphoreSlim"); }
                         public int CurrentCount => _count;
                         public System.Threading.Tasks.Task WaitAsync() => WaitAsync(-1, default);
                         public System.Threading.Tasks.Task WaitAsync(CancellationToken cancellationToken) => WaitAsync(-1, cancellationToken);
@@ -481,9 +583,10 @@ namespace Blazor.AutoGen.Generator
                         {
                             Check();
                             if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout), millisecondsTimeout, "The timeout must represent a value between -1 and Int32.MaxValue, inclusive.");
-                            return Wait(millisecondsTimeout, cancellationToken);
+                            return Waits(millisecondsTimeout, cancellationToken);
                         }
-                        private async System.Threading.Tasks.Task<bool> Wait(int wait, CancellationToken cancellationToken)
+                        public bool Wait(int millisecondsTimeout) { Check(); if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout), millisecondsTimeout, "The timeout must represent a value between -1 and Int32.MaxValue, inclusive."); if (_count > 0) { _count--; return true; } if (millisecondsTimeout == 0) return false; throw new PlatformNotSupportedException("Cannot wait on monitors on this runtime."); }
+                        private async System.Threading.Tasks.Task<bool> Waits(int wait, CancellationToken cancellationToken)
                         {
                             if (cancellationToken.IsCancellationRequested) throw new System.Threading.Tasks.TaskCanceledException();
                             if (_count > 0) { _count--; return true; }
@@ -528,7 +631,7 @@ namespace Blazor.AutoGen.Generator
                         public async System.Threading.Tasks.ValueTask<bool> WaitForNextTickAsync(CancellationToken cancellationToken = default)
                         {
                             if (_waiting) throw new InvalidOperationException("Operation is not valid due to the current state of the object.");
-                            cancellationToken.ThrowIfCancellationRequested();
+                            if (cancellationToken.IsCancellationRequested) throw new System.Threading.Tasks.TaskCanceledException();
                             if (_gone) return false;
                             _waiting = true;
                             try
@@ -543,6 +646,7 @@ namespace Blazor.AutoGen.Generator
                                 }
                             }
                             catch (OperationCanceledException) when (_gone) { return false; }
+                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw new OperationCanceledException(); }
                             finally { _waiting = false; }
                         }
                         public void Dispose() { if (_gone) return; _gone = true; _end.Cancel(); }
@@ -562,7 +666,7 @@ namespace Blazor.AutoGen.Generator
                         {
                             ArgumentNullException.ThrowIfNull(uriString);
                             _given = uriString;
-                            if (Read(uriString, uriKind) is { } wrong) throw new UriFormatException("Invalid URI: " + wrong);
+                            if (Read(uriString, uriKind) is { } wrong) throw new UriFormatException((wrong.StartsWith("A relative", StringComparison.Ordinal) ? "" : "Invalid URI: ") + wrong);
                         }
                         public Uri(Uri baseUri, string? relativeUri) : this(Joined(baseUri, relativeUri), UriKind.Absolute) { }
                         public Uri(Uri baseUri, Uri relativeUri) : this(Joined(baseUri, relativeUri.OriginalString), UriKind.Absolute) { }
@@ -593,6 +697,8 @@ namespace Blazor.AutoGen.Generator
                         private static string Trimmed(string s) => s.Trim(' ', '\t', '\r', '\n');
                         private string? Read(string given, UriKind kind)
                         {
+                            // (//host/x is one of a path's, unless asked for as a whole one: a file on that host.)
+                            if (kind != UriKind.Absolute && given.StartsWith('/')) return null;
                             var wrong = Whole(given);
                             if (kind == UriKind.Absolute) return wrong;
                             if (wrong == null) return kind == UriKind.Relative ? "A relative URI cannot be created because the 'uriString' parameter represents an absolute URI." : null;
@@ -606,20 +712,20 @@ namespace Blazor.AutoGen.Generator
                             var s = Trimmed(given);
                             if (given.Length == 0) return "The URI is empty.";
                             var end = SchemeEnd(s);
-                            if (end == 1 || s.Length > 1 && s[0] is '/' or '\\' && s[1] is '/' or '\\') return Files();
+                            if (end == 1 || s.Length > 1 && s[0] is '/' or '\\' && s[1] is '/' or '\\') return Files(s, false);
                             if (end <= 0) return s.IndexOf(':') > 0 ? "The URI scheme is not valid." : "The format of the URI could not be determined.";
                             _scheme = s.Substring(0, end).ToLowerInvariant();
-                            if (_scheme == "file") return Files();
+                            if (_scheme == "file") return Files(s.Substring(end + 1), true);
                             var known = DefaultPort(_scheme) >= 0;
                             var rest = s.Substring(end + 1);
-                            if (known) { var stop = rest.IndexOfAny(new[] { '?', '#' }); rest = stop < 0 ? rest.Replace('\\', '/') : rest.Substring(0, stop).Replace('\\', '/') + rest.Substring(stop); }
-                            if (rest.StartsWith("//", StringComparison.Ordinal))
+                            if (rest.StartsWith("//", StringComparison.Ordinal) || known && rest.Length > 1 && rest[0] is '/' or '\\' && rest[1] is '/' or '\\')
                             {
                                 _slashes = true;
-                                var from = 2; if (known) while (from < rest.Length && rest[from] == '/') from++;
+                                var from = 2; if (known && from < rest.Length && rest[from] is '/' or '\\') return "The hostname could not be parsed.";
                                 var stop = from; while (stop < rest.Length && rest[stop] is not ('/' or '?' or '#')) stop++;
                                 if (ReadAuthority(rest.Substring(from, stop - from), known) is { } wrong) return wrong;
                                 rest = rest.Substring(stop);
+                                if (known) { stop = rest.IndexOfAny(new[] { '?', '#' }); rest = stop < 0 ? rest.Replace('\\', '/') : rest.Substring(0, stop).Replace('\\', '/') + rest.Substring(stop); }
                             }
                             else if (known) return "The Authority/Host could not be parsed.";
                             var seen = "";
@@ -636,7 +742,37 @@ namespace Blazor.AutoGen.Generator
                             _absolute = true;
                             return null;
                         }
-                        private static string? Files() => throw new NotSupportedException("A file's path as a Uri isn't supported in the browser.");
+                        // C:\\a\\b.txt, \\\\server\\share, and file:///C:/a: as on Windows.
+                        private string? Files(string s, bool said)
+                        {
+                            var tail = "";
+                            if (said)
+                            {
+                                var hash = s.IndexOf('#'); if (hash >= 0) { _fragment = Escaped(s.Substring(hash)); tail = Shown(Sound(s.Substring(hash))); s = s.Substring(0, hash); }
+                                var ask = s.IndexOf('?'); if (ask >= 0) { _query = Escaped(s.Substring(ask)); tail = Shown(Sound(s.Substring(ask))) + tail; s = s.Substring(0, ask); }
+                            }
+                            else s = s.Replace("%", "%25").Replace("#", "%23").Replace("?", "%3F");
+                            s = s.Replace('\\', '/');
+                            var from = 0; while (from < s.Length && s[from] == '/') from++;
+                            var disk = from + 1 < s.Length && Letter(s[from]) && s[from + 1] is ':' or '|';
+                            if (disk && (from + 2 >= s.Length ? !said : s[from + 2] != '/')) return said || from + 2 < s.Length ? "A Dos path must be rooted, for example, 'c:\\\\'." : "The format of the URI could not be determined.";
+                            string path;
+                            if (disk) { path = Sound(s.Substring(from + 2)); var drive = s[from] + ":"; _path = drive + Compressed(Escaped(path)); path = "/" + drive + Compressed(path); }
+                            else if ((from is 2 or > 3) && s.Length > from)
+                            {
+                                var stop = s.IndexOf('/', from); if (stop < 0) stop = s.Length;
+                                var host = s.Substring(from, stop - from);
+                                if (host.Length == 0 || host.Contains(':') || host.Contains('@') || !Named(host, false)) return "The hostname could not be parsed.";
+                                path = Compressed(Sound(s.Substring(stop))); _path = Compressed(Escaped(s.Substring(stop)));
+                            }
+                            else if (said && from == 3) { path = Compressed(Sound(s.Substring(from - 1))); _path = Compressed(Escaped(s.Substring(from - 1))); }
+                            else if (said && from == 2 && s.Length == 2) _path = path = "/";
+                            else if (!said && from == s.Length) return "The format of the URI could not be determined.";
+                            else return said && from < 2 ? "The Authority/Host could not be parsed." : "The hostname could not be parsed.";
+                            _scheme = "file"; _slashes = true; _absolute = true; if (_host.Length == 0) _kind = UriHostNameType.Basic;
+                            _seen = Shown(path) + tail;
+                            return null;
+                        }
                         private string? ReadAuthority(string s, bool known)
                         {
                             var at = s.IndexOf('@');
@@ -669,12 +805,12 @@ namespace Blazor.AutoGen.Generator
                         }
                         private bool Named(string host, bool known)
                         {
-                            foreach (var c in host) if (c >= 128) throw new NotSupportedException("A host name with letters beyond ASCII isn't supported in the browser; write its xn-- form.");
+                            foreach (var c in host) if (c >= 128 && !char.IsLetterOrDigit(c)) throw new NotSupportedException("A host name with signs beyond ASCII that aren't letters isn't supported in the browser; write its xn-- form.");
                             var parts = host.Split('.');
                             if ((known ? parts.Length <= 4 : parts.Length == 4) && Address(parts) is { } four) { _host = four; _kind = UriHostNameType.IPv4; return true; }
                             _host = host.ToLowerInvariant(); _kind = UriHostNameType.Dns;
                             var size = parts.Length - (parts.Length > 1 && parts[parts.Length - 1].Length == 0 ? 1 : 0); var dns = true;
-                            for (var i = 0; i < size; i++) dns = dns && parts[i].Length is > 0 and < 64 && parts[i].All(c => Letter(c) || Number(c) || c is '-' or '_') && (Letter(parts[i][0]) || Number(parts[i][0]));
+                            for (var i = 0; i < size; i++) dns = dns && parts[i].Length is > 0 and < 64 && parts[i].All(c => Letter(c) || Number(c) || c is '-' or '_' || c >= 128) && (Letter(parts[i][0]) || Number(parts[i][0]) || parts[i][0] >= 128);
                             if (dns) return true;
                             foreach (var c in host) if (c <= ' ' || c is '"' or '<' or '>' or '\\' or '^' or '`' or '{' or '|' or '}' or '%' or '[' or ']' or '@') return false;
                             if (host[0] == '.' || known && host.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
@@ -791,27 +927,55 @@ namespace Blazor.AutoGen.Generator
                         public string Scheme => Known()._scheme;
                         public string Host => Known()._host;
                         public string DnsSafeHost => Host.Trim('[', ']');
-                        public string IdnHost => DnsSafeHost;
+                        // (RFC 3492)
+                        private static string Punycode(string host)
+                        {
+                            return string.Join(".", host.Split('.').Select(label =>
+                            {
+                                if (label.All(c => c < 128)) return label;
+                                var points = new List<int>(); for (var i = 0; i < label.Length; i++) { points.Add(char.ConvertToUtf32(label, i)); if (char.IsHighSurrogate(label[i])) i++; }
+                                var made = new string(label.Where(c => c < 128).ToArray()); int plain = made.Length, done = plain, n = 128, delta = 0, bias = 72; if (plain > 0) made += "-";
+                                while (done < points.Count)
+                                {
+                                    var next = points.Where(p => p >= n).Min(); delta += (next - n) * (done + 1); n = next;
+                                    foreach (var p in points)
+                                    {
+                                        if (p < n) delta++;
+                                        if (p != n) continue;
+                                        var q = delta;
+                                        for (var k = 36; ; k += 36) { var t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias; if (q < t) break; made += Digit(t + (q - t) % (36 - t)); q = (q - t) / (36 - t); }
+                                        made += Digit(q);
+                                        delta = done == plain ? delta / 700 : delta / 2; delta += delta / (done + 1); var j = 0; while (delta > 455) { delta /= 35; j += 36; } bias = j + 36 * delta / (delta + 38);
+                                        delta = 0; done++;
+                                    }
+                                    delta++; n++;
+                                }
+                                return "xn--" + made;
+                            }));
+                        }
+                        private static char Digit(int d) => (char)(d < 26 ? 'a' + d : '0' + d - 26);
+                        public string IdnHost => DnsSafeHost.Any(c => c >= 128) ? Punycode(DnsSafeHost) : DnsSafeHost;
                         public int Port => Known()._port;
                         public bool IsDefaultPort => Known()._port == (_scheme == "mailto" ? 25 : DefaultPort(_scheme));
                         public string UserInfo => Known()._user;
                         public string AbsolutePath => Known()._path;
-                        public string LocalPath => UnescapeDataString(Known()._path);
+                        public string LocalPath => Known()._scheme != "file" ? UnescapeDataString(_path) : _host.Length > 0 ? "\\\\" + _host + UnescapeDataString(_path == "/" && !_given.Trim().EndsWith('/') ? "" : _path).Replace('/', '\\') : Disk ? UnescapeDataString(_path).Replace('/', '\\') : UnescapeDataString(_path);
                         public string Query => Known()._query;
                         public string Fragment => Known()._fragment;
                         public string PathAndQuery => Known()._path + _query;
                         public string Authority => Known()._host + (IsDefaultPort ? "" : ":" + _port);
                         public UriHostNameType HostNameType => Known()._kind;
                         public bool IsFile => Known()._scheme == "file";
-                        public bool IsUnc => !Known()._absolute;
+                        public bool IsUnc => Known()._scheme == "file" && _host.Length > 0;
                         public bool IsLoopback => Known()._host is "localhost" or "loopback" or "[::1]" || _kind == UriHostNameType.IPv4 && _host.StartsWith("127.", StringComparison.Ordinal) || _host.Length == 0 && _slashes;
                         private string Start => _scheme + (_slashes ? "://" : ":") + (_user.Length > 0 || _signed ? _user + "@" : "") + (_scheme == "mailto" ? _host : Authority);
-                        public string AbsoluteUri => Known().Start + _path + _query + _fragment;
+                        private bool Disk => _scheme == "file" && _path.Length > 1 && _path[1] == ':';
+                        public string AbsoluteUri => Known().Start + (Disk ? "/" : "") + _path + _query + _fragment;
                         public string[] Segments
                         {
                             get
                             {
-                                var path = AbsolutePath; var made = new List<string>(); var from = 0;
+                                var path = (Disk ? "/" : "") + AbsolutePath; var made = new List<string>(); var from = 0;
                                 while (from < path.Length) { var i = path.IndexOf('/', from); if (i < 0) i = path.Length - 1; made.Add(path.Substring(from, i - from + 1)); from = i + 1; }
                                 return made.ToArray();
                             }
@@ -819,9 +983,9 @@ namespace Blazor.AutoGen.Generator
                         public string GetLeftPart(UriPartial part) => part switch
                         {
                             UriPartial.Scheme => Known()._scheme + (_slashes ? "://" : ":"),
-                            UriPartial.Authority => Known()._slashes ? Start : "",
-                            UriPartial.Path => Known().Start + _path,
-                            UriPartial.Query => Known().Start + _path + _query,
+                            UriPartial.Authority => Known()._slashes && !Disk ? Start : "",
+                            UriPartial.Path => Known().Start + (Disk ? "/" : "") + _path,
+                            UriPartial.Query => Known().Start + (Disk ? "/" : "") + _path + _query,
                             _ => throw new ArgumentException($"The specified value '{part}' is not a valid UriPartial.", nameof(part)),
                         };
                         public override string ToString() => _absolute ? Shown(Start) + _seen : Unicode(_given) ? Shown(_given) : _given;
@@ -841,12 +1005,13 @@ namespace Blazor.AutoGen.Generator
                             var known = DefaultPort(baseUri._scheme) >= 0;
                             if (known) { var stop = s.IndexOfAny(new[] { '?', '#' }); s = stop < 0 ? s.Replace('\\', '/') : s.Substring(0, stop).Replace('\\', '/') + s.Substring(stop); }
                             if (s.StartsWith("//", StringComparison.Ordinal)) return baseUri._scheme + ":" + s;
-                            var start = baseUri.Start;
+                            var start = baseUri.Start + (baseUri.Disk ? "/" : "");
                             if (s.Length == 0) return start + baseUri._path + baseUri._query + baseUri._fragment;
                             if (s[0] == '#') return start + baseUri._path + baseUri._query + s;
                             if (s[0] == '?') return start + baseUri._path + s;
-                            if (s[0] == '/') return start + s;
-                            return start + baseUri._path.Substring(0, baseUri._path.LastIndexOf('/') + 1) + s;
+                            if (s[0] == '/') return start + (baseUri.Disk ? baseUri._path.Substring(0, 2) : "") + s;
+                            var tail = s.IndexOfAny(new[] { '?', '#' }); if (tail < 0) tail = s.Length;
+                            return baseUri.Start + Compressed((baseUri.Disk ? "/" : "") + baseUri._path.Substring(0, baseUri._path.LastIndexOf('/') + 1) + s.Substring(0, tail)) + s.Substring(tail);
                         }
                         public Uri MakeRelativeUri(Uri uri)
                         {
@@ -898,16 +1063,17 @@ namespace Blazor.AutoGen.Generator
                         public int Port { get => _port; set { if (value < -1 || value > 65535) throw new ArgumentOutOfRangeException(nameof(value), value, $"value ('{value}') must be less than or equal to '65535'."); _port = value; } }
                         public string UserName { get; set; } = "";
                         public string Password { get; set; } = "";
-                        [JsTemplate("encodeURI({0}).replace(/%25([0-9a-f][0-9a-f])/gi, \"%$1\")")] private static string Encoded(string path) => throw null!;
+                        [JsTemplate("encodeURI({0}).replace(/%25([0-9a-f][0-9a-f])/gi, \"%$1\")")] private static string EncodedPath(string path) => throw null!;
+                        private static string Encoded(string path) => EncodedPath(path).Replace("?", "%3F").Replace("#", "%23");
                         public string Path { get => _path; set => _path = string.IsNullOrEmpty(value) ? "/" : Encoded(value.Replace('\\', '/')); }
                         public string Query { get => _query; set => _query = string.IsNullOrEmpty(value) ? "" : value[0] == '?' ? value : "?" + value; }
                         public string Fragment { get => _fragment; set => _fragment = string.IsNullOrEmpty(value) ? "" : value[0] == '#' ? value : "#" + value; }
-                        public Uri Uri => new Uri(ToString());
+                        public Uri Uri { get { var made = new Uri(ToString()); Take(made); return made; } }
                         public override string ToString()
                         {
                             if (UserName.Length == 0 && Password.Length != 0) throw new UriFormatException("Invalid URI: The username:password construct is badly formed.");
                             var path = _path.Length > 0 && _path[0] != '/' && _host.Length > 0 ? "/" + _path : _path;
-                            return _scheme + (_scheme.Length > 0 ? _scheme is "mailto" or "data" ? ":" : "://" : "") + UserName + (Password.Length > 0 ? ":" + Password : "") + (UserName.Length > 0 ? "@" : "") + _host + (_port != -1 && _host.Length > 0 ? ":" + _port : "") + path + _query + _fragment;
+                            return _scheme + (_scheme.Length > 0 ? _scheme == "mailto" || _host.Length == 0 && _scheme is not ("http" or "https" or "ws" or "wss" or "ftp" or "file") ? ":" : "://" : "") + UserName + (Password.Length > 0 ? ":" + Password : "") + (UserName.Length > 0 ? "@" : "") + _host + (_port != -1 && _host.Length > 0 ? ":" + _port : "") + path + _query + _fragment;
                         }
                     }
                 }
@@ -1392,6 +1558,7 @@ namespace Blazor.AutoGen.Generator
                         public string? GetString() => _type == JsonTokenType.Null ? null : _type == JsonTokenType.PropertyName ? JsonConverting.Unquoted(_s.Substring(_start, _at - _start)) : Text();
                         public bool GetBoolean() => _type == JsonTokenType.True || (_type == JsonTokenType.False ? false : throw Not(_type, "boolean"));
                         public bool ValueTextEquals(string? text) => _type == JsonTokenType.String || _type == JsonTokenType.PropertyName ? GetString() == (text ?? "") : throw Not(_type, "string");
+                        public bool ValueTextEquals(ReadOnlySpan<byte> utf8Text) => ValueTextEquals(Encoding.UTF8.GetString(utf8Text.ToArray()));
                         public bool ValueTextEquals(ReadOnlySpan<char> text) => ValueTextEquals(text.ToString());
                         public bool TryGetInt16(out short value) => short.TryParse(Number(), CultureInfo.InvariantCulture, out value);
                         public short GetInt16() => TryGetInt16(out var value) ? value : throw Bounds("Int16");
@@ -1411,7 +1578,7 @@ namespace Blazor.AutoGen.Generator
                         public sbyte GetSByte() => TryGetSByte(out var value) ? value : throw Bounds("SByte");
                         public bool TryGetDouble(out double value) => double.TryParse(Number(), CultureInfo.InvariantCulture, out value);
                         public double GetDouble() => TryGetDouble(out var value) ? value : throw Bounds("Double");
-                        public bool TryGetSingle(out float value) => float.TryParse(Number(), CultureInfo.InvariantCulture, out value);
+                        public bool TryGetSingle(out float value) { if (TryGetDouble(out var made)) { value = (float)made; return true; } value = 0; return false; }
                         public float GetSingle() => TryGetSingle(out var value) ? value : throw Bounds("Single");
                         public bool TryGetDecimal(out decimal value) { var text = Number(); try { value = JsonConverting.AsDecimal(text); return true; } catch (Exception) { value = 0; return false; } }
                         public decimal GetDecimal() => TryGetDecimal(out var value) ? value : throw Bounds("Decimal");
@@ -1419,7 +1586,7 @@ namespace Blazor.AutoGen.Generator
                         public DateTime GetDateTime() => TryGetDateTime(out var value) ? value : throw Format("DateTime");
                         public bool TryGetDateTimeOffset(out DateTimeOffset value) { var text = Text(); try { value = JsonConverting.AsOffset(text); return true; } catch (Exception) { value = default; return false; } }
                         public DateTimeOffset GetDateTimeOffset() => TryGetDateTimeOffset(out var value) ? value : throw Format("DateTimeOffset");
-                        public bool TryGetGuid(out Guid value) => Guid.TryParseExact(Text(), "D", out value);
+                        public bool TryGetGuid(out Guid value) { var text = Text(); if (text.Length == 36 && text[8] == '-' && text[0] != ' ' && text[35] != ' ' && Guid.TryParse(text, out value)) return true; value = default; return false; }
                         public Guid GetGuid() => TryGetGuid(out var value) ? value : throw Format("Guid");
                         public bool TryGetBytesFromBase64(out byte[]? value) { var text = Text(); try { value = Convert.FromBase64String(text); return true; } catch (FormatException) { value = null; return false; } }
                         public byte[] GetBytesFromBase64() => TryGetBytesFromBase64(out var value) ? value! : throw new FormatException("Cannot decode JSON text that is not encoded as valid Base64 to bytes.");
@@ -1431,47 +1598,66 @@ namespace Blazor.AutoGen.Generator
                         private string _s = ""; private bool _more; private int _depth;
                         internal Utf8JsonWriter() { }
                         internal string Written => _s;
-                        public int CurrentDepth => _depth;
+                        internal int Depth => _depth;
                         private void Value(string text) { _s += _more ? "," + text : text; _more = true; }
                         private void Start(string open) { _s += _more ? "," + open : open; _more = false; _depth++; }
                         private void End(string close) { _s += close; _more = true; _depth--; }
                         public void WriteStartObject() => Start("{");
                         public void WriteStartObject(string propertyName) { WritePropertyName(propertyName); Start("{"); }
+                        public void WriteStartObject(ReadOnlySpan<byte> utf8PropertyName) => WriteStartObject(Encoding.UTF8.GetString(utf8PropertyName.ToArray()));
                         public void WriteEndObject() => End("}");
                         public void WriteStartArray() => Start("[");
                         public void WriteStartArray(string propertyName) { WritePropertyName(propertyName); Start("["); }
+                        public void WriteStartArray(ReadOnlySpan<byte> utf8PropertyName) => WriteStartArray(Encoding.UTF8.GetString(utf8PropertyName.ToArray()));
                         public void WriteEndArray() => End("]");
                         public void WritePropertyName(string propertyName) { ArgumentNullException.ThrowIfNull(propertyName); Value(JsonConverting.Quoted(propertyName) + ":"); _more = false; }
+                        public void WritePropertyName(ReadOnlySpan<byte> utf8PropertyName) => WritePropertyName(Encoding.UTF8.GetString(utf8PropertyName.ToArray()));
                         public void WriteNullValue() => Value("null");
                         public void WriteNull(string propertyName) { WritePropertyName(propertyName); WriteNullValue(); }
+                        public void WriteNull(ReadOnlySpan<byte> utf8PropertyName) => WriteNull(Encoding.UTF8.GetString(utf8PropertyName.ToArray()));
                         public void WriteBooleanValue(bool value) => Value(value ? "true" : "false");
                         public void WriteBoolean(string propertyName, bool value) { WritePropertyName(propertyName); WriteBooleanValue(value); }
-                        public void WriteBase64StringValue(ReadOnlySpan<byte> bytes) => Value(JsonConverting.Quoted(Convert.ToBase64String(bytes.ToArray())));
+                        public void WriteBoolean(ReadOnlySpan<byte> utf8PropertyName, bool value) => WriteBoolean(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
+                        public void WriteBase64StringValue(ReadOnlySpan<byte> bytes) => Value(JsonConverting.Plus(Convert.ToBase64String(bytes.ToArray())));
                         public void WriteBase64String(string propertyName, ReadOnlySpan<byte> bytes) { WritePropertyName(propertyName); WriteBase64StringValue(bytes); }
+                        public void WriteBase64String(ReadOnlySpan<byte> utf8PropertyName, ReadOnlySpan<byte> bytes) => WriteBase64String(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), bytes);
                         public void WriteNumberValue(int value) => Value(value.ToString(CultureInfo.InvariantCulture));
                         public void WriteNumberValue(long value) => Value(value.ToString(CultureInfo.InvariantCulture));
                         public void WriteNumberValue(uint value) => Value(value.ToString(CultureInfo.InvariantCulture));
                         public void WriteNumberValue(ulong value) => Value(value.ToString(CultureInfo.InvariantCulture));
                         public void WriteNumberValue(decimal value) => Value(value.ToString(CultureInfo.InvariantCulture));
                         public void WriteNumberValue(double value) { if (!double.IsFinite(value)) throw new ArgumentException(".NET number values such as positive and negative infinity cannot be written as valid JSON. To make it work when using 'JsonSerializer', consider specifying 'JsonNumberHandling.AllowNamedFloatingPointLiterals' (see https://learn.microsoft.com/dotnet/api/system.text.json.serialization.jsonnumberhandling)."); Value(value.ToString(CultureInfo.InvariantCulture)); }
-                        public void WriteNumberValue(float value) { if (!float.IsFinite(value)) throw new ArgumentException(".NET number values such as positive and negative infinity cannot be written as valid JSON. To make it work when using 'JsonSerializer', consider specifying 'JsonNumberHandling.AllowNamedFloatingPointLiterals' (see https://learn.microsoft.com/dotnet/api/system.text.json.serialization.jsonnumberhandling)."); Value(value.ToString(CultureInfo.InvariantCulture)); }
+                        public void WriteNumberValue(float value) { if (!double.IsFinite(value)) throw new ArgumentException(".NET number values such as positive and negative infinity cannot be written as valid JSON. To make it work when using 'JsonSerializer', consider specifying 'JsonNumberHandling.AllowNamedFloatingPointLiterals' (see https://learn.microsoft.com/dotnet/api/system.text.json.serialization.jsonnumberhandling)."); Value(value.ToString(CultureInfo.InvariantCulture)); }
                         public void WriteNumber(string propertyName, int value) { WritePropertyName(propertyName); WriteNumberValue(value); }
+                        public void WriteNumber(ReadOnlySpan<byte> utf8PropertyName, int value) => WriteNumber(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void WriteNumber(string propertyName, long value) { WritePropertyName(propertyName); WriteNumberValue(value); }
+                        public void WriteNumber(ReadOnlySpan<byte> utf8PropertyName, long value) => WriteNumber(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void WriteNumber(string propertyName, uint value) { WritePropertyName(propertyName); WriteNumberValue(value); }
+                        public void WriteNumber(ReadOnlySpan<byte> utf8PropertyName, uint value) => WriteNumber(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void WriteNumber(string propertyName, ulong value) { WritePropertyName(propertyName); WriteNumberValue(value); }
+                        public void WriteNumber(ReadOnlySpan<byte> utf8PropertyName, ulong value) => WriteNumber(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void WriteNumber(string propertyName, decimal value) { WritePropertyName(propertyName); WriteNumberValue(value); }
+                        public void WriteNumber(ReadOnlySpan<byte> utf8PropertyName, decimal value) => WriteNumber(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void WriteNumber(string propertyName, double value) { WritePropertyName(propertyName); WriteNumberValue(value); }
+                        public void WriteNumber(ReadOnlySpan<byte> utf8PropertyName, double value) => WriteNumber(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void WriteNumber(string propertyName, float value) { WritePropertyName(propertyName); WriteNumberValue(value); }
+                        public void WriteNumber(ReadOnlySpan<byte> utf8PropertyName, float value) => WriteNumber(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void WriteStringValue(string? value) { Value(value == null ? "null" : JsonConverting.Quoted(value)); }
                         public void WriteString(string propertyName, string? value) { WritePropertyName(propertyName); WriteStringValue(value); }
+                        public void WriteString(ReadOnlySpan<byte> utf8PropertyName, string? value) => WriteString(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void WriteStringValue(ReadOnlySpan<char> value) { Value(JsonConverting.Quoted(value.ToString())); }
                         public void WriteString(string propertyName, ReadOnlySpan<char> value) { WritePropertyName(propertyName); WriteStringValue(value); }
+                        public void WriteString(ReadOnlySpan<byte> utf8PropertyName, ReadOnlySpan<char> value) => WriteString(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
+                        public void WriteStringValue(ReadOnlySpan<byte> utf8Value) => WriteStringValue(Encoding.UTF8.GetString(utf8Value.ToArray()));
                         public void WriteStringValue(DateTime value) { Value(JsonConverting.Quoted(value.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFK", CultureInfo.InvariantCulture))); }
                         public void WriteString(string propertyName, DateTime value) { WritePropertyName(propertyName); WriteStringValue(value); }
-                        public void WriteStringValue(DateTimeOffset value) { Value(JsonConverting.Quoted(value.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFK", CultureInfo.InvariantCulture))); }
+                        public void WriteString(ReadOnlySpan<byte> utf8PropertyName, DateTime value) => WriteString(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
+                        public void WriteStringValue(DateTimeOffset value) { Value(JsonConverting.Plus(value.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFK", CultureInfo.InvariantCulture))); }
                         public void WriteString(string propertyName, DateTimeOffset value) { WritePropertyName(propertyName); WriteStringValue(value); }
+                        public void WriteString(ReadOnlySpan<byte> utf8PropertyName, DateTimeOffset value) => WriteString(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void WriteStringValue(Guid value) { Value(JsonConverting.Quoted(value.ToString())); }
                         public void WriteString(string propertyName, Guid value) { WritePropertyName(propertyName); WriteStringValue(value); }
+                        public void WriteString(ReadOnlySpan<byte> utf8PropertyName, Guid value) => WriteString(Encoding.UTF8.GetString(utf8PropertyName.ToArray()), value);
                         public void Flush() { }
                         public void Dispose() { }
                     }
@@ -1495,10 +1681,11 @@ namespace Blazor.AutoGen.Generator
                         [JsTemplate("$jvDt({0}, \"\", \"\", \"\")")] internal static DateTime AsDate(string text) => throw null!;
                         [JsTemplate("$jvDo({0}, \"\", \"\", \"\")")] internal static DateTimeOffset AsOffset(string text) => throw null!;
                         [JsTemplate("$jvDec({0}, \"\", \"\", \"\")")] internal static decimal AsDecimal(string text) => throw null!;
+                        [JsTemplate("JSON.stringify($jsonPlus({0}))")] internal static string Plus(string text) => throw null!; // (one .NET leaves as it is, where JSON as text writes \\u002B)
                         [JsTemplate("JSON.stringify($wstr({0}))")] internal static string Quoted(string text) => throw null!;
                         [JsTemplate("JSON.parse({0})")] internal static string Unquoted(string text) => throw null!;
                         // (type: what .NET's messages name, the property's; name: the converter's.)
-                        public static T? Read<T>(JsonConverter<T> converter, string text, string path, string type, string name)
+                        public static T? Read<TConverter, T>(TConverter converter, string text, string path, string type, string name) where TConverter : JsonConverter<T>
                         {
                             if (text == "null" && default(T) == null && !converter.HandleNull) return default;
                             var reader = new Utf8JsonReader(text);
@@ -1513,12 +1700,12 @@ namespace Blazor.AutoGen.Generator
                             if ((first == JsonTokenType.StartObject || first == JsonTokenType.StartArray ? !reader.Ended : reader.At != at) || reader.Past) throw new JsonException($"The converter '{name}' read too much or not enough. Path: {path}.");
                             return made;
                         }
-                        public static string Write<T>(JsonConverter<T> converter, T value, string name)
+                        public static string Write<TConverter, T>(TConverter converter, T value, string name) where TConverter : JsonConverter<T>
                         {
                             if (value == null && !converter.HandleNull) return "null";
                             var writer = new Utf8JsonWriter();
                             converter.Write(writer, value, null!);
-                            if (writer.CurrentDepth != 0) throw new JsonException($"The converter '{name}' wrote too much or not enough.");
+                            if (writer.Depth != 0) throw new JsonException($"The converter '{name}' wrote too much or not enough.");
                             return writer.Written;
                         }
                     }

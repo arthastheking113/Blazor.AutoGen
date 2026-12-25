@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -25,19 +26,97 @@ namespace Blazor.AutoGen.Generator
         {
             from = Closed(from);
             if (IsNullable(from)) return "(($a) => $a == null ? null : " + Box("$a", Underlying(from)!) + ")(" + code + ")";
-            var text = from.TypeKind == TypeKind.Interface ? null : TextOf(from).Write;
-            var equality = from.TypeKind == TypeKind.Interface ? default : Equality(from);
+            var (text, key, equality) = Says(from);
             // (What's in another project's code is asked for by an error: see ClientOnly's merging.)
             if ((text is null && from.TypeKind != TypeKind.Interface || equality.Why is not null) && ClientSources.Original(_compilation) is null && from.ContainingAssembly is { } there && !SymbolEqualityComparer.Default.Equals(there, _compilation.Assembly)
                 && IsAppCode((INamedTypeSymbol)from) && there.GetTypeByMetadataName(ClientOnly.CarrierNamespace + "." + ClientSources.TypeName) is not null) return Error(_model.SyntaxTree.GetRoot(_ct), equality.Why ?? TextOf(from).Why!);
-            var key = from.IsReferenceType && !(from is INamedTypeSymbol { IsAnonymousType: true }) && !RecordType(from) && !HasOwnEquals(from) ? "0" : from.TypeKind == TypeKind.Interface ? "undefined"
-                : equality is (var by, null) ? by ?? "$v => $v" : "undefined";
             if (from is INamedTypeSymbol own && IsDto(own) && !own.IsTupleType && (own.IsReferenceType || IsAppCode(own)))
             {
                 NoteMade(own);
+                NoteHeld(own);
                 return "$seen(" + Str(own.IsAnonymousType ? "<>f__AnonymousType" : Tag(own)) + ", " + (own.IsValueType ? Copy(own, code) : code) + ", " + (text ?? "undefined") + ", " + key + ")";
             }
-            return "$box(" + Str(ClrTypeName(from)) + ", " + code + ", " + (text ?? "undefined") + ", " + key + (from is INamedTypeSymbol { EnumUnderlyingType: { } under } ? ", " + Str(ClrTypeName(under)) : "") + ")";
+            NoteHeld(from);
+            // (A library gets a DateOnly, a TimeOnly or a TimeSpan as its JSON's text, see TicksText.)
+            var sent = IsTime(from) && TimeOf(from) is not (Time.DateTime or Time.Offset) ? JsonWrite(from, _model.SyntaxTree.GetRoot(_ct)) : null;
+            return "$box(" + Str(ClrTypeName(from)) + ", " + (IsTuple(from) ? Copy(from, code) : code) + ", " + (text ?? "undefined") + ", " + key
+                + (from is INamedTypeSymbol { EnumUnderlyingType: { } under } ? ", " + Str(ClrTypeName(under)) : sent is not null ? ", undefined, " + sent : "") + ")";
+        }
+
+        // How a type's values are written and compared where they're held as object.
+        private (string? Text, string Key, (string? Key, string? Why) Equality) Says(ITypeSymbol from)
+        {
+            if (from.TypeKind == TypeKind.Interface) return (null, "undefined", default);
+            var equality = Equality(from);
+            // (An Equals(object) of the app's is asked itself: it may find another type equal.)
+            if (from is INamedTypeSymbol own && IsAppCode(own) && IsDto(own) && Bases(own).TakeWhile(b => b.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType)).SelectMany(b => b.GetMembers("Equals")).OfType<IMethodSymbol>()
+                .FirstOrDefault(m => m.IsOverride && m.Parameters.Length == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Object && Handwritten(m)) is { } asks && Source(asks) is { Length: > 0 } code
+                && OwnCall(asks, "$a", new List<string> { "$b" }, code[0].GetSyntax(_ct)) is { } asked)
+                return (TextOf(from).Write, "{ eq: ($a, $b) => " + asked + " }", equality);
+            return (TextOf(from).Write, from.IsReferenceType && !(from is INamedTypeSymbol { IsAnonymousType: true }) && !RecordType(from) && !HasOwnEquals(from) ? "0" : equality is (var by, null) ? by ?? "$v => $v" : "undefined", equality);
+        }
+
+        // The types whose values are held as object here, by the names they say: JSON of an object writes each by its own type. And
+        // those held so without a conversion of each (a List<Order> as an IReadOnlyList<object>), whose objects are made saying their type.
+        // Whether what's translated depended on them, as with _made: it's translated again then.
+        private Dictionary<string, ITypeSymbol> _boxed = new(StringComparer.Ordinal);
+        private Dictionary<string, ITypeSymbol> _varied = new(StringComparer.Ordinal);
+        private bool _askedHeld;
+
+        private void NoteHeld(ITypeSymbol t)
+        {
+            if (t is INamedTypeSymbol { IsTupleType: false, IsAnonymousType: false } own && (IsAppCode(own) && IsDto(own) && own.TypeKind != TypeKind.Interface || own.TypeKind == TypeKind.Enum && (StringEnumType(own) || ConverterOf(own) is not null)) && !Open(own))
+                _boxed[own.TypeKind == TypeKind.Enum ? ClrTypeName(own) : Tag(own)] = own;
+        }
+
+        // The types of the app's that a conversion makes object of without converting each: IEnumerable<Order> to IEnumerable<object>,
+        // Func<Order> to Func<object>, Action<object> to Action<Order>, or a method to such a delegate.
+        private void Varied(ITypeSymbol? from, IMethodSymbol? method, ITypeSymbol? to, HashSet<ITypeSymbol> found, int depth = 0)
+        {
+            if (to is not INamedTypeSymbol { IsGenericType: true } || depth > 6) return;
+            to = Closed(to);
+            from = from is null ? null : Closed(from);
+            if (SymbolEqualityComparer.Default.Equals(from, to)) return;
+            void Pair(ITypeSymbol a, ITypeSymbol b)
+            {
+                (a, b) = (Closed(a), Closed(b));
+                if (SymbolEqualityComparer.Default.Equals(a, b)) return;
+                if (a.IsReferenceType && Held(a, b)) found.Add(a); else Varied(a, null, b, found, depth + 1);
+            }
+            if (to is INamedTypeSymbol { DelegateInvokeMethod: { } invoke })
+            {
+                if ((method ?? (from as INamedTypeSymbol)?.DelegateInvokeMethod) is not { } given) return;
+                if (method is not null) given = Closed(given);
+                foreach (var (a, b) in invoke.Parameters.Zip(given.Parameters, (a, b) => (a, b))) Pair(a.Type, b.Type);
+                if (!invoke.ReturnsVoid && !given.ReturnsVoid) Pair(given.ReturnType, invoke.ReturnType);
+            }
+            else if (from is not null && to is INamedTypeSymbol { TypeKind: TypeKind.Interface, Name: not ("IComparer" or "IEqualityComparer" or "IComparable" or "IEquatable") } wanted && wanted.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None))
+                foreach (var one in from.AllInterfaces.Concat(from is INamedTypeSymbol self ? new[] { self } : Array.Empty<INamedTypeSymbol>()).Where(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, wanted.OriginalDefinition)))
+                    for (var i = 0; i < one.TypeArguments.Length; i++)
+                        if (one.OriginalDefinition.TypeParameters[i].Variance == VarianceKind.Out) Pair(one.TypeArguments[i], wanted.TypeArguments[i]);
+                        else if (one.OriginalDefinition.TypeParameters[i].Variance == VarianceKind.In) Pair(wanted.TypeArguments[i], one.TypeArguments[i]);
+        }
+
+        // An expression whose objects are held as object from here on: how they're written and compared is told, by the types they say.
+        private string AsVaried(ExpressionSyntax e, TypeInfo info, Func<string> code)
+        {
+            if (info.ConvertedType is not INamedTypeSymbol { IsGenericType: true, TypeKind: TypeKind.Interface or TypeKind.Delegate } to || e is AnonymousFunctionExpressionSyntax) return code();
+            var found = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            Varied(info.Type, info.Type is null && to.TypeKind == TypeKind.Delegate ? _model.GetSymbolInfo(e, _ct).Symbol as IMethodSymbol : null, to, found);
+            return found.Count == 0 ? code() : Told(found, code());
+        }
+
+        private string Told(IEnumerable<ITypeSymbol> types, string code)
+        {
+            var kinds = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var t in types.OfType<INamedTypeSymbol>().Where(t => !t.IsAnonymousType).SelectMany(t => (t.TypeKind == TypeKind.Interface ? Tagged(t) : Tagged(t).Append(t)).Where(x => !x.IsAbstract && x.TypeKind != TypeKind.Interface)))
+            {
+                NoteHeld(t);
+                _varied[Tag(t)] = t;
+                var (text, key, _) = Says(t);
+                kinds[Tag(t)] = "[" + (text ?? "undefined") + ", " + key + "]";
+            }
+            return kinds.Count == 0 ? code : "$know({ " + string.Join(", ", kinds.Select(k => Str(k.Key) + ": " + k.Value)) + " }, " + code + ")";
         }
 
         // The value of a box known to be of this type (a nullable one: of the type under it).
@@ -70,14 +149,14 @@ namespace Blazor.AutoGen.Generator
         private bool AsItIs(ExpressionSyntax e)
         {
             e = Outermost(e);
-            if (e.Parent is BinaryExpressionSyntax or InterpolationSyntax || e.Parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.AddAssignmentExpression } adds && adds.Right == e) return true;
+            if (e.Parent is BinaryExpressionSyntax { RawKind: not (int)SyntaxKind.CoalesceExpression } or InterpolationSyntax || e.Parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.AddAssignmentExpression } adds && adds.Right == e) return true;
             // (string.Format(f, new object[] { a, b }): written out like string.Format(f, a, b).)
             if (e.Parent is InitializerExpressionSyntax { Parent: ArrayCreationExpressionSyntax { Parent: ArgumentSyntax list } } && list.Parent?.Parent is InvocationExpressionSyntax formats
                 && (_model.GetSymbolInfo(formats, _ct).Symbol as IMethodSymbol) is { Name: "Format" or "AppendFormat" } f && !IsAppCode(f.ContainingType)) return true;
             if (e.Parent is not ArgumentSyntax argument || _model.GetOperation(argument, _ct) is var operation && (operation as IArgumentOperation)?.Parameter is not { } p
                 && (argument.Parent?.Parent is not ExpressionSyntax call || (_model.GetSymbolInfo(call, _ct).Symbol as IMethodSymbol)?.Parameters.LastOrDefault() is not { IsParams: true } rest || (p = rest) is null)) return false;
             return p.Name != "state" && p.ContainingSymbol is IMethodSymbol m && (IsObject(p.OriginalDefinition.Type) || p.IsParams && ((p.OriginalDefinition.Type as IArrayTypeSymbol)?.ElementType ?? (p.OriginalDefinition.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault()) is { } item && IsObject(item))
-                && (!IsAppCode(m.ContainingType) || IsBrowserType(m.ContainingType)) && !WrittenAgain(m.ContainingType) && StandIn(m) is null;
+                && m.MethodKind != MethodKind.DelegateInvoke && (!IsAppCode(m.ContainingType) || IsBrowserType(m.ContainingType) || Attribute(m.OriginalDefinition, TemplateAttributeName) is not null) && !WrittenAgain(m.ContainingType) && StandIn(m) is null;
         }
     }
 }

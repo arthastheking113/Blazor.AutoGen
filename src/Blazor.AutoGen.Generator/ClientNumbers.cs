@@ -299,7 +299,7 @@ namespace Blazor.AutoGen.Generator
                         public static Int128 Parse(string s, IFormatProvider? provider) => Parse(s);
                         public static bool TryParse(string? s, out Int128 result) { if (s != null && Clean(s) is { } text && Same(Cut(Digits(text)), Digits(text))) { result = Of(Digits(text)); return true; } result = Of(0L); return false; }
                         public static Int128 operator /(Int128 left, Int128 right) { if (Same(right._v, 0L)) throw new DivideByZeroException(); return Sure(Over(left._v, right._v)); }
-                        public static Int128 operator %(Int128 left, Int128 right) { if (Same(right._v, 0L)) throw new DivideByZeroException(); return Of(Rest(left._v, right._v)); }
+                        public static Int128 operator %(Int128 left, Int128 right) { if (Same(right._v, 0L)) throw new DivideByZeroException(); if (Same(right._v, -1L)) Sure(Over(left._v, right._v)); return Of(Rest(left._v, right._v)); }
                         public static Int128 operator &(Int128 left, Int128 right) => Of(And(left._v, right._v));
                         public static Int128 operator |(Int128 left, Int128 right) => Of(Or(left._v, right._v));
                         public static Int128 operator ^(Int128 left, Int128 right) => Of(Xor(left._v, right._v));
@@ -396,6 +396,7 @@ namespace Blazor.AutoGen.Generator
                             return Of(Whole(Math.Truncate(value)));
                         }
                         public static explicit operator Int128(float value) => (Int128)(double)value;
+                        public static explicit operator checked Int128(float value) => checked((Int128)(double)value);
                         public static explicit operator Int128(decimal value) => Of(Digits(decimal.Truncate(value).ToString("F0", System.Globalization.CultureInfo.InvariantCulture)));
                         public static explicit operator double(Int128 value) => Real(value._v);
                         [JsTemplate("Math.fround(Number({0}))")] private static float Single(long value) => throw null!;
@@ -570,11 +571,12 @@ namespace Blazor.AutoGen.Generator
                         }
                         public static explicit operator checked UInt128(double value)
                         {
-                            if (!(value > -1.0 ) || value >= 3.402823669209385e+38) throw new OverflowException("Arithmetic operation resulted in an overflow.");
+                            if (!(value >= 0.0) || value >= 3.402823669209385e+38) throw new OverflowException("Arithmetic operation resulted in an overflow.");
                             return Of(Whole(Math.Truncate(value)));
                         }
                         public static explicit operator UInt128(float value) => (UInt128)(double)value;
-                        public static explicit operator UInt128(decimal value) => Of(Digits(decimal.Truncate(value).ToString("F0", System.Globalization.CultureInfo.InvariantCulture)));
+                        public static explicit operator checked UInt128(float value) => checked((UInt128)(double)value);
+                        public static explicit operator UInt128(decimal value) => value <= -1m ? throw new OverflowException("Arithmetic operation resulted in an overflow.") : Of(Digits(decimal.Truncate(value).ToString("F0", System.Globalization.CultureInfo.InvariantCulture)));
                         public static explicit operator double(UInt128 value) => Real(value._v);
                         [JsTemplate("Math.fround(Number({0}))")] private static float Single(long value) => throw null!;
                         public static explicit operator float(UInt128 value) => Single(value._v);
@@ -642,7 +644,17 @@ namespace Blazor.AutoGen.Generator
                         public static int Sign(Half value) => Math.Sign(value._v);
                         public int CompareTo(Half other) => _v.CompareTo(other._v);
                         int IComparable.CompareTo(object? obj) => throw new NotSupportedException();
-                        public override int GetHashCode() => _v.GetHashCode();
+                        // (Its 16 bits.)
+                        public override int GetHashCode()
+                        {
+                            if (double.IsNaN(_v)) return 0x7c00;
+                            var a = Math.Abs(_v); var sign = _v < 0 ? 0x8000 : 0; var e = 0;
+                            if (a == 0) return 0;
+                            if (double.IsInfinity(a)) return sign + 0x7c00;
+                            while (a >= 2) { a /= 2; e++; }
+                            while (a < 1 && e > -14) { a *= 2; e--; }
+                            return sign + (a < 1 ? (int)(a * 1024) : (e + 15) * 1024 + (int)(a * 1024) - 1024);
+                        }
                         public bool Equals(Half other) => _v == other._v || double.IsNaN(_v) && double.IsNaN(other._v);
                         public static explicit operator Half(double value) => Of(value);
                         public static explicit operator Half(float value) => Of(value);
@@ -658,12 +670,22 @@ namespace Blazor.AutoGen.Generator
                         public static implicit operator float(Half value) => value._v;
                         public static implicit operator double(Half value) => value._v;
                         public static explicit operator int(Half value) => (int)value._v;
+                        public static explicit operator checked int(Half value) => checked((int)value._v);
+                        public static explicit operator checked long(Half value) => checked((long)value._v);
+                        public static explicit operator checked byte(Half value) => checked((byte)value._v);
+                        public static explicit operator checked sbyte(Half value) => checked((sbyte)value._v);
+                        public static explicit operator checked short(Half value) => checked((short)value._v);
+                        public static explicit operator checked ushort(Half value) => checked((ushort)value._v);
+                        public static explicit operator checked uint(Half value) => checked((uint)value._v);
+                        public static explicit operator checked ulong(Half value) => checked((ulong)value._v);
+                        public static explicit operator checked char(Half value) => checked((char)value._v);
                         public static explicit operator long(Half value) => (long)value._v;
                         public static explicit operator byte(Half value) => (byte)value._v;
                         public static explicit operator sbyte(Half value) => (sbyte)value._v;
                         public static explicit operator short(Half value) => (short)value._v;
                         public static explicit operator ushort(Half value) => (ushort)value._v;
                         public static explicit operator uint(Half value) => (uint)value._v;
+                        public static explicit operator ulong(Half value) => (ulong)value._v;
                         public static explicit operator char(Half value) => (char)value._v;
                         public static explicit operator decimal(Half value) => (decimal)value._v;
                         [JsTemplate("Number({0})")] private static double Read(string text) => throw null!;

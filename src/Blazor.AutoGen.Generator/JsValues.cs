@@ -92,6 +92,10 @@ namespace Blazor.AutoGen.Generator
             if (t.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64) return "(($v) => $v == null ? 0 : Number(BigInt.asIntN(32, $v ^ $v >> 32n)))(" + code + ")";
             if (IsFloat(t)) return "(($v) => $v == null ? 0 : new Int32Array(new Float32Array([$v === 0 ? 0 : $v]).buffer)[0])(" + code + ")";
             if (t.TypeKind == TypeKind.Enum) return "$hc(" + code + ")";
+            // (Their ticks, and what a decimal and a Guid are in memory: an immutable set or dictionary keeps them in this order.)
+            if (IsTime(t)) return "$hcTime(" + code + ")";
+            if (IsDecimalType(t)) return "$hcDec(" + code + ")";
+            if (ClrTypeName(t) == "System.Guid") return "$hcGuid(" + code + ")";
             var (key, why) = Equality(type);
             if (why is not null && !Untyped(t)) return Error(node, why);
             if (OwnEquality(type) is { Key: not null } && t is INamedTypeSymbol own && Bases(own).SelectMany(b => b.GetMembers("GetHashCode")).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsOverride && Handwritten(m)) is { } mine)
@@ -180,6 +184,7 @@ namespace Blazor.AutoGen.Generator
             if (making.TryGetValue(id, out var known)) return known;
             if (making.Depth > 30) { why = $"'{type.ToDisplayString().Split('<')[0]}' holds types of itself without end"; return "0"; }
             // A record others derive from: its own type's name, and what that type compares.
+            if (!exact && type is INamedTypeSymbol { IsRecord: true, TypeKind: TypeKind.Class, IsAnonymousType: false } root) NoteKinds(root, Tagged(root));
             if (!exact && type is INamedTypeSymbol { IsRecord: true, TypeKind: TypeKind.Class } family && Below(family, _ => true))
             {
                 var each = making.Start(id, "$k");
@@ -189,7 +194,7 @@ namespace Blazor.AutoGen.Generator
                     table.Add(Str(Tag(one)) + ": " + KeyCode(one, making, out why, exact: true));
                     if (why is not null) return "0";
                 }
-                return making.End(each, "$v == null ? null : $vk($v[$ty], $virtual({ " + string.Join(", ", table) + " }, $v))");
+                return making.End(each, "$v == null ? null : $vk($v[$ty]" + (family.IsAbstract ? "" : " ?? " + Str(Tag(family))) + ", $virtual({ " + string.Join(", ", table) + " }, $v))");
             }
             if (!IsTuple(type) && Underlying(type) is INamedTypeSymbol { IsAnonymousType: false } named && RecordedScript(named, EqualityRecordKey) is { } recorded)
             {
@@ -348,6 +353,7 @@ namespace Blazor.AutoGen.Generator
             if (t is INamedTypeSymbol { IsAnonymousType: true } a)
                 return Written("{ ", a.GetMembers().OfType<IPropertySymbol>().Select(p => (p.Name + " = ", p.Type, Access(p))), " }", out why);
             // An object of a type others derive from (or an interface's) says which it is, and writes itself as that one does.
+            if (!exact && t is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface, IsAnonymousType: false } root && IsAppCode(root)) NoteKinds(root, Tagged(root), "ToString");
             if (!exact && CanOwn && t is INamedTypeSymbol { IsAnonymousType: false } family && IsAppCode(family) && (family.TypeKind == TypeKind.Interface || IsDto(family) && Below(family, _ => true)))
             {
                 var table = new List<string>();
@@ -639,6 +645,9 @@ namespace Blazor.AutoGen.Generator
             // Equals of the app's own.
             if (symbol.Name == "Equals" && symbol.Parameters.Length == 1 && IsAppCode(symbol.ContainingType) && CanOwn && Handwritten(symbol)) return null;
             string Self() => type.IsValueType ? call.Self : "$self(" + call.Self + ")"; // null.ToString() throws
+            // 5.Equals(value), of what's held as object.
+            if (symbol.Name == "Equals" && symbol.Parameters.Length == 1 && symbol.Parameters[0].Type.SpecialType == SpecialType.System_Object && !IsNullable(type) && call.Argument is { } held && IsObject(TypeOf(held)) && (type.IsValueType || IsString(type) || RecordType(type)))
+                return "$oeq(" + (Held(type, _compilation.ObjectType) ? Box(Self(), type) : Self()) + ", " + Expr(held) + ")";
             if (symbol.Name == "ToString" && symbol.Parameters.Length == 0 && !IsException(type)
                 && (ByMembers(type) || Underlying(type)!.TypeKind == TypeKind.Enum || type is INamedTypeSymbol { TypeKind: TypeKind.Class } app && IsAppCode(app) && IsDto(app)))
             {
