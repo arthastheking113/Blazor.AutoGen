@@ -1840,6 +1840,7 @@ compiles runs:
 * **Waiting for a task without `await`:** `Wait()`, or `Result` of one that hasn't finished, throws a `PlatformNotSupportedException`, as in .NET in the browser:
   its one thread would never get to finish the task.
 * **`DateTime.Parse` without a format** takes texts in many forms; `ParseExact` says which (with `DateTimeStyles.None`).
+* **A path as an absolute `Uri`:** `Uri.TryCreate("/a/b", UriKind.Absolute, ...)` is false, as on Windows; .NET on Linux takes it for a file's.
 * **A currency:** a browser's language doesn't say its currency, so `C` is for the invariant culture; write `$"${price:N2}"`.
 * **Statements and types:** a `goto` to a label within a `switch` section, generic methods called with an anonymous type, an array used as an array of its base
   type.

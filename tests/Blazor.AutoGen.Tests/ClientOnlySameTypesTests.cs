@@ -2014,6 +2014,14 @@ public sealed partial class ClientOnlySameTests
         """)]
     public void Big_numbers_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Big_numbersTypes, body);
 
+    // A path alone is no absolute address, whatever .NET runs the build: on Linux it takes one for a file's (so there's nothing to compare with).
+    [Fact]
+    public void A_path_alone_isnt_an_absolute_address()
+    {
+        var (js, _) = Run(Head + Class("L(\"\" + Uri.TryCreate(\"/a/b\", UriKind.Absolute, out var u) + (u == null) + Uri.TryCreate(\"/a/b\", UriKind.Relative, out _) + new Uri(\"/a/b\", UriKind.RelativeOrAbsolute).IsAbsoluteUri);"));
+        Assert.Contains("FalseTrueTrueFalse", Call(js, "BlazorAutoGen['C'].Run()").ToString());
+    }
+
     // Uri and UriBuilder.
     private const string AddressesTypes = """
         public class Zz;
@@ -2024,7 +2032,7 @@ public sealed partial class ClientOnlySameTests
         var all = new[] { "https://Example.com:8080/a/b%20c/d.html?q=1&x=%41#frag", "http://example.com", "http://example.com/", "https://example.com:443/x", "http://user:pw@host/p", "HTTP://EXAMPLE.COM/A/../B/./C", "https://example.com/a b?c d#e f", "https://example.com/\u00e9?\u00fc=\u00df", "https://example.com//a//b", "https://example.com/a?b=/../c", "https://example.com/%7Euser/%zz", "https://example.com?x=1", "https://example.com#top", "https://127.0.0.1:5001/x", "http://[::1]:80/a", "ftp://files.example.com/x;type=a", "https://example.com/a\\b", "https://example.com/{id}/|/^/`/\"<>", "https://localhost:7001/", "https://a.b.c.example.com/x/y/", "ws://example.com/s", "https://example.com:0/", "https://example.com/a%2Fb%2fc", "https://example.com/..", "https://example.com/a/..", "https://example.com/a/../../b", "  https://example.com/x  ", "https://example.com/'()*!~$&+,;=:@", "https://example.com/[x]?[y]", "https://example.com:65535/a" }; foreach (var s in all) { var u = new Uri(s); L(s); L($" {u.Scheme} {u.Host} {u.Port} {u.IsDefaultPort} {u.AbsolutePath} {u.Query} {u.Fragment} {u.PathAndQuery} {u.Authority} {u.UserInfo} {u.IsLoopback} {u.IsFile} {u.HostNameType}"); L(" " + u.AbsoluteUri); L(" " + u.ToString()); L(" " + string.Join("|", u.Segments)); L(" " + u.OriginalString + " " + u.GetLeftPart(UriPartial.Authority) + " " + u.GetLeftPart(UriPartial.Path) + " " + u.GetLeftPart(UriPartial.Query) + " " + u.GetLeftPart(UriPartial.Scheme)); };
         """)]
     [InlineData("bad", """
-        foreach (var s in new[] { "", " ", "x", "/a/b", "a/b?c#d", "http:", "http://", "http://?", "https://example.com:x/", "https://exa mple.com/", "http://:80/", "https://example.com:99999/", "1http://a", "http://a_b.com/", "https://-a.com/", "https://a..b/", "?q=1", "#f", "../x" }) { L(s + " " + Uri.TryCreate(s, UriKind.Absolute, out var u) + " " + Uri.TryCreate(s, UriKind.Relative, out var v) + " " + Uri.TryCreate(s, UriKind.RelativeOrAbsolute, out var w) + " " + (w == null ? "-" : w.IsAbsoluteUri + " " + w)); try { L(new Uri(s).ToString()); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } try { new Uri(null!); } catch (Exception e) { L(e.Message); } try { L(new Uri("a/b", UriKind.Relative).Host); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); };
+        foreach (var s in new[] { "", " ", "x", "a/b?c#d", "http:", "http://", "http://?", "https://example.com:x/", "https://exa mple.com/", "http://:80/", "https://example.com:99999/", "1http://a", "http://a_b.com/", "https://-a.com/", "https://a..b/", "?q=1", "#f", "../x" }) { L(s + " " + Uri.TryCreate(s, UriKind.Absolute, out var u) + " " + Uri.TryCreate(s, UriKind.Relative, out var v) + " " + Uri.TryCreate(s, UriKind.RelativeOrAbsolute, out var w) + " " + (w == null ? "-" : w.IsAbsoluteUri + " " + w)); try { L(new Uri(s).ToString()); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); } } try { new Uri(null!); } catch (Exception e) { L(e.Message); } try { L(new Uri("a/b", UriKind.Relative).Host); } catch (Exception e) { L(e.GetType().Name + ": " + e.Message); };
         """)]
     [InlineData("rel", """
         var b = new Uri("https://example.com/a/b/c?d=1#e"); foreach (var r in new[] { "x", "./x", "../x", "/x", "//other.com/x", "?q", "#f", "", "../../../x", "x/../y", "http://z.com/", "x?y=1#z", ".", "..", "mailto:a@b.c", "a b", "x/." }) { L(r + " -> " + new Uri(b, r)); L(Uri.TryCreate(b, r, out var t) + " " + t!.AbsoluteUri); L(b.MakeRelativeUri(new Uri(b, r)).ToString()); } L("" + b.IsBaseOf(new Uri("https://example.com/a/b/z")) + b.IsBaseOf(new Uri("https://example.com/a/z")) + new Uri("https://example.com/a/").IsBaseOf(new Uri("https://example.com/a/z/q")));
