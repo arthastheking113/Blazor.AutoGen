@@ -77,7 +77,7 @@ namespace Blazor.AutoGen.Generator
             const $wide = /[\u3000-\u30ff\uff00-\uffee]/;
             const $cmp = (a, b, how) => how & 1 && ($wide.test(a) || $wide.test(b)) ? $kana(a, b, how) : $coll(how).compare(a, b);
             // (To .NET a katakana letter is one of its own, after its hiragana, and a wide or narrow letter after the usual one.)
-            const $folds = s => (s.match(/[^][\p{M}\uff9e\uff9f]*/gu) ?? []).map(x => { const y = x.normalize("NFKC"), z = y.replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 96)); return [z, (y !== z) + (y !== x.normalize("NFC") && /^[\uff00-\uffee]/.test(x))]; });
+            const $folds = s => (s.match(/[^][\p{M}\uff9e\uff9f]*/gu) ?? []).map(x => { const y = x.normalize("NFKC"), z = y.replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 96)); return [z, (/[\u30a1\u30a3\u30a5\u30a7\u30a9\u30c3\u30e3\u30e5\u30e7\u30ee]/.test(y) ? 3 : /[\u30f5\u30f6]/.test(y) ? 0.5 : y !== z ? 1 : 0) + (y !== x.normalize("NFC") && /^[\uff00-\uffee]/.test(x))]; });
             const $kana = (a, b, how) => {
               const x = $folds(a), y = $folds(b), base = $colls[how + 4] ??= new Intl.Collator(how & 2 ? "en" : void 0, { sensitivity: "base" }), text = (l, n) => l.slice(0, n).map(p => p[0]).join("");
               for (let i = 0; i < x.length && i < y.length; i++) if (x[i][1] !== y[i][1]) return base.compare(text(x, i + 1), text(y, i + 1)) || x[i][1] - y[i][1];
@@ -95,6 +95,23 @@ namespace Blazor.AutoGen.Generator
               if (way === 3) { for (let i = l; i >= 0; i--) if (eq(s.slice(i), v)) return true; return false; }
               for (let i = way ? l : 0; way ? i >= 0 : i <= l; way ? i-- : i++) if (edge(i) && ends(i)) { if (!way) while (i < l && eq(s[i], "") && ends(i + 1)) i++; return i; }
               return -1;
+            };
+            // ---- a number in a format known only when it runs. how: "d" a double, "f" a float, "m" a decimal, "l" a long, else an int's hex digits.
+            const $fmtOf = (v, s, inv, how, text) => {
+              if (v == null) return "";
+              if (s == null || s === "" || (how === "d" || how === "f") && !Number.isFinite(v)) return text(v, inv);
+              const m = /^([A-Za-z])(\d*)$/.exec(s), whole = how === "l" || typeof how === "number", kind = how === "d" || how === "f" ? how : "", no = t => { throw $ex("NotSupportedException", new Error(t)); }, bad = () => { throw $ex("FormatException", new Error("Format specifier was invalid.")); };
+              if (!m) return (s.replace(/\\.|'[^']*'|"[^"]*"/g, "").match(/[Ee][+-]?0/g) ?? []).length > 1 ? no("In the browser a format can't write two exponents.") : $custom(v, s, inv, kind);
+              const c = m[1], C = c.toUpperCase(), n = m[2] === "" ? null : +m[2];
+              if (n > 99) no("In the browser a number is written with up to 99 digits.");
+              if (C === "G" || C === "R") {
+                if (n && !(C === "R" && !kind)) return C === "R" ? no("In the browser R takes no digits.") : $ng(v, n, c === "g" ? "e" : "E", inv, kind);
+                const t = text(v, inv); return kind && c > "Z" ? t.replace("E", "e") : t;
+              }
+              if (C === "D" || C === "X" || C === "B") return !whole ? bad() : how !== "l" ? $format(v, C === "X" ? c : C, n ?? 0, inv, how) : C === "D" ? $ldec(v, n ?? 0, inv) : C === "B" ? $lhex(v, n ?? 0, false, 2) : $lhex(v, n ?? 0, c === "X");
+              if (C === "C" && !inv) no("A browser's language doesn't say its currency, which .NET's C writes; write the symbol yourself, with N2.");
+              if (!"FNPEC".includes(C)) bad();
+              return how !== "l" && how !== "m" && (C === "F" || C === "N") && n !== null ? $format(v, C, n, inv, kind ? 0 : how) : $nf(v, C === "E" ? c : C, n ?? -1, inv, kind);
             };
             // ---- long and ulong
             const $big = x => x == null ? x : BigInt(x);
@@ -789,7 +806,7 @@ namespace Blazor.AutoGen.Generator
             const $jvBig = (v, k, type, path, min, max) => {
               if (v == null) return v;
               const t = v instanceof $Raw ? v.t : typeof v === "string" || typeof v === "number" ? String(v) : "";
-              if (!(k === "u" ? /^\d+$/ : /^[+-]?\d+$/).test(t)) throw $jsonNull(type, path);
+              if (!(k === "u" || k === "e" && min === "0" ? /^\d+$/ : /^[+-]?\d+$/).test(t) || k === "e" && typeof v === "string") throw $jsonNull(type, path);
               const n = BigInt(t.replace("+", "")); if (n < BigInt(min) || n > BigInt(max)) throw $jsonNull(type, path);
               return n;
             };

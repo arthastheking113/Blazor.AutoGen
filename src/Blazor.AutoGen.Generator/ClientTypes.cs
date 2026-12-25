@@ -559,12 +559,12 @@ namespace Blazor.AutoGen.Generator
                     public sealed class Lock
                     {
                         private int _held;
+                        public bool IsHeldByCurrentThread => _held > 0;
                         public void Enter() => _held++;
                         public bool TryEnter() { _held++; return true; }
                         public bool TryEnter(int millisecondsTimeout) => TryEnter();
                         public bool TryEnter(TimeSpan timeout) => TryEnter();
                         public void Exit() { if (_held == 0) throw new SynchronizationLockException("The calling thread does not hold the lock."); _held--; }
-                        public bool IsHeldByCurrentThread => _held > 0;
                         public Scope EnterScope() { _held++; return new Scope(this); }
                         public ref struct Scope { private Lock? _of; internal Scope(Lock of) { _of = of; } public void Dispose() { var of = _of; if (of == null) return; _of = null; of.Exit(); } }
                     }
@@ -688,7 +688,7 @@ namespace Blazor.AutoGen.Generator
                         public Uri(Uri baseUri, string? relativeUri) : this(Joined(baseUri, relativeUri), UriKind.Absolute) { }
                         public Uri(Uri baseUri, Uri relativeUri) : this(Joined(baseUri, relativeUri.OriginalString), UriKind.Absolute) { }
                         private Uri(string uriString, UriKind uriKind, bool tried) { _given = uriString; _tried = Read(uriString, uriKind) == null; }
-                        private readonly bool _tried; private bool _asGiven;
+                        private readonly bool _tried;
                         public static bool TryCreate(string? uriString, UriKind uriKind, out Uri? result)
                         {
                             result = null;
@@ -902,6 +902,8 @@ namespace Blazor.AutoGen.Generator
                                 else made.Append("%25");
                             return made.ToString();
                         }
+                        // (.NET leaves a text as it is that has nothing it would write another way: a letter of another language, or one that's escaped for nothing.)
+                        private static bool Telling(string s) { for (var i = 0; i < s.Length; i++) if (s[i] >= 128 || s[i] == '%' && i + 2 < s.Length && IsHexDigit(s[i + 1]) && IsHexDigit(s[i + 2]) && (char)Convert.ToInt32(s.Substring(i + 1, 2), 16) is var held && (held >= 128 || Unreserved(held))) return true; return false; }
                         private static bool Unicode(string s) { for (var i = 0; i < s.Length; i++) if (s[i] >= 128 || s[i] == '%' && i + 2 < s.Length && s[i + 1] is >= '8' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F' && IsHexDigit(s[i + 2])) return true; return false; }
                         private static string Compressed(string path)
                         {
@@ -1006,7 +1008,7 @@ namespace Blazor.AutoGen.Generator
                             UriPartial.Query => Known().Start + (Disk ? "/" : "") + _path + _query,
                             _ => throw new ArgumentException($"The specified value '{part}' is not a valid UriPartial.", nameof(part)),
                         };
-                        public override string ToString() => _absolute ? Shown(Start) + _seen : Unicode(_given) || _given.Contains('%') && !_asGiven ? Shown(_given) : _given;
+                        public override string ToString() => _absolute ? Shown(Start) + _seen : Telling(_given) ? Shown(_given) : _given;
                         public bool Equals(Uri? other) => other is not null && _absolute == other._absolute && (_absolute ? _scheme == other._scheme && _host == other._host && _port == other._port && (_scheme != "mailto" || _user == other._user) && _path + _query == other._path + other._query : _given == other._given);
                         public override int GetHashCode() => _absolute ? (_scheme + _host + _port + _path + _query).GetHashCode() : _given.GetHashCode();
                         public static bool operator ==(Uri? uri1, Uri? uri2) => uri1 is null ? uri2 is null : uri1.Equals(uri2);
@@ -1044,7 +1046,7 @@ namespace Blazor.AutoGen.Generator
                             else if (i == a.Length && i == b.Length) made = "";
                             else { made = ""; for (; i < a.Length; i++) if (a[i] == '/') made += "../"; if (made.Length == 0 && b.Length - 1 == slash) made = "./"; else made += b.Substring(slash + 1); }
                             var mark = made.IndexOfAny(new[] { ':', '\\', '/', '?', '#' }); if (mark >= 0 && made[mark] == ':') made = "./" + made;
-                            var relative = new Uri(made + uri._query + uri._fragment, UriKind.Relative); relative._asGiven = true; return relative;
+                            return new Uri(made + uri._query + uri._fragment, UriKind.Relative);
                         }
                         public bool IsBaseOf(Uri uri)
                         {

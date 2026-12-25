@@ -133,7 +133,7 @@ namespace Blazor.AutoGen.Generator
 
             void Note(ITypeSymbol t)
             {
-                if (Underlying(t) is { } n && !Open(n) && (Gathers(n) || n is INamedTypeSymbol app && (IsAppCode(app) || app.IsAnonymousType))) found.Add(n);
+                if (Underlying(Enumerated(t) ?? t) is { } n && !Open(n) && (Gathers(n) || IsPair(n) || WideEnum(n) is not null || n is INamedTypeSymbol app && (IsAppCode(app) || app.IsAnonymousType))) found.Add(n);
             }
         }
     }

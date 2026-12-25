@@ -43,8 +43,8 @@ All notable changes to this project are documented here. The format follows
 - **Changed: libraries built with 1.2.0 need a rebuild** where a `[ClientOnly]` method elsewhere uses a data type of theirs whose
   initial values 1.2.0 wrote another way (a `decimal`, a `long`, a date, or one it called a helper for). The build says so (BAG032).
 - **Changed: computed properties are recorded for other projects**, in every project with data types but the server app: a build, and an
-  edit outside a method's body, takes up to twice the time 1.2.0's generator took where types have many (with 2,000 types and 3,000 such
-  properties, 1.8 s instead of 1.1 s). `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` turns it off.
+  edit outside a method's body, takes longer than with 1.2.0. With 1,000 files, the generator took 1.0 s where 1.2.0 took 0.6 s for types
+  with initial values, but 1.0 s instead of 0.15 s for types that have only computed properties, for which 1.2.0 recorded nothing. `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` turns it off.
 - **Changed: a project's DLL carries its data types' C#**, without comments, in every project with data types but the server app
   (`Blazor.AutoGen.Generated.ClientSources`): `[ClientOnly]` methods elsewhere can then use their methods, operators, indexers and static
   fields. The same setting turns it off.

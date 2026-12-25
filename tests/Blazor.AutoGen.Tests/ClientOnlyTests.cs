@@ -1588,7 +1588,7 @@ public sealed class ClientOnlyTests
     [InlineData("ISet<int> V", false, false)]
     [InlineData("Stack<int> V", false, false)]
     [InlineData("Items V", true, true)]
-    [InlineData("Big V", true, true)]
+    [InlineData("Big V", false, false)]
     [InlineData("Named V", true, true)]
     [InlineData("List<byte> V", false, false)]
     [InlineData("Guid V", false, false)]

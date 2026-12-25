@@ -220,6 +220,9 @@ namespace Blazor.AutoGen.Generator
                 var (value, unequal) = Equality(known);
                 return unequal is not null ? Error(inv, unequal) : "(($a, $b) => $b != null && " + (value is null ? "$qSame($a, $b)" : "(($k) => $k($a) === $k($b))(" + value + ")") + ")($self(" + Expr(of) + "), " + Expr(inv.ArgumentList.Arguments[0].Expression) + ")";
             }
+            if (m is { Name: "Equals", IsStatic: false, Parameters.Length: 1, ContainingType.SpecialType: SpecialType.System_Object } && inv.Expression is MemberAccessExpressionSyntax { Expression: var list } && _model.GetTypeInfo(list, _ct).Type is { } gathers
+                && (Collected(gathers = Closed(gathers)) || gathers is IArrayTypeSymbol || IsList(gathers) || IsHash(gathers)))
+                return "($eid($self(" + Expr(list) + ")) === $eid(" + Expr(inv.ArgumentList.Arguments[0].Expression) + "))";
             // Of two objects of a class of the app's that has no Equals: whether they're the same one.
             if (m is { Name: "Equals", IsStatic: false, Parameters.Length: 1, ContainingType.SpecialType: SpecialType.System_Object } && inv.Expression is MemberAccessExpressionSyntax { Expression: var one } && _model.GetTypeInfo(one, _ct).Type is { } its
                 && Closed(its) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAnonymousType: false } own && IsAppCode(own) && IsDto(own) && inv.ArgumentList.Arguments[0].Expression is var given)

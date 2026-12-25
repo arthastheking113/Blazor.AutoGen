@@ -37,6 +37,7 @@ namespace Blazor.AutoGen.Generator
             if (OwnEquality(type) is { } mine) return mine;
             if (OnlyObjects(type)) return (null, null);
             if (Unkeyed(type) is { } why) return (null, why);
+            if (type is IArrayTypeSymbol || Collected(type)) return ("$eid", null);
             if (OwnKey(type) is { } own) return (own, null);
             if (!ByMembers(type)) return (null, null);
             var making = new Making();
@@ -157,9 +158,15 @@ namespace Blazor.AutoGen.Generator
         private bool OnlyObjects(ITypeSymbol? type) => type is INamedTypeSymbol { TypeKind: TypeKind.Interface } t && CanOwn && IsAppCode(t)
             && Tagged(t).All(x => x.TypeKind == TypeKind.Interface || x.TypeKind == TypeKind.Class && !x.IsRecord && !HasOwnEquals(x));
 
+        // A list, an array or a query seen as an interface (IReadOnlyList<string>): .NET compares which one it is, as of a List. (Not of chars,
+        // which a text may be, nor where a collection of the app's own that has an Equals may be one.)
+        private bool Collected(ITypeSymbol? t) => t is INamedTypeSymbol i && Gathered(i) && !i.TypeArguments.Any(IsChar)
+            && !AppTypes().Any(x => x.AllInterfaces.Any(b => b.SpecialType == SpecialType.System_Collections_IEnumerable) && HasOwnEquals(x));
+
         private string? Unkeyed(ITypeSymbol item)
         {
             if (IsDelegate(item)) return DelegateEquality;
+            if (Collected(item)) return null;
             if (Untyped(item)) return UntypedReason;
             if (IsTuple(item)) return null;
             // (A record equals only one of its own type, which the objects of a family say: see KeyCode.)
@@ -226,7 +233,7 @@ namespace Blazor.AutoGen.Generator
                     if (why is not null) return "0";
                 }
                 else if (OwnKey(memberType) is { } own) parts.Add(own + "($v" + access + ")");
-                else parts.Add(memberType.IsValueType || IsString(memberType) ? "$v" + access : "$id($v" + access + ")");
+                else parts.Add(memberType.IsValueType || IsString(memberType) ? "$v" + access : (memberType is IArrayTypeSymbol || Collected(memberType) ? "$eid($v" : "$id($v") + access + ")");
             }
             return making.End(name, "$v == null ? null : $vk(" + string.Join(", ", parts) + ")");
         }
@@ -344,7 +351,7 @@ namespace Blazor.AutoGen.Generator
             if (IsRange(t)) return "($r => $indexText($r.Start) + \"..\" + $indexText($r.End))";
             if (TextDefault(t) is not null || Untyped(t) && !(t is INamedTypeSymbol { TypeKind: TypeKind.Interface } faced && IsAppCode(faced) && CanOwn && Tagged(faced).Any(x => !x.IsAbstract)) || IsDelegate(t) || IsBrowserType(t) || IsTask(t))
             {
-                why = $"'{type.ToDisplayString()}' has no text form in JavaScript";
+                why = $"'{type.ToDisplayString()}' has no text form in JavaScript" + (Gathered(t) ? ", as it may be a list, an array or a query, each with a name of its own in .NET; write its items (string.Join), or declare it as a List<T> or an array" : "");
                 return "0";
             }
             var id = TypeId(t) + (exact && Below((INamedTypeSymbol)t, _ => true) ? "!" : "");
@@ -383,13 +390,15 @@ namespace Blazor.AutoGen.Generator
                 }
                 if (RecordType(n))
                 {
-                    if (Bases(n).SelectMany(b => b.GetMembers()).Any(m => m is IPropertySymbol { IsOverride: true, Name: not "EqualityContract" }))
-                    {
-                        why = $"'{n.Name}' has overridden properties, which its text shows in .NET's own order; write its properties";
-                        return "0";
-                    }
                     var shown = Bases(n).Reverse().SelectMany(b => b.GetMembers()).Where(m => m.DeclaredAccessibility == Accessibility.Public
-                        && (m is IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } || IsOwnField(m))).ToList();
+                        && (m is IPropertySymbol { IsStatic: false, IsIndexer: false, GetMethod: not null } || IsOwnField(m)) && m is not IPropertySymbol { IsOverride: true })
+                        // (An overridden one where its base has it, with the value the object's own type gives.)
+                        .Select(m => m is IPropertySymbol { IsStatic: false } p && (p.IsVirtual || p.IsAbstract) ? Bases(n).SelectMany(b => b.GetMembers(p.Name)).OfType<IPropertySymbol>().FirstOrDefault(x => Overrides(x, p)) ?? p : m).ToList();
+                    static bool Overrides(IPropertySymbol x, IPropertySymbol p)
+                    {
+                        for (var o = x; o is not null; o = o.OverriddenProperty) if (SymbolEqualityComparer.Default.Equals(o, p)) return true;
+                        return false;
+                    }
                     var printed = shown.OfType<IPropertySymbol>().ToList();
                     // (A computed one is written too, by its getter.)
                     foreach (var p in printed)

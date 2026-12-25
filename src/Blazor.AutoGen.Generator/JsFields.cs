@@ -203,7 +203,7 @@ namespace Blazor.AutoGen.Generator
         // A static readonly field, or a table: made when it's first read, one for the page ($B.$s), as .NET's is one for the app.
         private string StaticField(IFieldSymbol f, SyntaxNode node)
         {
-            if (Source(f).Length == 0 || !CanOwn) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' is compiled in another project, which doesn't record its static fields; give it to the browser through a [ClientOnly] method there");
+            if (Source(f).Length == 0 || !CanOwn) return Error(node, $"'{f.ContainingType.Name}.{f.Name}' {NotRecordedThere}");
             return StaticValue(f, node);
         }
 

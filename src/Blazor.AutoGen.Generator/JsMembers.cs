@@ -162,7 +162,7 @@ namespace Blazor.AutoGen.Generator
             if (declaration is null)
             {
                 Error(node, Source(m.ContainingType).Length > 0 ? $"'{m.ContainingType.Name}.{m.Name}' is written by the compiler, and isn't translated"
-                    : $"'{m.ContainingType.Name}.{m.Name}' is compiled in another project, which doesn't record its data types' methods; put it in a [ClientOnly] class there");
+                    : $"'{m.ContainingType.Name}.{m.Name}' {NotRecordedThere}");
                 return null;
             }
             var closed = Closed(m);

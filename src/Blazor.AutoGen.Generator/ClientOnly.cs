@@ -136,7 +136,7 @@ namespace Blazor.AutoGen.Generator
                     needed.AddRange(ClientFramework.Named(again.Diagnostics.SelectMany(d => d.Arguments)));
                     static int Errors(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id);
                     // (What only says that the code is elsewhere, or isn't found, is no reason once it's here.)
-                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && (d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.EndsWith(JsTranslator.Unresolved, System.StringComparison.Ordinal))
+                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && (d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.Contains(JsTranslator.Unresolved) && !a.Contains("<LangVersion>"))
                         // (Nor is a type of .NET's not being here, once it is: what it has no member for is.)
                         || !d.Arguments.Any(a => a.StartsWith(JsTranslator.NotTheirs, System.StringComparison.Ordinal)) && ClientFramework.Named(d.Arguments).Any()));
                     var (before, after) = (Vague(translation), Vague(again.Diagnostics));
@@ -319,13 +319,13 @@ namespace Blazor.AutoGen.Generator
                     : model.GetDeclaredSymbol(syntax, ct) as IMethodSymbol;
                 // The constructor the compiler writes for class Circle : Shape, where Shape's own isn't one other projects see.
                 if (ctor is null && syntax is TypeDeclarationSyntax { ParameterList: null, BaseList: not null } && model.GetDeclaredSymbol(syntax, ct) is INamedTypeSymbol { TypeKind: TypeKind.Class } derived
-                    && IsRecordedType(derived) && JsTranslator.IsRecordedData(derived) && JsTranslator.HasUnseenBase(derived))
+                    && IsRecordedType(derived) && JsTranslator.IsRecordedData(derived, model.Compilation, ct) && JsTranslator.HasUnseenBase(derived))
                     return ReadImplicit(derived, syntax, model, ct);
                 // (And for one with fields, whose values other projects don't see. A private property records it too, below.)
                 if (ctor is null && syntax is TypeDeclarationSyntax { ParameterList: null } && model.GetDeclaredSymbol(syntax, ct) is INamedTypeSymbol { TypeKind: TypeKind.Class } holder
-                    && holder.GetMembers().Any(m => m is IFieldSymbol { IsStatic: false, IsImplicitlyDeclared: false }) && IsRecordedType(holder) && JsTranslator.IsRecordedData(holder))
+                    && holder.GetMembers().Any(m => m is IFieldSymbol { IsStatic: false, IsImplicitlyDeclared: false }) && IsRecordedType(holder) && JsTranslator.IsRecordedData(holder, model.Compilation, ct))
                     return ReadImplicit(holder, syntax, model, ct);
-                if (ctor is null || ctor.IsStatic || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsRecordedData(ctor.ContainingType)) return none;
+                if (ctor is null || ctor.IsStatic || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsRecordedData(ctor.ContainingType, model.Compilation, ct)) return none;
                 // A non-public one only when System.Text.Json reads the type with it ([JsonConstructor]): other projects
                 // can't see it in metadata, so its parameters are recorded too (".json").
                 var json = ctor.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConstructorAttribute");
@@ -348,7 +348,7 @@ namespace Blazor.AutoGen.Generator
             if (p.DeclaredAccessibility == Accessibility.Public) return ReadProperty(p, model, ct);
             // Not public: its value comes with the constructor, the one the compiler writes included. What a derived type in
             // another project sees of it is recorded as a public one's is.
-            if (!JsTranslator.Hidden(p) || !JsTranslator.IsRecordedData(p.ContainingType)) return none;
+            if (!JsTranslator.Hidden(p) || !JsTranslator.IsRecordedData(p.ContainingType, model.Compilation, ct)) return none;
             var seen = p.DeclaredAccessibility == Accessibility.Private ? none : ReadProperty(p, model, ct);
             // (Once, from the type's first such property.)
             return p.ContainingType.TypeKind == TypeKind.Class && SymbolEqualityComparer.Default.Equals(p, p.ContainingType.GetMembers().OfType<IPropertySymbol>().First(x => JsTranslator.Hidden(x) && x.GetMethod is not null))
@@ -369,7 +369,7 @@ namespace Blazor.AutoGen.Generator
             if (p.SetMethod is null && !p.IsVirtual && !p.IsOverride && !p.IsAbstract && JsTranslator.RunsCode(p, ct))
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.ComputedKey(p), JsTranslator.RecordedComputedScript(p, model.Compilation, ct)) };
             // A virtual computed property: its getter, which an object of the type made in another project carries.
-            if (JsTranslator.IsRecordedData(p.ContainingType) && JsTranslator.RecordedGetterScript(p, model.Compilation, ct) is { } getter)
+            if (JsTranslator.IsRecordedData(p.ContainingType, model.Compilation, ct) && JsTranslator.RecordedGetterScript(p, model.Compilation, ct) is { } getter)
                 return new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), JsTranslator.GetterKey(p), getter) };
             return JsTranslator.RecordedDefault(p, model.Compilation, ct) is { } script ? new[] { new ClientDefaultModel(JsTranslator.MetadataName(p.ContainingType), p.Name, script) } : Array.Empty<ClientDefaultModel>();
         }
@@ -761,8 +761,15 @@ namespace Blazor.AutoGen.Generator
             "  intro(o, end - o, 2 * (32 - Math.clz32(end - o)));\n" +
             "  if (!array) $bump(l); // (an array has no version: a foreach over it carries on)\n" +
             "};\n" +
-            "const $grows = (l, clears) => { if ($ver in l) return l; throw $ex(\"NotSupportedException\", new Error(clears ? \"Collection is read-only.\" : \"Collection was of a fixed size.\")); };\n" +
-            "const $sortPart = (l, i, n, compare, nans) => { $rangeArgs(l, i, n); if (n > 1) $sort(l, compare, undefined, true, nans, i, n); $bump(l); };\n" +
+            "const $grows = (l, clears) => { if (l[$ro]) $readOnly(); if ($ver in l) return l; throw $ex(\"NotSupportedException\", new Error(clears ? \"Collection is read-only.\" : \"Collection was of a fixed size.\")); };\n" +
+            // list.AsReadOnly(): the list as it is at each time, which can't be changed through it. (What it says of itself, by symbols, is its own.)
+            "const $ro = Symbol(\"read-only\"), $readOnly = () => { throw $ex(\"NotSupportedException\", new Error(\"Collection is read-only.\")); };\n" +
+            "const $roOf = l => { $self(l); const own = { [$ro]: 1 }; return new Proxy(l, { get: (t, k) => k in own && typeof k === \"symbol\" ? own[k] : t[k], has: (t, k) => k in t || typeof k === \"symbol\" && k in own, set: (t, k, v) => { if (typeof k !== \"symbol\") $readOnly(); own[k] = v; return true; }, deleteProperty: $readOnly }); };\n" +
+            // Which object a collection is, where empty arrays are one in .NET ([], Array.Empty<T>(), an empty ToArray()).
+            "const $eid = o => Array.isArray(o) && !o.length && !($ver in o) && !o[$ro] ? -1 : typeof o === \"object\" ? $id(o) : o;\n" +
+            "const $turnPart = (l, i, n) => { $rangeArgs(l, i, n); for (let j = i + n - 1; i < j; i++, j--) [l[i], l[j]] = [l[j], l[i]]; };\n" +
+            "const $noView = v => { throw $ex(\"NotSupportedException\", new Error(\"Mutating a \" + v.view + \" collection derived from a dictionary is not allowed.\")); };\n" +
+            "const $sortPart = (l, i, n, compare, nans) => { $rangeArgs(l, i, n); if (n > 1) $sort(l, compare, undefined, true, nans, i, n); if ($ver in l) $bump(l); };\n" +
             "const $insert = (l, i, x) => { if (!(i <= l.length && i >= 0)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $hashCap = n => ($cap(n), n);\n" +
@@ -949,7 +956,7 @@ namespace Blazor.AutoGen.Generator
             "  [Symbol.iterator]() { return this.s ? this.walk(i => this.k[i]) : this.walk(i => ({ key: this.k[i], value: this.v[i] })); }\n" +
             // (As a library takes it: a dictionary as an object, a set as an array.)
             "  $js() { if (this.s) return [...this]; const o = {}; for (const p of this) o[p.key] = p.value; return o; }\n" +
-            "  view(w) { const d = this; return { has: w ? undefined : k => d.has(k), get length() { return d.length; }, [Symbol.iterator]: () => d.walk(i => (w ? d.v : d.k)[i]) }; }\n" +
+            "  view(w) { const d = this; return { view: w ? \"value\" : \"key\", has: w ? undefined : k => d.has(k), get length() { return d.length; }, [Symbol.iterator]: () => d.walk(i => (w ? d.v : d.k)[i]) }; }\n" +
             "};\n" +
             // d[k] written: compound assignments read it, then write it.
             "const $hashRef = (d, k) => ({ get v() { return d.get(k); }, set v(x) { d.put(k, x, 0); } });\n" +

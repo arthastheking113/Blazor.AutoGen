@@ -18,7 +18,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Delegate.GetInvocationList()"] = "$calls({this}).slice()",
             ["System.MulticastDelegate.GetInvocationList()"] = "$calls({this}).slice()",
             ["System.Exception.GetBaseException()"] = "$baseError({this})",
-            ["System.Collections.Generic.List<T>.AsReadOnly()"] = "$self({this})",
+            ["System.Collections.Generic.List<T>.AsReadOnly()"] = "$roOf({this})",
             ["System.Math.DivRem(int, int)"] = "(($a, $b) => ({ Item1: $div($a, $b), Item2: $mod($a, $b) }))({0}, {1})",
             ["System.Math.BigMul(int, int)"] = "(BigInt({0}) * BigInt({1}))",
             ["System.Convert.ToInt32(double)"] = "$toInt32({0})",
@@ -117,11 +117,19 @@ namespace Blazor.AutoGen.Generator
         // What's seen as an ICollection<T> or an IList<T>: a list, an array (whose length is fixed) or a set.
         private string? AsCollection(IMethodSymbol d, IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv, Func<string> receiver)
         {
-            if (d.IsStatic || d.ContainingType.OriginalDefinition.SpecialType is not (SpecialType.System_Collections_Generic_ICollection_T or SpecialType.System_Collections_Generic_IList_T) || m.ContainingType.TypeArguments[0] is not { } declared) return null;
+            // (A ReadOnlyCollection's Contains and IndexOf are its list's.)
+            var view = !d.IsStatic && d.ContainingType.OriginalDefinition.ToDisplayString() == "System.Collections.ObjectModel.ReadOnlyCollection<T>";
+            if (d.IsStatic || !view && d.ContainingType.OriginalDefinition.SpecialType is not (SpecialType.System_Collections_Generic_ICollection_T or SpecialType.System_Collections_Generic_IList_T) || m.ContainingType.TypeArguments[0] is not { } declared) return null;
             var of = inv.Expression is MemberAccessExpressionSyntax { Expression: var on } ? _model.GetTypeInfo(on, _ct).Type : inv.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault(c => c.WhenNotNull.Span.Contains(inv.Expression.SpanStart)) is { } within ? _model.GetTypeInfo(within.Expression, _ct).Type : null;
-            if (of?.OriginalDefinition.SpecialType is not (SpecialType.System_Collections_Generic_ICollection_T or SpecialType.System_Collections_Generic_IList_T)) return null;
+            if (!view && of?.OriginalDefinition.SpecialType is not (SpecialType.System_Collections_Generic_ICollection_T or SpecialType.System_Collections_Generic_IList_T) && !(of is not null && IsDictionary(of) && _compilation.ClassifyConversion(of, d.ContainingType).Exists | IsPair(declared))) return null;
             var item = Closed(declared);
-            if (item is INamedTypeSymbol { Name: "KeyValuePair" }) return null;
+            if (IsPair(item))
+                return of is not null && IsDictionary(of) ? d.Name switch
+                {
+                    "Clear" => Wrap(receiver()) + ".clear()",
+                    "Add" => "(($d, $p) => $d.put($p.key, $p.value, 1))($self(" + receiver() + "), " + Arguments(operation, inv)[0] + ")",
+                    _ => null,
+                } : null;
             string? key = null;
             if (d.Name is "Contains" or "Remove" or "IndexOf")
             {
@@ -142,7 +150,31 @@ namespace Blazor.AutoGen.Generator
             };
             if (list is null) return null;
             var other = set is not null && Template("System.Collections.Generic.HashSet<T>." + set, out var ofSet) ? " : $l instanceof $Hash ? " + CallTemplate(ofSet!, "$l", d.Parameters.Length == 0 ? new List<string>() : new List<string> { "$x" }, inv) : "";
-            return "(($l, $x, $y) => Array.isArray($l) ? " + list + other + " : $throw($untold(\"what it is\")))(" + string.Join(", ", new[] { "$self(" + receiver() + ")" }.Concat(Arguments(operation, inv))) + ")";
+            return "(($l, $x, $y) => Array.isArray($l) ? " + list + other + " : " + (d.Name == "Contains" ? "$l.view ? (($l) => " + index + " >= 0)([...$l])" : "$l.view ? $noView($l)") + " : $throw($untold(\"what it is\")))(" + string.Join(", ", new[] { "$self(" + receiver() + ")" }.Concat(Arguments(operation, inv))) + ")";
+        }
+
+        // stream.ConfigureAwait(false), which is the stream, and Rows(5).WithCancellation(token): the token as the argument the method
+        // has for it ([EnumeratorCancellation]), which is what .NET gives its value to. Null for another method.
+        private string? Stream(IMethodSymbol d, InvocationExpressionSyntax inv)
+        {
+            if (d.ContainingType.ToDisplayString() != "System.Threading.Tasks.TaskAsyncEnumerableExtensions" || inv.Expression is not MemberAccessExpressionSyntax { Expression: var source } || inv.ArgumentList.Arguments.Count != 1) return null;
+            if (d.Name == "ConfigureAwait") return Expr(source);
+            if (d.Name != "WithCancellation" || UnwrapParens(source) is not InvocationExpressionSyntax call || _model.GetSymbolInfo(call, _ct).Symbol is not IMethodSymbol made || !IsAppCode(made.ContainingType) || !made.IsStatic || made.ReducedFrom is not null) return null;
+            var takes = made.Parameters.FirstOrDefault(p => p.GetAttributes().Any(a => a.AttributeClass?.Name == "EnumeratorCancellationAttribute"));
+            // (An iterator with nowhere for it doesn't see it.)
+            if (takes is null) return made.IsAsync ? "(($s) => $s)(" + Expr(source) + ", " + Expr(inv.ArgumentList.Arguments[0].Expression) + ")" : null;
+            if (takes.Ordinal != made.Parameters.Length - 1 || call.ArgumentList.Arguments.Count != takes.Ordinal || call.ArgumentList.Arguments.Any(a => a.NameColon is not null)) return null;
+            var code = Expr(source);
+            // (What was written is f(a, b): the token goes last.)
+            if (!System.Text.RegularExpressions.Regex.IsMatch(code, @"^[\w$.\[\]""]+\(") || code.StartsWith("$iterate(", StringComparison.Ordinal) || !code.EndsWith(")", StringComparison.Ordinal)) return null;
+            var depth = 0;
+            for (var i = code.IndexOf('('); i < code.Length; i++)
+                if (code[i] == '"') { while (code[++i] != '"') if (code[i] == '\\') i++; }
+                else if (code[i] == '(') depth++;
+                else if (code[i] == ')' && --depth == 0 && i < code.Length - 1) return null;
+            code = code.Substring(0, code.Length - 1);
+            if (code.EndsWith("$noToken", StringComparison.Ordinal)) return code.Substring(0, code.Length - 8) + Expr(inv.ArgumentList.Arguments[0].Expression) + ")"; // (its default, written out)
+            return code + (code.EndsWith("(", StringComparison.Ordinal) ? "" : ", ") + Expr(inv.ArgumentList.Arguments[0].Expression) + ")";
         }
 
         // Null when it's another member.
@@ -159,6 +191,7 @@ namespace Blazor.AutoGen.Generator
                 && _model.GetTypeInfo(set, _ct).Type?.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.ISet<T>" && Template(key.Replace("ICollection<T>", "HashSet<T>"), out var ofSet))
                 return CallTemplate(ofSet!, Receiver(), d.Parameters.Select((_, i) => Arg(i)).ToList(), inv);
             if (AsCollection(d, m, operation, inv, Receiver) is { } changed) return changed;
+            if (Stream(d, inv) is { } stream) return stream;
             // n.GetValueOrDefault(), n.GetValueOrDefault(5), n.Equals(5) of a nullable.
             if (d.ContainingType.SpecialType == SpecialType.System_Nullable_T && inv.Expression is MemberAccessExpressionSyntax)
             {
@@ -281,8 +314,8 @@ namespace Blazor.AutoGen.Generator
             if (d.Name == "HasFlag" && inv.Expression is MemberAccessExpressionSyntax { Expression: var value } && ArgumentSyntaxFor(operation, 0) is { } flag)
             {
                 var type = _model.GetTypeInfo(value, _ct).Type is { } enumeration ? Closed(enumeration) : null;
-                if (IntRange(type) is null || !SymbolEqualityComparer.Default.Equals(type, _model.GetTypeInfo(flag, _ct).Type is { } flags ? Closed(flags) : null)) return Error(inv, "HasFlag works on an enum of int or smaller here, with a flag of the same enum");
-                return "(($v, $f) => ($v & $f) === ($f | 0))(" + Expr(value) + ", " + Expr(flag) + ")";
+                if (IntRange(type) is null && WideEnum(type) is null || !SymbolEqualityComparer.Default.Equals(type, _model.GetTypeInfo(flag, _ct).Type is { } flags ? Closed(flags) : null)) return Error(inv, "HasFlag works here with a flag of the same enum");
+                return (WideEnum(type) is not null ? "(($v, $f) => ($v & $f) === $f)(" : "(($v, $f) => ($v & $f) === ($f | 0))(") + Expr(value) + ", " + Expr(flag) + ")";
             }
             if (d.IsGenericMethod && Closed(m.TypeArguments[0]) is INamedTypeSymbol { TypeKind: TypeKind.Enum } e && IntRange(e) is not null)
             {

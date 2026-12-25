@@ -376,12 +376,12 @@ namespace Blazor.AutoGen.Generator
             var clientSources = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => ClientSources.IsRecorded(node), static (ctx, ct) => ClientSources.Read(ctx.Node, ct)).Collect();
             var globalUsings = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => node is UsingDirectiveSyntax u && u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword), static (ctx, _) => ClientSources.GlobalUsing((UsingDirectiveSyntax)ctx.Node)).Collect()
                 .Select(static (x, _) => string.Concat(x.Distinct().OrderBy(u => u, System.StringComparer.Ordinal)));
-            var compiles = context.CompilationProvider.Select(static (c, _) => (Known: c.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is not null, Nullable: c.Options.NullableContextOptions != NullableContextOptions.Disable, c.Options.CheckOverflow));
+            var compiles = context.CompilationProvider.Select(static (c, _) => (Known: c.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is not null, Language: c is Microsoft.CodeAnalysis.CSharp.CSharpCompilation { LanguageVersion: var version } ? (int)version : 0, Nullable: c.Options.NullableContextOptions != NullableContextOptions.Disable, c.Options.CheckOverflow));
             var recordsSources = compiles.Select(static (x, _) => x.Known).Combine(enabled.Combine(recordClientData)).Combine(isServerApp).Select(static (x, _) => x.Left.Left && x.Left.Right.Left && x.Left.Right.Right && !x.Right);
             context.RegisterSourceOutput(clientSources.Select(static (x, _) => x.Any(s => s.HasCode)).Combine(globalUsings).Combine(compiles).Combine(recordsSources), static (spc, x) =>
             {
                 var (((any, usings), options), records) = x;
-                if (any && records) spc.AddSource("Blazor.AutoGen.ClientSources.g.cs", ClientSources.EmitGlobals(usings, options.Nullable, options.CheckOverflow));
+                if (any && records) spc.AddSource("Blazor.AutoGen.ClientSources.g.cs", ClientSources.EmitGlobals(usings, options.Nullable, options.CheckOverflow, options.Language));
             });
             context.RegisterSourceOutput(clientSources.Combine(recordsSources).SelectMany(static (x, _) => x.Right && x.Left.Any(s => s.HasCode) ? ClientSources.Groups(x.Left) : Enumerable.Empty<ClientSourceGroup>()), static (spc, group) =>
                 spc.AddSource("Blazor.AutoGen.ClientSources." + group.Number.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".g.cs", ClientSources.EmitGroup(group)));

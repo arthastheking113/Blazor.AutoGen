@@ -130,9 +130,11 @@ namespace Blazor.AutoGen.Generator
             if (t == Time.Span) return Error(inv, "TimeSpan.ParseExact isn't supported; read its numbers, and make it with new TimeSpan(...)");
             if ((Argument("style") ?? Argument("styles")) is { } style && _model.GetConstantValue(style, _ct) is not { HasValue: true, Value: 0 }) return Error(style, "only DateTimeStyles.None is supported here");
             var input = t == Time.Offset ? "input" : "s";
-            if (Argument(input) is not { } text || Argument("format") is not { } format || m.Parameters.Any(p => (p.Name == input || p.Name == "format") && !IsString(p.Type))) return Error(inv, "only the overloads with one format, a string, are supported");
+            var several = Argument("formats") is not null;
+            if (Argument(input) is not { } text || (Argument("format") ?? Argument("formats")) is not { } format || m.Parameters.Any(p => (p.Name == input || p.Name == "format") && !IsString(p.Type))) return Error(inv, "only the overloads that take a string are supported");
             var provider = t == Time.Offset ? "formatProvider" : "provider";
             var parse = t switch { Time.DateTime => "$dtExact", Time.Offset => "$doExact", Time.Day => "(($s, $f, $i) => $exact($s, $f, $i, \"DateOnly\").days)", _ => "(($s, $f, $i) => $exact($s, $f, $i, \"TimeOnly\").time)" };
+            if (several) parse = "(($s, $fs, $i) => $anyExact($fs, $f => " + parse + "($s, $f, $i)))";
             var call = parse + "(" + (m.Name == "ParseExact" ? Expr(text) + ", " + Expr(format) + ", " + Inv(provider) : "$s, $f, $i") + ")";
             if (m.Name == "ParseExact") return call;
             var result = m.Parameters[m.Parameters.Length - 1];

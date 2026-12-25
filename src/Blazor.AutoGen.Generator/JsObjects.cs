@@ -19,7 +19,7 @@ namespace Blazor.AutoGen.Generator
         private bool Held(ITypeSymbol? from, ITypeSymbol? to)
         {
             if (from is null || to is null || !IsObject(to = Closed(to)) || IsObject(from = Closed(from))) return false;
-            return Gathers(from) || from.IsValueType && from.TypeKind is TypeKind.Struct or TypeKind.Enum || from is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface } app && (IsAppCode(app) || app.IsAnonymousType) && IsDto(app) && !IsException(app);
+            return Gathers(from) || Enumerated(from) is not null || from.IsValueType && from.TypeKind is TypeKind.Struct or TypeKind.Enum || from is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface } app && (IsAppCode(app) || app.IsAnonymousType) && IsDto(app) && !IsException(app);
         }
 
         // An array, a List, a HashSet or a Dictionary; and what's seen as one of their interfaces, whose own type isn't known (it says so).
@@ -31,9 +31,16 @@ namespace Blazor.AutoGen.Generator
         private static string HeldAs(ITypeSymbol t) => t is INamedTypeSymbol { IsAnonymousType: true } a ? "<>f__AnonymousType[" + string.Join(",", a.GetMembers().OfType<IPropertySymbol>().Select(p => p.Name + " " + ClrTypeName(p.Type))) + "]"
             : (Gathered(t) ? "\u0001" : "") + ClrTypeName(t);
 
+        // What .NET gives as a type of its own that says only what it holds (rows.OrderBy(...), a dictionary's Keys, a Queue): as the IEnumerable<T>
+        // it is, which is how it's sent.
+        private ITypeSymbol? Enumerated(ITypeSymbol t) => t.OriginalDefinition.ToDisplayString() is "System.Linq.IOrderedEnumerable<TElement>" or "System.Linq.IGrouping<TKey, TElement>" or "System.Collections.ObjectModel.ReadOnlyCollection<T>"
+            or "System.Collections.Generic.Dictionary<TKey, TValue>.KeyCollection" or "System.Collections.Generic.Dictionary<TKey, TValue>.ValueCollection" or "System.Collections.Generic.Queue<T>" or "System.Collections.Generic.Stack<T>"
+            ? t.AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T) : null;
+
         private string Box(string code, ITypeSymbol from)
         {
             from = Closed(from);
+            from = Enumerated(from) ?? from;
             if (Gathers(from))
             {
                 NoteHeld(from);
@@ -79,7 +86,9 @@ namespace Blazor.AutoGen.Generator
 
         private void NoteHeld(ITypeSymbol t)
         {
-            if ((Gathers(t) || t is INamedTypeSymbol { IsAnonymousType: true }) && !Open(t)) _boxed[HeldAs(t)] = t;
+            if (IsPair(t) && !Open(t)) _boxed[ClrTypeName(t)] = t;
+            else if (WideEnum(t) is not null && !IsNullable(t)) _boxed[ClrTypeName(t)] = t;
+            else if ((Gathers(t) || t is INamedTypeSymbol { IsAnonymousType: true }) && !Open(t)) _boxed[HeldAs(t)] = t;
             else if (t is INamedTypeSymbol { IsTupleType: false, IsAnonymousType: false } own && (IsAppCode(own) && IsDto(own) && own.TypeKind != TypeKind.Interface || own.TypeKind == TypeKind.Enum && (StringEnumType(own) || ConverterOf(own) is not null)) && !Open(own))
                 _boxed[own.TypeKind == TypeKind.Enum ? ClrTypeName(own) : Tag(own)] = own;
         }

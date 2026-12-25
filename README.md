@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,467 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,515 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1751,12 +1751,12 @@ Of .NET's own members, these work:
 * **Numbers:** `Parse` and `TryParse` of every integer type, `double` and `decimal`, `CompareTo`, `Equals`, `ToString`, `Math`, and
   `decimal`'s own functions; `bool.Parse` and `TryParse`; `Random`, which with a seed gives .NET's own numbers; `Convert`'s everyday
   conversions, bases, hex and base64 text too; the types' own static functions (`int.Clamp`, `double.IsInteger`, `int.PopCount`,
-  `BitOperations`...). With a `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`,
+  `BitOperations`...). A `ToString(format)`'s format can be one known only when it runs. With a `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`,
   `Float | AllowThousands`), `Float`, and the hex ones.
 * **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()`, `GetNames<T>()`, `IsDefined`,
   `Parse<T>` and `TryParse<T>`; `ArgumentNullException.ThrowIfNull`, `ArgumentException.ThrowIfNullOrEmpty`,
   `ArgumentOutOfRangeException.ThrowIfNegative` and the like, with .NET's messages.
-* **Lists and arrays:** all of `List<T>`'s everyday methods, and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find`,
+* **Lists and arrays:** all of `List<T>`'s everyday methods (`AsReadOnly()` is a view that can't be changed), and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find`,
   `Copy`, `CopyTo`, `Resize`, `Clone` and the like (keys and items sorted together too, but not by `double` keys); arrays of more dimensions (`int[,]`); `Index` and `Range` values. In
   C# 14, an array's span methods too (`IndexOf`, `StartsWith`, `Sort`...).
 * **`Dictionary<TKey, TValue>`, `HashSet<T>`, `Queue<T>` and `Stack<T>`**, in .NET's order: a removed key's place is taken by the
@@ -1778,7 +1778,7 @@ Of .NET's own members, these work:
   `ImmutableStack`, with their builders; and `ReadOnlyDictionary`. The hash ones take no comparer, and one of these is its own type or an
   `IEnumerable<T>`, not an `IReadOnlyList<T>`, an `IReadOnlyDictionary<TKey, TValue>` or a list pattern's.
 * **Big and small numbers:** `BigInteger`, `Int128`, `UInt128` and `Half`.
-* **`Uri` and `UriBuilder`**, for the web's addresses and files' (`C:\\a.txt`, as on Windows); not `GetComponents`, `Compare` or `IsWellFormedUriString`.
+* **`Uri` and `UriBuilder`**, for the web's addresses and files' (`C:\a.txt`, as on Windows); not `GetComponents`, `Compare` or `IsWellFormedUriString`.
 * **Streams in memory:** `MemoryStream`, `StreamReader` and `StreamWriter` (UTF-8), `StringReader` and `StringWriter`.
 * **Values held as `object`:** `o is int n`, `switch` on types, unboxing, `o.Equals(5)`, `ToString`, `GetType().Name`, `OfType<int>()`. A boxed `5`, `5L`
   and `5.0` are different values, as in .NET. A `List`, an array, a `HashSet`, a `Dictionary` or an anonymous object held as `object` says what it is too
@@ -1804,14 +1804,15 @@ and never in its JSON), computed properties (`Total => Qty * Price`), methods, i
 type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfType<Circle>()`, `shape.GetType().Name` and overrides work. Types of another
 project work the same, its internal and private members included: that project's DLL carries its data types' code for this (see below), unless
 integers there throw when they overflow (`<CheckForOverflowUnderflow>`). Build that project with the same version of Blazor.AutoGen:
-what an older one recorded is used where it still means the same, and is a build error where it doesn't.
+what an older one recorded is used where it still means the same, and is a build error where it doesn't. Its code is read with your
+project's C#: where the library's `<LangVersion>` is newer and that matters, the build says so.
 A `[ClientOnly]` class of a library is translated when the library is built, so it knows that project's types only: give it an object of a class
 your app derives from the library's, and the overrides your app adds aren't found there. Put such code in an ordinary static class: that's
 translated where it's used, and knows them all.
 
 Your own exceptions carry what they add: properties, methods, and what their constructors do. Events (with `add` and `remove` of your own too),
 combined delegates, setters that run code, your own `Equals` and `GetHashCode` in every collection and LINQ method that compares, comparers you write,
-and classes that enumerate themselves work as in .NET.
+and classes that enumerate themselves work as in .NET (one that is an `IReadOnlyList<T>`, an `ICollection<T>` or the like of its own is passed as an `IEnumerable<T>`).
 
 **Static state** works, in the `[ClientOnly]` class and in your data types: fields, properties, static constructors, made in the order .NET makes them.
 It is the page's own: it starts anew when the page is loaded, and the server's (or WebAssembly's) static fields of the same name are others, with their own
@@ -1845,6 +1846,11 @@ compiles runs:
 * **A path as an absolute `Uri`:** `Uri.TryCreate("/a/b", UriKind.Absolute, ...)` is false, as on Windows; .NET on Linux takes it for a file's.
   The text of a relative one is as on Windows too (`/a b` for `/a%20b`, which Linux leaves); its `OriginalString` is what you gave everywhere.
 * **A currency:** a browser's language doesn't say its currency, so `C` is for the invariant culture; write `$"${price:N2}"`.
+  In a format only known when it runs (`price.ToString(format)`), where the build can't tell, `C` throws a `NotSupportedException`.
+* **`Path`** has what works on a text (`GetFileName`, `GetExtension`, `GetFileNameWithoutExtension`, `ChangeExtension`, `HasExtension`), with `/` alone between
+  folders, as .NET has it in the browser and on Linux: `C:\a\b.txt` is one name.
+* **Which empty array it is:** `==` on arrays, or on records that hold one, takes every empty array for the same, as .NET does for `[]`,
+  `Array.Empty<T>()` and an empty query's `ToArray()`; in .NET a `new T[0]` or an empty `List<T>`'s `ToArray()` is another.
 * **Statements and types:** a `goto` to a label within a `switch` section, generic methods called with an anonymous type, an array used as an array of its base
   type.
 * **Data types** whose property hides another (`new`), or that have two properties of one JSON
@@ -2040,7 +2046,7 @@ compilation, or the code is compiled twice and the build fails with duplicate de
 | BAG030 | Error | A `[RemoteException]` type the client can't create again: it must derive from `Exception`, be public (and so must any type it is nested in), not be abstract or generic, have a public constructor that takes only the message (`string`) and sets any `required` members, and have a `StatusCode` from 400 to 599 |
 | BAG031 | Error | A `[ClientOnly]` class is a non-nested, non-generic `static partial class` without a member named `Js` |
 | BAG032 | Error | Code in a `[ClientOnly]` method has a JavaScript translation: the message names the expression and why it can't run in the browser |
-| BAG033 | Warning | A public `[ClientOnly]` method whose parameters can't all be written in an HTML attribute gets no `Js` helper |
+| BAG033 | Warning | A public or internal `[ClientOnly]` method whose parameters can't all be written in an HTML attribute gets no `Js` helper |
 | BAG034 | Warning | A server project that has `[ClientOnly]` scripts calls `MapRemoteServices()`, which serves them (a library or a test project doesn't have to) |
 | BAG035 | Warning | A data type `[ClientOnly]` code makes, reads or sends comes from a project or package that uses Blazor.AutoGen, so its initializers are known |
 

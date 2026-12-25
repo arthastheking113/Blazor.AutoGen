@@ -55,7 +55,7 @@ namespace Blazor.AutoGen.Generator
         // An explicit cast between numbers, one of them one of these. value: already tested where a null can't go on. Null: not a cast C# has here.
         private string? WideCast(string value, ITypeSymbol from, ITypeSymbol to)
         {
-            var (f, t) = (Underlying(from)!, Underlying(to)!);
+            var (f, t) = (WideEnum(from) ?? Underlying(from)!, WideEnum(to) ?? Underlying(to)!);
             if (SymbolEqualityComparer.Default.Equals(f, t)) return value;
             if (f is INamedTypeSymbol { EnumUnderlyingType: { } fe }) f = fe;
             if (IsChar(f)) { value = "$code(" + value + ")"; f = _compilation.GetSpecialType(SpecialType.System_Int32); }

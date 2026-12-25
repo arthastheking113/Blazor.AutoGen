@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
 using static Blazor.AutoGen.Tests.ClientOnlyTests;
 using static Blazor.AutoGen.Tests.GeneratorTests;
@@ -3148,4 +3149,235 @@ public sealed partial class ClientOnlySameTests
         L(D.Five().Show() + D.Six().Show());
         """)]
     public void Generics_made_by_a_library_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Generics_made_by_a_libraryTypes, body);
+
+    // What an audit found wrong: hidden state of a library's class, enums of a long, read-only lists, pairs, addresses, ranges sorted.
+    private const string What_was_held_or_changedTypes = """
+        public class Counter { int _n = 10; public int Next() => ++_n; } public class Bag { List<string> _l = new(); public void Add(string s) => _l.Add(s); public string All() => string.Join(",", _l); } public class Cc { int _n; public Cc() { _n = 5; } public int Get() => _n; } public class Node { public string Name { get; set; } = "n"; int _seen = 3; internal int Seen() => ++_seen; }
+        public abstract class Rule { protected virtual string Message => "invalid"; internal virtual int Weight => 1; public abstract bool Ok(string s); public string? Check(string s) => Ok(s) ? null : Message + Weight; } public class Required : Rule { public override bool Ok(string s) => s.Length > 0; } public class Max(int n) : Rule { public override bool Ok(string s) => s.Length <= n; protected override string Message => "max " + n; }
+        [ClientOnly] public static partial class A { public static int N(Counter c) => c.Next(); public static string B(Bag b) { b.Add("x"); b.Add("y"); return b.All(); } public static int C(Cc c) => c.Get(); public static string Nd(Node n) => n.Name + n.Seen(); }
+        [ClientOnly] public static partial class Forms { public static string Test(Rule r, string s) => r.Check(s) ?? "fine"; }
+        [Flags] public enum P : long { None, Read = 1, Big = 1L << 40 } [Flags] public enum U : ulong { None, A = 1, Z = 1UL << 63 } public class Hp { public P X { get; set; } = 0; public P Y { get; set; } }
+        public class Mine : Rule { public override bool Ok(string s) => false; } public class Mine2 : Rule { protected override string Message => "m2"; public override bool Ok(string s) => false; }
+        public record Rr(int A);
+        """;
+
+    [Theory]
+    [InlineData("private", """
+        L("" + A.N(new Counter()) + A.B(new Bag()) + A.C(new Cc()));
+        """)]
+    [InlineData("private json", """
+        var n = JsonSerializer.Deserialize<Node>("{\"Name\":\"q\"}")!; L(A.Nd(n)); L(A.Nd(new Node { Name = "z" }));
+        """)]
+    [InlineData("rules", """
+        L(Forms.Test(new Required(), "") + Forms.Test(new Max(1), "ab") + Forms.Test(new Max(5), "ab"));
+        """)]
+    [InlineData("rules mine", """
+        L(Forms.Test(new Mine(), "") + Forms.Test(new Mine2(), ""));
+        """)]
+    [InlineData("lenum", """
+        P p = P.Read; L("" + ((p & P.Big) != 0) + ((p & P.Read) != 0) + (p == 0) + (p is 0) + (p == P.None)); P q = 0; L("" + q + (q == 0) + new Hp().X + new Hp().Y); var b = P.Big | P.Read; L("" + (int)b + "," + (byte)b + "," + (uint)b + "," + (long)b); p = 0; L("" + p + (U)0 + (P)5 + (P)0L); U u = U.Z | U.A; L("" + ((u & U.Z) != 0) + (int)u + "," + (ulong)u + (u is 0 or U.A)); P Fn(P x = 0) => x; L("" + Fn() + (Fn() == 0)); var arr = new P[2]; L("" + (arr[0] == 0) + arr[1]); L("" + (p switch { 0 => "zero", _ => "other" })); const P cp = 0; L("" + cp + (0 == p) + (true ? 0 : p));
+        """)]
+    [InlineData("lenum held", """
+        var d = new Dictionary<string, object> { ["a"] = P.Big, ["b"] = U.Z }; L(JsonSerializer.Serialize(d)); object o1 = P.Read; L(o1 + "" + o1.Equals(P.Read) + (o1 is P.Read) + (o1 is P x ? x : P.None));
+        """)]
+    [InlineData("asro", """
+        var l = new List<int> { 1 }; IList<int> r = l.AsReadOnly(); ICollection<int> c = l.AsReadOnly(); M(() => { r.Add(2); return ""; }); M(() => { r.Clear(); return ""; }); M(() => { r.Insert(0, 5); return ""; }); M(() => "" + r.Remove(1)); M(() => { r.RemoveAt(0); return ""; }); M(() => { r[0] = 5; return ""; }); M(() => { c.Add(5); return ""; }); L("" + l.Count + r[0] + r.Count + r.IndexOf(1) + r.Contains(1) + c.Contains(3)); l.Add(9); L(string.Join(",", r) + c.Count);
+        """)]
+    [InlineData("uri", """
+        foreach (var s in new[] { "a%20b", "x?q=a%26b%20c", "é%20b", "a%2Db", "a%41", "a%20%41", "a%zz", "a%C3%A9", "a%", "a%25b", "a%20b%2F", "a%7Eb", "%5B%5D", "a%22b", "a%3Cb", "a#%20" }) L(new Uri(s, UriKind.Relative) + "");
+        """)]
+    [InlineData("kvp", """
+        var dict = new Dictionary<string,int> { ["a"] = 3 }; L(JsonSerializer.Serialize(new Dictionary<string, object> { ["top"] = dict.MaxBy(x => x.Value) })); L(JsonSerializer.Serialize(dict.First())); object hk = dict.First(); L(JsonSerializer.Serialize(hk, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        """)]
+    [InlineData("payload", """
+        var rows = new[] { new Node { Name = "b" }, new Node { Name = "a" } }; var d = new Dictionary<string,int> { ["k"] = 1 }; string S(object o) => JsonSerializer.Serialize(new Dictionary<string, object> { ["v"] = o }); M(() => S(rows.OrderBy(r => r.Name))); M(() => S(d.Keys)); M(() => S(d.Values)); M(() => S(new List<int> { 1 }.AsReadOnly())); M(() => S(new Queue<int>([1, 2]))); M(() => S(d.ToList())); M(() => S(rows.GroupBy(r => r.Name).First())); M(() => S(rows.OrderBy(r => r.Name).ThenBy(r => r.Name).Take(1)));
+        """)]
+    [InlineData("idict", """
+        IDictionary<string,int> d = new Dictionary<string,int> { ["a"] = 1 }; L("" + d.Keys.Contains("a") + d.Values.Contains(1) + d.Keys.Contains("z")); d.Add(new KeyValuePair<string,int>("b", 2)); L(string.Join(",", d)); M(() => { d.Keys.Add("q"); return ""; }); M(() => { d.Values.Clear(); return ""; }); d.Clear(); L("" + d.Count);
+        """)]
+    [InlineData("addrange", """
+        var lo = new List<object>(); lo.AddRange(new List<Node> { new() }); L("" + lo[0]); IEnumerable<object> b = new List<Rr> { new(1) }; L("" + b.First());
+        """)]
+    [InlineData("arrsort", """
+        int[] a = [5, 4, 3, 2, 1]; Array.Sort(a, 1, 3); L(string.Join(",", a)); Array.Reverse(a, 0, 2); L(string.Join(",", a)); M(() => { Array.Sort(a, 3, 9); return ""; });
+        """)]
+    public void What_was_held_or_changed_run_as_in_dotnet(string name, string body) => SameElsewhere(name, What_was_held_or_changedTypes, body);
+
+    // What an audit found refused that .NET's code often has: collections as interfaces in records, formats known at run time, Convert of an object, paths.
+    private const string Everyday_forms_addedTypes = """
+        public record State(int Count, IReadOnlyList<string> Log); public record Dd(IReadOnlyDictionary<string,int> M, IEnumerable<int> E, ICollection<int> C, IList<string>? L); public class Own : IReadOnlyList<int> { public int Id; public int Count => 1; public int this[int i] => Id; public IEnumerator<int> GetEnumerator() { yield return Id; } System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); public override bool Equals(object? o) => o is Own x && x.Id == Id; public override int GetHashCode() => Id; }
+        public abstract record Shape { public abstract double Area { get; } public virtual string Name => "s"; } public record Sq(double W) : Shape { public override double Area => W * W; } public record Ci(double R) : Shape { public override double Area => R; public override string Name => "c"; }
+        public static class St { public static async IAsyncEnumerable<int> Nums([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default) { for (var i = 0; i < 4; i++) { ct.ThrowIfCancellationRequested(); await Task.Delay(1, ct); yield return i; } } }
+        """;
+
+    [Theory]
+    [InlineData("eq", """
+        var a = new State(1, ["x"]); var b = a with { Count = 2 }; var c = b with { Count = 1 }; L("" + (a != b) + (a == c) + a.Equals(c) + new HashSet<State> { a, c, b }.Count + (a == new State(1, ["x"])) + (a.GetHashCode() == c.GetHashCode())); L("" + object.Equals(a.Log, c.Log) + a.Log.Equals(c.Log) + a.Log.Equals(b.Log));
+        """)]
+    [InlineData("eq2", """
+        var e = "ab"; IReadOnlyDictionary<string,int> m = new Dictionary<string,int>(); IEnumerable<int> q = new[] { 1 }.Where(x => x > 0); var a = new Dd(m, q, [1], null); L("" + (a == new Dd(m, q, a.C, null)) + (a == new Dd(m, q, [1], null)) + (a == a with { L = [] }) + (a with { E = [] } == a with { E = [] }));
+        """)]
+    [InlineData("fmt", """
+        var out_ = ""; foreach (var f in new[] { "N0", "N2", "F1", "P1", "0.00", "#,##0.0", "E2", "G", "", "G3", "D4", "X", "x4", "e", "n4", "0;(0);-", "R" }) { var g = f; M(() => 1234.567.ToString(g)); M(() => (-1234.5m).ToString(g)); M(() => 42.ToString(g)); M(() => 42L.ToString(g, CultureInfo.InvariantCulture)); M(() => (-0.5).ToString(g)); M(() => string.Create(CultureInfo.InvariantCulture, $"{1.5m:0.0}")); }
+        """)]
+    [InlineData("fmt2", """
+        int digits = 3; double d = 2.5; decimal p = 9.999m; L(d.ToString("N" + digits) + " " + d.ToString($"F{digits}")); int? n = 5; string? nul = null; L(n?.ToString("D" + digits) + d.ToString(nul) + p.ToString(nul, CultureInfo.InvariantCulture)); M(() => d.ToString("Q" + digits)); M(() => d.ToString("D" + digits));
+        """)]
+    [InlineData("rec text", """
+        L("" + new Sq(2) + new Ci(1)); Shape s = new Sq(3); L(s.ToString()!);
+        """)]
+    [InlineData("async", """
+        var s = ""; await foreach (var x in St.Nums().ConfigureAwait(false)) s += x; L(s); await foreach (var x in St.Nums().WithCancellation(CancellationToken.None)) s += x; L(s); var cts = new CancellationTokenSource(); try { await foreach (var x in St.Nums().WithCancellation(cts.Token)) { s += x; if (x == 1) cts.Cancel(); } } catch (OperationCanceledException) { s += "!"; } L(s); await foreach (var x in St.Nums().WithCancellation(default).ConfigureAwait(false)) s += x; L(s);
+        """)]
+    [InlineData("convo", """
+        object a = 5, b = 2.5, c = "7", d = true, e = 3m; L(Convert.ToString(a, CultureInfo.InvariantCulture) + Convert.ToString(b, CultureInfo.InvariantCulture) + Convert.ToInt32(a) + Convert.ToInt32(b) + Convert.ToInt32(c) + Convert.ToInt32(d) + Convert.ToDecimal(b) + Convert.ToDecimal(e) + Convert.ToDouble(a) + Convert.ToBoolean(a)); object n = null!; L(Convert.ToString(n) + Convert.ToInt32(n) + Convert.ToString(e) + Convert.ToString(new DateTime(2020, 1, 2), CultureInfo.InvariantCulture) + Convert.ToInt64((object)3.5m) + Convert.ToByte((object)"12")); M(() => "" + Convert.ToInt32((object)"x")); M(() => "" + Convert.ToInt32((object)1e20)); M(() => "" + Convert.ToInt32((object)new State(1, []))); M(() => "" + Convert.ToInt32((object)DayOfWeek.Friday) + Convert.ToString((object)DayOfWeek.Friday) + Convert.ToDouble((object)DayOfWeek.Monday) + Convert.ToInt32((object)'a')); M(() => "" + Convert.ToDouble((object)'a')); M(() => "" + Convert.ToInt32((object)DateTime.MinValue)); M(() => "" + Convert.ToInt32((object)Guid.Empty));
+        """)]
+    [InlineData("listpat", """
+        IReadOnlyList<int> l = [1, 2]; L(l is [] ? "none" : l is [var one] ? "one" + one : l is [1, .. ] ? "first" : "x"); IList<int> k = [3]; L(l switch { [_, var y] => "y" + y, _ => "" } + (k is [3])); IReadOnlyList<int>? nu = null; L("" + (nu is []) + (nu is not [_, ..]));
+        """)]
+    [InlineData("small", """
+        L(Path.GetExtension("a/b.tar.gz") + Path.GetFileName("a/b.txt") + Path.GetFileNameWithoutExtension("a/b.txt") + "|" + Path.GetExtension("a") + Path.ChangeExtension("a/b.x", "png") + Path.ChangeExtension("a.b/c", null) + Path.HasExtension("a.") + Path.GetFileName("a/") + Path.GetFileNameWithoutExtension(".x") + Nullable.Compare<int>(1, null) + Nullable.Equals<int>(1, 1)); L(DateTime.ParseExact("2024-01-02", new[] { "dd/MM/yyyy", "yyyy-MM-dd" }, CultureInfo.InvariantCulture, DateTimeStyles.None).ToString("s")); L("" + DateOnly.TryParseExact("3/4/24", ["d/M/yyyy", "d/M/yy"], out var dd) + dd.ToString("O") + TimeOnly.TryParseExact("x", ["HH:mm"], out _)); M(() => "" + DateTime.ParseExact("q", ["yyyy", "MM"], null, DateTimeStyles.None));
+        """)]
+    public void Everyday_forms_added_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Everyday_forms_addedTypes, body);
+
+    // Lists seen as interfaces and through AsReadOnly, list patterns on them, a stream's token.
+    private const string Collections_as_interfacesTypes = """
+        public record St(int N, IReadOnlyList<string> Log); public record Ar(int[] A); public record Li(List<int> A);
+        public abstract record Shape { public abstract double Area { get; } public virtual string Name => "s"; public int Z { get; init; } } public record Sq(double W) : Shape { public override double Area => W * W; public int Q => 1; } public record Sq2(double W) : Sq(W) { public override double Area => 7; public override string Name => "n2"; }
+        public class No1 { public string Name { get; set; } = "n"; }
+        public record Rr1(int A);
+        """;
+
+    [Theory]
+    [InlineData("arr empty", """
+        int[] a = [], b = []; L("" + (a == b) + a.Equals(b) + (new Ar([]) == new Ar([])) + (new Ar([1]) == new Ar([1])) + (new Ar(Array.Empty<int>()) == new Ar([])) + (new Ar(new[] { 1 }.Where(x => x > 1).ToArray()) == new Ar([])) + (new Li([]) == new Li([])));
+        """)]
+    [InlineData("arr empty hash", """
+        L("" + (new Ar([]).GetHashCode() == new Ar([]).GetHashCode()) + new HashSet<Ar> { new([]), new([]) }.Count);
+        """)]
+    [InlineData("add1", """
+        var lo = new List<object>(); lo.AddRange(new List<No1> { new() }); L("" + lo[0]);
+        """)]
+    [InlineData("ro grow", """
+        var l = new List<int> { 1, 2 }; var r = l.AsReadOnly(); IList<int> i = r; ICollection<int> c = r; l.Add(3);
+        L(r.Count + " " + r[2] + " " + string.Join(",", r) + r.Contains(3) + r.IndexOf(2) + r.Any() + r.Sum() + i.Count + c.Contains(9) + string.Join("|", r.Select(x => x * 2)) + string.Join("|", r.OrderByDescending(x => x)) + r.Last() + r[^1]);
+        M(() => { i.Add(1); return ""; }); M(() => { i[0] = 1; return ""; }); M(() => { c.Remove(77); return ""; }); M(() => { i.RemoveAt(0); return ""; }); M(() => { i.Insert(0, 1); return ""; }); M(() => { c.Clear(); return ""; }); M(() => "" + r[9]);
+        foreach (var x in r) L("" + x); L("" + (r is IReadOnlyList<int>) + l.Count); int[] a = [.. r]; L("" + a.Length); var copy = r.ToList(); copy.Add(4); L(copy.Count + " " + l.Count); L(JsonSerializer.Serialize(r));
+        M(() => { foreach (var x in r) l.Add(x); return ""; });
+        """)]
+    [InlineData("pat", """
+        IReadOnlyList<int> a = [1, 2, 3]; IList<string> b = new List<string> { "x", "y" }; IReadOnlyList<int> e = [];
+        L(a is [1, .., var z] ? "" + z : "-"); L(b is [_, "y"] ? "ok" : "-"); L(e switch { [] => "none", [var w] => "one" + w, _ => "many" }); L(a switch { [] => "none", [var w] => "one" + w, _ => "many" });
+        """)]
+    [InlineData("rec iface", """
+        var x = new List<string> { "a" }; var p = new St(1, x); var q = p with { }; var s = new St(1, ["a"]);
+        L("" + (p == q) + (p == s) + (new St(1, []) == new St(1, [])) + p.Equals(q) + (p.GetHashCode() == q.GetHashCode()) + new HashSet<St> { p, q, s }.Count + new[] { p, q, s }.Distinct().Count()); IReadOnlyList<string> i1 = x, i2 = x; L("" + (i1 == i2) + (i1 == p.Log) + (i1 != s.Log));
+        """)]
+    [InlineData("iter tok", """
+        var cts = new CancellationTokenSource(); var s = ""; try { await foreach (var x in Tk(3).WithCancellation(cts.Token).ConfigureAwait(false)) { s += x; if (x == 1) cts.Cancel(); } } catch (OperationCanceledException) { s += "!"; } L(s);
+        await foreach (var x in Tk(2).ConfigureAwait(false)) L("" + x);
+        static async IAsyncEnumerable<int> Tk(int n, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default) { for (var i = 0; i < n; i++) { ct.ThrowIfCancellationRequested(); await Task.Delay(1, ct); yield return i; } }
+        """)]
+    public void Collections_as_interfaces_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Collections_as_interfacesTypes, body);
+
+    // Enums of a long or ulong everywhere, numbers in formats known at run time, queues and keys as JSON.
+    private const string Enums_of_a_longTypes = """
+        public enum Big : ulong { A = 1, B = 2, Top = 0x8000000000000000 } public enum Neg : long { Z = 0, M = -5 } public record Hb(Big B, Neg? N);
+        """;
+
+    [Theory]
+    [InlineData("big", """
+        Big a = 0, b = Big.Top; Neg? n = null; Big[] arr = new Big[2]; L("" + (a == 0) + (arr[1] == 0) + (b == Big.Top) + (long)Neg.M + (int)Neg.M + (byte)Big.B + (ulong)b + (Big)2 + (Neg)(-5L) + (n ?? 0) + (a | Big.B) + (b & Big.Top) + b.HasFlag(Big.A) + default(Big));
+        L(a switch { 0 => "zero", Big.A => "a", _ => "else" }); L("" + (Neg.M < 0) + (Neg.M is Neg.M) + (int)Big.B * 2 + ((long)Neg.M + 1)); L(JsonSerializer.Serialize(new Hb(b, Neg.M)) + JsonSerializer.Serialize(new { a, b }) + JsonSerializer.Serialize((object)b));
+        var d = new Dictionary<Big, int> { [Big.A] = 1, [0] = 2 }; L("" + d[0] + d[Big.A] + d.ContainsKey(Big.B)); double w = (double)Neg.M; decimal m = (decimal)Big.B; L("" + w + m + (Neg)w + (Big)3.0); object ob = Neg.M; L("" + ob + (Neg)ob + (ob is Neg)); L("" + F() + F(Big.B)); static Big F(Big q = 0) => q; char ch = (char)Big.B; L("" + (int)ch + (Big)'a'); DayOfWeek dw = (DayOfWeek)Big.B; L("" + dw + (Big)dw);
+        """)]
+    [InlineData("bigread", """
+        L("" + JsonSerializer.Deserialize<Hb>("{\"B\":9223372036854775808,\"N\":-5}") + JsonSerializer.Deserialize<Big[]>("[1,2]")!.Length + JsonSerializer.Deserialize<Neg>("9007199254740993")); try { L("" + JsonSerializer.Deserialize<Big>("-1")); } catch (JsonException) { L("json"); } try { L("" + JsonSerializer.Deserialize<Hb>("{\"B\":\"1\"}")); } catch (JsonException) { L("json"); } try { L("" + JsonSerializer.Deserialize<Neg>("1.5")); } catch (JsonException) { L("json"); } L(JsonSerializer.Serialize(new Dictionary<string, Big> { ["a"] = Big.Top }));
+        """)]
+    [InlineData("pairs", """
+        var kv = new KeyValuePair<string, int>("a", 1); L(JsonSerializer.Serialize(kv) + JsonSerializer.Serialize(new Dictionary<string, int> { ["x"] = 1 }.ToList()) + JsonSerializer.Serialize(kv, new JsonSerializerOptions(JsonSerializerDefaults.Web)) + JsonSerializer.Serialize(new { kv, d = new KeyValuePair<Big, DateOnly?>(Big.A, null) }) + JsonSerializer.Serialize<object>(kv));
+        """)]
+    [InlineData("fmtn", """
+        double[] ds = [0, -0.0, 1.5, -2.5, 1234567.891, 1e21, 1e-7, double.NaN, double.PositiveInfinity, 0.1 + 0.2]; string[] fs = ["N0", "n2", "F1", "F0", "E3", "e", "G", "G4", "g3", "P0", "P1", "R", "0.00", "#,##0.#", "0%", "X", "D2", "", "z1", "00;(00);-"];
+        foreach (var f in fs) foreach (var v in ds) M(() => f + v.ToString(f) + "/" + v.ToString(f, CultureInfo.InvariantCulture) + "/" + ((float)v).ToString(f) + "/" + (v < 1e9 && v > -1e9 ? ((decimal)v).ToString(f) : ""));
+        int[] iv = [0, 7, -42, int.MaxValue, int.MinValue]; string[] fi = ["N0", "D5", "d", "X", "x4", "B", "B8", "F2", "E2", "G", "G2", "P0", "C0x", "000", "R"]; foreach (var f in fi) foreach (var v in iv) { M(() => f + v.ToString(f)); M(() => f + ((long)v).ToString(f)); M(() => f + ((byte)v).ToString(f)); M(() => f + ((short)v).ToString(f)); M(() => f + ((uint)v).ToString(f)); M(() => f + ((ulong)(uint)v).ToString(f)); }
+        string? nul = null; L(5.ToString(nul) + 2.5.ToString(nul, CultureInfo.InvariantCulture)); int? ni = null; L(ni?.ToString(fi[0]) + "."); ni = 4; L(ni?.ToString(fi[1]) + ".");
+        """)]
+    [InlineData("seqs", """
+        var q = new Queue<int>(); q.Enqueue(1); q.Enqueue(2); var st = new Stack<int>(); st.Push(1); st.Push(2); var d = new Dictionary<string, int> { ["b"] = 1, ["a"] = 2 };
+        L(JsonSerializer.Serialize(q) + JsonSerializer.Serialize(st) + JsonSerializer.Serialize(d.Keys) + JsonSerializer.Serialize(d.Values) + JsonSerializer.Serialize(d.OrderBy(x => x.Key)) + JsonSerializer.Serialize(new[] { "x", "yy", "z" }.GroupBy(x => x.Length)));
+        L(JsonSerializer.Serialize(new { q, st, k = d.Keys, r = new List<int> { 1 }.AsReadOnly() })); object o1 = q, o2 = st, o3 = d.Keys; L(JsonSerializer.Serialize(new[] { o1, o2, o3 })); Queue<int> nq = null!; L(JsonSerializer.Serialize(nq));
+        """)]
+    public void Enums_of_a_long_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Enums_of_a_longTypes, body);
+
+    // C# 14 reads 'field' in a property as its own, and a library of an older C# may have a field of that name: its code is recorded
+    // with @field, which every C# reads as the name.
+    [Fact]
+    public void A_field_named_field_is_recorded_as_a_name()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile("""
+            public class Cell { private readonly string field; public Cell(string f) { field = f; } public string Field => field; }
+            """, ProjectKind.Contracts), out var output, out _);
+        var recorded = output.SyntaxTrees.Where(t => t.FilePath.Contains("ClientSources")).SelectMany(t => t.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.LiteralExpressionSyntax>()).Select(l => l.Token.ValueText).Where(v => v.Length > 60).ToList();
+        var code = string.Concat(recorded.Select(v =>
+        {
+            using var unpacked = new System.IO.StreamReader(new System.IO.Compression.DeflateStream(new System.IO.MemoryStream(Convert.FromBase64String(v)), System.IO.Compression.CompressionMode.Decompress));
+            return unpacked.ReadToEnd();
+        }));
+        Assert.Contains("public string Field => @field;", code);
+        Assert.Contains("@field = f;", code);
+    }
+
+    // A library of a newer C# than the app's, whose code the app's may read otherwise ('field'): where a name isn't found, that's said.
+    [Fact]
+    public void A_library_of_a_newer_csharp_says_so()
+    {
+        CSharpCompilation Of(string source, string name, LanguageVersion version, params MetadataReference[] more) =>
+            CSharpCompilation.Create(name, new[] { CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(version), path: name + ".cs") }, References(ProjectKind.Server).Concat(more), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        CSharpCompilation Run(CSharpCompilation c, LanguageVersion version, out System.Collections.Immutable.ImmutableArray<Diagnostic> found)
+        {
+            CSharpGeneratorDriver.Create(new[] { new Generator.RemoteGenerator().AsSourceGenerator() }, parseOptions: new CSharpParseOptions(version)).RunGeneratorsAndUpdateCompilation(c, out var made, out found);
+            return (CSharpCompilation)made;
+        }
+        var library = Run(Of("using Blazor.AutoGen;\nusing Blazor.AutoGen.Browser;\npublic class Box { public int[] Get() => Nope(1); }", "Lib", LanguageVersion.CSharp12), LanguageVersion.CSharp12, out _);
+        Run(Of("using Blazor.AutoGen;\nusing Blazor.AutoGen.Browser;\n[ClientOnly] public static partial class Ui { public static int R() { return new Box().Get().Length; } }", "App", LanguageVersion.CSharp11, library.ToMetadataReference()), LanguageVersion.CSharp11, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("'Lib' is C# 12") && d.GetMessage().Contains("<LangVersion>12</LangVersion>"));
+    }
+
+    // Small katakana, ignoring case, as .NET orders them.
+    private const string Small_kanaTypes = """
+        public class Zz { }
+        """;
+
+    [Theory]
+    [InlineData("kana", """
+        foreach (var (a, b) in new[] { ("ァ", "ア"), ("ッ", "ツ"), ("ぁ", "あ"), ("ア", "あ"), ("ァ", "あ"), ("ャ", "ヤ"), ("ヶ", "ケ"), ("ㇰ", "ク"), ("ｧ", "ｱ"), ("カッ", "カツ"), ("ー", "-") }) L(a + b + string.Compare(a, b, StringComparison.CurrentCultureIgnoreCase) + string.Compare(a, b, StringComparison.CurrentCulture) + a.Equals(b, StringComparison.CurrentCultureIgnoreCase) + string.Compare(a, b, StringComparison.InvariantCultureIgnoreCase));
+        """)]
+    [InlineData("kana2", """
+        var l = "アァイィあぁいぃｱｧカヵガかㇰクくヮワｬﾔヤ".Select(c => c + "").Concat(["ッa", "ツB", "ッb", "ツA", "カット", "カツト", "キャ", "キヤ"]).ToList(); l.Sort(StringComparer.CurrentCultureIgnoreCase); L(string.Join("", l)); foreach (var x in l) L(x + ": " + string.Join(" ", l.Select(y => string.Compare(x, y, StringComparison.CurrentCultureIgnoreCase)))); L("" + "キャット".Contains("ヤ", StringComparison.CurrentCultureIgnoreCase) + "キャット".IndexOf("ット", StringComparison.CurrentCultureIgnoreCase));
+        """)]
+    public void Small_kana_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Small_kanaTypes, body);
+
+    // A field named field, in a library too; whether a Lock is held.
+    private const string Names_and_locksTypes = """
+        public class Cell { private readonly string field; public Cell(string f) { field = f; } public string Field => field; public override string ToString() => field; }
+        public class Sensor { private int field = 5; string value2 = "v"; public int X { get { return field; } set { field = value * 2; } } public int Peek() => field; public string Y => value2 + field; }
+        """;
+
+    [Theory]
+    [InlineData("cell", """
+        L(new Cell("x").Field + "|" + new Cell("y")); var s = new Sensor(); L("" + s.X + s.Peek() + s.Y); s.X = 4; L("" + s.X + s.Peek() + s.Y);
+        """)]
+    public void Names_and_locks_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Names_and_locksTypes, body);
+
+    // lock on a Lock enters it, as C# has it from 13 on. (The compiler these tests run with is C# 12's, which takes any object's monitor:
+    // so .NET's answer is written here.)
+    [Fact]
+    public void A_lock_says_it_is_held()
+    {
+        if (Environment.Version.Major < 10) return;
+        if (ClientOnlyTests.InNode(ClientOnlyTests.ElsewhereBundle(Head + "public class Zz { }", Head + Class("""
+            var k = new Lock(); lock (k) { L("" + k.IsHeldByCurrentThread); lock (k) L("" + k.IsHeldByCurrentThread); L("" + k.IsHeldByCurrentThread); } L("" + k.IsHeldByCurrentThread); try { lock (k) throw new Exception("q"); } catch (Exception) { L("" + k.IsHeldByCurrentThread); } L("" + F(k) + k.IsHeldByCurrentThread); static bool F(Lock l) { lock (l) return l.IsHeldByCurrentThread; }
+            """), false), "C") is { } text) Assert.Equal("True\nTrue\nTrue\nFalse\nFalse\nTrueFalse\n", text);
+    }
 }
