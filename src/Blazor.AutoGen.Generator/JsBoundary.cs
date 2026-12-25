@@ -91,9 +91,42 @@ namespace Blazor.AutoGen.Generator
         // The types of this compilation that code in the browser names, whose objects may be there.
         private HashSet<string> InTheBrowser()
         {
-            return InReach.GetValue(_compilation, _ => new HashSet<string>(InBrowser().Select(n => Model(n.SyntaxTree).GetDeclaredSymbol(n, _ct)).OfType<INamedTypeSymbol>().SelectMany(AndNested).Select(MetadataName), StringComparer.Ordinal));
+            return OfAll(InReach, c =>
+            {
+                var asked = Asked;
+                var types = new HashSet<string>(InBrowser().Select(n => Model(n.SyntaxTree).GetDeclaredSymbol(n, _ct)).OfType<INamedTypeSymbol>().SelectMany(AndNested).Select(MetadataName), StringComparer.Ordinal);
+                Asked = asked;
+                return types;
+            }, Asks.Types);
 
             static IEnumerable<INamedTypeSymbol> AndNested(INamedTypeSymbol t) => t.GetTypeMembers().SelectMany(AndNested).Append(t);
+        }
+
+        /// <summary>
+        /// The app's types that each declaration of a type names, by their metadata names. They stay while only what's inside the methods of
+        /// other files changes: the compilations of an edit share them, and those with more code in them have their own (see ClientSources).
+        /// </summary>
+        internal sealed class TypesNamed
+        {
+            private static readonly ConditionalWeakTable<Compilation, TypesNamed> All = new();
+
+            private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TypesNamed> _merged = new(StringComparer.Ordinal);
+
+            public ConditionalWeakTable<SyntaxNode, string[]> In { get; } = new();
+
+            public static TypesNamed Of(Compilation compilation) => All.GetValue(compilation, static _ => new TypesNamed());
+
+            public void Take(Compilation compilation) { lock (All) { All.Remove(compilation); All.Add(compilation, this); } }
+
+            public void Take(string key, Compilation merged) => _merged.GetOrAdd(key, static _ => new TypesNamed()).Take(merged);
+        }
+
+        /// <summary>The types of the app's that the browser's code names, those of the projects it references too.</summary>
+        internal static HashSet<string> NamedInBrowser(Compilation compilation)
+        {
+            var all = new HashSet<string>(StringComparer.Ordinal);
+            new JsTranslator(compilation, default).Reachable(all);
+            return all;
         }
 
         /// <summary>The class a script is of, by the name it has there; null when its code isn't here.</summary>
@@ -108,7 +141,7 @@ namespace Blazor.AutoGen.Generator
             if (!_askedHeld)
             {
                 _askedHeld = true;
-                foreach (var held in HeldAnywhere.GetValue(_compilation, _ => AllHeld())) NoteHeld(held);
+                foreach (var held in OfAll(HeldAnywhere, _ => AllHeld())) NoteHeld(held);
             }
             _kinds.Add(HeldKind + "\t\t" + string.Join("\t", _boxed.Keys.OrderBy(k => k, StringComparer.Ordinal)));
         }

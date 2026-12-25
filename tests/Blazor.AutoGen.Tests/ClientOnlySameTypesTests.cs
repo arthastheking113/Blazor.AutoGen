@@ -3656,4 +3656,465 @@ public sealed partial class ClientOnlySameTests
         decimal m = -1.5m; double g = 2.5; long k = 0; float h = -0f; double nan = double.NaN; M(() => { ArgumentOutOfRangeException.ThrowIfNegative(m); return ""; }); M(() => { ArgumentOutOfRangeException.ThrowIfGreaterThan(g, 1.5); return ""; }); M(() => { ArgumentOutOfRangeException.ThrowIfZero(k); return ""; }); M(() => { ArgumentOutOfRangeException.ThrowIfNegative(h); return ""; }); M(() => { ArgumentOutOfRangeException.ThrowIfNegative(nan); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfLessThan(nan, 1.0); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfEqual(nan, double.NaN); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfNegativeOrZero(0m); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(1.10m, 1.1m); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfEqual(1.10m, 1.1m); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfNotEqual(5L, 5L); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(5UL, 5UL); return "ok"; }); try { ArgumentOutOfRangeException.ThrowIfNegative(m); } catch (ArgumentOutOfRangeException e) { L(e.ParamName!); }
         """)]
     public void Last_fixes_attacked_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Last_fixes_attackedTypes, body);
+
+    // What was refused and now isn't: [] for a type with an Add, enums by typeof, Progress, channels, frozen collections, SHA-256, secure random numbers, INumber<T>, static members of interfaces.
+    private const string AddedTypes = """
+        public class Own : IEnumerable<int> { public List<int> L = new(); public void Add(int x) => L.Add(x); public IEnumerator<int> GetEnumerator() => L.GetEnumerator(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        [System.Runtime.CompilerServices.CollectionBuilder(typeof(Bld), "Make")] public class Blt : IEnumerable<int> { public int[] A = []; public IEnumerator<int> GetEnumerator() => ((IEnumerable<int>)A).GetEnumerator(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        public static class Bld { public static Blt Make(ReadOnlySpan<int> s) => new Blt { A = s.ToArray() }; }
+        public enum Co { Red = 1, Green = 2, Blue = 4 }
+        public interface IShape<T> where T : IShape<T> { static abstract string Name { get; } static abstract T Make(int n); static virtual int Sides => 0; int Size { get; } }
+        public class Sq : IShape<Sq> { public static string Name => "sq"; public static Sq Make(int n) => new Sq { Size = n }; public static int Sides => 4; public int Size { get; set; } }
+        public class Ci : IShape<Ci> { public static string Name => "ci"; public static Ci Make(int n) => new Ci { Size = n * 2 }; public int Size { get; set; } }
+        public static class Gn { public static string De<T>(int n) where T : IShape<T> { var t = T.Make(n); return T.Name + T.Sides + t.Size; } }
+        public class Lst { public int[] V = []; public int Count => V.Length; public int this[int i] => V[i]; }
+        public class LstS { public int[] V = []; public int Length => V.Length; public int this[int i] => V[i]; public LstS Slice(int a, int n) => new LstS { V = V[a..(a + n)] }; }
+        public static class Nm { public static T Sum<T>(IEnumerable<T> s) where T : System.Numerics.INumber<T> { var t = T.Zero; foreach (var x in s) t += x; return t; } public static T Max<T>(T a, T b) where T : System.Numerics.INumber<T> => a > b ? a : b; public static T Avg<T>(T[] s) where T : System.Numerics.INumber<T> => Sum(s) / T.CreateChecked(s.Length); public static T Clamp<T>(T v, T a, T b) where T : System.Numerics.INumber<T> => T.Max(a, T.Min(v, b)); public static T Sq<T>(T x) where T : System.Numerics.INumber<T> => x * x + T.One; }
+        """;
+
+    [Theory]
+    [InlineData("obs", """
+        System.Collections.ObjectModel.ObservableCollection<int> oo = [3, 1, 2]; oo.Add(5); L("" + (string.Join(",", oo)));
+        """)]
+    [InlineData("sset", """
+        SortedSet<int> oo = [3, 1, 2, 1]; L("" + (string.Join(",", oo))); SortedSet<string> e = []; L("" + (e.Count));
+        """)]
+    [InlineData("llist", """
+        LinkedList<int> q = new([1,2]); L("" + (q.Count)); System.Collections.ObjectModel.Collection<int> c = [1, .. new[] { 2, 3 }]; L("" + (c.Count));
+        """)]
+    [InlineData("own", """
+        Own oo = [3, 1, .. new[] { 7, 8 }]; L("" + (string.Join(",", oo)));
+        """)]
+    [InlineData("blt", """
+        Blt oo = [3, 1, .. new[] { 7, 8 }]; L("" + (string.Join(",", oo)));
+        """)]
+    [InlineData("eparse", """
+        L("" + ((Co)Enum.Parse(typeof(Co), "Green"))); L("" + ((Co)Enum.Parse(typeof(Co), "blue", true))); M(() => "" + Enum.Parse(typeof(Co), "zz")); object oo = Enum.Parse(typeof(Co), "2"); L("" + (oo)); L("" + (oo is Co));
+        """)]
+    [InlineData("ename", """
+        L("" + (Enum.GetName(typeof(Co), 2))); L("" + (Enum.GetName(typeof(Co), Co.Blue))); L("" + (Enum.GetName(typeof(Co), 3) is null)); L("" + (Enum.IsDefined(typeof(Co), 2))); L("" + (Enum.IsDefined(typeof(Co), "Red"))); L("" + (Enum.IsDefined(typeof(Co), Co.Red))); L("" + (Enum.IsDefined(typeof(Co), 9)));
+        """)]
+    [InlineData("enames", """
+        L("" + (string.Join(",", Enum.GetNames(typeof(Co))))); foreach (Co c in Enum.GetValues(typeof(Co))) L("" + (c)); L("" + (Enum.GetValues(typeof(Co)).Length)); L("" + (string.Join(",", Enum.GetValues(typeof(Co)).Cast<Co>()))); L("" + (Enum.ToObject(typeof(Co), 2))); L("" + (Enum.TryParse(typeof(Co), "Red", out var r) + "" + r));
+        """)]
+    [InlineData("chan", """
+        var c = System.Threading.Channels.Channel.CreateUnbounded<int>(); async Task P() { for (var i = 0; i < 3; i++) { await c.Writer.WriteAsync(i); await Task.Delay(1); } c.Writer.Complete(); } var t = P(); await foreach (var x in c.Reader.ReadAllAsync()) L("" + (x)); await t; L("" + (c.Reader.TryRead(out var z))); L("" + (c.Writer.TryWrite(4)));
+        """)]
+    [InlineData("chanb", """
+        var c = System.Threading.Channels.Channel.CreateBounded<string>(2); L("" + (c.Writer.TryWrite("a"))); L("" + (c.Writer.TryWrite("b"))); L("" + (c.Writer.TryWrite("c"))); L("" + (c.Reader.Count)); L("" + (await c.Reader.ReadAsync())); while (await c.Reader.WaitToReadAsync()) { if (c.Reader.TryRead(out var s)) { L("" + (s)); c.Writer.TryComplete(); } } try { await c.Reader.ReadAsync(); } catch (Exception e) { L("" + (e.GetType().Name + e.Message)); }
+        """)]
+    [InlineData("froz", """
+        var f = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 }); L("" + (f["a"])); L("" + (f.TryGetValue("z", out var v))); L("" + (f.Count)); L("" + (f.ContainsKey("b"))); M(() => "" + f["q"]);
+        """)]
+    [InlineData("frozs", """
+        var f = System.Collections.Frozen.FrozenSet.ToFrozenSet(new[] { 1, 2, 2 }); L("" + (f.Contains(1))); L("" + (f.Count)); L("" + (f.Contains(3)));
+        """)]
+    [InlineData("sha", """
+        L("" + (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("hello"))))); L("" + (Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(new byte[0]))));
+        """)]
+    [InlineData("rng", """
+        var a = System.Security.Cryptography.RandomNumberGenerator.GetBytes(16); L("" + (a.Length)); var n = System.Security.Cryptography.RandomNumberGenerator.GetInt32(5, 9); L("" + (n >= 5 && n < 9)); L("" + (System.Security.Cryptography.RandomNumberGenerator.GetHexString(8).Length)); L("" + (System.Security.Cryptography.RandomNumberGenerator.GetString("ab", 9).Length)); M(() => "" + System.Security.Cryptography.RandomNumberGenerator.GetInt32(0));
+        """)]
+    [InlineData("inum", """
+        L("" + (Nm.Sum(new[] { 1, 2, 3 }))); L("" + (Nm.Sum(new[] { 1.5, 2 }))); L("" + (Nm.Sum(new[] { 1.5m, 2 }))); L("" + (Nm.Max(2L, 3L))); L("" + (Nm.Avg(new[] { 1, 2, 4 }))); L("" + (Nm.Avg(new[] { 1.0, 2, 4 }))); L("" + (Nm.Clamp(5, 1, 3))); L("" + (Nm.Sq((byte)20))); L("" + (Nm.Sq(int.MaxValue)));
+        """)]
+    [InlineData("ista", """
+        L("" + (Gn.De<Sq>(3))); L("" + (Gn.De<Ci>(3)));
+        """)]
+    [InlineData("lpat", """
+        var l = new Lst { V = [1, 2, 3] }; L("" + (l is [1, _, 3])); L("" + (l is [1, ..])); L("" + (l is [.., var q] && q == 3)); L("" + (new Lst() is [])); L("" + (l switch { [] => "none", [var a] => "one", [var a, ..] => "many" + a }));
+        """)]
+    [InlineData("lpats", """
+        var l = new LstS { V = [1, 2, 3] }; if (l is [1, .. var r]) L("" + (r.Length + "" + r[0]));
+        """)]
+    [InlineData("hc", """
+        var h = new HashCode(); h.Add(1); h.Add("a"); var x = h.ToHashCode(); var h2 = new HashCode(); h2.Add(1); h2.Add("a"); L("" + (x == h2.ToHashCode())); h2.Add(3); L("" + (x == h2.ToHashCode()));
+        """)]
+    [InlineData("rgi", """
+        var a = Random.Shared.GetItems(new[] { 1, 2, 3 }, 5); L("" + (a.Length)); L("" + (a.All(x => x is > 0 and < 4))); var b = new Random(5).GetItems(new[] { "a", "b", "c" }, 6); L("" + (string.Join("", b)));
+        """)]
+    [InlineData("bs", """
+        var l = new List<int> { 1, 3, 5, 7 }; L("" + (l.BinarySearch(5))); L("" + (l.BinarySearch(4))); L("" + (l.BinarySearch(9))); L("" + (Array.BinarySearch(new[] { 1, 3, 5 }, 3))); L("" + (new List<string> { "a", "c" }.BinarySearch("b"))); L("" + (l.BinarySearch(5, Comparer<int>.Create((a, b) => a - b)))); L("" + (l.BinarySearch(0, 2, 3, null)));
+        """)]
+    [InlineData("afe", """
+        var n = 0; Array.ForEach(new[] { 1, 2, 3 }, x => n += x); L("" + (n)); L("" + (Array.ConvertAll(new[] { 1, 2 }, x => x + "!").Length)); L("" + (Array.TrueForAll(new[] { 1 }, x => x > 0)));
+        """)]
+    [InlineData("mlog", """
+        L("" + (Math.Log(8, 2))); L("" + (Math.Log(100, 10))); L("" + (Math.Log(5, 1))); L("" + (Math.Log(0, 3))); L("" + (Math.Log(1, 0))); L("" + (Math.Log(double.NaN, 2))); L("" + (Math.Log(3, double.PositiveInfinity))); L("" + (MathF.Log(8f, 2f))); L("" + (Math.Log(1, double.PositiveInfinity))); L("" + (Math.ILogB(8))); L("" + (Math.ScaleB(1.5, 3)));
+        """)]
+    [InlineData("progress", """
+        var log = new List<string>(); var p = new Progress<string>(); p.ProgressChanged += (s, e) => { lock (log) log.Add(e); }; IProgress<string> q = p; q.Report("a"); await Task.Delay(100); q.Report("b"); await Task.Delay(100); L(string.Join(",", log)); IProgress<int> n = new Progress<int>(x => { lock (log) log.Add("n" + x); }); n.Report(1); await Task.Delay(100); L(string.Join(",", log));
+        """)]
+    public void Added_run_as_in_dotnet(string name, string body) => SameElsewhere(name, AddedTypes, body);
+
+    // The same, where they end: nulls, spreads, patterns on own types, operators of an interface, what is thrown.
+    private const string AddedMoreTypes = """
+        public enum Co : byte { Red = 1, Green = 2, Blue = 4 }
+        public enum Du { A = 1, B = 1, C = 2 }
+        [Flags] public enum Fl { None = 0, X = 1, Y = 2 }
+        public interface IMoney<T> where T : IMoney<T> { static abstract T operator +(T a, T b); static abstract bool operator <(T a, T b); static abstract bool operator >(T a, T b); static abstract T Nil { get; } static virtual string Tag() => "tag" + T.Nil; static virtual T operator -(T a) => T.Nil; }
+        public record struct Eur(int V) : IMoney<Eur> { public static Eur operator +(Eur a, Eur b) => new(a.V + b.V); public static bool operator <(Eur a, Eur b) => a.V < b.V; public static bool operator >(Eur a, Eur b) => a.V > b.V; public static Eur Nil => new(0); }
+        public static class Mo { public static T Sum<T>(params T[] x) where T : IMoney<T> { var s = T.Nil; foreach (var i in x) s += i; return s; } public static bool Less<T>(T a, T b) where T : IMoney<T> => a < b; public static string Tag<T>() where T : IMoney<T> => T.Tag(); public static T Neg<T>(T a) where T : IMoney<T> => -a; }
+        public interface IUtil { static int Next = 3; static string Hi(string n) => "hi " + n + Two; static int Two => 2; const string K = "k"; int V { get; } string D() => "d" + Two + V; }
+        public class Ut : IUtil { public int V => 9; }
+        public struct Vec : System.Numerics.IAdditionOperators<Vec, Vec, Vec>, System.Numerics.IAdditiveIdentity<Vec, Vec> { public int X; public static Vec AdditiveIdentity => default; public static Vec operator +(Vec a, Vec b) => new Vec { X = a.X + b.X }; }
+        public static class Ad { public static T Sum<T>(IEnumerable<T> x) where T : System.Numerics.IAdditionOperators<T, T, T>, System.Numerics.IAdditiveIdentity<T, T> { var s = T.AdditiveIdentity; foreach (var i in x) s += i; return s; } public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture); public static T Pw<T>(T x, int n) where T : struct, System.Numerics.INumber<T> { var r = T.One; for (var i = 0; i < n; i++) r *= x; return r; } public static T? Nu<T>(T? a, T? b) where T : struct, System.Numerics.INumber<T> => a + b; public static double Mean<T>(T[] a) where T : System.Numerics.INumber<T> { var s = 0.0; foreach (var x in a) s += double.CreateChecked(x); return s / a.Length; } public static T Tw<T>(T x) where T : System.Numerics.INumber<T> => x + x; public static string Sg<T>(T x) where T : System.Numerics.INumber<T> => x < T.Zero ? "neg" : x == T.Zero ? "zero" : "pos"; public static T Dot<T>(T[] a, T[] b) where T : System.Numerics.INumber<T> => a.Zip(b, (x, y) => x * y).Aggregate(T.Zero, (x, y) => x + y); }
+        public class Bag<T> : IEnumerable<T> { readonly List<T> _l = new(); public string Log = ""; public void Add(T x) { _l.Add(x); Log += "+" + x; } public int Count => _l.Count; public T this[Index i] => _l[i]; public T[] this[Range r] => _l.ToArray()[r]; public IEnumerator<T> GetEnumerator() => _l.GetEnumerator(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        public struct SBag : IEnumerable<int> { int _n; public void Add(int x) => _n += x; public int N => _n; public IEnumerator<int> GetEnumerator() { yield return _n; } System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        public class Cnt { public int Reads; public int Length { get { Reads++; return 3; } } public int this[int i] => i * 10; }
+        """;
+
+    [Theory]
+    [InlineData("coll", """
+        Bag<double> b = [1, 2.5, .. new[] { 3.5 }, 'a']; L(b.Log); L("" + b.Count); Bag<string> e = []; L("" + e.Count); SBag s = [1, 2, 3]; L("" + s.N); SortedSet<string> ss = ["b", "a", .. e]; L(string.Join(",", ss)); System.Collections.ObjectModel.ObservableCollection<int?> oc = [1, null]; L("" + oc.Count); void F(Bag<int> x) => L(x.Log); F([1, 2]); Bag<int>? nn = [4]; L("" + nn.Count);
+        """)]
+    [InlineData("coll2", """
+        System.Collections.Immutable.ImmutableArray<int> a = [1, 2]; L("" + a.Length); System.Collections.Immutable.ImmutableList<int> l = [1, 2, 3]; L("" + l.Count); System.Collections.Immutable.ImmutableHashSet<int> h = [1, 1]; L("" + h.Count); L("" + System.Collections.Frozen.FrozenSet.Create<int>(new[] { 1, 2, 3 }).Count);
+        """)]
+    [InlineData("coll3", """
+        int[] nul = null!; M(() => { Bag<int> b = [1, .. nul]; return b.Log; }); M(() => { SortedSet<int> b = [.. nul]; return "" + b.Count; }); IEnumerable<int> q = null!; M(() => { Bag<int> b = [.. q]; return b.Log; });
+        """)]
+    [InlineData("pat", """
+        Bag<int> b = [1, 2, 3, 4]; L("" + (b is [1, .., 4])); L("" + (b is [_, var x, .. var r] ? x + ":" + r.Length : "no")); L("" + (b is [.., 5])); L("" + (b is [1, .. [2, 3], 4])); L("" + (b is { Count: 4 } and [1, ..] w ? w.Log : "")); Bag<int>? n = null; L("" + (n is [])); L("" + (n is not [..]));
+        """)]
+    [InlineData("pat2", """
+        var c = new Cnt(); L("" + (c is [0, 10, 20])); L("" + c.Reads); L("" + (c is [.., 20])); L("" + (c switch { [1, ..] => "a", [_, 10, ..] and [.., var z] => "b" + z, _ => "c" }));
+        """)]
+    [InlineData("pat3", """
+        char oq = (char)0;
+        System.Collections.ObjectModel.ObservableCollection<int> oo = new() { 1, 2 }; L("" + (oo is [1, var y] ? y : 0)); System.Collections.Immutable.ImmutableArray<int> a = System.Collections.Immutable.ImmutableArray.Create(1, 2, 3); L("" + (a is [1, .., 3])); System.Collections.Immutable.ImmutableList<int> l = System.Collections.Immutable.ImmutableList.Create(1, 2, 3); L("" + (l is [_, 2, _])); var cc = new System.Collections.ObjectModel.Collection<string> { "a" }; L("" + (cc is ["a"]));
+        """)]
+    [InlineData("iface", """
+        L("" + Mo.Sum(new Eur(1), new Eur(4))); L("" + Mo.Less(new Eur(1), new Eur(4))); L(Mo.Tag<Eur>()); L("" + Mo.Neg(new Eur(3)));
+        """)]
+    [InlineData("iface2", """
+        L(IUtil.Hi("bo")); L("" + IUtil.Two); L(IUtil.K); IUtil u = new Ut(); L(u.D());
+        """)]
+    [InlineData("iface3", """
+        L("" + IUtil.Next); IUtil.Next++; L("" + IUtil.Next);
+        """)]
+    [InlineData("vec", """
+        L("" + Ad.Sum(new[] { new Vec { X = 1 }, new Vec { X = 2 } }).X); L("" + Ad.Sum(new[] { 1, 2 })); L("" + Ad.Sum(new[] { 1.5m, 2 })); L("" + Ad.P<int>("42") + Ad.P<double>("4.5") + Ad.P<long>("7") + Ad.P<decimal>("1.50")); M(() => "" + Ad.P<int>("x"));
+        """)]
+    [InlineData("gen", """
+        L("" + Ad.Pw(2, 10)); L("" + Ad.Pw(2L, 40)); L("" + Ad.Pw(1.5, 3)); L("" + Ad.Pw((byte)3, 6)); L("" + Ad.Nu<int>(1, 2)); L("" + (Ad.Nu<int>(null, 2) is null)); L("" + Ad.Mean(new[] { 1, 2 })); L("" + Ad.Mean(new[] { 1m, 2.5m })); L("" + Ad.Tw(3f)); L(Ad.Sg(-1) + Ad.Sg(0L) + Ad.Sg(2.5m)); L("" + Ad.Dot(new[] { 1, 2 }, new[] { 3, 4 }));
+        """)]
+    [InlineData("direct", """
+        L("" + int.CreateSaturating(5e10)); L("" + byte.CreateTruncating(300)); M(() => "" + byte.CreateChecked(300)); L("" + int.CreateChecked(5L)); L("" + double.IsInteger(2.0) + int.IsEvenInteger(4) + int.IsNegative(-1)); L("" + long.Max(3, 4) + decimal.Max(1m, 2m)); L("" + float.IsNaN(float.NaN) + float.Round(2.345f, 2) + float.Sqrt(2f)); L("" + double.Clamp(5, 1, 3)); M(() => "" + double.Clamp(5, 3, 1)); L("" + int.Clamp(7, 0, 5) + int.Abs(-3) + int.Sign(-3)); L("" + MathF.Round(1.005f, 2) + MathF.Round(2.5f, MidpointRounding.AwayFromZero));
+        """)]
+    [InlineData("enum1", """
+        object v = Co.Green; L("" + Enum.IsDefined(typeof(Co), (byte)2)); L("" + Enum.Parse(typeof(Fl), "X, Y")); L("" + Enum.TryParse(typeof(Co), "zz", out var r) + (r is null)); L("" + Enum.TryParse(typeof(Co), "blue", true, out r) + r); L("" + Enum.ToObject(typeof(Co), (byte)9)); L("" + Enum.GetName(typeof(Co), (byte)1)); M(() => "" + Enum.Parse(typeof(Co), "")); M(() => "" + Enum.Parse(typeof(Co), null!)); M(() => "" + Enum.IsDefined(typeof(Co), (string)null!)); L("" + Enum.IsDefined(typeof(Du), "B")); L("" + (Enum.TryParse(typeof(Co), "Red", out _)));
+        """)]
+    [InlineData("frozen", """
+        var f = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(new[] { ("a", 1), ("B", 2) }, x => x.Item1, x => x.Item2, StringComparer.OrdinalIgnoreCase); L("" + f["A"] + f["b"] + f.ContainsKey("c")); M(() => "" + f["zz"]); M(() => "" + System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(new[] { 1, 1 }, x => x)); L("" + System.Collections.Frozen.FrozenSet.ToFrozenSet(new[] { 1, 2 }).IsSubsetOf(new[] { 1, 2, 3 })); L("" + f.Count); L("" + System.Collections.Frozen.FrozenDictionary<int, int>.Empty.Count);
+        """)]
+    [InlineData("sha", """
+        foreach (var n in new[] { 0, 1, 55, 56, 63, 64, 65, 119, 120, 1000 }) L(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Enumerable.Range(0, n).Select(i => (byte)(i * 7)).ToArray()))); using var s = System.Security.Cryptography.SHA256.Create(); L(Convert.ToHexString(s.ComputeHash(Encoding.UTF8.GetBytes("é")))); L(Convert.ToHexString(System.Security.Cryptography.HMACSHA256.HashData(Encoding.UTF8.GetBytes("key"), Encoding.UTF8.GetBytes("msg")))); L(Convert.ToHexString(System.Security.Cryptography.HMACSHA256.HashData(new byte[100], new byte[3]))); M(() => "" + System.Security.Cryptography.SHA256.HashData((byte[])null!).Length); using var hm = new System.Security.Cryptography.HMACSHA256(new byte[] { 1, 2 }); L(Convert.ToBase64String(hm.ComputeHash(new byte[] { 3 })));
+        """)]
+    [InlineData("rng", """
+        M(() => "" + System.Security.Cryptography.RandomNumberGenerator.GetBytes(-1).Length); L("" + System.Security.Cryptography.RandomNumberGenerator.GetBytes(70000).Length); M(() => "" + System.Security.Cryptography.RandomNumberGenerator.GetInt32(5, 5)); var b = new byte[8]; System.Security.Cryptography.RandomNumberGenerator.Fill(b); L("" + b.Any(x => x != 0)); using var g = System.Security.Cryptography.RandomNumberGenerator.Create(); g.GetBytes(b); L("" + System.Security.Cryptography.RandomNumberGenerator.GetInt32(int.MinValue, int.MaxValue).GetType().Name); L("" + System.Security.Cryptography.RandomNumberGenerator.GetHexString(5, true).All(c => "0123456789abcdef".Contains(c))); L("" + System.Security.Cryptography.RandomNumberGenerator.GetItems<int>(new[] { 1, 2 }, 4).Length); M(() => System.Security.Cryptography.RandomNumberGenerator.GetString("", 3)); var counts = new int[6]; for (var i = 0; i < 600; i++) counts[System.Security.Cryptography.RandomNumberGenerator.GetInt32(6)]++; L("" + counts.All(x => x > 40));
+        """)]
+    [InlineData("rnd", """
+        var r = new Random(7); foreach (var n in new[] { 1, 2, 3, 4, 5, 8, 16, 100, 256, 257, 300 }) L(string.Join(",", r.GetItems(Enumerable.Range(0, n).ToArray(), 9))); M(() => "" + r.GetItems(new int[0], 1)); M(() => "" + r.GetItems(new[] { 1 }, -1)); L("" + r.Next()); L(new string(new Random(3).GetItems<char>("abcdef", 10))); var big = new Random(9).GetItems(new[] { 1, 2, 3, 4 }, 700); L("" + big.Sum() + big[^1]);
+        """)]
+    [InlineData("search", """
+        var l = new List<string> { "a", "B", "c" }; L("" + l.BinarySearch("b", StringComparer.OrdinalIgnoreCase)); M(() => "" + l.BinarySearch(-1, 1, "a", null)); M(() => "" + l.BinarySearch(0, -1, "a", null)); M(() => "" + l.BinarySearch(1, 5, "a", null)); L("" + Array.BinarySearch(new[] { 1, 2, 9 }, 1, 2, 9)); L("" + Array.BinarySearch(new[] { 9, 5, 1 }, 5, Comparer<int>.Create((a, b) => b - a))); M(() => "" + Array.BinarySearch(new[] { 1, 2 }, 1, Comparer<int>.Create((a, b) => throw new Exception("z")))); M(() => { Array.ForEach((int[])null!, x => { }); return ""; }); M(() => { Array.ForEach(new[] { 1 }, null!); return ""; }); M(() => "" + Array.BinarySearch(new[] { 1, 2 }, -1, 1, 1));
+        """)]
+    [InlineData("hash", """
+        var h = new HashCode(); h.Add("x", StringComparer.OrdinalIgnoreCase); var g = new HashCode(); g.Add("X", StringComparer.OrdinalIgnoreCase); L("" + (h.ToHashCode() == g.ToHashCode())); var k = h; k.Add(1); L("" + (k.ToHashCode() == h.ToHashCode())); HashCode z = default; z.Add<string?>(null); L("" + (z.ToHashCode() == new HashCode().ToHashCode())); L("" + (HashCode.Combine(1, 2) == HashCode.Combine(1, 2)));
+        """)]
+    [InlineData("chan", """
+        var c = System.Threading.Channels.Channel.CreateBounded<int>(new System.Threading.Channels.BoundedChannelOptions(2) { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest }); for (var i = 0; i < 5; i++) L("" + c.Writer.TryWrite(i)); c.Writer.Complete(); await foreach (var x in c.Reader.ReadAllAsync()) L("" + x); M(() => { c.Writer.Complete(); return ""; }); await c.Reader.Completion; L("" + c.Reader.Completion.IsCompleted); try { await c.Writer.WriteAsync(1); } catch (System.Threading.Channels.ChannelClosedException e) { L(e.Message); }
+        """)]
+    [InlineData("chan2", """
+        var c = System.Threading.Channels.Channel.CreateBounded<int>(1); var log = new List<string>(); async Task Prod() { for (var i = 0; i < 4; i++) { await c.Writer.WriteAsync(i); lock (log) log.Add("w" + i); } c.Writer.Complete(new InvalidOperationException("done")); } var p = Prod(); var sum = 0; try { while (true) { await Task.Delay(5); sum += await c.Reader.ReadAsync(); } } catch (Exception e) { L(e.GetType().Name + e.Message + e.InnerException?.Message); } await p; L("" + sum + log.Count); try { await c.Reader.Completion; } catch (Exception e) { L(e.GetType().Name + e.Message); }
+        """)]
+    [InlineData("chan3", """
+        var c = System.Threading.Channels.Channel.CreateUnbounded<string>(); using var cts = new CancellationTokenSource(20); try { await c.Reader.ReadAsync(cts.Token); } catch (OperationCanceledException e) { L("cancel"); } try { await c.Reader.WaitToReadAsync(cts.Token); } catch (OperationCanceledException e) { L("cancel2" + e.GetType().Name); } var t = c.Reader.ReadAsync().AsTask(); c.Writer.TryWrite("z"); L(await t); System.Threading.Channels.ChannelReader<string> r = c; L("" + r.Count + r.TryPeek(out var pk) + r.CanCount); var w = c.Reader.WaitToReadAsync(); c.Writer.Complete(); L("" + await w); L("" + await c.Writer.WaitToWriteAsync());
+        """)]
+    public void AddedMore_run_as_in_dotnet(string name, string body) => SameElsewhere(name, AddedMoreTypes, body);
+
+    // Every number type's members for generic code, with values at its ends.
+    private const string NumbersTypes = """
+        public static class Gm {
+         public static string S<T>(Func<T> f) where T : System.Numerics.INumber<T> { try { return "" + f(); } catch (Exception e) { return e.GetType().Name; } }
+         public static string B(params bool[] b) => string.Concat(b.Select(x => x ? "1" : "0"));
+         public static string Ops<T>(T a, T b) where T : System.Numerics.INumber<T> { var c = a; c += b; c -= T.One; c *= b; var d = a; d++; ++d; d--; var e = -a; return S(() => a + b) + "|" + S(() => a - b) + "|" + S(() => a * b) + "|" + S(() => a / b) + "|" + S(() => a % b) + "|" + S(() => checked(a + b)) + "|" + S(() => checked(a - b)) + "|" + S(() => checked(a * b)) + "|" + S(() => checked(-a)) + "|" + S(() => +a) + "|" + c + "|" + d + "|" + e + "|" + B(a == b, a != b, a < b, a <= b, a > b, a >= b); }
+         public static string Fns<T>(T a, T b) where T : System.Numerics.INumber<T> => S(() => T.Abs(a)) + "|" + T.Max(a, b) + "|" + T.Min(a, b) + "|" + T.MaxNumber(a, b) + "|" + T.MinNumber(a, b) + "|" + T.Clamp(a, T.Zero, T.One) + "|" + S(() => T.CreateChecked(T.IsNaN(a) ? 0 : T.Sign(a))) + "|" + T.Zero + T.One + T.AdditiveIdentity + T.MultiplicativeIdentity + T.Radix + "|" + B(T.IsZero(a), T.IsNegative(a), T.IsPositive(a), T.IsNaN(a), T.IsInfinity(a), T.IsFinite(a), T.IsPositiveInfinity(a), T.IsNegativeInfinity(a), T.IsInteger(a), T.IsEvenInteger(a), T.IsOddInteger(a), T.IsRealNumber(a));
+         public static string Bits<T>(T a, T b) where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T> { var c = a; c <<= 3; c |= b; c ^= T.One; c >>= 1; c &= ~b; return (a & b) + "|" + (a | b) + "|" + (a ^ b) + "|" + (~a) + "|" + (a << 5) + "|" + (a << 35) + "|" + (a >> 2) + "|" + (a >>> 2) + "|" + (a >>> 33) + "|" + c + "|" + T.MinValue + "|" + T.MaxValue; }
+         public static string From<T, U>(U u) where T : System.Numerics.INumber<T> where U : System.Numerics.INumber<U> => S(() => T.CreateChecked(u)) + "|" + T.CreateSaturating(u) + "|" + T.CreateTruncating(u);
+         public static string Fl<T>(T a) where T : System.Numerics.IFloatingPointIeee754<T> => T.Floor(a) + "|" + T.Ceiling(a) + "|" + T.Round(a) + "|" + T.Truncate(a) + "|" + T.Sqrt(a) + "|" + T.Pi + T.E + T.Tau + "|" + ""+T.Epsilon + T.NaN + T.PositiveInfinity + T.NegativeInfinity + "|" + T.Round(a, 1) + T.Round(a, MidpointRounding.AwayFromZero);
+         public static string All<U>(U u) where U : System.Numerics.INumber<U> => From<sbyte, U>(u) + " " + From<byte, U>(u) + " " + From<short, U>(u) + " " + From<ushort, U>(u) + " " + From<int, U>(u) + " " + From<uint, U>(u) + " " + From<long, U>(u) + " " + From<ulong, U>(u) + " " + From<float, U>(u) + " " + From<double, U>(u) + " " + S(() => decimal.CreateChecked(u)) + decimal.CreateSaturating(u) + decimal.CreateTruncating(u);
+        }
+        """;
+
+    [Theory]
+    [InlineData("Ops_sbyte", """
+        L(Gm.Ops((sbyte)-128, (sbyte)-128)); L(Gm.Ops((sbyte)-128, (sbyte)127)); L(Gm.Ops((sbyte)-128, (sbyte)0)); L(Gm.Ops((sbyte)-128, (sbyte)-7)); L(Gm.Ops((sbyte)-128, (sbyte)3)); L(Gm.Ops((sbyte)127, (sbyte)-128)); L(Gm.Ops((sbyte)127, (sbyte)127)); L(Gm.Ops((sbyte)127, (sbyte)0)); L(Gm.Ops((sbyte)127, (sbyte)-7)); L(Gm.Ops((sbyte)127, (sbyte)3)); L(Gm.Ops((sbyte)0, (sbyte)-128)); L(Gm.Ops((sbyte)0, (sbyte)127)); L(Gm.Ops((sbyte)0, (sbyte)0)); L(Gm.Ops((sbyte)0, (sbyte)-7)); L(Gm.Ops((sbyte)0, (sbyte)3)); L(Gm.Ops((sbyte)-7, (sbyte)-128)); L(Gm.Ops((sbyte)-7, (sbyte)127)); L(Gm.Ops((sbyte)-7, (sbyte)0)); L(Gm.Ops((sbyte)-7, (sbyte)-7)); L(Gm.Ops((sbyte)-7, (sbyte)3)); L(Gm.Ops((sbyte)3, (sbyte)-128)); L(Gm.Ops((sbyte)3, (sbyte)127)); L(Gm.Ops((sbyte)3, (sbyte)0)); L(Gm.Ops((sbyte)3, (sbyte)-7)); L(Gm.Ops((sbyte)3, (sbyte)3));
+        """)]
+    [InlineData("Fns_sbyte", """
+        L(Gm.Fns((sbyte)-128, (sbyte)-128)); L(Gm.Fns((sbyte)-128, (sbyte)127)); L(Gm.Fns((sbyte)-128, (sbyte)0)); L(Gm.Fns((sbyte)-128, (sbyte)-7)); L(Gm.Fns((sbyte)-128, (sbyte)3)); L(Gm.Fns((sbyte)127, (sbyte)-128)); L(Gm.Fns((sbyte)127, (sbyte)127)); L(Gm.Fns((sbyte)127, (sbyte)0)); L(Gm.Fns((sbyte)127, (sbyte)-7)); L(Gm.Fns((sbyte)127, (sbyte)3)); L(Gm.Fns((sbyte)0, (sbyte)-128)); L(Gm.Fns((sbyte)0, (sbyte)127)); L(Gm.Fns((sbyte)0, (sbyte)0)); L(Gm.Fns((sbyte)0, (sbyte)-7)); L(Gm.Fns((sbyte)0, (sbyte)3)); L(Gm.Fns((sbyte)-7, (sbyte)-128)); L(Gm.Fns((sbyte)-7, (sbyte)127)); L(Gm.Fns((sbyte)-7, (sbyte)0)); L(Gm.Fns((sbyte)-7, (sbyte)-7)); L(Gm.Fns((sbyte)-7, (sbyte)3)); L(Gm.Fns((sbyte)3, (sbyte)-128)); L(Gm.Fns((sbyte)3, (sbyte)127)); L(Gm.Fns((sbyte)3, (sbyte)0)); L(Gm.Fns((sbyte)3, (sbyte)-7)); L(Gm.Fns((sbyte)3, (sbyte)3));
+        """)]
+    [InlineData("Bits_sbyte", """
+        L(Gm.Bits((sbyte)-128, (sbyte)-128)); L(Gm.Bits((sbyte)-128, (sbyte)127)); L(Gm.Bits((sbyte)-128, (sbyte)0)); L(Gm.Bits((sbyte)-128, (sbyte)-7)); L(Gm.Bits((sbyte)-128, (sbyte)3)); L(Gm.Bits((sbyte)127, (sbyte)-128)); L(Gm.Bits((sbyte)127, (sbyte)127)); L(Gm.Bits((sbyte)127, (sbyte)0)); L(Gm.Bits((sbyte)127, (sbyte)-7)); L(Gm.Bits((sbyte)127, (sbyte)3)); L(Gm.Bits((sbyte)0, (sbyte)-128)); L(Gm.Bits((sbyte)0, (sbyte)127)); L(Gm.Bits((sbyte)0, (sbyte)0)); L(Gm.Bits((sbyte)0, (sbyte)-7)); L(Gm.Bits((sbyte)0, (sbyte)3)); L(Gm.Bits((sbyte)-7, (sbyte)-128)); L(Gm.Bits((sbyte)-7, (sbyte)127)); L(Gm.Bits((sbyte)-7, (sbyte)0)); L(Gm.Bits((sbyte)-7, (sbyte)-7)); L(Gm.Bits((sbyte)-7, (sbyte)3)); L(Gm.Bits((sbyte)3, (sbyte)-128)); L(Gm.Bits((sbyte)3, (sbyte)127)); L(Gm.Bits((sbyte)3, (sbyte)0)); L(Gm.Bits((sbyte)3, (sbyte)-7)); L(Gm.Bits((sbyte)3, (sbyte)3));
+        """)]
+    [InlineData("All_sbyte", """
+        L(Gm.All((sbyte)-128)); L(Gm.All((sbyte)127)); L(Gm.All((sbyte)0)); L(Gm.All((sbyte)-7)); L(Gm.All((sbyte)3));
+        """)]
+    [InlineData("Ops_byte", """
+        L(Gm.Ops((byte)255, (byte)255)); L(Gm.Ops((byte)255, (byte)0)); L(Gm.Ops((byte)255, (byte)7)); L(Gm.Ops((byte)255, (byte)200)); L(Gm.Ops((byte)0, (byte)255)); L(Gm.Ops((byte)0, (byte)0)); L(Gm.Ops((byte)0, (byte)7)); L(Gm.Ops((byte)0, (byte)200)); L(Gm.Ops((byte)7, (byte)255)); L(Gm.Ops((byte)7, (byte)0)); L(Gm.Ops((byte)7, (byte)7)); L(Gm.Ops((byte)7, (byte)200)); L(Gm.Ops((byte)200, (byte)255)); L(Gm.Ops((byte)200, (byte)0)); L(Gm.Ops((byte)200, (byte)7)); L(Gm.Ops((byte)200, (byte)200));
+        """)]
+    [InlineData("Fns_byte", """
+        L(Gm.Fns((byte)255, (byte)255)); L(Gm.Fns((byte)255, (byte)0)); L(Gm.Fns((byte)255, (byte)7)); L(Gm.Fns((byte)255, (byte)200)); L(Gm.Fns((byte)0, (byte)255)); L(Gm.Fns((byte)0, (byte)0)); L(Gm.Fns((byte)0, (byte)7)); L(Gm.Fns((byte)0, (byte)200)); L(Gm.Fns((byte)7, (byte)255)); L(Gm.Fns((byte)7, (byte)0)); L(Gm.Fns((byte)7, (byte)7)); L(Gm.Fns((byte)7, (byte)200)); L(Gm.Fns((byte)200, (byte)255)); L(Gm.Fns((byte)200, (byte)0)); L(Gm.Fns((byte)200, (byte)7)); L(Gm.Fns((byte)200, (byte)200));
+        """)]
+    [InlineData("Bits_byte", """
+        L(Gm.Bits((byte)255, (byte)255)); L(Gm.Bits((byte)255, (byte)0)); L(Gm.Bits((byte)255, (byte)7)); L(Gm.Bits((byte)255, (byte)200)); L(Gm.Bits((byte)0, (byte)255)); L(Gm.Bits((byte)0, (byte)0)); L(Gm.Bits((byte)0, (byte)7)); L(Gm.Bits((byte)0, (byte)200)); L(Gm.Bits((byte)7, (byte)255)); L(Gm.Bits((byte)7, (byte)0)); L(Gm.Bits((byte)7, (byte)7)); L(Gm.Bits((byte)7, (byte)200)); L(Gm.Bits((byte)200, (byte)255)); L(Gm.Bits((byte)200, (byte)0)); L(Gm.Bits((byte)200, (byte)7)); L(Gm.Bits((byte)200, (byte)200));
+        """)]
+    [InlineData("All_byte", """
+        L(Gm.All((byte)255)); L(Gm.All((byte)0)); L(Gm.All((byte)7)); L(Gm.All((byte)200));
+        """)]
+    [InlineData("Ops_short", """
+        L(Gm.Ops(short.MinValue, short.MinValue)); L(Gm.Ops(short.MinValue, short.MaxValue)); L(Gm.Ops(short.MinValue, (short)-300)); L(Gm.Ops(short.MinValue, (short)5)); L(Gm.Ops(short.MaxValue, short.MinValue)); L(Gm.Ops(short.MaxValue, short.MaxValue)); L(Gm.Ops(short.MaxValue, (short)-300)); L(Gm.Ops(short.MaxValue, (short)5)); L(Gm.Ops((short)-300, short.MinValue)); L(Gm.Ops((short)-300, short.MaxValue)); L(Gm.Ops((short)-300, (short)-300)); L(Gm.Ops((short)-300, (short)5)); L(Gm.Ops((short)5, short.MinValue)); L(Gm.Ops((short)5, short.MaxValue)); L(Gm.Ops((short)5, (short)-300)); L(Gm.Ops((short)5, (short)5));
+        """)]
+    [InlineData("Fns_short", """
+        L(Gm.Fns(short.MinValue, short.MinValue)); L(Gm.Fns(short.MinValue, short.MaxValue)); L(Gm.Fns(short.MinValue, (short)-300)); L(Gm.Fns(short.MinValue, (short)5)); L(Gm.Fns(short.MaxValue, short.MinValue)); L(Gm.Fns(short.MaxValue, short.MaxValue)); L(Gm.Fns(short.MaxValue, (short)-300)); L(Gm.Fns(short.MaxValue, (short)5)); L(Gm.Fns((short)-300, short.MinValue)); L(Gm.Fns((short)-300, short.MaxValue)); L(Gm.Fns((short)-300, (short)-300)); L(Gm.Fns((short)-300, (short)5)); L(Gm.Fns((short)5, short.MinValue)); L(Gm.Fns((short)5, short.MaxValue)); L(Gm.Fns((short)5, (short)-300)); L(Gm.Fns((short)5, (short)5));
+        """)]
+    [InlineData("Bits_short", """
+        L(Gm.Bits(short.MinValue, short.MinValue)); L(Gm.Bits(short.MinValue, short.MaxValue)); L(Gm.Bits(short.MinValue, (short)-300)); L(Gm.Bits(short.MinValue, (short)5)); L(Gm.Bits(short.MaxValue, short.MinValue)); L(Gm.Bits(short.MaxValue, short.MaxValue)); L(Gm.Bits(short.MaxValue, (short)-300)); L(Gm.Bits(short.MaxValue, (short)5)); L(Gm.Bits((short)-300, short.MinValue)); L(Gm.Bits((short)-300, short.MaxValue)); L(Gm.Bits((short)-300, (short)-300)); L(Gm.Bits((short)-300, (short)5)); L(Gm.Bits((short)5, short.MinValue)); L(Gm.Bits((short)5, short.MaxValue)); L(Gm.Bits((short)5, (short)-300)); L(Gm.Bits((short)5, (short)5));
+        """)]
+    [InlineData("All_short", """
+        L(Gm.All(short.MinValue)); L(Gm.All(short.MaxValue)); L(Gm.All((short)-300)); L(Gm.All((short)5));
+        """)]
+    [InlineData("Ops_ushort", """
+        L(Gm.Ops(ushort.MaxValue, ushort.MaxValue)); L(Gm.Ops(ushort.MaxValue, (ushort)0)); L(Gm.Ops(ushort.MaxValue, (ushort)40000)); L(Gm.Ops(ushort.MaxValue, (ushort)3)); L(Gm.Ops((ushort)0, ushort.MaxValue)); L(Gm.Ops((ushort)0, (ushort)0)); L(Gm.Ops((ushort)0, (ushort)40000)); L(Gm.Ops((ushort)0, (ushort)3)); L(Gm.Ops((ushort)40000, ushort.MaxValue)); L(Gm.Ops((ushort)40000, (ushort)0)); L(Gm.Ops((ushort)40000, (ushort)40000)); L(Gm.Ops((ushort)40000, (ushort)3)); L(Gm.Ops((ushort)3, ushort.MaxValue)); L(Gm.Ops((ushort)3, (ushort)0)); L(Gm.Ops((ushort)3, (ushort)40000)); L(Gm.Ops((ushort)3, (ushort)3));
+        """)]
+    [InlineData("Fns_ushort", """
+        L(Gm.Fns(ushort.MaxValue, ushort.MaxValue)); L(Gm.Fns(ushort.MaxValue, (ushort)0)); L(Gm.Fns(ushort.MaxValue, (ushort)40000)); L(Gm.Fns(ushort.MaxValue, (ushort)3)); L(Gm.Fns((ushort)0, ushort.MaxValue)); L(Gm.Fns((ushort)0, (ushort)0)); L(Gm.Fns((ushort)0, (ushort)40000)); L(Gm.Fns((ushort)0, (ushort)3)); L(Gm.Fns((ushort)40000, ushort.MaxValue)); L(Gm.Fns((ushort)40000, (ushort)0)); L(Gm.Fns((ushort)40000, (ushort)40000)); L(Gm.Fns((ushort)40000, (ushort)3)); L(Gm.Fns((ushort)3, ushort.MaxValue)); L(Gm.Fns((ushort)3, (ushort)0)); L(Gm.Fns((ushort)3, (ushort)40000)); L(Gm.Fns((ushort)3, (ushort)3));
+        """)]
+    [InlineData("Bits_ushort", """
+        L(Gm.Bits(ushort.MaxValue, ushort.MaxValue)); L(Gm.Bits(ushort.MaxValue, (ushort)0)); L(Gm.Bits(ushort.MaxValue, (ushort)40000)); L(Gm.Bits(ushort.MaxValue, (ushort)3)); L(Gm.Bits((ushort)0, ushort.MaxValue)); L(Gm.Bits((ushort)0, (ushort)0)); L(Gm.Bits((ushort)0, (ushort)40000)); L(Gm.Bits((ushort)0, (ushort)3)); L(Gm.Bits((ushort)40000, ushort.MaxValue)); L(Gm.Bits((ushort)40000, (ushort)0)); L(Gm.Bits((ushort)40000, (ushort)40000)); L(Gm.Bits((ushort)40000, (ushort)3)); L(Gm.Bits((ushort)3, ushort.MaxValue)); L(Gm.Bits((ushort)3, (ushort)0)); L(Gm.Bits((ushort)3, (ushort)40000)); L(Gm.Bits((ushort)3, (ushort)3));
+        """)]
+    [InlineData("All_ushort", """
+        L(Gm.All(ushort.MaxValue)); L(Gm.All((ushort)0)); L(Gm.All((ushort)40000)); L(Gm.All((ushort)3));
+        """)]
+    [InlineData("Ops_int", """
+        L(Gm.Ops(int.MinValue, int.MinValue)); L(Gm.Ops(int.MinValue, int.MaxValue)); L(Gm.Ops(int.MinValue, 0)); L(Gm.Ops(int.MinValue, -1)); L(Gm.Ops(int.MinValue, 7)); L(Gm.Ops(int.MinValue, 40000)); L(Gm.Ops(int.MaxValue, int.MinValue)); L(Gm.Ops(int.MaxValue, int.MaxValue)); L(Gm.Ops(int.MaxValue, 0)); L(Gm.Ops(int.MaxValue, -1)); L(Gm.Ops(int.MaxValue, 7)); L(Gm.Ops(int.MaxValue, 40000)); L(Gm.Ops(0, int.MinValue)); L(Gm.Ops(0, int.MaxValue)); L(Gm.Ops(0, 0)); L(Gm.Ops(0, -1)); L(Gm.Ops(0, 7)); L(Gm.Ops(0, 40000)); L(Gm.Ops(-1, int.MinValue)); L(Gm.Ops(-1, int.MaxValue)); L(Gm.Ops(-1, 0)); L(Gm.Ops(-1, -1)); L(Gm.Ops(-1, 7)); L(Gm.Ops(-1, 40000)); L(Gm.Ops(7, int.MinValue)); L(Gm.Ops(7, int.MaxValue)); L(Gm.Ops(7, 0)); L(Gm.Ops(7, -1)); L(Gm.Ops(7, 7)); L(Gm.Ops(7, 40000)); L(Gm.Ops(40000, int.MinValue)); L(Gm.Ops(40000, int.MaxValue)); L(Gm.Ops(40000, 0)); L(Gm.Ops(40000, -1)); L(Gm.Ops(40000, 7)); L(Gm.Ops(40000, 40000));
+        """)]
+    [InlineData("Fns_int", """
+        L(Gm.Fns(int.MinValue, int.MinValue)); L(Gm.Fns(int.MinValue, int.MaxValue)); L(Gm.Fns(int.MinValue, 0)); L(Gm.Fns(int.MinValue, -1)); L(Gm.Fns(int.MinValue, 7)); L(Gm.Fns(int.MinValue, 40000)); L(Gm.Fns(int.MaxValue, int.MinValue)); L(Gm.Fns(int.MaxValue, int.MaxValue)); L(Gm.Fns(int.MaxValue, 0)); L(Gm.Fns(int.MaxValue, -1)); L(Gm.Fns(int.MaxValue, 7)); L(Gm.Fns(int.MaxValue, 40000)); L(Gm.Fns(0, int.MinValue)); L(Gm.Fns(0, int.MaxValue)); L(Gm.Fns(0, 0)); L(Gm.Fns(0, -1)); L(Gm.Fns(0, 7)); L(Gm.Fns(0, 40000)); L(Gm.Fns(-1, int.MinValue)); L(Gm.Fns(-1, int.MaxValue)); L(Gm.Fns(-1, 0)); L(Gm.Fns(-1, -1)); L(Gm.Fns(-1, 7)); L(Gm.Fns(-1, 40000)); L(Gm.Fns(7, int.MinValue)); L(Gm.Fns(7, int.MaxValue)); L(Gm.Fns(7, 0)); L(Gm.Fns(7, -1)); L(Gm.Fns(7, 7)); L(Gm.Fns(7, 40000)); L(Gm.Fns(40000, int.MinValue)); L(Gm.Fns(40000, int.MaxValue)); L(Gm.Fns(40000, 0)); L(Gm.Fns(40000, -1)); L(Gm.Fns(40000, 7)); L(Gm.Fns(40000, 40000));
+        """)]
+    [InlineData("Bits_int", """
+        L(Gm.Bits(int.MinValue, int.MinValue)); L(Gm.Bits(int.MinValue, int.MaxValue)); L(Gm.Bits(int.MinValue, 0)); L(Gm.Bits(int.MinValue, -1)); L(Gm.Bits(int.MinValue, 7)); L(Gm.Bits(int.MinValue, 40000)); L(Gm.Bits(int.MaxValue, int.MinValue)); L(Gm.Bits(int.MaxValue, int.MaxValue)); L(Gm.Bits(int.MaxValue, 0)); L(Gm.Bits(int.MaxValue, -1)); L(Gm.Bits(int.MaxValue, 7)); L(Gm.Bits(int.MaxValue, 40000)); L(Gm.Bits(0, int.MinValue)); L(Gm.Bits(0, int.MaxValue)); L(Gm.Bits(0, 0)); L(Gm.Bits(0, -1)); L(Gm.Bits(0, 7)); L(Gm.Bits(0, 40000)); L(Gm.Bits(-1, int.MinValue)); L(Gm.Bits(-1, int.MaxValue)); L(Gm.Bits(-1, 0)); L(Gm.Bits(-1, -1)); L(Gm.Bits(-1, 7)); L(Gm.Bits(-1, 40000)); L(Gm.Bits(7, int.MinValue)); L(Gm.Bits(7, int.MaxValue)); L(Gm.Bits(7, 0)); L(Gm.Bits(7, -1)); L(Gm.Bits(7, 7)); L(Gm.Bits(7, 40000)); L(Gm.Bits(40000, int.MinValue)); L(Gm.Bits(40000, int.MaxValue)); L(Gm.Bits(40000, 0)); L(Gm.Bits(40000, -1)); L(Gm.Bits(40000, 7)); L(Gm.Bits(40000, 40000));
+        """)]
+    [InlineData("All_int", """
+        L(Gm.All(int.MinValue)); L(Gm.All(int.MaxValue)); L(Gm.All(0)); L(Gm.All(-1)); L(Gm.All(7)); L(Gm.All(40000));
+        """)]
+    [InlineData("Ops_uint", """
+        L(Gm.Ops(uint.MaxValue, uint.MaxValue)); L(Gm.Ops(uint.MaxValue, 0u)); L(Gm.Ops(uint.MaxValue, 3000000000u)); L(Gm.Ops(uint.MaxValue, 5u)); L(Gm.Ops(0u, uint.MaxValue)); L(Gm.Ops(0u, 0u)); L(Gm.Ops(0u, 3000000000u)); L(Gm.Ops(0u, 5u)); L(Gm.Ops(3000000000u, uint.MaxValue)); L(Gm.Ops(3000000000u, 0u)); L(Gm.Ops(3000000000u, 3000000000u)); L(Gm.Ops(3000000000u, 5u)); L(Gm.Ops(5u, uint.MaxValue)); L(Gm.Ops(5u, 0u)); L(Gm.Ops(5u, 3000000000u)); L(Gm.Ops(5u, 5u));
+        """)]
+    [InlineData("Fns_uint", """
+        L(Gm.Fns(uint.MaxValue, uint.MaxValue)); L(Gm.Fns(uint.MaxValue, 0u)); L(Gm.Fns(uint.MaxValue, 3000000000u)); L(Gm.Fns(uint.MaxValue, 5u)); L(Gm.Fns(0u, uint.MaxValue)); L(Gm.Fns(0u, 0u)); L(Gm.Fns(0u, 3000000000u)); L(Gm.Fns(0u, 5u)); L(Gm.Fns(3000000000u, uint.MaxValue)); L(Gm.Fns(3000000000u, 0u)); L(Gm.Fns(3000000000u, 3000000000u)); L(Gm.Fns(3000000000u, 5u)); L(Gm.Fns(5u, uint.MaxValue)); L(Gm.Fns(5u, 0u)); L(Gm.Fns(5u, 3000000000u)); L(Gm.Fns(5u, 5u));
+        """)]
+    [InlineData("Bits_uint", """
+        L(Gm.Bits(uint.MaxValue, uint.MaxValue)); L(Gm.Bits(uint.MaxValue, 0u)); L(Gm.Bits(uint.MaxValue, 3000000000u)); L(Gm.Bits(uint.MaxValue, 5u)); L(Gm.Bits(0u, uint.MaxValue)); L(Gm.Bits(0u, 0u)); L(Gm.Bits(0u, 3000000000u)); L(Gm.Bits(0u, 5u)); L(Gm.Bits(3000000000u, uint.MaxValue)); L(Gm.Bits(3000000000u, 0u)); L(Gm.Bits(3000000000u, 3000000000u)); L(Gm.Bits(3000000000u, 5u)); L(Gm.Bits(5u, uint.MaxValue)); L(Gm.Bits(5u, 0u)); L(Gm.Bits(5u, 3000000000u)); L(Gm.Bits(5u, 5u));
+        """)]
+    [InlineData("All_uint", """
+        L(Gm.All(uint.MaxValue)); L(Gm.All(0u)); L(Gm.All(3000000000u)); L(Gm.All(5u));
+        """)]
+    [InlineData("Ops_long", """
+        L(Gm.Ops(long.MinValue, long.MinValue)); L(Gm.Ops(long.MinValue, long.MaxValue)); L(Gm.Ops(long.MinValue, 0L)); L(Gm.Ops(long.MinValue, -1L)); L(Gm.Ops(long.MinValue, 5000000000L)); L(Gm.Ops(long.MaxValue, long.MinValue)); L(Gm.Ops(long.MaxValue, long.MaxValue)); L(Gm.Ops(long.MaxValue, 0L)); L(Gm.Ops(long.MaxValue, -1L)); L(Gm.Ops(long.MaxValue, 5000000000L)); L(Gm.Ops(0L, long.MinValue)); L(Gm.Ops(0L, long.MaxValue)); L(Gm.Ops(0L, 0L)); L(Gm.Ops(0L, -1L)); L(Gm.Ops(0L, 5000000000L)); L(Gm.Ops(-1L, long.MinValue)); L(Gm.Ops(-1L, long.MaxValue)); L(Gm.Ops(-1L, 0L)); L(Gm.Ops(-1L, -1L)); L(Gm.Ops(-1L, 5000000000L)); L(Gm.Ops(5000000000L, long.MinValue)); L(Gm.Ops(5000000000L, long.MaxValue)); L(Gm.Ops(5000000000L, 0L)); L(Gm.Ops(5000000000L, -1L)); L(Gm.Ops(5000000000L, 5000000000L));
+        """)]
+    [InlineData("Fns_long", """
+        L(Gm.Fns(long.MinValue, long.MinValue)); L(Gm.Fns(long.MinValue, long.MaxValue)); L(Gm.Fns(long.MinValue, 0L)); L(Gm.Fns(long.MinValue, -1L)); L(Gm.Fns(long.MinValue, 5000000000L)); L(Gm.Fns(long.MaxValue, long.MinValue)); L(Gm.Fns(long.MaxValue, long.MaxValue)); L(Gm.Fns(long.MaxValue, 0L)); L(Gm.Fns(long.MaxValue, -1L)); L(Gm.Fns(long.MaxValue, 5000000000L)); L(Gm.Fns(0L, long.MinValue)); L(Gm.Fns(0L, long.MaxValue)); L(Gm.Fns(0L, 0L)); L(Gm.Fns(0L, -1L)); L(Gm.Fns(0L, 5000000000L)); L(Gm.Fns(-1L, long.MinValue)); L(Gm.Fns(-1L, long.MaxValue)); L(Gm.Fns(-1L, 0L)); L(Gm.Fns(-1L, -1L)); L(Gm.Fns(-1L, 5000000000L)); L(Gm.Fns(5000000000L, long.MinValue)); L(Gm.Fns(5000000000L, long.MaxValue)); L(Gm.Fns(5000000000L, 0L)); L(Gm.Fns(5000000000L, -1L)); L(Gm.Fns(5000000000L, 5000000000L));
+        """)]
+    [InlineData("Bits_long", """
+        L(Gm.Bits(long.MinValue, long.MinValue)); L(Gm.Bits(long.MinValue, long.MaxValue)); L(Gm.Bits(long.MinValue, 0L)); L(Gm.Bits(long.MinValue, -1L)); L(Gm.Bits(long.MinValue, 5000000000L)); L(Gm.Bits(long.MaxValue, long.MinValue)); L(Gm.Bits(long.MaxValue, long.MaxValue)); L(Gm.Bits(long.MaxValue, 0L)); L(Gm.Bits(long.MaxValue, -1L)); L(Gm.Bits(long.MaxValue, 5000000000L)); L(Gm.Bits(0L, long.MinValue)); L(Gm.Bits(0L, long.MaxValue)); L(Gm.Bits(0L, 0L)); L(Gm.Bits(0L, -1L)); L(Gm.Bits(0L, 5000000000L)); L(Gm.Bits(-1L, long.MinValue)); L(Gm.Bits(-1L, long.MaxValue)); L(Gm.Bits(-1L, 0L)); L(Gm.Bits(-1L, -1L)); L(Gm.Bits(-1L, 5000000000L)); L(Gm.Bits(5000000000L, long.MinValue)); L(Gm.Bits(5000000000L, long.MaxValue)); L(Gm.Bits(5000000000L, 0L)); L(Gm.Bits(5000000000L, -1L)); L(Gm.Bits(5000000000L, 5000000000L));
+        """)]
+    [InlineData("All_long", """
+        L(Gm.All(long.MinValue)); L(Gm.All(long.MaxValue)); L(Gm.All(0L)); L(Gm.All(-1L)); L(Gm.All(5000000000L));
+        """)]
+    [InlineData("Ops_ulong", """
+        L(Gm.Ops(ulong.MaxValue, ulong.MaxValue)); L(Gm.Ops(ulong.MaxValue, 0UL)); L(Gm.Ops(ulong.MaxValue, 9UL)); L(Gm.Ops(ulong.MaxValue, 10000000000000000000UL)); L(Gm.Ops(0UL, ulong.MaxValue)); L(Gm.Ops(0UL, 0UL)); L(Gm.Ops(0UL, 9UL)); L(Gm.Ops(0UL, 10000000000000000000UL)); L(Gm.Ops(9UL, ulong.MaxValue)); L(Gm.Ops(9UL, 0UL)); L(Gm.Ops(9UL, 9UL)); L(Gm.Ops(9UL, 10000000000000000000UL)); L(Gm.Ops(10000000000000000000UL, ulong.MaxValue)); L(Gm.Ops(10000000000000000000UL, 0UL)); L(Gm.Ops(10000000000000000000UL, 9UL)); L(Gm.Ops(10000000000000000000UL, 10000000000000000000UL));
+        """)]
+    [InlineData("Fns_ulong", """
+        L(Gm.Fns(ulong.MaxValue, ulong.MaxValue)); L(Gm.Fns(ulong.MaxValue, 0UL)); L(Gm.Fns(ulong.MaxValue, 9UL)); L(Gm.Fns(ulong.MaxValue, 10000000000000000000UL)); L(Gm.Fns(0UL, ulong.MaxValue)); L(Gm.Fns(0UL, 0UL)); L(Gm.Fns(0UL, 9UL)); L(Gm.Fns(0UL, 10000000000000000000UL)); L(Gm.Fns(9UL, ulong.MaxValue)); L(Gm.Fns(9UL, 0UL)); L(Gm.Fns(9UL, 9UL)); L(Gm.Fns(9UL, 10000000000000000000UL)); L(Gm.Fns(10000000000000000000UL, ulong.MaxValue)); L(Gm.Fns(10000000000000000000UL, 0UL)); L(Gm.Fns(10000000000000000000UL, 9UL)); L(Gm.Fns(10000000000000000000UL, 10000000000000000000UL));
+        """)]
+    [InlineData("Bits_ulong", """
+        L(Gm.Bits(ulong.MaxValue, ulong.MaxValue)); L(Gm.Bits(ulong.MaxValue, 0UL)); L(Gm.Bits(ulong.MaxValue, 9UL)); L(Gm.Bits(ulong.MaxValue, 10000000000000000000UL)); L(Gm.Bits(0UL, ulong.MaxValue)); L(Gm.Bits(0UL, 0UL)); L(Gm.Bits(0UL, 9UL)); L(Gm.Bits(0UL, 10000000000000000000UL)); L(Gm.Bits(9UL, ulong.MaxValue)); L(Gm.Bits(9UL, 0UL)); L(Gm.Bits(9UL, 9UL)); L(Gm.Bits(9UL, 10000000000000000000UL)); L(Gm.Bits(10000000000000000000UL, ulong.MaxValue)); L(Gm.Bits(10000000000000000000UL, 0UL)); L(Gm.Bits(10000000000000000000UL, 9UL)); L(Gm.Bits(10000000000000000000UL, 10000000000000000000UL));
+        """)]
+    [InlineData("All_ulong", """
+        L(Gm.All(ulong.MaxValue)); L(Gm.All(0UL)); L(Gm.All(9UL)); L(Gm.All(10000000000000000000UL));
+        """)]
+    [InlineData("Ops_float", """
+        L(Gm.Ops(1.5f, 1.5f)); L(Gm.Ops(1.5f, -2.5f)); L(Gm.Ops(1.5f, float.NaN)); L(Gm.Ops(1.5f, float.PositiveInfinity)); L(Gm.Ops(1.5f, float.MaxValue)); L(Gm.Ops(1.5f, 0f)); L(Gm.Ops(1.5f, 300f)); L(Gm.Ops(1.5f, -0f)); L(Gm.Ops(-2.5f, 1.5f)); L(Gm.Ops(-2.5f, -2.5f)); L(Gm.Ops(-2.5f, float.NaN)); L(Gm.Ops(-2.5f, float.PositiveInfinity)); L(Gm.Ops(-2.5f, float.MaxValue)); L(Gm.Ops(-2.5f, 0f)); L(Gm.Ops(-2.5f, 300f)); L(Gm.Ops(-2.5f, -0f)); L(Gm.Ops(float.NaN, 1.5f)); L(Gm.Ops(float.NaN, -2.5f)); L(Gm.Ops(float.NaN, float.NaN)); L(Gm.Ops(float.NaN, float.PositiveInfinity)); L(Gm.Ops(float.NaN, float.MaxValue)); L(Gm.Ops(float.NaN, 0f)); L(Gm.Ops(float.NaN, 300f)); L(Gm.Ops(float.NaN, -0f)); L(Gm.Ops(float.PositiveInfinity, 1.5f)); L(Gm.Ops(float.PositiveInfinity, -2.5f)); L(Gm.Ops(float.PositiveInfinity, float.NaN)); L(Gm.Ops(float.PositiveInfinity, float.PositiveInfinity)); L(Gm.Ops(float.PositiveInfinity, float.MaxValue)); L(Gm.Ops(float.PositiveInfinity, 0f)); L(Gm.Ops(float.PositiveInfinity, 300f)); L(Gm.Ops(float.PositiveInfinity, -0f)); L(Gm.Ops(float.MaxValue, 1.5f)); L(Gm.Ops(float.MaxValue, -2.5f)); L(Gm.Ops(float.MaxValue, float.NaN)); L(Gm.Ops(float.MaxValue, float.PositiveInfinity)); L(Gm.Ops(float.MaxValue, float.MaxValue)); L(Gm.Ops(float.MaxValue, 0f)); L(Gm.Ops(float.MaxValue, 300f)); L(Gm.Ops(float.MaxValue, -0f)); L(Gm.Ops(0f, 1.5f)); L(Gm.Ops(0f, -2.5f)); L(Gm.Ops(0f, float.NaN)); L(Gm.Ops(0f, float.PositiveInfinity)); L(Gm.Ops(0f, float.MaxValue)); L(Gm.Ops(0f, 0f)); L(Gm.Ops(0f, 300f)); L(Gm.Ops(0f, -0f)); L(Gm.Ops(300f, 1.5f)); L(Gm.Ops(300f, -2.5f)); L(Gm.Ops(300f, float.NaN)); L(Gm.Ops(300f, float.PositiveInfinity)); L(Gm.Ops(300f, float.MaxValue)); L(Gm.Ops(300f, 0f)); L(Gm.Ops(300f, 300f)); L(Gm.Ops(300f, -0f)); L(Gm.Ops(-0f, 1.5f)); L(Gm.Ops(-0f, -2.5f)); L(Gm.Ops(-0f, float.NaN)); L(Gm.Ops(-0f, float.PositiveInfinity)); L(Gm.Ops(-0f, float.MaxValue)); L(Gm.Ops(-0f, 0f)); L(Gm.Ops(-0f, 300f)); L(Gm.Ops(-0f, -0f));
+        """)]
+    [InlineData("Fns_float", """
+        L(Gm.Fns(1.5f, 1.5f)); L(Gm.Fns(1.5f, -2.5f)); L(Gm.Fns(1.5f, float.NaN)); L(Gm.Fns(1.5f, float.PositiveInfinity)); L(Gm.Fns(1.5f, float.MaxValue)); L(Gm.Fns(1.5f, 0f)); L(Gm.Fns(1.5f, 300f)); L(Gm.Fns(1.5f, -0f)); L(Gm.Fns(-2.5f, 1.5f)); L(Gm.Fns(-2.5f, -2.5f)); L(Gm.Fns(-2.5f, float.NaN)); L(Gm.Fns(-2.5f, float.PositiveInfinity)); L(Gm.Fns(-2.5f, float.MaxValue)); L(Gm.Fns(-2.5f, 0f)); L(Gm.Fns(-2.5f, 300f)); L(Gm.Fns(-2.5f, -0f)); L(Gm.Fns(float.NaN, 1.5f)); L(Gm.Fns(float.NaN, -2.5f)); L(Gm.Fns(float.NaN, float.NaN)); L(Gm.Fns(float.NaN, float.PositiveInfinity)); L(Gm.Fns(float.NaN, float.MaxValue)); L(Gm.Fns(float.NaN, 0f)); L(Gm.Fns(float.NaN, 300f)); L(Gm.Fns(float.NaN, -0f)); L(Gm.Fns(float.PositiveInfinity, 1.5f)); L(Gm.Fns(float.PositiveInfinity, -2.5f)); L(Gm.Fns(float.PositiveInfinity, float.NaN)); L(Gm.Fns(float.PositiveInfinity, float.PositiveInfinity)); L(Gm.Fns(float.PositiveInfinity, float.MaxValue)); L(Gm.Fns(float.PositiveInfinity, 0f)); L(Gm.Fns(float.PositiveInfinity, 300f)); L(Gm.Fns(float.PositiveInfinity, -0f)); L(Gm.Fns(float.MaxValue, 1.5f)); L(Gm.Fns(float.MaxValue, -2.5f)); L(Gm.Fns(float.MaxValue, float.NaN)); L(Gm.Fns(float.MaxValue, float.PositiveInfinity)); L(Gm.Fns(float.MaxValue, float.MaxValue)); L(Gm.Fns(float.MaxValue, 0f)); L(Gm.Fns(float.MaxValue, 300f)); L(Gm.Fns(float.MaxValue, -0f)); L(Gm.Fns(0f, 1.5f)); L(Gm.Fns(0f, -2.5f)); L(Gm.Fns(0f, float.NaN)); L(Gm.Fns(0f, float.PositiveInfinity)); L(Gm.Fns(0f, float.MaxValue)); L(Gm.Fns(0f, 0f)); L(Gm.Fns(0f, 300f)); L(Gm.Fns(0f, -0f)); L(Gm.Fns(300f, 1.5f)); L(Gm.Fns(300f, -2.5f)); L(Gm.Fns(300f, float.NaN)); L(Gm.Fns(300f, float.PositiveInfinity)); L(Gm.Fns(300f, float.MaxValue)); L(Gm.Fns(300f, 0f)); L(Gm.Fns(300f, 300f)); L(Gm.Fns(300f, -0f)); L(Gm.Fns(-0f, 1.5f)); L(Gm.Fns(-0f, -2.5f)); L(Gm.Fns(-0f, float.NaN)); L(Gm.Fns(-0f, float.PositiveInfinity)); L(Gm.Fns(-0f, float.MaxValue)); L(Gm.Fns(-0f, 0f)); L(Gm.Fns(-0f, 300f)); L(Gm.Fns(-0f, -0f));
+        """)]
+    [InlineData("Fl_float", """
+        L(Gm.Fl(1.5f)); L(Gm.Fl(-2.5f)); L(Gm.Fl(float.NaN)); L(Gm.Fl(float.PositiveInfinity)); L(Gm.Fl(float.MaxValue)); L(Gm.Fl(0f)); L(Gm.Fl(300f)); L(Gm.Fl(-0f));
+        """)]
+    [InlineData("All_float", """
+        L(Gm.All(1.5f)); L(Gm.All(-2.5f)); L(Gm.All(float.NaN)); L(Gm.All(float.PositiveInfinity)); L(Gm.All(float.MaxValue)); L(Gm.All(0f)); L(Gm.All(300f)); L(Gm.All(-0f));
+        """)]
+    [InlineData("Ops_double", """
+        L(Gm.Ops(2.5, 2.5)); L(Gm.Ops(2.5, -3.7)); L(Gm.Ops(2.5, double.NaN)); L(Gm.Ops(2.5, double.NegativeInfinity)); L(Gm.Ops(2.5, 1e300)); L(Gm.Ops(2.5, 0.0)); L(Gm.Ops(2.5, 5e9)); L(Gm.Ops(2.5, -0.0)); L(Gm.Ops(2.5, 7.0)); L(Gm.Ops(-3.7, 2.5)); L(Gm.Ops(-3.7, -3.7)); L(Gm.Ops(-3.7, double.NaN)); L(Gm.Ops(-3.7, double.NegativeInfinity)); L(Gm.Ops(-3.7, 1e300)); L(Gm.Ops(-3.7, 0.0)); L(Gm.Ops(-3.7, 5e9)); L(Gm.Ops(-3.7, -0.0)); L(Gm.Ops(-3.7, 7.0)); L(Gm.Ops(double.NaN, 2.5)); L(Gm.Ops(double.NaN, -3.7)); L(Gm.Ops(double.NaN, double.NaN)); L(Gm.Ops(double.NaN, double.NegativeInfinity)); L(Gm.Ops(double.NaN, 1e300)); L(Gm.Ops(double.NaN, 0.0)); L(Gm.Ops(double.NaN, 5e9)); L(Gm.Ops(double.NaN, -0.0)); L(Gm.Ops(double.NaN, 7.0)); L(Gm.Ops(double.NegativeInfinity, 2.5)); L(Gm.Ops(double.NegativeInfinity, -3.7)); L(Gm.Ops(double.NegativeInfinity, double.NaN)); L(Gm.Ops(double.NegativeInfinity, double.NegativeInfinity)); L(Gm.Ops(double.NegativeInfinity, 1e300)); L(Gm.Ops(double.NegativeInfinity, 0.0)); L(Gm.Ops(double.NegativeInfinity, 5e9)); L(Gm.Ops(double.NegativeInfinity, -0.0)); L(Gm.Ops(double.NegativeInfinity, 7.0)); L(Gm.Ops(1e300, 2.5)); L(Gm.Ops(1e300, -3.7)); L(Gm.Ops(1e300, double.NaN)); L(Gm.Ops(1e300, double.NegativeInfinity)); L(Gm.Ops(1e300, 1e300)); L(Gm.Ops(1e300, 0.0)); L(Gm.Ops(1e300, 5e9)); L(Gm.Ops(1e300, -0.0)); L(Gm.Ops(1e300, 7.0)); L(Gm.Ops(0.0, 2.5)); L(Gm.Ops(0.0, -3.7)); L(Gm.Ops(0.0, double.NaN)); L(Gm.Ops(0.0, double.NegativeInfinity)); L(Gm.Ops(0.0, 1e300)); L(Gm.Ops(0.0, 0.0)); L(Gm.Ops(0.0, 5e9)); L(Gm.Ops(0.0, -0.0)); L(Gm.Ops(0.0, 7.0)); L(Gm.Ops(5e9, 2.5)); L(Gm.Ops(5e9, -3.7)); L(Gm.Ops(5e9, double.NaN)); L(Gm.Ops(5e9, double.NegativeInfinity)); L(Gm.Ops(5e9, 1e300)); L(Gm.Ops(5e9, 0.0)); L(Gm.Ops(5e9, 5e9)); L(Gm.Ops(5e9, -0.0)); L(Gm.Ops(5e9, 7.0)); L(Gm.Ops(-0.0, 2.5)); L(Gm.Ops(-0.0, -3.7)); L(Gm.Ops(-0.0, double.NaN)); L(Gm.Ops(-0.0, double.NegativeInfinity)); L(Gm.Ops(-0.0, 1e300)); L(Gm.Ops(-0.0, 0.0)); L(Gm.Ops(-0.0, 5e9)); L(Gm.Ops(-0.0, -0.0)); L(Gm.Ops(-0.0, 7.0)); L(Gm.Ops(7.0, 2.5)); L(Gm.Ops(7.0, -3.7)); L(Gm.Ops(7.0, double.NaN)); L(Gm.Ops(7.0, double.NegativeInfinity)); L(Gm.Ops(7.0, 1e300)); L(Gm.Ops(7.0, 0.0)); L(Gm.Ops(7.0, 5e9)); L(Gm.Ops(7.0, -0.0)); L(Gm.Ops(7.0, 7.0));
+        """)]
+    [InlineData("Fns_double", """
+        L(Gm.Fns(2.5, 2.5)); L(Gm.Fns(2.5, -3.7)); L(Gm.Fns(2.5, double.NaN)); L(Gm.Fns(2.5, double.NegativeInfinity)); L(Gm.Fns(2.5, 1e300)); L(Gm.Fns(2.5, 0.0)); L(Gm.Fns(2.5, 5e9)); L(Gm.Fns(2.5, -0.0)); L(Gm.Fns(2.5, 7.0)); L(Gm.Fns(-3.7, 2.5)); L(Gm.Fns(-3.7, -3.7)); L(Gm.Fns(-3.7, double.NaN)); L(Gm.Fns(-3.7, double.NegativeInfinity)); L(Gm.Fns(-3.7, 1e300)); L(Gm.Fns(-3.7, 0.0)); L(Gm.Fns(-3.7, 5e9)); L(Gm.Fns(-3.7, -0.0)); L(Gm.Fns(-3.7, 7.0)); L(Gm.Fns(double.NaN, 2.5)); L(Gm.Fns(double.NaN, -3.7)); L(Gm.Fns(double.NaN, double.NaN)); L(Gm.Fns(double.NaN, double.NegativeInfinity)); L(Gm.Fns(double.NaN, 1e300)); L(Gm.Fns(double.NaN, 0.0)); L(Gm.Fns(double.NaN, 5e9)); L(Gm.Fns(double.NaN, -0.0)); L(Gm.Fns(double.NaN, 7.0)); L(Gm.Fns(double.NegativeInfinity, 2.5)); L(Gm.Fns(double.NegativeInfinity, -3.7)); L(Gm.Fns(double.NegativeInfinity, double.NaN)); L(Gm.Fns(double.NegativeInfinity, double.NegativeInfinity)); L(Gm.Fns(double.NegativeInfinity, 1e300)); L(Gm.Fns(double.NegativeInfinity, 0.0)); L(Gm.Fns(double.NegativeInfinity, 5e9)); L(Gm.Fns(double.NegativeInfinity, -0.0)); L(Gm.Fns(double.NegativeInfinity, 7.0)); L(Gm.Fns(1e300, 2.5)); L(Gm.Fns(1e300, -3.7)); L(Gm.Fns(1e300, double.NaN)); L(Gm.Fns(1e300, double.NegativeInfinity)); L(Gm.Fns(1e300, 1e300)); L(Gm.Fns(1e300, 0.0)); L(Gm.Fns(1e300, 5e9)); L(Gm.Fns(1e300, -0.0)); L(Gm.Fns(1e300, 7.0)); L(Gm.Fns(0.0, 2.5)); L(Gm.Fns(0.0, -3.7)); L(Gm.Fns(0.0, double.NaN)); L(Gm.Fns(0.0, double.NegativeInfinity)); L(Gm.Fns(0.0, 1e300)); L(Gm.Fns(0.0, 0.0)); L(Gm.Fns(0.0, 5e9)); L(Gm.Fns(0.0, -0.0)); L(Gm.Fns(0.0, 7.0)); L(Gm.Fns(5e9, 2.5)); L(Gm.Fns(5e9, -3.7)); L(Gm.Fns(5e9, double.NaN)); L(Gm.Fns(5e9, double.NegativeInfinity)); L(Gm.Fns(5e9, 1e300)); L(Gm.Fns(5e9, 0.0)); L(Gm.Fns(5e9, 5e9)); L(Gm.Fns(5e9, -0.0)); L(Gm.Fns(5e9, 7.0)); L(Gm.Fns(-0.0, 2.5)); L(Gm.Fns(-0.0, -3.7)); L(Gm.Fns(-0.0, double.NaN)); L(Gm.Fns(-0.0, double.NegativeInfinity)); L(Gm.Fns(-0.0, 1e300)); L(Gm.Fns(-0.0, 0.0)); L(Gm.Fns(-0.0, 5e9)); L(Gm.Fns(-0.0, -0.0)); L(Gm.Fns(-0.0, 7.0)); L(Gm.Fns(7.0, 2.5)); L(Gm.Fns(7.0, -3.7)); L(Gm.Fns(7.0, double.NaN)); L(Gm.Fns(7.0, double.NegativeInfinity)); L(Gm.Fns(7.0, 1e300)); L(Gm.Fns(7.0, 0.0)); L(Gm.Fns(7.0, 5e9)); L(Gm.Fns(7.0, -0.0)); L(Gm.Fns(7.0, 7.0));
+        """)]
+    [InlineData("Fl_double", """
+        L(Gm.Fl(2.5)); L(Gm.Fl(-3.7)); L(Gm.Fl(double.NaN)); L(Gm.Fl(double.NegativeInfinity)); L(Gm.Fl(1e300)); L(Gm.Fl(0.0)); L(Gm.Fl(5e9)); L(Gm.Fl(-0.0)); L(Gm.Fl(7.0));
+        """)]
+    [InlineData("All_double", """
+        L(Gm.All(2.5)); L(Gm.All(-3.7)); L(Gm.All(double.NaN)); L(Gm.All(double.NegativeInfinity)); L(Gm.All(1e300)); L(Gm.All(0.0)); L(Gm.All(5e9)); L(Gm.All(-0.0)); L(Gm.All(7.0));
+        """)]
+    [InlineData("Ops_decimal", """
+        M(() => Gm.Ops(1.5m, 1.5m)); M(() => Gm.Ops(1.5m, -2.5m)); M(() => Gm.Ops(1.5m, decimal.MaxValue)); M(() => Gm.Ops(1.5m, 0m)); M(() => Gm.Ops(1.5m, 300m)); M(() => Gm.Ops(1.5m, decimal.MinValue)); M(() => Gm.Ops(1.5m, 7.0m)); M(() => Gm.Ops(-2.5m, 1.5m)); M(() => Gm.Ops(-2.5m, -2.5m)); M(() => Gm.Ops(-2.5m, decimal.MaxValue)); M(() => Gm.Ops(-2.5m, 0m)); M(() => Gm.Ops(-2.5m, 300m)); M(() => Gm.Ops(-2.5m, decimal.MinValue)); M(() => Gm.Ops(-2.5m, 7.0m)); M(() => Gm.Ops(decimal.MaxValue, 1.5m)); M(() => Gm.Ops(decimal.MaxValue, -2.5m)); M(() => Gm.Ops(decimal.MaxValue, decimal.MaxValue)); M(() => Gm.Ops(decimal.MaxValue, 0m)); M(() => Gm.Ops(decimal.MaxValue, 300m)); M(() => Gm.Ops(decimal.MaxValue, decimal.MinValue)); M(() => Gm.Ops(decimal.MaxValue, 7.0m)); M(() => Gm.Ops(0m, 1.5m)); M(() => Gm.Ops(0m, -2.5m)); M(() => Gm.Ops(0m, decimal.MaxValue)); M(() => Gm.Ops(0m, 0m)); M(() => Gm.Ops(0m, 300m)); M(() => Gm.Ops(0m, decimal.MinValue)); M(() => Gm.Ops(0m, 7.0m)); M(() => Gm.Ops(300m, 1.5m)); M(() => Gm.Ops(300m, -2.5m)); M(() => Gm.Ops(300m, decimal.MaxValue)); M(() => Gm.Ops(300m, 0m)); M(() => Gm.Ops(300m, 300m)); M(() => Gm.Ops(300m, decimal.MinValue)); M(() => Gm.Ops(300m, 7.0m)); M(() => Gm.Ops(decimal.MinValue, 1.5m)); M(() => Gm.Ops(decimal.MinValue, -2.5m)); M(() => Gm.Ops(decimal.MinValue, decimal.MaxValue)); M(() => Gm.Ops(decimal.MinValue, 0m)); M(() => Gm.Ops(decimal.MinValue, 300m)); M(() => Gm.Ops(decimal.MinValue, decimal.MinValue)); M(() => Gm.Ops(decimal.MinValue, 7.0m)); M(() => Gm.Ops(7.0m, 1.5m)); M(() => Gm.Ops(7.0m, -2.5m)); M(() => Gm.Ops(7.0m, decimal.MaxValue)); M(() => Gm.Ops(7.0m, 0m)); M(() => Gm.Ops(7.0m, 300m)); M(() => Gm.Ops(7.0m, decimal.MinValue)); M(() => Gm.Ops(7.0m, 7.0m));
+        """)]
+    [InlineData("Fns_decimal", """
+        L(Gm.Fns(1.5m, 1.5m)); L(Gm.Fns(1.5m, -2.5m)); L(Gm.Fns(1.5m, decimal.MaxValue)); L(Gm.Fns(1.5m, 0m)); L(Gm.Fns(1.5m, 300m)); L(Gm.Fns(1.5m, decimal.MinValue)); L(Gm.Fns(1.5m, 7.0m)); L(Gm.Fns(-2.5m, 1.5m)); L(Gm.Fns(-2.5m, -2.5m)); L(Gm.Fns(-2.5m, decimal.MaxValue)); L(Gm.Fns(-2.5m, 0m)); L(Gm.Fns(-2.5m, 300m)); L(Gm.Fns(-2.5m, decimal.MinValue)); L(Gm.Fns(-2.5m, 7.0m)); L(Gm.Fns(decimal.MaxValue, 1.5m)); L(Gm.Fns(decimal.MaxValue, -2.5m)); L(Gm.Fns(decimal.MaxValue, decimal.MaxValue)); L(Gm.Fns(decimal.MaxValue, 0m)); L(Gm.Fns(decimal.MaxValue, 300m)); L(Gm.Fns(decimal.MaxValue, decimal.MinValue)); L(Gm.Fns(decimal.MaxValue, 7.0m)); L(Gm.Fns(0m, 1.5m)); L(Gm.Fns(0m, -2.5m)); L(Gm.Fns(0m, decimal.MaxValue)); L(Gm.Fns(0m, 0m)); L(Gm.Fns(0m, 300m)); L(Gm.Fns(0m, decimal.MinValue)); L(Gm.Fns(0m, 7.0m)); L(Gm.Fns(300m, 1.5m)); L(Gm.Fns(300m, -2.5m)); L(Gm.Fns(300m, decimal.MaxValue)); L(Gm.Fns(300m, 0m)); L(Gm.Fns(300m, 300m)); L(Gm.Fns(300m, decimal.MinValue)); L(Gm.Fns(300m, 7.0m)); L(Gm.Fns(decimal.MinValue, 1.5m)); L(Gm.Fns(decimal.MinValue, -2.5m)); L(Gm.Fns(decimal.MinValue, decimal.MaxValue)); L(Gm.Fns(decimal.MinValue, 0m)); L(Gm.Fns(decimal.MinValue, 300m)); L(Gm.Fns(decimal.MinValue, decimal.MinValue)); L(Gm.Fns(decimal.MinValue, 7.0m)); L(Gm.Fns(7.0m, 1.5m)); L(Gm.Fns(7.0m, -2.5m)); L(Gm.Fns(7.0m, decimal.MaxValue)); L(Gm.Fns(7.0m, 0m)); L(Gm.Fns(7.0m, 300m)); L(Gm.Fns(7.0m, decimal.MinValue)); L(Gm.Fns(7.0m, 7.0m));
+        """)]
+    [InlineData("All_decimal", """
+        L(Gm.All(1.5m)); L(Gm.All(-2.5m)); L(Gm.All(decimal.MaxValue)); L(Gm.All(0m)); L(Gm.All(300m)); L(Gm.All(decimal.MinValue)); L(Gm.All(7.0m));
+        """)]
+    public void Numbers_run_as_in_dotnet(string name, string body) => SameElsewhere(name, NumbersTypes, body);
+
+    // Generic math as it's written: statistics, a sum of another type, a greatest common divisor, formats, a T?.
+    private const string GenericMathTypes = """
+        public interface IScore<T> where T : System.Numerics.INumber<T> { T Value { get; } static virtual T Bonus => T.One; static T Twice(T x) => x + x; }
+        public class Pts : IScore<int> { public int Value { get; set; } }
+        public class Lng : IScore<long> { public long Value { get; set; } public static long Bonus => 9; }
+        public record Stat<T>(T Min, T Max, double Mean) where T : System.Numerics.INumber<T>;
+        public static class Calc
+        {
+            public static Stat<T> Of<T>(this IEnumerable<T> xs) where T : System.Numerics.INumber<T>, System.Numerics.IMinMaxValue<T> { T lo = T.MaxValue, hi = T.MinValue, sum = T.Zero; var n = 0; foreach (var x in xs) { if (x < lo) lo = x; if (x > hi) hi = x; sum += x; n++; } return new(lo, hi, double.CreateChecked(sum) / n); }
+            public static TR Tot<T, TR>(IEnumerable<T> xs) where T : System.Numerics.INumber<T> where TR : System.Numerics.INumber<TR> { var r = TR.Zero; foreach (var x in xs) checked { r += TR.CreateChecked(x); } return r; }
+            public static T Lerp<T>(T a, T b, T t) where T : System.Numerics.IFloatingPointIeee754<T> => a + (b - a) * t;
+            public static T Gcd<T>(T a, T b) where T : System.Numerics.IBinaryInteger<T> { while (b != T.Zero) (a, b) = (b, a % b); return a; }
+            public static string Hex<T>(T x) where T : System.Numerics.IBinaryInteger<T> { var s = ""; do { var d = int.CreateTruncating(x & T.CreateChecked(15)); s = "0123456789abcdef"[d] + s; x >>>= 4; } while (x != T.Zero); return s; }
+            public static T Bon<T, S>() where T : System.Numerics.INumber<T> where S : IScore<T> => S.Bonus;
+            public static T[] Runs<T>(T[] a) where T : System.Numerics.INumber<T> { var r = new T[a.Length]; var s = T.Zero; for (var i = 0; i < a.Length; i++) r[i] = s += a[i]; return r; }
+            public static T Cnt<T>(T[] a) where T : System.Numerics.INumber<T> { a[0]++; ++a[1]; a[0] -= T.One; a[1] *= a[0]; var o = a[0]--; return o + a[0]; }
+            public static bool Near<T>(T a, T b, T e) where T : System.Numerics.INumber<T> => T.Abs(a - b) <= e;
+            public static string Tx<T>(T a) where T : System.Numerics.INumber<T> => $"{a:N1}" + a.ToString("F2", null) + a.CompareTo(T.Zero) + a.Equals(T.One) + a;
+            public static T? Mx<T>(IEnumerable<T> a) where T : struct, System.Numerics.INumber<T> { T? m = null; foreach (var x in a) if (m is null || x > m) m = x; return m; }
+            public static T Fact<T>(T n) where T : System.Numerics.INumber<T> => n <= T.One ? T.One : n * Fact(n - T.One);
+            public static T Sw<T>(T n) where T : System.Numerics.INumber<T> => n switch { _ when T.IsNegative(n) => -n, _ => n };
+        }
+        """;
+
+    [Theory]
+    [InlineData("stat", """
+        L("" + new[] { 3, 1, 2 }.Of()); L("" + new[] { 3m, 1.5m }.Of()); L("" + new List<double> { 2, 4 }.Of()); L("" + Calc.Tot<int, long>(new[] { int.MaxValue, 1 })); M(() => "" + Calc.Tot<int, int>(new[] { int.MaxValue, 1 })); L("" + Calc.Tot<byte, double>(new byte[] { 1, 2 }));
+        """)]
+    [InlineData("fn", """
+        L("" + Calc.Lerp(1.0, 3.0, 0.25) + Calc.Lerp(1f, 3f, 0.1f)); L("" + Calc.Gcd(12, 18) + Calc.Gcd(12L, 18L) + Calc.Gcd((ushort)9, (ushort)6)); L(Calc.Hex(255) + Calc.Hex(-1) + Calc.Hex(ulong.MaxValue) + Calc.Hex((sbyte)-1));
+        """)]
+    [InlineData("iface", """
+        L("" + Calc.Bon<int, Pts>() + Calc.Bon<long, Lng>()); L("" + IScore<int>.Twice(4) + IScore<decimal>.Twice(1.5m));
+        """)]
+    [InlineData("arr", """
+        L(string.Join(",", Calc.Runs(new[] { 1, 2, 3 })) + string.Join(",", Calc.Runs(new[] { 1L, 2 })) + string.Join(",", Calc.Runs(new[] { 1.5m, 2 }))); L("" + Calc.Cnt(new[] { 5, 6 }) + Calc.Cnt(new[] { 5.5, 6 }) + Calc.Cnt(new byte[] { 0, 6 }));
+        """)]
+    [InlineData("misc", """
+        L("" + Calc.Near(1.0, 1.1, 0.2) + Calc.Near(1m, 2m, 0.5m)); L(Calc.Tx(1234.5) + Calc.Tx(12) + Calc.Tx(1.25m) + Calc.Tx(7L)); L("" + Calc.Mx(new[] { 1, 5, 2 }) + (Calc.Mx(new int[0]) is null)); L("" + Calc.Fact(10) + Calc.Fact(20L) + Calc.Fact(5m)); L("" + Calc.Sw(-3) + Calc.Sw(3.5f));
+        """)]
+    [InlineData("lam", """
+        Func<int, int, int> f = Add; L("" + f(1, 2)); static T Add<T>(T a, T b) where T : System.Numerics.INumber<T> => a + b; L("" + new[] { 1, 2, 3 }.Select(x => Add(x, 1)).Aggregate(Add)); L("" + Add(1.5, 2) + Add(1L, 2));
+        """)]
+    public void GenericMath_run_as_in_dotnet(string name, string body) => SameElsewhere(name, GenericMathTypes, body);
+
+    // The same in ordinary code: collections derived from Collection<T>, collections as initial values, patterns through interfaces, workers on a channel.
+    private const string AddedInUseTypes = """
+        public enum Lv : long { A = 1, B = 5000000000 }
+        public class Item { public string N { get; set; } = ""; public int Q { get; set; } }
+        public class Cart : System.Collections.ObjectModel.Collection<Item> { public int Total => this.Sum(x => x.Q); }
+        public class Path2 : IEnumerable<(int X, int Y)> { List<(int, int)> l = new(); public void Add((int X, int Y) p) => l.Add(p); public int Count => l.Count; public (int X, int Y) this[int i] => l[i]; public IEnumerator<(int X, int Y)> GetEnumerator() => l.GetEnumerator(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        public abstract class Bs { public abstract int Length { get; } public abstract int this[int i] { get; } }
+        public class Dv : Bs { public override int Length => 2; public override int this[int i] => i + 1; }
+        public interface ISeq { int Count { get; } int this[int i] { get; } }
+        public class Sq1 : ISeq { public int Count => 2; public int this[int i] => 7; }
+        public class Vm { public System.Collections.ObjectModel.ObservableCollection<string> Tags { get; set; } = []; public SortedSet<int> S { get; init; } = [3, 1]; public List<Cart> Carts { get; } = [[new() { Q = 2 }], []]; }
+        public static class St2 { public static readonly SortedSet<string> Names = ["b", "a"]; public static System.Collections.ObjectModel.ObservableCollection<int> Mk(bool x) => x ? [1, 2] : []; public static int Len(System.Collections.ObjectModel.ObservableCollection<int> o) => o.Count; public static string G<T>(T a) where T : struct, Enum => Enum.GetName(typeof(T), a) + Enum.IsDefined(typeof(T), a); }
+        """;
+
+    [Theory]
+    [InlineData("a", """
+        var c = new Cart { new Item { Q = 1 } }; L("" + c.Total); Cart d = [new Item { Q = 4 }, .. c]; L("" + d.Total); Path2 p = [(1, 2), (3, 4)]; L("" + p.Count); L("" + (p is [(1, _), var (x, y)] ? x + y : 0)); L("" + (p is [.., { X: 3 }]));
+        """)]
+    [InlineData("b", """
+        Bs b = new Dv(); L("" + (b is [1, 2])); ISeq s = new Sq1(); L("" + (s is [7, var q] ? q : 0)); L("" + (s is [_, _, ..]));
+        """)]
+    [InlineData("c", """
+        var v = new Vm(); v.Tags.Add("x"); L("" + v.Tags.Count + string.Join(",", v.S) + v.Carts[0].Total + v.Carts.Count); L(string.Join(",", St2.Names)); L("" + St2.Mk(true).Count + St2.Mk(false).Count + St2.Len([1, 2, 3])); var w = new Vm { Tags = ["q", "r"], S = [] }; L("" + w.Tags.Count + w.S.Count);
+        """)]
+    [InlineData("d", """
+        L(St2.G(DayOfWeek.Monday)); L(St2.G((DayOfWeek)9)); L("" + Enum.Parse(typeof(DayOfWeek), "Friday")); L("" + (int)(DayOfWeek)Enum.Parse(typeof(DayOfWeek), "friday", ignoreCase: true));
+        """)]
+    [InlineData("e", """
+        System.Collections.ObjectModel.ObservableCollection<int> oo = [1, 2]; var log = ""; oo.CollectionChanged += (s, e) => log += e.Action; oo.Add(1); oo.RemoveAt(0); L(log + (oo is [2, 1])); L("" + oo switch { [] => 0, [var a] => a, [var a, var b] => a * 10 + b, _ => -1 });
+        """)]
+    [InlineData("f", """
+        var jobs = System.Threading.Channels.Channel.CreateUnbounded<int>(); var res = new List<int>(); var workers = Enumerable.Range(0, 3).Select(async w => { await foreach (var j in jobs.Reader.ReadAllAsync()) { await Task.Delay(1); lock (res) res.Add(j * j); } }).ToArray(); for (var i = 0; i < 10; i++) await jobs.Writer.WriteAsync(i); jobs.Writer.Complete(); await Task.WhenAll(workers); L("" + res.Count + " " + res.Sum());
+        """)]
+    [InlineData("g", """
+        var r = new Random(42); L(string.Join(",", r.GetItems(new[] { 'a', 'b' }, 5))); Span<int> sp = stackalloc int[3]; r.GetItems<int>(new[] { 1, 2, 3 }, sp); L("" + sp[0] + sp[1] + sp[2]); L("" + r.NextDouble());
+        """)]
+    [InlineData("h", """
+        var words = new[] { "x", "yy" }; Array.ForEach(words, w => L(w)); Array.ForEach(words, L); L("" + Math.Log(1024, 2)); var l = new List<Item> { new() { Q = 1 }, new() { Q = 5 } }; L("" + l.BinarySearch(new Item { Q = 5 }, Comparer<Item>.Create((a, b) => a.Q.CompareTo(b.Q))));
+        """)]
+    public void AddedInUse_run_as_in_dotnet(string name, string body) => SameElsewhere(name, AddedInUseTypes, body);
+
+    // One operator of a T : INumber<T> and nothing else of a number's: it overflows, divides and shifts as T's does. Ranges of an ImmutableArray and of a readonly struct.
+    private const string GenericAloneTypes = """
+        public record Vec(int X, int Y) : System.Numerics.IAdditionOperators<Vec, Vec, Vec> { public static Vec operator +(Vec a, Vec b) => new(a.X + b.X, a.Y + b.Y); }
+        public static class G1
+        {
+            public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        }
+        public readonly struct Rs { public readonly int N; public Rs(int n) { N = n; } public int Length => N; public int this[int i] => i * 10; public Rs Slice(int a, int b) => new(b); }
+        """;
+
+    [Theory]
+    [InlineData("ovf", """
+        M(() => "" + G1.AddChecked(int.MaxValue, 1)); M(() => "" + G1.AddChecked((byte)255, (byte)1)); L("" + G1.Add(int.MaxValue, 1) + " " + G1.Add((byte)255, (byte)1) + " " + G1.Add((sbyte)127, (sbyte)1) + " " + G1.Add(long.MaxValue, 1L) + " " + G1.Add(uint.MaxValue, 1u) + " ");
+        """)]
+    [InlineData("div", """
+        M(() => "" + G1.Div(1, 0)); M(() => "" + G1.Div(1m, 0m)); L("" + G1.Div(1.0, 0.0) + G1.Div(-7, 2) + G1.Div(-7L, 2L) + G1.Div(7m, 2m)); L("" + G1.Mod(-7, 3) + G1.Mod(-7.5, 2) + G1.Mod(-7m, 3m) + G1.Mod((short)-7, (short)3)); M(() => "" + G1.Div(int.MinValue, -1));
+        """)]
+    [InlineData("shift", """
+        L("" + G1.Shift(5, 33) + " " + G1.Shift((byte)200, 3) + " " + G1.Shift(-5L, 65) + " " + G1.Shift((ushort)60000, 2) + " " + G1.Shift(0x80000000u, 1) + " " + G1.Shift((sbyte)-100, 1));
+        """)]
+    [InlineData("avg", """
+        L("" + G1.Avg(1, 2, 4) + " " + G1.Avg(1.0, 2, 4) + " " + G1.Avg(1m, 2, 4) + " " + G1.Avg<byte>(200, 100)); L("" + G1.Cmp(double.NaN, 1) + G1.Cmp(1, 2) + G1.Cmp(2m, 2m));
+        """)]
+    [InlineData("parse", """
+        L("" + G1.P<int>("12") + G1.P<double>("1.5") + G1.P<decimal>("1.50") + G1.P<long>("-9007199254740993")); M(() => "" + G1.P<int>("x")); M(() => "" + G1.P<byte>("300"));
+        """)]
+    [InlineData("nul", """
+        L("" + G1.Nul<int>(null, 1) + "|" + G1.Nul<double>(1.5, 1) + "|" + G1.Dbl(3) + G1.Dbl(1.5m) + G1.Dbl(1.5f));
+        """)]
+    [InlineData("vec", """
+        L("" + G1.Add(new Vec(1, 2), new Vec(3, 4)));
+        """)]
+    [InlineData("lp", """
+        System.Collections.Immutable.ImmutableArray<int> a = [1, 2, 3]; L("" + (a is [1, .. var r] ? r.Length + "" + r[0] : "-")); var q = a[1..]; L("" + q.Length + a.Slice(1, 1)[0] + a[^1]); M(() => "" + a.Slice(2, 2).Length); M(() => "" + a[4..].Length); System.Collections.Immutable.ImmutableList<int> l = [3, 4]; L("" + (l is [_, 4])); string s = "abc"; L("" + (s is ['a', .. var t] ? t : "-")); Span<int> sp = [1, 2]; L("" + (sp is [1, ..]));
+        """)]
+    [InlineData("spn", """
+        ReadOnlySpan<char> s = "hello"; L("" + (s is ['h', .. var m, 'o'] ? m.Length : -1)); int[] n = [1, 2, 3, 4]; L(n is [var f, .., var e] ? f + e + "" : "no"); List<int> li = [1, 2]; L("" + (li is [.., 2]) + (li is []) + (li is [> 0, < 5]));
+        """)]
+    [InlineData("own", """
+        L(new Rs(5)[^1] + "" + new Rs(5)[1..^1].N); M(() => "" + default(System.Collections.Immutable.ImmutableArray<int>)[^1]);
+        """)]
+    public void GenericAlone_run_as_in_dotnet(string name, string body) => SameElsewhere(name, GenericAloneTypes, body);
 }

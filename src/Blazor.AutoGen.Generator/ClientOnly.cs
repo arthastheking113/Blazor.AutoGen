@@ -140,6 +140,9 @@ namespace Blazor.AutoGen.Generator
                         // (Nor is a type of .NET's not being here, once it is: what it has no member for is.)
                         || !d.Arguments.Any(a => a.StartsWith(JsTranslator.NotTheirs, System.StringComparison.Ordinal)) && ClientFramework.Named(d.Arguments).Any()));
                     var (before, after) = (Vague(translation), Vague(again.Diagnostics));
+                    // (foreach over a type that isn't gone through here: what depends on it can't be resolved, and isn't told.)
+                    static bool Theirs(List<DiagnosticInfo> found) => found.Any(d => d.Arguments.Any(a => a.StartsWith(JsTranslator.NotTheirs, System.StringComparison.Ordinal)));
+                    if (after >= before && Theirs(again.Diagnostics) && !Theirs(translation)) { again.Diagnostics.RemoveAll(d => d.Arguments.Any(a => a.Contains(JsTranslator.Unresolved))); after = Vague(again.Diagnostics); }
                     if (Errors(again.Diagnostics) == 0 || after < before || after == before && (framework.Count > 0 ? Errors(again.Diagnostics) <= Errors(translation) : Errors(again.Diagnostics) < Errors(translation))) (script, translation, kinds) = again;
                 }
             }
@@ -443,26 +446,54 @@ namespace Blazor.AutoGen.Generator
             var code = new StringBuilder(EntryRuntime);
             foreach (var s in scripts) code.Append(s.Script);
             var sb = new StringBuilder("\"use strict\";\n(($B) => {\n");
-            foreach (var helper in HelpersFor(code.ToString())) sb.Append(helper);
-            return JsMinifier.Minify(sb.Append(code).Append("})(globalThis.BlazorAutoGen ??= {});\n").ToString());
+            foreach (var helper in HelpersFor(code.ToString())) sb.Append(BigNumber.Replace(helper, "$1n").Replace("new Error(", "Error("));
+            return JsMinifier.Shorten(JsMinifier.Minify(sb.Append(code).Append("})(globalThis.BlazorAutoGen ??= {});\n").ToString()), HelperByName.Keys.Append("$report"));
         }
 
+        private static readonly System.Text.RegularExpressions.Regex BigNumber = new(@"(?<![\w$.])BigInt\(([0-9]+)\)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
         // The runtime's helpers the code needs, in the runtime's order: those it names, and the helpers those name, and so
-        // on. A name in a string or a comment only adds a helper nobody calls, never leaves one out.
+        // on; of a class, the members something names. A name in a string or a comment only adds what nobody calls, never
+        // leaves anything out.
         internal static IEnumerable<string> HelpersFor(string code)
         {
-            var needed = new HashSet<string>(StringComparer.Ordinal);
-            var pending = new Stack<string>(Names(code));
+            var needed = new HashSet<Helper>();
+            var members = new HashSet<HelperMember>();
+            var named = new HashSet<string>(StringComparer.Ordinal);
+            var waiting = new Dictionary<string, List<HelperMember>>(StringComparer.Ordinal); // (by name, those nothing has named yet)
+            var pending = new Stack<(IEnumerable<string> Uses, IEnumerable<string> Properties)>();
+            pending.Push((Names(code), PropertyNames(code)));
             while (pending.Count > 0)
             {
-                var name = pending.Pop();
-                if (!HelperByName.TryGetValue(name, out var helper)) continue;
-                foreach (var declared in helper.Declares) needed.Add(declared);
-                if (!needed.Add(helper.Code)) continue;
-                foreach (var used in helper.Uses) pending.Push(used);
+                var (uses, properties) = pending.Pop();
+                foreach (var name in properties)
+                {
+                    if (!named.Add(name) || !waiting.TryGetValue(name, out var called)) continue;
+                    foreach (var m in called) Take(m);
+                }
+                foreach (var name in uses)
+                {
+                    if (!HelperByName.TryGetValue(name, out var helper) || !needed.Add(helper)) continue;
+                    pending.Push((helper.Uses, helper.Properties));
+                    foreach (var m in helper.Members)
+                    {
+                        if (named.Contains(m.Name)) { Take(m); continue; }
+                        if (!waiting.TryGetValue(m.Name, out var list)) waiting[m.Name] = list = new List<HelperMember>();
+                        list.Add(m);
+                    }
+                }
             }
-            return Helpers.Where(h => needed.Contains(h.Code)).Select(h => h.Code);
+            return Helpers.Where(needed.Contains).Select(h => h.Members.Count == 0 ? h.Code : h.With(members));
+
+            void Take(HelperMember m) { if (members.Add(m)) pending.Push((m.Uses, m.Properties)); }
         }
+
+        // Every name code may ask an object for: a.b, a?.b, { b } = a, and a["b"], where "b" may be anywhere.
+        private static readonly System.Text.RegularExpressions.Regex PropertyName =
+            new(@"(?:\.\s*|[{,]\s*)([A-Za-z_]\w*)|[""'`]([A-Za-z_]\w*)[""'`]", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        private static IReadOnlyList<string> PropertyNames(string code) =>
+            PropertyName.Matches(code).Cast<System.Text.RegularExpressions.Match>().Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Distinct().ToList();
 
         // $name, not part of a longer name (a$b, $b$c).
         private static readonly System.Text.RegularExpressions.Regex HelperName =
@@ -471,13 +502,56 @@ namespace Blazor.AutoGen.Generator
         private static IEnumerable<string> Names(string code) =>
             HelperName.Matches(code).Cast<System.Text.RegularExpressions.Match>().Select(m => m.Value).Distinct();
 
-        /// <summary>A top-level statement of the runtime: what it declares and the helpers it names.</summary>
+        /// <summary>A top-level statement of the runtime: what it declares and the helpers it names (its members' own apart).</summary>
         internal sealed class Helper
         {
-            public Helper(string code, IReadOnlyList<string> declares, IReadOnlyList<string> uses) => (Code, Declares, Uses) = (code, declares, uses);
+            private readonly IReadOnlyList<(string Text, HelperMember? Member)> _parts;
+
+            public Helper(string code, IReadOnlyList<string> declares)
+            {
+                (Code, Declares) = (code, declares);
+                _parts = Parts(code);
+                Members = _parts.Where(p => p.Member is not null).Select(p => p.Member!).ToList();
+                var kept = Members.Count == 0 ? code : string.Concat(_parts.Where(p => p.Member is null).Select(p => p.Text));
+                (Uses, Properties) = (Names(kept).Where(n => !declares.Contains(n)).ToList(), PropertyNames(kept));
+            }
+
             public string Code { get; }
             public IReadOnlyList<string> Declares { get; }
             public IReadOnlyList<string> Uses { get; }
+            public IReadOnlyList<string> Properties { get; }
+            public IReadOnlyList<HelperMember> Members { get; }
+
+            /// <summary>The class with these members, and those it always has.</summary>
+            public string With(HashSet<HelperMember> members) => string.Concat(_parts.Where(p => p.Member is null || members.Contains(p.Member)).Select(p => p.Text));
+
+            // A class of the runtime by its members, each of which starts a line, two spaces in. What JavaScript itself calls stays.
+            private static IReadOnlyList<(string, HelperMember?)> Parts(string code)
+            {
+                var lines = code.Split('\n');
+                var parts = new List<(string, HelperMember?)>();
+                if (!lines[0].EndsWith("= class {", StringComparison.Ordinal)) return parts;
+                for (var i = 0; i < lines.Length;)
+                {
+                    var from = i++;
+                    var m = MemberStart.Match(lines[from]);
+                    if (m.Success) while (i < lines.Length && (lines[i].StartsWith("   ", StringComparison.Ordinal) || lines[i].StartsWith("  }", StringComparison.Ordinal))) i++;
+                    var text = string.Join("\n", lines.Skip(from).Take(i - from)) + (i < lines.Length ? "\n" : "");
+                    parts.Add((text, m.Success && m.Groups[1].Value is not ("constructor" or "toString" or "toJSON" or "valueOf" or "then") ? new HelperMember(m.Groups[1].Value, Names(text).ToList(), PropertyNames(text)) : null));
+                }
+                return parts;
+            }
+
+            private static readonly System.Text.RegularExpressions.Regex MemberStart = new(@"^  (?:get |set )?([A-Za-z_]\w*)\(", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        }
+
+        /// <summary>A method or property of a class of the runtime, which a script has when something in it has its name.</summary>
+        internal sealed class HelperMember
+        {
+            public HelperMember(string name, IReadOnlyList<string> uses, IReadOnlyList<string> properties) => (Name, Uses, Properties) = (name, uses, properties);
+            public string Name { get; }
+            public IReadOnlyList<string> Uses { get; }
+            public IReadOnlyList<string> Properties { get; }
         }
 
         // The runtime split into its top-level statements, each starting a line with const or let.
@@ -504,7 +578,7 @@ namespace Blazor.AutoGen.Generator
                 var first = code.Substring(0, code.IndexOf('\n'));
                 var declares = declared.Matches(first).Cast<System.Text.RegularExpressions.Match>()
                     .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).ToList();
-                return new Helper(code, declares, Names(code).Where(n => !declares.Contains(n)).ToList());
+                return new Helper(code, declares);
             }).ToList();
         }
 
@@ -565,7 +639,8 @@ namespace Blazor.AutoGen.Generator
             // from the start when made here, see $newList), not of an array behind the interface.
             "const $versioned = (a, k) => k === 1 || k === 2 && $ver in a;\n" +
             "const $at = (a, i, k) => a[$range(i, a.length, k)];\n" +
-            "const $ref = (a, i, k) => ({ get v() { $range(i, a.length, k); return a[i]; }, set v(x) { $range(i, a.length, k); if ($versioned(a, k)) $bump(a); a[i] = x; } });\n" +
+            "const $Ref = class { constructor(a, i, k) { this.a = a; this.i = i; this.k = k; } get v() { return $at(this.a, this.i, this.k); } set v(x) { const a = this.a; $range(this.i, a.length, this.k); if ($versioned(a, this.k)) $bump(a); a[this.i] = x; } };\n" +
+            "const $ref = (a, i, k) => new $Ref(a, i, k);\n" +
             // (A null text or list throws first, whatever the arguments: its length is read before they are checked.)
             "const $sub = (s, i, n) => {\n" +
             "  const l = s.length;\n" +
@@ -936,13 +1011,13 @@ namespace Blazor.AutoGen.Generator
             // one value ($ci: OrdinalIgnoreCase; $keyed's: by members). Adding a key moves the version, which a foreach checks; removing and clearing don't. A pair is
             // { key, value }, as .NET's JSON (web defaults) writes a KeyValuePair.
             "const $Hash = class {\n" +
-            "  constructor(ci, s, t, c) { this.ci = ci; this.s = s; this.t = t; this.c = c ? $prime(c) : 0; this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m = new Map(); this[$ver] = 0; }\n" +
+            "  constructor(ci, s, t, c) { this.ci = ci; this.s = s; this.t = t; this.c = c || 0; this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m = new Map(); this[$ver] = 0; }\n" +
             "  at(k) { if (!this.s) $notNull(k, \"key\"); return this.m.get(this.ci && k != null ? this.ci(k) : k); }\n" +
             "  get length() { return this.n - this.f.length; }\n" +
             "  put(k, x, how) {\n" +
             "    const i = this.at(k);\n" +
             "    if (i !== undefined) { if (how === 1) throw new Error(\"An item with the same key has already been added. Key: \" + (this.t ?? $text)(k)); if (!how) this.v[i] = x; return false; }\n" +
-            "    if (!this.f.length && this.n === this.c) this.c = this.c ? $prime(2 * this.n) : 3; const j = this.f.length ? this.f.pop() : this.n++;\n" +
+            "    const j = this.f.length ? this.f.pop() : this.n++;\n" +
             "    this.k[j] = k; this.v[j] = x; this.u[j] = 1; this.m.set(this.ci && k != null ? this.ci(k) : k, j); this[$ver]++; return true;\n" +
             "  }\n" +
             "  get(k) { const i = this.at(k); if (i === undefined) throw new Error(\"The given key '\" + (this.t ?? $text)(k) + \"' was not present in the dictionary.\"); return this.v[i]; }\n" +
@@ -951,7 +1026,7 @@ namespace Blazor.AutoGen.Generator
             "  tryGet(k, set, d) { const i = this.at(k); if (set) set(i === undefined ? d : this.v[i]); return i !== undefined; }\n" +
             "  getOr(k, d) { const i = this.at(k); return i === undefined ? d : this.v[i]; }\n" +
             "  del(k) { const i = this.at(k); if (i === undefined) return false; this.m.delete(this.ci && k != null ? this.ci(k) : k); this.u[i] = 0; this.k[i] = this.v[i] = undefined; this.f.push(i); return true; }\n" +
-            "  clear() { if (this.n) { this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m.clear(); } }\n" +
+            "  clear() { if (this.n) { this.x = Math.max(this.x | 0, this.n); this.k = []; this.v = []; this.u = []; this.f = []; this.n = 0; this.m.clear(); } }\n" +
             "  walk(f) { const v = this[$ver]; let i = 0; return { next: () => { if (this[$ver] !== v) throw new Error(\"Collection was modified; enumeration operation may not execute.\"); while (i < this.n && !this.u[i]) i++; return i < this.n ? { value: f(i++), done: false } : { value: undefined, done: true }; }, [Symbol.iterator]() { return this; } }; }\n" +
             "  [Symbol.iterator]() { return this.s ? this.walk(i => this.k[i]) : this.walk(i => ({ key: this.k[i], value: this.v[i] })); }\n" +
             // (As a library takes it: a dictionary as an object, a set as an array.)
@@ -959,20 +1034,26 @@ namespace Blazor.AutoGen.Generator
             "  view(w) { const d = this; return this[w ? \"vv\" : \"kv\"] ??= { view: w ? \"value\" : \"key\", has: w ? undefined : k => d.has(k), get length() { return d.length; }, [Symbol.iterator]: () => d.walk(i => (w ? d.v : d.k)[i]) }; }\n" +
             "};\n" +
             // d[k] written: compound assignments read it, then write it.
-            "const $hashRef = (d, k) => ({ get v() { return d.get(k); }, set v(x) { d.put(k, x, 0); } });\n" +
+            "const $HashRef = class { constructor(d, k) { this.d = d; this.k = k; } get v() { return this.d.get(this.k); } set v(x) { this.d.put(this.k, x, 0); } };\n" +
+            "const $hashRef = (d, k) => new $HashRef(d, k);\n" +
             // new Dictionary(source) and new HashSet(source): a dictionary's pairs added (a key twice throws), a set's items.
+            // (The slots .NET has made room for: what was asked for, and twice as many each time they were full. x: the most used before a Clear.)
+            "const $slots = d => { let c = d.c ? $prime(d.c) : 0; const n = Math.max(d.n, d.x | 0); while (c < n) c = c ? $prime(2 * c) : 3; return c; };\n" +
             "const $hashFill = (d, src, p) => {\n" +
             "  $notNull(src, p);\n" +
-            "  if (!d.s) { for (const x of src) d.put(x.key, x.value, 1); return d; }\n" +
+            "  for (const x of src) d.put(x.key, x.value, 1); return d;\n" +
+            "};\n" +
+            "const $setFill = (d, src, p) => {\n" +
+            "  $notNull(src, p);\n" +
             "  // (From a set of the same comparer, .NET takes its slots as they are, when its capacity is enough; then from a\n" +
             "  // collection with a count, makes room for it first, and trims what's far too much.)\n" +
             "  if (src instanceof $Hash && src.s && (src.ci || 0) === (d.ci || 0)) {\n" +
             "    if (!src.length) return d;\n" +
-            "    if ($prime(2 * (src.length + 1)) >= src.c) { d.k = [...src.k]; d.v = [...src.v]; d.u = [...src.u]; d.f = [...src.f]; d.n = src.n; d.c = src.c; d.m = new Map(src.m); return d; }\n" +
-            "    d.c = $prime(src.length);\n" +
-            "  } else if ((Array.isArray(src) || src instanceof $Hash) && src.length) d.c = $prime(src.length);\n" +
+            "    const c = $slots(src); if ($prime(2 * (src.length + 1)) >= c) { d.k = [...src.k]; d.v = [...src.v]; d.u = [...src.u]; d.f = [...src.f]; d.n = src.n; d.c = c; d.m = new Map(src.m); return d; }\n" +
+            "    d.c = src.length;\n" +
+            "  } else if ((Array.isArray(src) || src instanceof $Hash) && src.length) d.c = src.length;\n" +
             "  for (const x of $chars(src)) d.put(x, undefined, 2);\n" +
-            "  if (d.length && Math.floor(d.c / d.length) > 3) d.c = $prime(d.length);\n" +
+            "  if (d.length && Math.floor($slots(d) / d.length) > 3) d.c = d.length;\n" +
             "  return d;\n" +
             "};\n" +
             // HashSet's set operations, by .NET's steps (IntersectWith removes in the slots' order).
@@ -998,7 +1079,7 @@ namespace Blazor.AutoGen.Generator
             // LINQ's: ToDictionary (a key twice throws), ToHashSet, GroupBy (lazy: groups in the order of their keys' first
             // items, a group an array with its Key), DistinctBy, MinBy and MaxBy, Union, Intersect and Except (and By), Chunk.
             "const $qToDictionary = (s, k, e, ci, t) => { s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); const d = new $Hash(ci, 0, t); for (const x of $each(s)) { const key = k(x); d.put(key, e === undefined ? x : e(x), 1); } return d; };\n" +
-            "const $qToHashSet = (s, ci) => $hashFill(new $Hash(ci, 1), $qSrc(s), \"source\");\n" +
+            "const $qToHashSet = (s, ci) => $setFill(new $Hash(ci, 1), $qSrc(s), \"source\");\n" +
             "const $qGroupBy = (s, k, e, r, ci) => {\n" +
             "  s = $qSrc(s); $notNull(k, \"keySelector\"); if (e !== undefined) $notNull(e, \"elementSelector\"); if (r !== undefined) $notNull(r, \"resultSelector\");\n" +
             "  return $qLazy(() => {\n" +
@@ -1161,6 +1242,7 @@ namespace Blazor.AutoGen.Generator
             "let $tr;\n" +
             "const $turkish = () => $tr ??= (() => { try { return /^(tr|az)\\b/i.test(new Intl.NumberFormat().resolvedOptions().locale); } catch (e) { return false; } })();\n" +
             "const $case = (s, up, inv, ordinal) => {\n" +
+            "  if ((inv || !$turkish()) && /^[\\x00-\\x7f]*$/.test(s)) return up ? s.toUpperCase() : s.toLowerCase();\n" +
             "  const m = up ? ($upper ??= $caseMap($upperRuns)) : ($lower ??= $caseMap($lowerRuns));\n" +
             "  let r = \"\";\n" +
             // By index, a code point at a time (some engines' for...of on a string yields whole graphemes).

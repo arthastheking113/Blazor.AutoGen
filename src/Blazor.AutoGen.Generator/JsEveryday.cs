@@ -373,6 +373,36 @@ namespace Blazor.AutoGen.Generator
                 var all = EnumList(listed, d.Name, inv);
                 return d.Name == "GetNames" ? all : all + ".map($v => " + Box("$v", listed) + ")";
             }
+            // Enum.Parse(typeof(Color), text) and the like: what the generic forms do, as objects.
+            if (!d.IsGenericMethod && d.Parameters.Length > 1 && ArgumentSyntaxFor(operation, 0) is { } first && UnwrapParens(first) is TypeOfExpressionSyntax { Type: var naming }
+                && _model.GetTypeInfo(naming, _ct).Type is { } about && Closed(about) is INamedTypeSymbol { TypeKind: TypeKind.Enum } x && IntRange(x) is not null)
+            {
+                string Arg(int i) => ArgumentSyntaxFor(operation, i) is { } a ? Expr(a) : Error(inv, "unsupported argument");
+                var ignores = d.Parameters.FirstOrDefault(p => p.Name == "ignoreCase") is { } cased ? Arg(cased.Ordinal) : "false";
+                // (What's given as an object: the enum's own value, or a number of the type under it.)
+                var valued = ArgumentSyntaxFor(operation, 1) is { } second && _model.GetTypeInfo(second, _ct).Type is { } of ? Closed(of) : null;
+                var number = SymbolEqualityComparer.Default.Equals(valued, x) || SymbolEqualityComparer.Default.Equals(valued, x.EnumUnderlyingType);
+                var fields = x.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).ToList();
+                switch (d.Name)
+                {
+                    case "Parse" when IsString(d.Parameters[1].Type):
+                        return Box("$parseEnum(" + EnumTable(x) + ", " + Arg(1) + ", " + ignores + ")", x);
+                    case "TryParse" when IsString(d.Parameters[1].Type):
+                        var to = OutTarget(ArgumentSyntaxFor(operation, d.Parameters.Length - 1), inv);
+                        return "(($s, $c) => { let $r; const $k = $tryEnum(" + EnumTable(x) + ", $s, $c, $v => { $r = $v; }); " + (to.Length > 0 ? "(" + to.Substring(2) + ")($k ? " + Box("$r", x) + " : null); " : "") + "return $k; })(" + Arg(1) + ", " + ignores + ")";
+                    case "GetName" when number:
+                        if (fields.Select(f => f.ConstantValue).Distinct().Count() != fields.Count) return Error(inv, $"'{x.Name}' has members of one value, whose order .NET doesn't promise; list them");
+                        return "(" + EnumNames(x) + "[" + Arg(1) + "] ?? null)";
+                    case "IsDefined" when number || IsString(valued):
+                        return "[" + string.Join(", ", fields.Select(f => number ? Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)! : Str(f.Name)).Distinct()) + "].includes($notNull(" + Arg(1) + ", \"value\"))";
+                    case "ToObject" when number || SymbolEqualityComparer.Default.Equals(d.Parameters[1].Type, x.EnumUnderlyingType):
+                        return Box(Arg(1), x);
+                    case "GetName" or "IsDefined" or "ToObject":
+                        return Error(inv, $"'Enum.{d.Name}' takes a {x.Name} or its {x.EnumUnderlyingType!.ToDisplayString()} here; cast the value: ({x.Name})value");
+                    case "Format":
+                        return Error(inv, $"write (({x.Name})value).ToString(format)");
+                }
+            }
             return Error(inv, $"'Enum.{d.Name}' with these arguments isn't supported; the generic forms are, for an enum of int or smaller: Enum.GetValues<T>(), GetNames<T>(), IsDefined(value), Parse<T>(text), TryParse<T>(text, out var value)");
         }
 

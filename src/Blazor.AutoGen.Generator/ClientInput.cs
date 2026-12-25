@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -10,20 +11,88 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Blazor.AutoGen.Generator
 {
     /// <summary>
-    /// What the scripts of a project's [ClientOnly] classes are made from: the classes, and the compilation, of which their code may
-    /// use anything. Translating takes a while, so an edit no script can depend on keeps them: one inside a method, in a file that
-    /// nothing the browser runs can reach (see <see cref="Comparer"/>).
+    /// What the scripts of a project's [ClientOnly] classes are made from: the classes (one of them, or all), and the compilation, of
+    /// which their code may use anything. Translating takes a while, so an edit a script can't depend on keeps it: one inside a method,
+    /// in a file that what the class runs can't reach (see <see cref="Comparer"/>).
     /// </summary>
     internal sealed class ClientInput
     {
-        public ClientInput(ImmutableArray<SyntaxNode> classes, Compilation compilation, bool whole = false) => (Classes, Compilation, Whole) = (classes, compilation, whole);
+        public ClientInput(ImmutableArray<SyntaxNode> classes, Compilation compilation, bool whole = false) : this(classes, classes, new Files(compilation), whole) { }
+
+        private ClientInput(ImmutableArray<SyntaxNode> classes, ImmutableArray<SyntaxNode> all, Files files, bool whole) => (Classes, All, Of, Whole) = (classes, all, files, whole);
 
         public ImmutableArray<SyntaxNode> Classes { get; }
 
-        public Compilation Compilation { get; }
+        // Every [ClientOnly] class of the project.
+        private ImmutableArray<SyntaxNode> All { get; }
+
+        private Files Of { get; }
+
+        public Compilation Compilation => Of.Compilation;
 
         /// <summary>Scripts of other projects' classes are made too: what this one references matters even when it has none.</summary>
         public bool Whole { get; }
+
+        /// <summary>One for each class.</summary>
+        public static IEnumerable<ClientInput> Each(ImmutableArray<SyntaxNode> classes, Compilation compilation)
+        {
+            var files = new Files(compilation);
+            var each = classes.Select(c => new ClientInput(ImmutableArray.Create(c), classes, files, whole: false)).ToList();
+            foreach (var one in each) one._others = each;
+            return each;
+        }
+
+        private IReadOnlyList<ClientInput> _others = Array.Empty<ClientInput>();
+
+        // Whether an earlier one stands for this one.
+        private bool _kept;
+
+        // What making the script asked about every [ClientOnly] class: with more than which types they name, all their code counts.
+        private JsTranslator.Asks _asked;
+
+        private Tuple<ClientOnlyModel?>? _made;
+
+        /// <summary>The class's script. The first one asked for makes those of the others that changed too, some at a time.</summary>
+        public ClientOnlyModel? Read(CancellationToken ct)
+        {
+            if (_made is null) Together(_others.Where(o => o == this || !o._kept && o._made is null).ToList(), ct);
+            return _made!.Item1;
+        }
+
+        private void Make(CancellationToken ct)
+        {
+            JsTranslator.Asked = JsTranslator.Asks.Nothing;
+            var type = JsTranslator.ModelIn(Compilation, Classes[0].SyntaxTree).GetDeclaredSymbol(Classes[0], ct) as INamedTypeSymbol;
+            var made = Tuple.Create(type is null ? null : ClientOnly.Read(type, Compilation, ct));
+            _asked = JsTranslator.Asked;
+            _made = made;
+        }
+
+        private static void Together(List<ClientInput> work, CancellationToken ct) => Each(work.Count, i => work[i].Make(ct), ct);
+
+        /// <summary>Does some things at a time. (On threads of their own, with room for code that nests as deeply as it may on the compiler's.)</summary>
+        internal static void Each(int count, Action<int> work, CancellationToken ct)
+        {
+            const int Most = 4;
+            var next = -1;
+            Exception? failed = null;
+            var here = Thread.CurrentThread;
+            var threads = Enumerable.Range(1, Math.Max(0, Math.Min(count, Most) - 1)).Select(_ => new Thread(Some, 16 * 1024 * 1024) { IsBackground = true, CurrentCulture = here.CurrentCulture, CurrentUICulture = here.CurrentUICulture }).ToList();
+            foreach (var t in threads) t.Start();
+            Some();
+            foreach (var t in threads) t.Join();
+            ct.ThrowIfCancellationRequested();
+            if (failed is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failed).Throw();
+
+            void Some()
+            {
+                try
+                {
+                    for (int i; failed is null && (i = Interlocked.Increment(ref next)) < count;) work(i);
+                }
+                catch (Exception e) { failed = e; }
+            }
+        }
 
         /// <summary>Two inputs give the same scripts when they differ only inside methods of files out of the browser's reach.</summary>
         public sealed class Comparer : IEqualityComparer<ClientInput>
@@ -35,23 +104,97 @@ namespace Blazor.AutoGen.Generator
             public bool Equals(ClientInput? x, ClientInput? y)
             {
                 if (ReferenceEquals(x, y)) return true;
-                if (x is null || y is null || !x.Classes.SequenceEqual(y.Classes)) return false;
-                if (x.Classes.IsEmpty) return !x.Whole || x.Compilation.References.Count() == y.Compilation.References.Count() && x.Compilation.References.Zip(y.Compilation.References, ReferenceEquals).All(same => same);
-                var (a, b) = (x.Compilation, y.Compilation);
-                if (ReferenceEquals(a, b)) return true;
-                if (a.AssemblyName != b.AssemblyName || !a.Options.Equals(b.Options) || a.References.Count() != b.References.Count() || !a.References.Zip(b.References, ReferenceEquals).All(same => same)
-                    || a.SyntaxTrees.Count() != b.SyntaxTrees.Count()) return false;
-                Reach? reach = null;
-                foreach (var (was, now) in a.SyntaxTrees.Zip(b.SyntaxTrees, (p, q) => (p, q)))
+                if (x is null || y is null || !Same(x, y)) return false;
+                x._kept = y._kept = true;
+                return true;
+            }
+
+            private static bool Same(ClientInput x, ClientInput y)
+            {
+                if (!x.Classes.SequenceEqual(y.Classes)) return false;
+                if (x.Classes.IsEmpty) return !x.Whole || x.Of.References.SequenceEqual(y.Of.References, ByReference.Instance);
+                if (y.Of.Since(x.Of) is not { } changed) return false;
+                if (changed.Count == 0) return true;
+                var reach = x.Reached;
+                return !reach.All && changed.All(c => !reach.Trees.Contains(c.Was) && !FileNames.Of(c.Now).Renames && !reach.Options.Overlaps(FileNames.Of(c.Now).All))
+                    && (x._asked != JsTranslator.Asks.Types || x.Of.InBrowser is { } types && types.SetEquals(y.Of.InBrowser!));
+            }
+        }
+
+        private sealed class ByReference : IEqualityComparer<MetadataReference>
+        {
+            public static readonly ByReference Instance = new();
+            public bool Equals(MetadataReference? x, MetadataReference? y) => ReferenceEquals(x, y);
+            public int GetHashCode(MetadataReference obj) => RuntimeHelpers.GetHashCode(obj);
+        }
+
+        // A compilation's files, kept for the next one to be compared with; the compilation itself, with all it has found out, isn't.
+        private sealed class Files
+        {
+            private readonly WeakReference<Compilation> _compilation;
+            private readonly string? _name;
+            private readonly CompilationOptions _options;
+            private readonly Dictionary<Files, List<(SyntaxTree Was, SyntaxTree Now)>?> _since = new();
+            private Names? _names;
+            private HashSet<string>? _inBrowser;
+
+            public Files(Compilation compilation)
+            {
+                Known = JsTranslator.TypesNamed.Of(compilation);
+                _compilation = new WeakReference<Compilation>(compilation);
+                (_name, _options) = (compilation.AssemblyName, compilation.Options);
+                Trees = compilation.SyntaxTrees.ToImmutableArray();
+                References = compilation.References.ToImmutableArray();
+            }
+
+            public ImmutableArray<SyntaxTree> Trees { get; }
+
+            public ImmutableArray<MetadataReference> References { get; }
+
+            public Compilation Compilation
+            {
+                get
+                {
+                    if (_compilation.TryGetTarget(out var known)) return known;
+                    var again = CSharpCompilation.Create(_name, Trees, References, (CSharpCompilationOptions)_options);
+                    _compilation.SetTarget(again);
+                    Known.Take(again);
+                    return again;
+                }
+            }
+
+            // The types each declaration names, which an edit inside methods elsewhere doesn't change.
+            private JsTranslator.TypesNamed Known { get; set; }
+
+            /// <summary>The types the browser's code names.</summary>
+            public HashSet<string> InBrowser => _inBrowser ??= JsTranslator.NamedInBrowser(Compilation);
+
+            public Names Named => _names ??= new Names(Compilation, Trees);
+
+            // The files changed since: null when more did than what's in their methods.
+            public List<(SyntaxTree Was, SyntaxTree Now)>? Since(Files old)
+            {
+                lock (_since)
+                {
+                    if (!_since.TryGetValue(old, out var known)) _since.Add(old, known = Changed(old));
+                    return known;
+                }
+            }
+
+            private List<(SyntaxTree, SyntaxTree)>? Changed(Files old)
+            {
+                if (old._name != _name || !old._options.Equals(_options) || !old.References.SequenceEqual(References, ByReference.Instance) || old.Trees.Length != Trees.Length) return null;
+                var changed = new List<(SyntaxTree, SyntaxTree)>();
+                foreach (var (was, now) in old.Trees.Zip(Trees, (p, q) => (p, q)))
                 {
                     if (ReferenceEquals(was, now)) continue;
-                    if (was.FilePath != now.FilePath || !was.Options.Equals(now.Options)) return false;
-                    reach ??= Reaches.GetValue(a, _ => new Reach(x));
-                    if (reach.All || reach.Trees.Contains(was) || FileNames.Of(now).Renames || FileNames.Of(now).All.Overlaps(reach.Options) || !Alike(was.GetRoot(), now.GetRoot())
-                        // (An object says which type it is where any code asks for it.)
-                        || !JsTranslator.TestsIn(was).SetEquals(JsTranslator.TestsIn(now))) return false;
+                    // (An object says which type it is where any code asks for it.)
+                    if (was.FilePath != now.FilePath || !was.Options.Equals(now.Options) || !Alike(was.GetRoot(), now.GetRoot()) || !JsTranslator.TestsIn(was).SetEquals(JsTranslator.TestsIn(now))) return null;
+                    changed.Add((was, now));
                 }
-                return true;
+                Known = old.Known;
+                if (_compilation.TryGetTarget(out var here)) Known.Take(here);
+                return changed;
             }
 
             // Whether two files declare the same, whatever is in their methods. (With a directive, #if or #nullable, it isn't asked.)
@@ -68,7 +211,35 @@ namespace Blazor.AutoGen.Generator
             private static List<SyntaxNode> Parts(SyntaxNode node) => node.ChildNodes().Where(n => n is not GlobalStatementSyntax).ToList();
         }
 
-        private static readonly ConditionalWeakTable<Compilation, Reach> Reaches = new();
+        // Which files have a name.
+        private sealed class Names
+        {
+            public readonly Dictionary<string, List<SyntaxTree>> Declaring = new(StringComparer.Ordinal), Deriving = new(StringComparer.Ordinal);
+
+            // Those that count whatever a class names: they have to do with a referenced project's types, or nothing need name what they have.
+            public readonly List<SyntaxTree> Always = new();
+
+            public readonly bool Renames;
+
+            public Names(Compilation compilation, ImmutableArray<SyntaxTree> trees)
+            {
+                if (Renames = trees.Any(t => FileNames.Of(t).Renames)) return;
+                var elsewhere = new HashSet<string>(compilation.SourceModule.ReferencedAssemblySymbols.Where(JsTranslator.IsAppAssembly).SelectMany(a => TypeNames.GetValue(a, NamesIn)), StringComparer.Ordinal);
+                foreach (var tree in trees)
+                {
+                    var names = FileNames.Of(tree);
+                    if (names.Always || names.Declared.Any(elsewhere.Contains) || names.Bases.Any(elsewhere.Contains)) Always.Add(tree);
+                    foreach (var n in names.Declared) Of(Declaring, n).Add(tree);
+                    foreach (var n in names.Bases) Of(Deriving, n).Add(tree);
+                }
+
+                static List<SyntaxTree> Of(Dictionary<string, List<SyntaxTree>> all, string name) => all.TryGetValue(name, out var found) ? found : all[name] = new List<SyntaxTree>();
+            }
+        }
+
+        private Reach? _reach;
+
+        private Reach Reached => _reach is { } known && known.Asked == _asked ? known : _reach = new Reach(Of, _asked > JsTranslator.Asks.Types ? All : Classes, _asked);
 
         // The files whose code a script may come from or depend on, by the names in them alone: a file is one where it declares a type
         // or an extension method that another names, another part of a type another declares, or a type that derives from one another
@@ -83,31 +254,30 @@ namespace Blazor.AutoGen.Generator
             // A name that matters here is written as another: names tell nothing then, and every edit counts.
             public readonly bool All;
 
-            public Reach(ClientInput input)
+            public readonly JsTranslator.Asks Asked;
+
+            public Reach(Files files, ImmutableArray<SyntaxNode> classes, JsTranslator.Asks asked)
             {
-                var files = input.Compilation.SyntaxTrees.Select(t => (Tree: t, Names: FileNames.Of(t))).ToList();
-                if (All = files.Any(f => f.Names.Renames)) return;
-                var elsewhere = new HashSet<string>(input.Compilation.SourceModule.ReferencedAssemblySymbols.Where(JsTranslator.IsAppAssembly).SelectMany(a => TypeNames.GetValue(a, NamesIn)), StringComparer.Ordinal);
+                Asked = asked;
+                var has = files.Named;
+                if (All = has.Renames) return;
                 var named = new HashSet<string>(StringComparer.Ordinal);
                 var types = new HashSet<string>(StringComparer.Ordinal); // (those declared, whose deriving types count)
-                foreach (var c in input.Classes) Add(c.SyntaxTree, FileNames.Of(c.SyntaxTree));
-                for (var more = true; more;)
+                var next = new Stack<SyntaxTree>(classes.Select(c => c.SyntaxTree).Concat(has.Always));
+                while (next.Count > 0)
                 {
-                    more = false;
-                    foreach (var (tree, names) in files)
-                        if (!Trees.Contains(tree) && (names.Always || names.Declared.Overlaps(named) || names.Declared.Overlaps(elsewhere) || names.Bases.Overlaps(types) || names.Bases.Overlaps(elsewhere))) { Add(tree, names); more = true; }
-                }
-                foreach (var (tree, names) in files)
-                    if (names.All.Overlaps(Options)) Trees.Add(tree);
-
-                void Add(SyntaxTree tree, FileNames names)
-                {
-                    Trees.Add(tree);
-                    named.UnionWith(names.All);
-                    named.UnionWith(names.Declared); // (the other parts of a partial type)
-                    types.UnionWith(names.Derivable);
+                    var tree = next.Pop();
+                    if (!Trees.Add(tree)) continue;
+                    var names = FileNames.Of(tree);
+                    foreach (var n in names.All.Concat(names.Declared)) // (declared: the other parts of a partial type)
+                        if (named.Add(n) && has.Declaring.TryGetValue(n, out var declaring)) foreach (var t in declaring) next.Push(t);
+                    foreach (var n in names.Derivable)
+                        if (types.Add(n) && has.Deriving.TryGetValue(n, out var deriving)) foreach (var t in deriving) next.Push(t);
                     Options.UnionWith(names.Options);
                 }
+                if (Options.Count == 0) return;
+                foreach (var tree in files.Trees)
+                    if (Options.Overlaps(FileNames.Of(tree).All)) Trees.Add(tree);
             }
         }
 

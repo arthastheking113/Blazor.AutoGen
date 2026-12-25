@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,587 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,734 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1753,11 +1753,13 @@ Of .NET's own members, these work:
   conversions, bases, hex and base64 text too; the types' own static functions (`int.Clamp`, `double.IsInteger`, `int.PopCount`,
   `BitOperations`...). A `ToString(format)`'s format can be one known only when it runs. With a `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`,
   `Float | AllowThousands`), `Float`, and the hex ones.
-* **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()` (or `GetValues(typeof(T))`), `GetNames<T>()`, `IsDefined`,
-  `Parse<T>` and `TryParse<T>`; `ArgumentNullException.ThrowIfNull`, `ArgumentException.ThrowIfNullOrEmpty`,
+* **Generic math:** `+`, `T.Zero`, `T.CreateChecked(x)`, `T.Max(a, b)` and the like on a `T : INumber<T>` (`IBinaryInteger<T>`, `IFloatingPoint<T>`...), for every
+  built-in number type of up to 64 bits, `decimal`, and number types of yours.
+* **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()`, `GetNames<T>()`, `GetName`, `IsDefined`,
+  `Parse<T>` and `TryParse<T>`, with `typeof(T)` too; `ArgumentNullException.ThrowIfNull`, `ArgumentException.ThrowIfNullOrEmpty`,
   `ArgumentOutOfRangeException.ThrowIfNegative` and the like, with .NET's exceptions and messages; `numbers.OfType<int>()` of an `int?[]`, which leaves the nulls out.
 * **Lists and arrays:** all of `List<T>`'s everyday methods (`AsReadOnly()` is a view that can't be changed), and `Array`'s `Sort`, `Reverse`, `Fill`, `IndexOf`, `Find`,
-  `Copy`, `CopyTo`, `Resize`, `Clone` and the like (keys and items sorted together too, but not by `double` keys); arrays of more dimensions (`int[,]`); `Index` and `Range` values. In
+  `Copy`, `CopyTo`, `Resize`, `Clone`, `BinarySearch`, `ForEach` and the like (keys and items sorted together too, but not by `double` keys); arrays of more dimensions (`int[,]`); `Index` and `Range` values. In
   C# 14, an array's span methods too (`IndexOf`, `StartsWith`, `Sort`...).
 * **`Dictionary<TKey, TValue>`, `HashSet<T>`, `Queue<T>` and `Stack<T>`**, in .NET's order: a removed key's place is taken by the
   next one added. A change during a `foreach` throws where .NET throws.
@@ -1776,7 +1778,7 @@ Of .NET's own members, these work:
   `EnumerateLines`, `Split` and `SequenceCompareTo`, over arrays and strings.
 * **Immutable collections:** `ImmutableArray`, `ImmutableList`, `ImmutableDictionary`, `ImmutableHashSet`, the sorted ones, `ImmutableQueue` and
   `ImmutableStack`, with their builders; and `ReadOnlyDictionary`. The hash ones take no comparer, and one of these is its own type or an
-  `IEnumerable<T>`, not an `IReadOnlyList<T>`, an `IReadOnlyDictionary<TKey, TValue>` or a list pattern's.
+  `IEnumerable<T>`, not an `IReadOnlyList<T>` or an `IReadOnlyDictionary<TKey, TValue>`. `FrozenDictionary` and `FrozenSet`, to look things up in.
 * **Big and small numbers:** `BigInteger`, `Int128`, `UInt128` and `Half`.
 * **`Uri` and `UriBuilder`**, for the web's addresses and files' (`C:\a.txt`, as on Windows); not `GetComponents`, `Compare` or `IsWellFormedUriString`.
 * **Streams in memory:** `MemoryStream`, `StreamReader` and `StreamWriter` (UTF-8), `StringReader` and `StringWriter`.
@@ -1784,7 +1786,9 @@ Of .NET's own members, these work:
   and `5.0` are different values, as in .NET. A `List`, an array, a `HashSet`, a `Dictionary` or an anonymous object held as `object` says what it is too
   (a payload of `Dictionary<string, object>`, `o is List<object>`); one that became `object` as an interface (`IEnumerable<int>`) can be sent, but its text,
   its type's name or a type test of it throws.
-* **Others:** `Lazy<T>`, `Tuple`, `Version`, `Stopwatch`, `Interlocked`, `PropertyChangedEventArgs`, `Guid`'s parsing and formats, `ISOWeek`, and the names of days and months
+* **Hashes and secure random numbers:** `SHA256` and `HMACSHA256` (`HashData`, `ComputeHash`) of bytes, and `RandomNumberGenerator`, whose numbers are the
+  browser's `crypto.getRandomValues`.
+* **Others:** `HashCode`, `Lazy<T>`, `Tuple`, `Version`, `Stopwatch`, `Interlocked`, `PropertyChangedEventArgs`, `Guid`'s parsing and formats, `ISOWeek`, and the names of days and months
   (`DateTimeFormatInfo.GetDayName`...).
 * **LINQ:** nearly all of it: filtering, projecting, ordering, grouping, joining (`Join`, `GroupJoin`, `LeftJoin`, `RightJoin`), sets,
   `ToLookup`, `Zip`, `Chunk`, `Aggregate`, `CountBy`, `AggregateBy`... As in .NET, a query is lazy: it runs when it's enumerated,
@@ -1794,7 +1798,7 @@ Of .NET's own members, these work:
   queries throws `ArgumentOutOfRangeException` with Enumerable's message where .NET uses the list's.
 * **Tasks:** `Task.Delay`, `WhenAll`, `WhenAny` (awaited where it's called), `FromResult`, `FromException`, `CompletedTask`, `Yield`, `ConfigureAwait`, `ValueTask`,
   `TaskCompletionSource`, `CancellationTokenSource` with its token, a task's state (`IsCompleted`, `Status`, `Exception`, `Result` once it has finished),
-  `ContinueWith`, `Task.Run` (on the browser's one thread), `SemaphoreSlim`, `Lock` and `PeriodicTimer`.
+  `ContinueWith`, `Task.Run` (on the browser's one thread), `SemaphoreSlim`, `Lock`, `PeriodicTimer`, `Progress<T>`, and `System.Threading.Channels`.
 * **`Uri.EscapeDataString`**, `Guid.NewGuid`, `Environment.NewLine` (`\n`, as in the browser's .NET).
 
 **Your data types** bring what they do along: fields and a primary constructor's parameters (kept in the object, private ones too,
@@ -1812,7 +1816,7 @@ translated where it's used, and knows them all.
 
 Your own exceptions carry what they add: properties, methods, and what their constructors do. Events (with `add` and `remove` of your own too),
 combined delegates, setters that run code, your own `Equals` and `GetHashCode` in every collection and LINQ method that compares, comparers you write,
-and classes that enumerate themselves work as in .NET (one that is an `IReadOnlyList<T>`, an `ICollection<T>` or the like of its own is passed as an `IEnumerable<T>`).
+classes that enumerate themselves, `[a, .. b]` for one with an `Add`, list patterns on one with a `Count` and an indexer, and static members of interfaces work as in .NET (one that is an `IReadOnlyList<T>`, an `ICollection<T>` or the like of its own is passed as an `IEnumerable<T>`).
 
 **Static state** works, in the `[ClientOnly]` class and in your data types: fields, properties, static constructors, made in the order .NET makes them.
 It is the page's own: it starts anew when the page is loaded, and the server's (or WebAssembly's) static fields of the same name are others, with their own
@@ -1852,7 +1856,8 @@ compiles runs:
 * **Which empty array it is:** `==` on arrays, or on records that hold one, takes every empty array for the same, as .NET does for `[]`,
   `Array.Empty<T>()` and an empty query's `ToArray()`; in .NET a `new T[0]` or an empty `List<T>`'s `ToArray()` is another.
 * **Statements and types:** a `goto` to a label within a `switch` section, generic methods called with an anonymous type, an array used as an array of its base
-  type or as an `Array`, arithmetic on a `T : INumber<T>`, a list pattern on a type of yours, `[]` for an `ObservableCollection<T>` or a `SortedSet<T>` (write `new()`).
+  type or as an `Array`.
+* **Going through a frozen collection:** `FrozenDictionary` and `FrozenSet` look up, count and compare; the order .NET keeps their items in is its own.
 * **Data types** whose property hides another (`new`), or that have two properties of one JSON
   name ignoring case (`URL` and `Url`); and in JSON: a `JsonConverterFactory`, `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, and
   an interface without `[JsonDerivedType]`.
@@ -1925,21 +1930,19 @@ method (an old cached copy), `$run` says so.
 
 **Size.** The served script is minified: whitespace and comments go (inside a template literal's
 `${...}` too), a number loses parentheses it doesn't need, strings, templates' text and regular expressions stay as
-they are. A class's methods call each other through a short name (`$C`); other names aren't shortened, since Brotli
-takes care of repetition (shortening the helpers' names saves 2.5% after Brotli).
+they are. The runtime helpers' own names are shortened; those of your classes, methods, properties and variables aren't, so an error in the
+console says where it is.
 The .NET behaviour above comes from small runtime helpers (culture-aware numbers, checked indexes,
 list versions, casing, exception messages), and the script carries only the ones your methods
-use, plus the ones those need: an app that only toggles classes gets none of them.
+use, plus the ones those need, and of a helper's class only the members used: an app that only toggles classes gets none of them.
 
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
-| One method that toggles a class | 739 bytes | 455 | 387 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,750 bytes | 2,269 | 1,994 |
-| Methods using nearly every helper of numbers and text (the tests' `Parity` class), casing included | 29,215 bytes | 9,579 | 8,663 |
+| One method that toggles a class | 715 bytes | 448 | 380 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,725 bytes | 2,302 | 2,049 |
+| Methods using nearly every helper of numbers and text (the tests' `Parity` class), casing included | 27,607 bytes | 9,533 | 8,646 |
 
-Before the helpers were trimmed, every script carried all of them: the sample's was 10,106 bytes
-(3,706 with Brotli); before casing used the browser's mapping and the class's short name, the "nearly every helper"
-one was 32,400 bytes (9,484 with Brotli), 1,460 of them .NET's full case tables. What's left is mostly the methods'
+What's left is mostly the methods'
 own code and .NET's exception messages, which the script needs to throw as .NET does. The script is downloaded once
 and then cached. To read it, use the browser's
 pretty-print (`{}` in the Sources panel).

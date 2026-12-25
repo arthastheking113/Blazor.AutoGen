@@ -162,6 +162,7 @@ namespace Blazor.AutoGen.Generator
             if (declaration is null)
             {
                 Error(node, Source(m.ContainingType).Length > 0 ? $"'{m.ContainingType.Name}.{m.Name}' is written by the compiler, and isn't translated"
+                    : IsFramework(m.ContainingType.ContainingNamespace?.ToDisplayString()) ? $"'{m.ContainingType.ToDisplayString()}.{m.Name}' has no JavaScript equivalent"
                     : $"'{m.ContainingType.Name}.{m.Name}' {NotRecordedThere}");
                 return null;
             }
@@ -303,7 +304,7 @@ namespace Blazor.AutoGen.Generator
         // c[^1] and c[1..3] of a type with a Count or a Length: C# reads that once and calls the indexer by int, or Slice. Null for another.
         private string? OwnFromEnd(ExpressionSyntax ea, ExpressionSyntax index, ITypeSymbol? type, bool write, string receiver)
         {
-            if (type is not INamedTypeSymbol named || !IsAppCode(named) || !IsDto(named) || named.IsValueType) return null;
+            if (type is not INamedTypeSymbol named || !IsAppCode(named) || !IsDto(named) || named.IsValueType && (write || !named.IsReadOnly)) return null;
             IEnumerable<ISymbol> All(string name) => Bases(named).SelectMany(b => b.GetMembers(name));
             if (All("Length").Concat(All("Count")).OfType<IPropertySymbol>().FirstOrDefault(p => !p.IsStatic && p.GetMethod is not null && p.Type.SpecialType == SpecialType.System_Int32) is not { } length) return null;
             var size = Source(length.GetMethod!).Length > 0 && !IsAuto(length) ? OwnCall(length.GetMethod!, "$o", new List<string>(), ea) ?? (OwnMethod(length.GetMethod!, ea) is { } counts ? counts + "($o)" : null) : "$o[" + ObjectName(length) + "]";
@@ -500,8 +501,8 @@ namespace Blazor.AutoGen.Generator
             return null;
         }
 
-        private bool IsOwnOperator(ISymbol? symbol) =>
-            symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m && IsAppCode(m.ContainingType) && IsDto(m.ContainingType);
+        private bool IsOwnOperator(ISymbol? symbol) => IsOfNumber(symbol) ||
+            symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m && IsAppCode(m.ContainingType) && (IsDto(m.ContainingType) || m is { IsAbstract: false, ContainingType.TypeKind: TypeKind.Interface });
 
         // A user-defined operator or conversion: the function of its operands. Null when it isn't a data type's.
         private string? OwnOperator(ISymbol? symbol, SyntaxNode node, params string[] operands) =>
@@ -574,7 +575,7 @@ namespace Blazor.AutoGen.Generator
             {
                 _askedMade = true;
                 // (Other [ClientOnly] classes', whose objects may come here.)
-                foreach (var type in MadeAnywhere.GetValue(_compilation, _ => AllMade())) NoteMade(type);
+                foreach (var type in OfAll(MadeAnywhere, _ => AllMade())) NoteMade(type);
             }
             return _made.Values.Where(t => SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, open.OriginalDefinition)).ToList();
         }

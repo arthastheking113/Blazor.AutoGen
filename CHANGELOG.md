@@ -37,7 +37,13 @@ All notable changes to this project are documented here. The format follows
   - **Overloads, generic and extension methods, `out` and `ref`, iterators**, every pattern, `when`, `catch` by type and with filters.
   - **Format strings**, standard and custom, alignment, `string.Format`; ranges and `^`; `Split` with every option; the `Find` family;
     the `char` categories; `Uri.EscapeDataString`.
+  - **Generic math** (`T : INumber<T>`), static members of interfaces, `[a, .. b]` and list patterns for collections of your own.
+  - **`Progress<T>`, channels, `FrozenDictionary` and `FrozenSet`, `SHA256`, `HMACSHA256`, `RandomNumberGenerator`, `HashCode`**, and enums by `typeof(T)`.
   The README lists what's left, and why.
+- **Changed: client-only scripts are smaller**: the helpers' names are short, and a helper brings only the parts used. A to-do list's script went from 8,280 to 7,005 bytes, a form's from
+    21,707 to 17,092, and one that sorts, groups and formats orders from 31,517 to 20,146 (11,360 to 7,921 with
+    Brotli); the smallest ones are about the size they were.
+- **Changed: an edit translates only the `[ClientOnly]` classes it can matter to**, and classes are translated in parallel.
 - **Changed: a `long` or a `decimal` of a data type is exact in the script**, where 1.2.0 held it as a rounded number it couldn't use. A
   library called through `JsObject` still gets a number.
 - **Changed: libraries built with 1.2.0 need a rebuild** where a `[ClientOnly]` method elsewhere uses a data type of theirs whose
@@ -71,7 +77,7 @@ All notable changes to this project are documented here. The format follows
   - **Of .NET's members:** the common ones of `string`, `List<T>`, arrays, `Math`, `Task` and the numbers, such as
     `Math.Round`, `List.Sort`, `int.TryParse(s, out var n)` and `string.Join`. Not LINQ, dates or dictionaries.
   - **A small script.** Minified, compressed, cached by its hash, and with only the runtime helpers your methods
-    use: 739 bytes for a class that toggles a menu.
+    use: 715 bytes for a class that toggles a menu.
   - **Errors** in a method an attribute runs go to `BlazorAutoGen.onError`, or the console. A missing script tag
     says what to add.
   - **The script is public.** Constants and initial values of the data types these methods use can be in it.

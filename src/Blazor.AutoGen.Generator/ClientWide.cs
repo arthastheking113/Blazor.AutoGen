@@ -255,21 +255,23 @@ namespace Blazor.AutoGen.Generator
               const sign = p[at].value + mark, gap = p.some((x, i) => x.type === "literal" && i > Math.min(at, n) && i < Math.max(at, n)) ? " " : "";
               return (s, m) => at > n ? m + s + gap + sign : m + sign + gap + s;
             };
-            const $nf = (x, f, n, inv, k) => {
+            const $nf = (x, f, n, inv, k) => f === "E" || f === "e" ? $nfe(x, f, n, inv, k) : $nfx(x, f, n, inv, k, f === "P" ? $percent : void 0);
+            const $nan = (x, c) => Number.isNaN(x) ? c.nan : (x < 0 ? c.m : "") + c.inf;
+            const $nfe = (x, f, n, inv, k) => {
               if (x == null) return "";
-              const c = $culture(inv), real = k === "d" || k === "f";
-              if (real && !Number.isFinite(x)) return Number.isNaN(x) ? c.nan : (x < 0 ? c.m : "") + c.inf;
-              const [a, s, neg0] = $parts(x, k), sep = (t, d) => d ? t.slice(0, -d) + c.d + t.slice(-d) : t;
-              if (n < 0) n = f === "C" ? 2 : f === "E" || f === "e" ? 6 : $digits(inv);
-              if (f === "E" || f === "e") {
-                let len = a ? a.toString().length : 0, q = $cut(a, len - n - 1, real), e = a ? len - 1 - s : 0;
-                if (q.toString().length > n + 1 && a) { q /= BigInt(10); e++; }
-                const t = q.toString().padStart(n + 1, "0");
-                return (neg0 && (a || real) ? c.m : "") + t[0] + (n ? c.d + t.slice(1) : "") + f + (e < 0 ? c.m : c.p) + String(Math.abs(e)).padStart(3, "0");
-              }
-              const q = $cut(a, s - n - (f === "P" ? 2 : 0), real), neg = neg0 && (real || q > 0), t = q.toString().padStart(n + 1, "0"), i = n ? t.slice(0, -n) : t;
+              const c = $culture(inv), real = k === "d" || k === "f"; if (real && !Number.isFinite(x)) return $nan(x, c); if (n < 0) n = 6;
+              const [a, s, neg0] = $parts(x, k); let len = a ? a.toString().length : 0, q = $cut(a, len - n - 1, real), e = a ? len - 1 - s : 0;
+              if (q.toString().length > n + 1 && a) { q /= BigInt(10); e++; }
+              const t = q.toString().padStart(n + 1, "0");
+              return (neg0 && (a || real) ? c.m : "") + t[0] + (n ? c.d + t.slice(1) : "") + f + (e < 0 ? c.m : c.p) + String(Math.abs(e)).padStart(3, "0");
+            };
+            // (F, N and C; p: $percent for P.)
+            const $nfx = (x, f, n, inv, k, p) => {
+              if (x == null) return "";
+              const c = $culture(inv), real = k === "d" || k === "f"; if (real && !Number.isFinite(x)) return $nan(x, c); if (n < 0) n = f === "C" ? 2 : $digits(inv);
+              const [a, s, neg0] = $parts(x, k), q = $cut(a, s - n - (p ? 2 : 0), real), neg = neg0 && (real || q > 0), t = q.toString().padStart(n + 1, "0"), i = n ? t.slice(0, -n) : t;
               const body = (f === "F" ? i : $group(i, c)) + (n ? c.d + t.slice(-n) : "");
-              return f === "P" ? $percent(inv)(body, neg ? c.m : "") : f === "C" ? neg ? "(\u00a4" + body + ")" : "\u00a4" + body : (neg ? c.m : "") + body;
+              return p ? p(inv)(body, neg ? c.m : "") : f === "C" ? neg ? "(\u00a4" + body + ")" : "\u00a4" + body : (neg ? c.m : "") + body;
             };
             // G with n digits: the shorter of the plain and the scientific form (e: how to write its E).
             const $ng = (x, n, e, inv, k) => {
@@ -344,6 +346,8 @@ namespace Blazor.AutoGen.Generator
             const $target = o => { if (o == null) throw new Error("Delegate to an instance method cannot have null 'this'."); return o; };
             // A type's static fields, made in their order when one is first read: rows of [name, zero, make]. What one of them throws, each read
             // throws; one without an initializer keeps what the others' may have put there. (Another class's script may know of others: they're made when it asks.)
+            // (With values that run nothing: none can fail, or ask for another.)
+            const $statics = (key, to, slot, rows) => { const r = ($B.$s ??= {})[key] ??= { v: { __proto__: null }, n: 0 }; for (const [x, v, make] of rows()) if (!(x in r.v)) r.v[x] = make ? make() : v; return to[slot] = r.v; };
             const $static = (key, type, to, slot, rows, last) => {
               const all = $B.$s ??= {}, r = all[key] ??= { v: { __proto__: null }, n: 0 }; if (r.e) throw r.e;
               const todo = rows().filter(([x]) => !(x in r.v)); for (const [x, zero] of todo) r.v[x] = zero;
@@ -618,6 +622,8 @@ namespace Blazor.AutoGen.Generator
               [Symbol.iterator]() { return this.a[Symbol.iterator](); }
             };
             const $newGrid = (zero, ...d) => { if (d.some(n => n < 0)) throw new Error("Arithmetic operation resulted in an overflow."); return new $Grid(d, Array.from({ length: d.reduce((a, b) => a * b, 1) }, zero)); };
+            const $GridRef = class { constructor(g, i) { this.g = g; this.i = i; } get v() { return this.g.a[this.g.at(this.i)]; } set v(x) { this.g.a[this.g.at(this.i)] = x; } };
+            const $gridRef = (g, ...i) => new $GridRef(g, i);
             const $gridAt = (g, ...i) => g.a[g.at(i)];
             const $gridPut = (g, ...i) => { const v = i.pop(); g.a[g.at(i)] = v; };
             const $gridSize = (g, n) => { const d = $self(g).d ?? [g.length]; if (n < 0 || n >= d.length) throw new Error("Index was outside the bounds of the array."); return d[n]; };
@@ -796,11 +802,13 @@ namespace Blazor.AutoGen.Generator
             // All but the last n: each is given once n more are read.
             const $held = (it, n) => { const q = []; return () => { for (;;) { const r = it.next(); if (r.done) return $qEnd; q.push(r.value); if (q.length > n) return { value: q.shift(), done: false }; } }; };
             // ---- LINQ's sums, and the order of decimals
-            const $wsum = (s, f, dec, nullable, avg) => {
+            const $dsum = (s, f) => { s = $qSrc(s); if (f !== undefined) $notNull(f, "selector"); let t = $d(0); for (const x of $each(s)) { const v = f === undefined ? x : f(x); if (v != null) t = $dadd(t, v); } return t; };
+            const $lsum = (s, f) => { s = $qSrc(s); if (f !== undefined) $notNull(f, "selector"); let t = BigInt(0); for (const x of $each(s)) { const v = f === undefined ? x : f(x); if (v == null) continue; t += v; if (t !== $l64(t)) throw new Error("Arithmetic operation resulted in an overflow."); } return t; };
+            // (The average.)
+            const $wsum = (s, f, dec, nullable) => {
               s = $qSrc(s); if (f !== undefined) $notNull(f, "selector");
               let t = dec ? $d(0) : BigInt(0), n = 0;
               for (const x of $each(s)) { const v = f === undefined ? x : f(x); if (v == null) continue; n++; if (dec) t = $dadd(t, v); else { t += v; if (t !== $l64(t)) throw new Error("Arithmetic operation resulted in an overflow."); } }
-              if (!avg) return t;
               if (!n) { if (nullable) return null; throw new Error("Sequence contains no elements"); }
               return dec ? $ddiv(t, $d(n)) : $bn(t) / n;
             };

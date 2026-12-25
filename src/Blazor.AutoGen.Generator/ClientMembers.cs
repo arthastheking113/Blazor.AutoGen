@@ -397,6 +397,8 @@ namespace Blazor.AutoGen.Generator
             ["Math"] = (new[] { "'System.Math", "'int.", "'uint.", "'long.", "'ulong.", "'byte.", "'float.", "'double." }, """
                 public static class System_Math
                 {
+                    public static double Log(double a, double newBase) =>
+                        double.IsNaN(a) ? a : double.IsNaN(newBase) ? newBase : newBase == 1 || a != 1 && (newBase == 0 || double.IsPositiveInfinity(newBase)) ? double.NaN : Math.Log(a) / Math.Log(newBase);
                     public static double IEEERemainder(double x, double y)
                     {
                         if (double.IsNaN(x)) return x;
@@ -423,12 +425,24 @@ namespace Blazor.AutoGen.Generator
                     public static float Exp(float x) => (float)Math.Exp(x);
                     public static float Floor(float x) => (float)Math.Floor(x);
                     public static float Log(float x) => (float)Math.Log(x);
+                    public static float Log(float x, float y) =>
+                        float.IsNaN(x) ? x : float.IsNaN(y) ? y : y == 1 || x != 1 && (y == 0 || float.IsPositiveInfinity(y)) ? float.NaN : Log(x) / Log(y);
                     public static float Log10(float x) => (float)Math.Log10(x);
                     public static float Log2(float x) => (float)Math.Log2(x);
                     public static float Max(float x, float y) => Math.Max(x, y);
                     public static float Min(float x, float y) => Math.Min(x, y);
                     public static float Pow(float x, float y) => (float)Math.Pow(x, y);
                     public static float Round(float x) => (float)Math.Round((double)x);
+                    public static float Round(float x, MidpointRounding mode) => (float)Math.Round((double)x, mode);
+                    public static float Round(float x, int digits) => Round(x, digits, MidpointRounding.ToEven);
+                    public static float Round(float x, int digits, MidpointRounding mode)
+                    {
+                        if (digits < 0 || digits > 6) throw new ArgumentOutOfRangeException(nameof(digits), "Rounding digits must be between 0 and 6, inclusive.");
+                        if (!(Math.Abs(x) < 1e8f)) return x;
+                        var by = 1f;
+                        for (var i = 0; i < digits; i++) by *= 10f;
+                        return Round(x * by, mode) / by;
+                    }
                     public static int Sign(float x) => Math.Sign(x);
                     public static float Sin(float x) => (float)Math.Sin(x);
                     [JsTemplate("Math.fround(Math.sinh({0}))")] public static float Sinh(float x) => throw null!;
@@ -618,6 +632,54 @@ namespace Blazor.AutoGen.Generator
                         if (path.Length == 0) return "";
                         var name = GetFileName(path)!; var dot = name.LastIndexOf('.'); var kept = dot < 0 ? path : path.Substring(0, path.Length - name.Length + dot);
                         return extension == null ? kept : kept + (extension.StartsWith('.') ? "" : ".") + extension;
+                    }
+                }
+                """),
+            // (What each number type has for generic code: see ClientGeneric.)
+            ["Number"] = (new[] { "System.Numerics.I", "'sbyte.", "'byte.", "'short.", "'ushort.", "'int.", "'uint.", "'long.", "'ulong.", "'float.", "'double.", "'decimal." }, ClientGeneric.Code),
+            ["Lists"] = (new[] { "'System.Array.", "'System.Collections.Generic.List<" }, """
+                public static class System_Array
+                {
+                    public static void ForEach<T>(T[] array, Action<T> action)
+                    {
+                        ArgumentNullException.ThrowIfNull(array); ArgumentNullException.ThrowIfNull(action);
+                        for (var i = 0; i < array.Length; i++) action(array[i]);
+                    }
+                    public static int BinarySearch<T>(T[] array, T value, IComparer<T>? comparer) { ArgumentNullException.ThrowIfNull(array); return Find(i => array[i], 0, array.Length, value, comparer); }
+                    public static int BinarySearch<T>(T[] array, int index, int length, T value) => BinarySearch(array, index, length, value, null);
+                    public static int BinarySearch<T>(T[] array, int index, int length, T value, IComparer<T>? comparer)
+                    {
+                        ArgumentNullException.ThrowIfNull(array);
+                        if (index < 0) throw new ArgumentOutOfRangeException(nameof(index), "Non-negative number required.");
+                        if (length < 0) throw new ArgumentOutOfRangeException(nameof(length), "Non-negative number required.");
+                        if (array.Length - index < length) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+                        return Find(i => array[i], index, length, value, comparer);
+                    }
+                    internal static int Find<T>(Func<int, T> at, int index, int length, T value, IComparer<T>? comparer)
+                    {
+                        comparer = comparer ?? Comparer<T>.Default;
+                        int from = index, to = index + length - 1;
+                        while (from <= to)
+                        {
+                            var i = from + (to - from >> 1);
+                            int order;
+                            try { order = comparer.Compare(at(i), value); }
+                            catch (Exception e) { throw new InvalidOperationException("Failed to compare two elements in the array.", e); }
+                            if (order == 0) return i;
+                            if (order < 0) from = i + 1; else to = i - 1;
+                        }
+                        return ~from;
+                    }
+                }
+                public static class System_Collections_Generic_List_1
+                {
+                    public static int BinarySearch<T>(List<T> self, T item, IComparer<T>? comparer) => System_Array.Find(i => self[i], 0, self.Count, item, comparer);
+                    public static int BinarySearch<T>(List<T> self, int index, int count, T item, IComparer<T>? comparer)
+                    {
+                        if (index < 0) throw new ArgumentOutOfRangeException(nameof(index), "Non-negative number required.");
+                        if (count < 0) throw new ArgumentOutOfRangeException(nameof(count), "Non-negative number required.");
+                        if (self.Count - index < count) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+                        return System_Array.Find(i => self[i], index, count, item, comparer);
                     }
                 }
                 """),

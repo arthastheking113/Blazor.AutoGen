@@ -175,18 +175,13 @@ namespace Blazor.AutoGen.Generator
                     static (ctx, _) => ctx.TargetNode)
                 .Collect()
                 .Combine(context.CompilationProvider)
-                .Select(static (x, _) => new ClientInput(x.Left, x.Right))
+                .SelectMany(static (x, _) => ClientInput.Each(x.Left, x.Right))
                 .WithComparer(ClientInput.Comparer.Instance)
-                .Select(static (x, ct) =>
-                {
-                    try
-                    {
-                        return x.Classes.Select(c => JsTranslator.ModelIn(x.Compilation, c.SyntaxTree).GetDeclaredSymbol(c, ct)).OfType<INamedTypeSymbol>()
-                            .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).Select(t => ClientOnly.Read(t, x.Compilation, ct)).ToList();
-                    }
-                    finally { ClientSources.Forget(x.Compilation); }
-                })
+                .Select(static (x, ct) => x.Read(ct))
                 .WithTrackingName("ClientOnlyRead")
+                .Collect()
+                .Combine(context.CompilationProvider)
+                .Select(static (x, _) => { ClientSources.Forget(x.Right); return x.Left.OfType<ClientOnlyModel>().ToList(); })
                 .Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.GroupBy(m => m.ScriptName).Select(g => g.First())
                     .OrderBy(m => m.ScriptName, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientOnlyClasses");
@@ -352,17 +347,16 @@ namespace Blazor.AutoGen.Generator
                     // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
                     // that makes, reads or sends these types then fails the build instead of missing what they do.
                     if (!enabledHere || !record) return (Write: true, Records: new EquatableArray<ClientDefaultModel>(new[] { ClientOnly.NotRecorded }));
-                    var found = new List<ClientDefaultModel>();
                     var spans = nodes.ToLookup(n => n.Path, n => n.Span);
-                    foreach (var tree in compilation.SyntaxTrees)
+                    var trees = compilation.SyntaxTrees.Where(t => spans.Contains(t.FilePath)).ToList();
+                    var found = new List<ClientDefaultModel>[trees.Count];
+                    ClientInput.Each(trees.Count, i =>
                     {
-                        if (!spans.Contains(tree.FilePath)) continue;
-                        var root = tree.GetRoot(ct);
-                        var model = compilation.GetSemanticModel(tree);
-                        foreach (var span in spans[tree.FilePath])
-                            if (root.FullSpan.Contains(span)) found.AddRange(ClientOnly.ReadDefault(root.FindNode(span, getInnermostNodeForTie: true), model, ct));
-                    }
-                    return (Write: true, Records: new EquatableArray<ClientDefaultModel>(found.Distinct() // (a partial property's two parts record the same)
+                        var root = trees[i].GetRoot(ct);
+                        var model = compilation.GetSemanticModel(trees[i]);
+                        found[i] = spans[trees[i].FilePath].Where(span => root.FullSpan.Contains(span)).SelectMany(span => ClientOnly.ReadDefault(root.FindNode(span, getInnermostNodeForTie: true), model, ct)).ToList();
+                    }, ct);
+                    return (Write: true, Records: new EquatableArray<ClientDefaultModel>(found.SelectMany(f => f).Distinct() // (a partial property's two parts record the same)
                         .OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)));
                 })
                 .WithTrackingName("ClientDefaults");
@@ -373,17 +367,18 @@ namespace Blazor.AutoGen.Generator
 
             // The code of its data types, for the methods, operators and static fields [ClientOnly] methods elsewhere use. From the
             // syntax alone: an edit reads its own file again, and writes the group its types are in.
-            var clientSources = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => ClientSources.IsRecorded(node), static (ctx, ct) => ClientSources.Read(ctx.Node, ct)).Collect();
+            var clientSourceNodes = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => ClientSources.IsRecorded(node), static (ctx, _) => ctx.Node).Collect();
             var globalUsings = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => node is UsingDirectiveSyntax u && u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword), static (ctx, _) => ClientSources.GlobalUsing((UsingDirectiveSyntax)ctx.Node)).Collect()
                 .Select(static (x, _) => string.Concat(x.Distinct().OrderBy(u => u, System.StringComparer.Ordinal)));
             var compiles = context.CompilationProvider.Select(static (c, _) => (Known: c.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is not null, Language: c is Microsoft.CodeAnalysis.CSharp.CSharpCompilation { LanguageVersion: var version } ? (int)version : 0, Nullable: c.Options.NullableContextOptions != NullableContextOptions.Disable, c.Options.CheckOverflow));
             var recordsSources = compiles.Select(static (x, _) => x.Known).Combine(enabled.Combine(recordClientData)).Combine(isServerApp).Select(static (x, _) => x.Left.Left && x.Left.Right.Left && x.Left.Right.Right && !x.Right);
+            var clientSources = clientSourceNodes.Combine(recordsSources).Select(static (x, ct) => new EquatableArray<ClientSourceModel>(x.Right ? x.Left.Select(n => ClientSources.Read(n, ct)) : Enumerable.Empty<ClientSourceModel>()));
             context.RegisterSourceOutput(clientSources.Select(static (x, _) => x.Any(s => s.HasCode)).Combine(globalUsings).Combine(compiles).Combine(recordsSources), static (spc, x) =>
             {
                 var (((any, usings), options), records) = x;
                 if (any && records) spc.AddSource("Blazor.AutoGen.ClientSources.g.cs", ClientSources.EmitGlobals(usings, options.Nullable, options.CheckOverflow, options.Language));
             });
-            context.RegisterSourceOutput(clientSources.Combine(recordsSources).SelectMany(static (x, _) => x.Right && x.Left.Any(s => s.HasCode) ? ClientSources.Groups(x.Left) : Enumerable.Empty<ClientSourceGroup>()), static (spc, group) =>
+            context.RegisterSourceOutput(clientSources.Combine(recordsSources).SelectMany(static (x, _) => x.Right && x.Left.Any(s => s.HasCode) ? ClientSources.Groups(x.Left.ToList()) : Enumerable.Empty<ClientSourceGroup>()), static (spc, group) =>
                 spc.AddSource("Blazor.AutoGen.ClientSources." + group.Number.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".g.cs", ClientSources.EmitGroup(group)));
 
             context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default })))

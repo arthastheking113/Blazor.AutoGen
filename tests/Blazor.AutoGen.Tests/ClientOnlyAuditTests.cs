@@ -1189,4 +1189,24 @@ public sealed class ClientOnlyAuditTests
         var (small, large) = (Written(10), Written(20));
         Assert.True(large < small + 20_000, $"{small} characters for 10 records, {large} for 20");
     }
+
+    // An edit translates only the class it's in, and gives what a build from scratch does.
+    [Fact]
+    public void An_edit_keeps_the_scripts_of_other_classes()
+    {
+        static string Code(string name, int n) => $"[ClientOnly] public static partial class {name} {{ public static int M(int x) => x + {n}; public static string D(int y) => new DateTime(y, 1, 1).ToString(\"d\"); }}";
+        var compilation = Compile(Code("One", 1), ProjectKind.BlazorWasm);
+        SyntaxTree Tree(string name, int n) => CSharpSyntaxTree.ParseText(Usings + "using System; using Blazor.AutoGen; " + Code(name, n), (CSharpParseOptions)compilation.SyntaxTrees[0].Options, name + ".cs");
+        var second = Tree("Two", 2);
+        compilation = compilation.AddSyntaxTrees(second);
+        var driver = Driver().RunGenerators(compilation);
+        Assert.Empty(driver.GetRunResult().Diagnostics);
+
+        compilation = compilation.ReplaceSyntaxTree(second, Tree("Two", 3));
+        driver = driver.RunGenerators(compilation);
+        var reasons = driver.GetRunResult().Results[0].TrackedSteps["ClientOnlyRead"].SelectMany(s => s.Outputs).Select(o => o.Reason).ToList();
+        Assert.Single(reasons, r => r == IncrementalStepRunReason.Modified);
+        Assert.Single(reasons, r => r is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged);
+        Assert.Equal(Driver().RunGenerators(compilation).GetRunResult().GeneratedTrees.Select(t => t.ToString()), driver.GetRunResult().GeneratedTrees.Select(t => t.ToString()));
+    }
 }

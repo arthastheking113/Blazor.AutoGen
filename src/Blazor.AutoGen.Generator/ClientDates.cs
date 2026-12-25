@@ -88,29 +88,48 @@ namespace Blazor.AutoGen.Generator
             const $dfi = { d: "MM/dd/yyyy", D: "dddd, dd MMMM yyyy", t: "HH:mm", T: "HH:mm:ss", M: "MMMM dd", Y: "yyyy MMMM", am: "AM", pm: "PM", ds: "/", ts: ":",
               months: "January February March April May June July August September October November December".split(" "), days: "Sunday Monday Tuesday Wednesday Thursday Friday Saturday".split(" ") };
             $dfi.gen = $dfi.months; $dfi.mon = $dfi.mgen = $dfi.months.map(x => x.slice(0, 3)); $dfi.day3 = $dfi.days.map(x => x.slice(0, 3));
+            // (Of the browser's language, each when it's first asked for; the script carries only those it asks for.)
+            const $dfAt = (o, x) => new Intl.DateTimeFormat(void 0, { ...o, timeZone: "UTC", calendar: "gregory" }).formatToParts(x);
+            const $dfOn = (m, d, h = 4) => new Date(Date.UTC(2024, m, d, h, 7, 9));
+            const $dfClean = s => s.replace(/\u202f/g, " ").replace(/[\u200e\u200f\u061c]/g, "");
+            const $dfPick = (o, x, type) => $dfAt(o, x).find(p => p.type === type)?.value ?? "";
+            const $dfPat = o => { const half = new Intl.DateTimeFormat(void 0, { hour: "numeric" }).resolvedOptions().hour12; return $dfAt(o, $dfOn(2, 4)).map(p => {
+              const v = p.value, two = /^.\d$|^\p{Nd}{2}$/u.test(v);
+              switch (p.type) {
+                case "year": return "yyyy"; case "month": return /^\p{Nd}+$/u.test(v) ? two ? "MM" : "M" : o.dateStyle === "short" ? "MMM" : "MMMM"; case "day": return two ? "dd" : "d"; case "weekday": return "dddd";
+                case "hour": return (half ? "h" : "H").repeat(two ? 2 : 1); case "minute": return "mm"; case "second": return "ss"; case "dayPeriod": return "tt";
+                default: return $dfClean(v).replace(/[^\s,./:\-\u5e74\u6708\u65e5()]+/g, x => "'" + x + "'");
+              }
+            }).join(""); };
+            const $dfMonths = (o, d) => [...Array(12).keys()].map(m => { const v = $dfClean($dfPick(o, $dfOn(m, d), "month")); return /^\p{Nd}+$/u.test(v) ? v + "\u6708" : v; });
+            const $dfDays = o => [...Array(7).keys()].map(d => $dfPick(o, $dfOn(8, 1 + d), "weekday"));
+            const $Dfi = class {
+              of(k, make) { const all = this.all ??= {}; if (!(k in all)) try { all[k] = make(); } catch (e) { all[k] = $dfi[k]; } return all[k]; }
+              get d() { return this.of("d", () => $dfPat({ dateStyle: "short" })); }
+              get D() { return this.of("D", () => $dfPat({ dateStyle: "full" })); }
+              get t() { return this.of("t", () => $dfPat({ timeStyle: "short" })); }
+              get T() { return this.of("T", () => $dfPat({ timeStyle: "medium" })); }
+              get M() { return this.of("M", () => $dfPat({ month: "long", day: "numeric" })); }
+              get Y() { return this.of("Y", () => $dfPat({ year: "numeric", month: "long" })); }
+              get months() { return this.of("months", () => $dfMonths({ month: "long" }, 1)); }
+              get gen() { return this.of("gen", () => $dfMonths({ month: "long", day: "numeric" }, 1)); }
+              get mon() { return this.of("mon", () => $dfMonths({ month: "short" }, 1)); }
+              get mgen() { return this.of("mgen", () => $dfMonths({ month: "short", day: "numeric" }, 1)); }
+              get days() { return this.of("days", () => $dfDays({ weekday: "long" })); }
+              get day3() { return this.of("day3", () => $dfDays({ weekday: "short" })); }
+              get era() { return this.of("era", () => $dfClean($dfPick({ era: "short", year: "numeric" }, $dfOn(2, 4), "era"))); }
+              get am() { return this.of("am", () => $dfClean($dfPick({ hour: "numeric", hour12: true }, $dfOn(2, 4, 4), "dayPeriod"))); }
+              get pm() { return this.of("pm", () => $dfClean($dfPick({ hour: "numeric", hour12: true }, $dfOn(2, 4, 16), "dayPeriod"))); }
+              get ds() { return this.of("ds", () => { const p = $dfAt({ dateStyle: "short" }, $dfOn(2, 4)), i = p.findIndex(x => /^(year|month|day)$/.test(x.type)); return p[i + 1]?.type === "literal" && /^[^dMy]+/.exec($dfClean(p[i + 1].value))?.[0] || "/"; }); }
+              get ts() { return this.of("ts", () => { const p = $dfAt({ timeStyle: "medium" }, $dfOn(2, 4)), i = p.findIndex(x => x.type === "hour"), v = p[i + 1]?.type === "literal" && p[i + 2]?.type === "minute" ? $dfClean(p[i + 1].value) : ""; return /^[,./:\-\u5e74\u6708\u65e5()]+$/.test(v) ? v : ":"; }); }
+            };
             let $dfiNow;
-            const $dates = inv => inv ? $dfi : $dfiNow ??= (() => {
-              try {
-                const at = (o, x) => new Intl.DateTimeFormat(void 0, { ...o, timeZone: "UTC", calendar: "gregory" }).formatToParts(x), pick = (o, x, type) => at(o, x).find(p => p.type === type)?.value ?? "";
-                const on = (m, d, h = 4) => new Date(Date.UTC(2024, m, d, h, 7, 9)), clean = s => s.replace(/\u202f/g, " ").replace(/[\u200e\u200f\u061c]/g, "");
-                const half = new Intl.DateTimeFormat(void 0, { hour: "numeric" }).resolvedOptions().hour12;
-                const pattern = o => at(o, on(2, 4)).map(p => {
-                  const v = p.value, two = /^.\d$|^\p{Nd}{2}$/u.test(v);
-                  switch (p.type) {
-                    case "year": return "yyyy"; case "month": return /^\p{Nd}+$/u.test(v) ? two ? "MM" : "M" : o.dateStyle === "short" ? "MMM" : "MMMM"; case "day": return two ? "dd" : "d"; case "weekday": return "dddd";
-                    case "hour": return (half ? "h" : "H").repeat(two ? 2 : 1); case "minute": return "mm"; case "second": return "ss"; case "dayPeriod": return "tt";
-                    default: return clean(v).replace(/[^\s,./:\-\u5e74\u6708\u65e5()]+/g, x => "'" + x + "'");
-                  }
-                }).join("");
-                const name = (o, x) => { const v = clean(pick(o, x, "month")); return /^\p{Nd}+$/u.test(v) ? v + "\u6708" : v; }, year = [...Array(12).keys()], week = [...Array(7).keys()];
-                const c = { d: pattern({ dateStyle: "short" }), D: pattern({ dateStyle: "full" }), t: pattern({ timeStyle: "short" }), T: pattern({ timeStyle: "medium" }), M: pattern({ month: "long", day: "numeric" }), Y: pattern({ year: "numeric", month: "long" }),
-                  months: year.map(m => name({ month: "long" }, on(m, 1))), gen: year.map(m => name({ month: "long", day: "numeric" }, on(m, 1))), mon: year.map(m => name({ month: "short" }, on(m, 1))), mgen: year.map(m => name({ month: "short", day: "numeric" }, on(m, 1))),
-                  days: week.map(d => pick({ weekday: "long" }, on(8, 1 + d), "weekday")), day3: week.map(d => pick({ weekday: "short" }, on(8, 1 + d), "weekday")),
-                  era: clean(pick({ era: "short", year: "numeric" }, on(2, 4), "era")), am: clean(pick({ hour: "numeric", hour12: true }, on(2, 4, 4), "dayPeriod")), pm: clean(pick({ hour: "numeric", hour12: true }, on(2, 4, 16), "dayPeriod")) };
-                c.ds = /^[^dMy]*[dMy]+([^dMy]+)/.exec(c.d)?.[1].replace(/'/g, "") ?? "/"; c.ts = /[hH]([^hHm\s']+)m/.exec(c.T)?.[1] ?? ":";
-                return c;
-              } catch (e) { return $dfi; }
-            })();
+            const $dates = inv => inv ? $dfi : $dfiNow ??= new $Dfi();
+            // A format known when the script is made: f writes it from the clock's ticks, and the year, month and day.
+            const $dtPut = (t, f) => { if (t == null) return ""; const [y, m, d] = $ymd($dtDays(t)); return f(t, y, m, d); };
+            const $tmPut = (t, f) => t == null ? "" : f(t);
+            const $doTicks = d => d == null ? d : d.u + BigInt(d.o) * $tk.m;
+            const $dayTicks = n => n == null ? n : BigInt(n) * $tk.d;
             const $offText = (o, n) => { const a = Math.abs(o), h = Math.floor(a / 60); return (o < 0 ? "-" : "+") + (n === 1 ? h : $pad2(h)) + (n > 2 ? ":" + $pad2(a % 60) : ""); };
             // x: { t: the clock's ticks, k: its kind, o: a DateTimeOffset's offset }, what: 1 a DateOnly, 2 a TimeOnly, which have only their own letters.
             const $dtCustom = (x, f, c, what) => {
@@ -150,7 +169,7 @@ namespace Blazor.AutoGen.Generator
               const o = d instanceof $Do; let x = o ? { t: d.u + BigInt(d.o) * $tk.m, o: d.o } : d, c = $dates(inv);
               if (!f) f = o ? c.d + " " + c.T + " zzz" : "G";
               if (f.length === 1) switch (f) {
-                case "d": case "D": case "t": case "T": f = c[f]; break; case "M": case "m": f = c.M; break; case "Y": case "y": f = c.Y; break;
+                case "d": f = c.d; break; case "D": f = c.D; break; case "t": f = c.t; break; case "T": f = c.T; break; case "M": case "m": f = c.M; break; case "Y": case "y": f = c.Y; break;
                 case "f": f = c.D + " " + c.t; break; case "F": f = c.D + " " + c.T; break; case "g": f = c.d + " " + c.t; break; case "G": f = c.d + " " + c.T; break;
                 case "O": case "o": f = "yyyy-MM-ddTHH:mm:ss.fffffffK"; c = $dfi; break; case "s": f = "yyyy-MM-ddTHH:mm:ss"; c = $dfi; break;
                 case "R": case "r": f = "ddd, dd MMM yyyy HH:mm:ss 'GMT'"; c = $dfi; if (o) x = { t: d.u }; break;
@@ -163,7 +182,7 @@ namespace Blazor.AutoGen.Generator
             const $onlyFormat = (n, f, inv, time) => {
               if (n == null) return "";
               let c = $dates(inv); f ||= time ? "t" : "d";
-              if (f.length === 1) { if (/[Oo]/.test(f)) { f = time ? "HH:mm:ss.fffffff" : "yyyy-MM-dd"; c = $dfi; } else if (/[Rr]/.test(f)) { f = time ? "HH:mm:ss" : "ddd, dd MMM yyyy"; c = $dfi; } else if (time ? /[tT]/.test(f) : /[dD]/.test(f)) f = c[f]; else if (!time && /[Mm]/.test(f)) f = c.M; else if (!time && /[Yy]/.test(f)) f = c.Y; else throw new Error("Input string was not in a correct format."); }
+              if (f.length === 1) { if (/[Oo]/.test(f)) { f = time ? "HH:mm:ss.fffffff" : "yyyy-MM-dd"; c = $dfi; } else if (/[Rr]/.test(f)) { f = time ? "HH:mm:ss" : "ddd, dd MMM yyyy"; c = $dfi; } else if (time ? /[tT]/.test(f) : /[dD]/.test(f)) f = time ? f === "t" ? c.t : c.T : f === "d" ? c.d : c.D; else if (!time && /[Mm]/.test(f)) f = c.M; else if (!time && /[Yy]/.test(f)) f = c.Y; else throw new Error("Input string was not in a correct format."); }
               return $dtCustom({ t: time ? n : BigInt(n) * $tk.d }, f, c, time ? 2 : 1);
             };
             // ---- ParseExact: the text against a format, letter by letter. type: "DateTime", "DateOnly" or "TimeOnly".
@@ -214,6 +233,17 @@ namespace Blazor.AutoGen.Generator
               if (week !== undefined && $dow(n) !== week) throw type !== "DateTime" ? no() : new Error("String '" + s + "' was not recognized as a valid " + type + " because the day of week was incorrect.");
               return { time, days: n, t: BigInt(n) * $tk.d + time, off, z, u: whole === "u" || whole === "R" || whole === "r" };
             };
+            // A text in a format of numbers known when the script is made: r reads it, k says what each part is.
+            const $dtRead = (s, r, k, type) => {
+              if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
+              const no = () => new Error("String '" + s + "' was not recognized as a valid " + type + "."), out = () => type !== "DateTime" ? no() : new Error("The DateTime represented by the string '" + s + "' is not supported in calendar 'System.Globalization.GregorianCalendar'.");
+              const p = r.exec(s), v = { H: 0, m: 0, s: 0, f: 0 }; if (!p) throw no();
+              for (let i = 0; i < k.length; i++) v[k[i]] = k[i] === "f" ? +p[i + 1].padEnd(7, "0") : +p[i + 1];
+              if (v.H > 23 || v.m > 59 || v.s > 59) throw out();
+              const time = BigInt(v.H * 3600 + v.m * 60 + v.s) * $tk.s + BigInt(v.f); if (type === "TimeOnly") return time;
+              let n; try { n = $days(v.y, v.M, v.d); } catch (e) { throw out(); }
+              return type === "DateOnly" ? n : new $Dt(BigInt(n) * $tk.d + time, 0);
+            };
             // A text with an offset is made local; "Z" too, but for the O format, which keeps each kind.
             const $dtExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"); if (r.off === undefined) return new $Dt(r.t, 0); const u = new $Dt(r.t - BigInt(r.off) * $tk.m, 1); return $toLocal(u); };
             const $doExact = (s, f, inv) => { if (f === "U" && s != null) throw new Error("Format specifier 'U' was invalid."); const r = $exact(s, f, inv, "DateTime"), o = r.off ?? (r.u ? 0 : $zoneOf(r.t)), u = r.t - BigInt(o) * $tk.m; if (u < 0 || u > $dtMax) throw new Error("The UTC representation of the date '" + s + "' falls outside the year range 1-9999."); return new $Do(u, o); };
@@ -252,11 +282,11 @@ namespace Blazor.AutoGen.Generator
               if (!m || +m[3] > 23 || +m[4] > 59 || +(m[5] ?? 0) > 59 || time && (m[1] || m[2])) throw $jsonNull(type, path);
               const t = BigInt(m[2] ?? 0) * $tk.d + BigInt(m[3] * 3600 + m[4] * 60 + +(m[5] ?? 0)) * $tk.s + BigInt((m[6] ?? "").padEnd(7, "0")), r = m[1] ? -t : t; if (r !== BigInt.asIntN(64, r)) throw $jsonNull(type, path); return r;
             };
-            const $iso = (t, k, o, a) => $dtCustom({ t, k, o, a }, "yyyy-MM-ddTHH:mm:ss.FFFFFFFK", $dfi);
+            const $iso = (t, k, o, a) => $dtPut(t, (t, y, m, d) => { const f = $pad2(t % $tk.s, 7).replace(/0+$/, ""); return $pad2(y, 4) + "-" + $pad2(m) + "-" + $pad2(d) + "T" + $pad2($part(t, "h", 24)) + ":" + $pad2($part(t, "m", 60)) + ":" + $pad2($part(t, "s", 60)) + (f ? "." + f : "") + (o !== undefined ? $offText(o, 3) : k === 1 ? "Z" : k === 2 ? $offText($zoneOf(t, a), 3) : ""); });
             const $dtJson = d => d == null ? d : $iso(d.t, d.k, undefined, d.a);
             const $doJson = d => d == null ? d : $iso(d.u + BigInt(d.o) * $tk.m, 0, d.o);
             const $timeJson = t => t == null ? t : $tsText(t);
-            const $dayJson = n => n == null ? n : $onlyFormat(n, "O", true);
+            const $dayJson = n => n == null ? n : $dtPut($dayTicks(n), (t, y, m, d) => $pad2(y, 4) + "-" + $pad2(m) + "-" + $pad2(d));
             """;
     }
 }

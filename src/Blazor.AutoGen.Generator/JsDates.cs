@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -37,6 +38,108 @@ namespace Blazor.AutoGen.Generator
             Time.Clock => "$onlyFormat(" + value + ", " + format + ", " + inv + ", true)",
             _ => "$dtFormat(" + value + ", " + format + ", " + inv + ")",
         };
+
+        // A value in a format known here, written without the code that reads formats: null for one of the standard ones the culture has,
+        // and what's rare. (See $dtCustom, which does the same as the page runs.)
+        private static string? Fixed(Time type, Func<string> value, string format, string inv)
+        {
+            if (type is Time.No or Time.Span) return null;
+            var (day, clock, utc) = (type == Time.Day, type == Time.Clock, false);
+            if (format.Length == 1)
+            {
+                var standard = (format, type) switch
+                {
+                    ("s", Time.DateTime or Time.Offset) => "yyyy-MM-ddTHH:mm:ss",
+                    ("u", Time.DateTime or Time.Offset) => "yyyy-MM-dd HH:mm:ss'Z'",
+                    ("R" or "r", Time.DateTime or Time.Offset) => "ddd, dd MMM yyyy HH:mm:ss 'GMT'",
+                    ("O" or "o", Time.Day) => "yyyy-MM-dd",
+                    ("R" or "r", Time.Day) => "ddd, dd MMM yyyy",
+                    ("O" or "o", Time.Clock) => "HH:mm:ss.fffffff",
+                    ("R" or "r", Time.Clock) => "HH:mm:ss",
+                    _ => null,
+                };
+                if (standard is null) return null;
+                (utc, format, inv) = (type == Time.Offset && format is "u" or "R" or "r" && type == Time.Offset, standard, "true");
+            }
+            var parts = new List<string>();
+            var text = new StringBuilder();
+            var used = 1; // (the ticks; 4 with the year, the month and the day)
+            var culture = inv == "true" ? "$dfi" : "$dates(" + inv + ")";
+            var dated = Regex.IsMatch(Regex.Replace(format, @"\\.|'[^']*'|""[^""]*""", ""), "(^|[^d])d{1,2}([^d]|$)");
+            for (var i = 0; i < format.Length;)
+            {
+                var (l, n) = (format[i], 1);
+                while (i + n < format.Length && format[i + n] == l) n++;
+                if (day && "hHmsfFtzK:".IndexOf(l) >= 0 || clock && "dMygzK/".IndexOf(l) >= 0) return null; // (.NET throws)
+                string Two(string code) => n == 1 ? code : "$pad2(" + code + ")";
+                switch (l)
+                {
+                    case 'd': Date(n < 3 ? Two("$d") : culture + (n == 3 ? ".day3" : ".days") + "[$dow($dtDays($t))]"); break;
+                    case 'M': Date(n < 3 ? Two("$m") : culture + (n == 3 ? dated ? ".mgen" : ".mon" : dated ? ".gen" : ".months") + "[$m - 1]"); break;
+                    case 'y': Date(n == 1 ? "($y % 100)" : n == 2 ? "$pad2($y % 100)" : "$pad2($y, " + n + ")"); break;
+                    case 'h': Part(Two("($part($t, \"h\", 24) % 12 || 12)")); break;
+                    case 'H': Part(Two("$part($t, \"h\", 24)")); break;
+                    case 'm': Part(Two("$part($t, \"m\", 60)")); break;
+                    case 's': Part(Two("$part($t, \"s\", 60)")); break;
+                    case 'f' when n <= 7: Part("$pad2($t % $tk.s, 7)" + (n == 7 ? "" : ".slice(0, " + n + ")")); break;
+                    case 't': Part("($part($t, \"h\", 24) < 12 ? " + culture + ".am : " + culture + ".pm)" + (n == 1 ? ".slice(0, 1)" : "")); break;
+                    case 'f' or 'F' or 'g' or 'z' or 'K': return null;
+                    case ':' or '/': n = 1; if (inv == "true") text.Append(l); else Part(culture + (l == ':' ? ".ts" : ".ds")); break;
+                    case '\'' or '"':
+                    {
+                        var end = i + 1;
+                        for (; end < format.Length && format[end] != l; end++)
+                        {
+                            if (format[end] == '\\' && ++end >= format.Length) return null;
+                            text.Append(format[end]);
+                        }
+                        if (end >= format.Length) return null;
+                        n = end - i + 1;
+                        break;
+                    }
+                    case '%': if (i + 1 >= format.Length || format[i + 1] == '%') return null; n = 1; break;
+                    case '\\': if (i + 1 >= format.Length) return null; text.Append(format[i + 1]); n = 2; break;
+                    default: n = 1; text.Append(l); break;
+                }
+                i += n;
+            }
+            Flush();
+            if (parts.Count == 0) return null;
+            var ticks = type switch { Time.DateTime => Wrap(value()) + "?.t", Time.Offset => utc ? Wrap(value()) + "?.u" : "$doTicks(" + value() + ")", Time.Day => "$dayTicks(" + value() + ")", _ => value() };
+            return (used == 1 ? "$tmPut(" : "$dtPut(") + ticks + ", (" + (used == 1 ? "$t" : "$t, $y, $m, $d") + ") => " + (parts[0][0] == '"' ? "" : "\"\" + ") + string.Join(" + ", parts) + ")";
+
+            void Date(string code) { used = 4; Part(code); }
+            void Part(string code) { Flush(); parts.Add(code); }
+            void Flush() { if (text.Length > 0) parts.Add(Str(text.ToString())); text.Clear(); }
+        }
+
+        // $s read in a format known here that has only numbers and what's between them: null for another. (See $exact.)
+        private static string? FixedRead(Time type, string format, string inv)
+        {
+            if (type is not (Time.DateTime or Time.Day or Time.Clock) || format.Length < 2) return null;
+            var (reads, order) = (new StringBuilder("/^"), "");
+            for (var i = 0; i < format.Length;)
+            {
+                var (l, n) = (format[i], 1);
+                while (i + n < format.Length && format[i + n] == l) n++;
+                if ("dMyHmsf".IndexOf(l) >= 0)
+                {
+                    if (order.IndexOf(l) >= 0 || (l == 'y' ? n != 4 : l == 'f' ? n > 7 : n > 2) || (type == Time.Day ? "Hmsf" : type == Time.Clock ? "dMy" : "").IndexOf(l) >= 0) return null;
+                    // (One digit or two: as many as there are, which what's next must end.)
+                    if (n == 1 && l != 'f' && i + 1 < format.Length && "-/:. ,T".IndexOf(format[i + 1]) < 0) return null;
+                    order += l;
+                    reads.Append(n == 1 && l != 'f' ? @"(\d{1,2})" : @"(\d{" + n + "})");
+                }
+                else
+                {
+                    if (l is ':' or '/' ? inv != "true" : "-. ,T".IndexOf(l) < 0) return null;
+                    for (var k = 0; k < n; k++) reads.Append(l is '/' or '.' ? "\\" + l : l.ToString());
+                }
+                i += n;
+            }
+            if (type != Time.Clock && "yMd".Any(x => order.IndexOf(x) < 0) || order.Length == 0) return null;
+            return "$dtRead($s, " + reads + "$/, " + Str(order) + ", " + Str(type switch { Time.DateTime => "DateTime", Time.Day => "DateOnly", _ => "TimeOnly" }) + ")";
+        }
 
         // +, -, *, / and comparisons with one of these; null when neither side is one.
         private string? TimeOperator(SyntaxKind kind, ITypeSymbol? left, ITypeSymbol? right, string a, string b, SyntaxNode node)
@@ -116,6 +219,8 @@ namespace Blazor.AutoGen.Generator
             if (m.Name == "ToString" && !m.IsStatic)
             {
                 var self = inv.Expression is MemberAccessExpressionSyntax ma ? Expr(ma.Expression) : inv.Expression is MemberBindingExpressionSyntax ? Bound() : null;
+                if (self is not null && Argument("format") is { } fixedFormat && _model.GetConstantValue(fixedFormat, _ct) is { HasValue: true, Value: string spec }
+                    && Fixed(t, () => self, spec, m.Parameters.Any(p => p.Name is "provider" or "formatProvider") ? Inv(m.Parameters.Any(p => p.Name == "provider") ? "provider" : "formatProvider") : "false") is { } written) return written;
                 return self is null ? Error(inv, "the value can't be resolved") : TimeText(t, self, Argument("format") is { } f ? (MayBeNull(f) ? Wrap(Expr(f)) + " ?? \"\"" : Expr(f)) : "\"\"", m.Parameters.Any(p => p.Name is "provider" or "formatProvider") ? Inv(m.Parameters.Any(p => p.Name == "provider") ? "provider" : "formatProvider") : "false");
             }
             var name = m.ContainingType.Name;
@@ -134,6 +239,7 @@ namespace Blazor.AutoGen.Generator
             if (Argument(input) is not { } text || (Argument("format") ?? Argument("formats")) is not { } format || m.Parameters.Any(p => (p.Name == input || p.Name == "format") && !IsString(p.Type))) return Error(inv, "only the overloads that take a string are supported");
             var provider = t == Time.Offset ? "formatProvider" : "provider";
             var parse = t switch { Time.DateTime => "$dtExact", Time.Offset => "$doExact", Time.Day => "(($s, $f, $i) => $exact($s, $f, $i, \"DateOnly\").days)", _ => "(($s, $f, $i) => $exact($s, $f, $i, \"TimeOnly\").time)" };
+            if (!several && _model.GetConstantValue(format, _ct) is { HasValue: true, Value: string known } && FixedRead(t, known, Inv(provider)) is { } reads) parse = "($s => " + reads + ")";
             if (several) parse = "(($s, $fs, $i) => $anyExact($fs, $f => " + parse + "($s, $f, $i)" + (t is Time.Day or Time.Clock ? ", \"String '\" + $s + \"' was not recognized as a valid " + name + ".\"" : "") + "))";
             var call = parse + "(" + (m.Name == "ParseExact" ? Expr(text) + ", " + Expr(format) + ", " + Inv(provider) : "$s, $f, $i") + ")";
             if (m.Name == "ParseExact") return call;

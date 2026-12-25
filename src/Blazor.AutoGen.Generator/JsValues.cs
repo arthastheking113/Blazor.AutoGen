@@ -647,7 +647,8 @@ namespace Blazor.AutoGen.Generator
             IsPatternExpressionSyntax i => _model.GetTypeInfo(i.Expression, _ct).Type,
             CasePatternSwitchLabelSyntax { Parent.Parent: SwitchStatementSyntax s } => _model.GetTypeInfo(s.Expression, _ct).Type,
             PatternSyntax and not (RecursivePatternSyntax or ListPatternSyntax) and var outer => InputOf(outer),
-            ListPatternSyntax l => InputOf(l) is { } list ? IsString(list) ? _compilation.GetSpecialType(SpecialType.System_Char) : ElementType(list) : null,
+            ListPatternSyntax l => InputOf(l) is { } list ? IsString(list) ? _compilation.GetSpecialType(SpecialType.System_Char) : ElementType(list)
+                ?? (list is INamedTypeSymbol own ? Bases(own).Concat(own.AllInterfaces).SelectMany(b => b.GetMembers().OfType<IPropertySymbol>()).FirstOrDefault(p => p.IsIndexer && p.Parameters.Length == 1 && p.Parameters[0].Type.ToDisplayString() is "int" or "System.Index")?.Type : null) : null,
             SubpatternSyntax { Parent: PositionalPatternClauseSyntax { Parent: RecursivePatternSyntax r } clause } sub => Parts(InputOf(r), clause.Subpatterns.Count) is { } parts ? parts[clause.Subpatterns.IndexOf(sub)].Type : null,
             SubpatternSyntax { ExpressionColon: { } member } => _model.GetTypeInfo(member.Expression, _ct).Type ?? (_model.GetSymbolInfo(member.Expression, _ct).Symbol as IPropertySymbol)?.Type,
             _ => null,

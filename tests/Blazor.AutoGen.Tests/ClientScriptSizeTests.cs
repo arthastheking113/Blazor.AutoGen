@@ -119,9 +119,9 @@ public sealed class ClientScriptSizeTests
     }
 
     [Theory]
-    [InlineData("toggle", 800, 450)]
-    [InlineData("sample", 5_150, 2_150)] // with tasks that say whether they have finished, which an await of one that has goes on at once for (0.35 KB); with the check that Http.GetJson<int> reads an int as .NET does
-    [InlineData("everything", 30_400, 9_000)] // with exceptions of the app's own, whose members are theirs (0.5 KB); with the types exceptions and objects of a hierarchy say (0.6 KB), which catches by type and type tests ask; with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
+    [InlineData("toggle", 760, 440)]
+    [InlineData("sample", 4_900, 2_150)] // with tasks that say whether they have finished, which an await of one that has goes on at once for (0.35 KB); with the check that Http.GetJson<int> reads an int as .NET does
+    [InlineData("everything", 28_000, 8_800)] // with exceptions of the app's own, whose members are theirs (0.5 KB); with the types exceptions and objects of a hierarchy say (0.6 KB), which catches by type and type tests ask; with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
     public void The_script_carries_only_the_helpers_its_methods_use(string app, int plainBudget, int brotliBudget)
     {
         var script = app switch
@@ -134,8 +134,6 @@ public sealed class ClientScriptSizeTests
         };
         var (plain, gzip, brotli) = Sizes(script);
         _output.WriteLine($"{app}: {plain:N0} bytes, {gzip:N0} gzip, {brotli:N0} Brotli");
-        var helpers = System.Text.RegularExpressions.Regex.Matches(script, @"(?:^|[;}\n])(?:const|let) (\$\w+)").Select(m => m.Groups[1].Value);
-        _output.WriteLine($"{app} helpers: {string.Join(" ", helpers)}");
         Assert.True(plain <= plainBudget, $"{app}: {plain} bytes, over {plainBudget}");
         Assert.True(brotli <= brotliBudget, $"{app}: {brotli} bytes after Brotli, over {brotliBudget}");
     }
@@ -172,6 +170,44 @@ public sealed class ClientScriptSizeTests
     {
         var minifier = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.JsMinifier", throwOnError: true)!;
         Assert.Equal(minified, (string)minifier.GetMethod("Minify")!.Invoke(null, [js])!);
+    }
+
+    // The runtime's names are written short, as variables only: not as properties, in texts, or where the app has the short name.
+    [Theory]
+    [InlineData("const $num = 1; f($num, $num);", "const t=1;f(t,t);")] // (e is taken: see below)
+    [InlineData("const $num = 1; o.$num = o?.$num + $num;", "const t=1;o.$num=o?.$num+t;")]
+    [InlineData("const $num = { $num: 1, a: $num };", "const t={$num:1,a:t};")]
+    [InlineData("f(...$num, x ? $num : 0, \"$num\", `$num ${ $num }`, /$num/);", "f(...t,x?t:0,\"$num\",`$num ${t}`,/$num/);")]
+    [InlineData("(($num) => $num + $nums)(1);", "((t)=>t+$nums)(1);")]
+    [InlineData("const $num = t => t + n; $num($text);", "const o=t=>t+n;o(i);")]
+    public void The_runtimes_names_are_shortened(string js, string expected)
+    {
+        var minifier = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.JsMinifier", throwOnError: true)!;
+        Assert.Equal(expected + "e;", (string)minifier.GetMethod("Shorten")!.Invoke(null, [js + "e;", new[] { "$num", "$text" }])!);
+    }
+
+    // A field's key is made once when it's asked for more than once.
+    [Fact]
+    public void Keys_of_fields_are_made_once()
+    {
+        var minifier = typeof(Blazor.AutoGen.Generator.RemoteGenerator).Assembly.GetType("Blazor.AutoGen.Generator.JsMinifier", throwOnError: true)!;
+        Assert.Equal("(() => { x[Symbol.for(\"A.B\")] = 1; y[Symbol.for(\"A.B\")] = \"Symbol.for(\"; z[Symbol.for(\"A.C\")] = Symbol.iterator; })()"
+                .Replace("(() => { ", "(()=>{const e=Symbol.for(\"A.B\");").Replace("x[Symbol.for(\"A.B\")]", "x[e]").Replace("y[Symbol.for(\"A.B\")]", "y[e]").Replace(" = ", "=").Replace("; ", ";"),
+            (string)minifier.GetMethod("Shorten")!.Invoke(null, ["(() => { x[Symbol.for(\"A.B\")] = 1; y[Symbol.for(\"A.B\")] = \"Symbol.for(\"; z[Symbol.for(\"A.C\")] = Symbol.iterator; })()", Array.Empty<string>()])!);
+    }
+
+    // Of the runtime's classes a script has the members that something in it names.
+    [Fact]
+    public void A_class_of_the_runtime_comes_with_the_members_that_are_used()
+    {
+        var some = string.Concat(HelpersFor("const d = new $Hash(); d.put(1, 2, 0);"));
+        Assert.Contains("  put(k, x, how) {", some);
+        Assert.Contains("  at(k) {", some); // (put's)
+        Assert.DoesNotContain("  tryGet(", some);
+        Assert.DoesNotContain("$prime", some);
+        Assert.Contains("  tryGet(", string.Concat(HelpersFor("const d = new $Hash(); d.tryGet(1);")));
+        Assert.Contains("  tryGet(", string.Concat(HelpersFor("const d = new $Hash(); d[\"tryGet\"](1);")));
+        Assert.Contains("  tryGet(", string.Concat(HelpersFor("const { tryGet } = new $Hash();")));
     }
 
     // A regular expression's lookbehind is a syntax error in Safari before 16.4, which then loads none of the script.
@@ -236,8 +272,8 @@ public sealed class ClientScriptSizeTests
     public void An_app_that_uses_no_helper_gets_none()
     {
         var script = BundleOf(Toggle);
-        Assert.DoesNotContain("const $num", script);
         Assert.Contains("$B.$run=", script);
+        Assert.DoesNotContain("class", script.Replace("classList", ""));
         Assert.Empty(HelpersFor("$B.x = 1; const $it0 = $_0;"));
     }
 
@@ -254,8 +290,7 @@ public sealed class ClientScriptSizeTests
             }
             """;
         var script = BundleOf(source);
-        Assert.Contains("$numI", script);
-        Assert.DoesNotContain("const $fmt", script);
+        Assert.DoesNotContain("toExponential", script); // ($fmt's: names are short in what's served)
         var engine = new Jint.Engine();
         engine.Execute("globalThis.el = { textContent: '' }; globalThis.document = { getElementById: () => el };");
         engine.Execute(script);

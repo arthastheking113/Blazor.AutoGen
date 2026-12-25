@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -281,25 +282,41 @@ namespace Blazor.AutoGen.Generator
             _asked = null;
         }
 
-        private List<SyntaxNode> InBrowser() => Reached.GetValue(_compilation, _ => Reachable());
+        private List<SyntaxNode> InBrowser() => OfAll(Reached, _ => Reachable());
 
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, List<SyntaxNode>> Reached = new();
 
-        private List<SyntaxNode> Reachable()
+        private List<SyntaxNode> Reachable(HashSet<string>? all = null)
         {
             var found = new List<SyntaxNode>();
             var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            var next = new Stack<INamedTypeSymbol>(AllTypes(_compilation.Assembly.GlobalNamespace).Where(IsClientOnly));
-            foreach (var t in next) seen.Add(t);
+            var next = AllTypes(_compilation.Assembly.GlobalNamespace).Where(IsClientOnly).ToList();
+            var known = TypesNamed.Of(_compilation).In;
+            seen.UnionWith(next);
             while (next.Count > 0)
-                foreach (var node in Source(next.Pop()).Select(r => r.GetSyntax(_ct)))
+            {
+                var nodes = next.SelectMany(t => Source(t)).Select(r => r.GetSyntax(_ct)).ToList();
+                found.AddRange(nodes);
+                next.Clear();
+                var unknown = nodes.Where(n => !known.TryGetValue(n, out _)).ToList();
+                foreach (var tree in unknown.Select(n => n.SyntaxTree).Distinct()) Model(tree);
+                ClientInput.Each(unknown.Count, i => known.GetValue(unknown[i], Named), _ct);
+                foreach (var name in nodes.SelectMany(n => known.GetValue(n, Named)))
                 {
-                    found.Add(node);
-                    var model = Model(node.SyntaxTree);
-                    foreach (var name in node.DescendantNodes().OfType<SimpleNameSyntax>())
-                        if (model.GetSymbolInfo(name, _ct).Symbol is { } s && ((s as INamedTypeSymbol ?? s.ContainingType)?.OriginalDefinition) is { } of && IsAppCode(of) && Source(of).Length > 0 && seen.Add(of)) next.Push(of);
+                    all?.Add(name);
+                    if (_compilation.Assembly.GetTypeByMetadataName(name) is { } of && Source(of).Length > 0 && seen.Add(of)) next.Add(of);
                 }
+            }
             return found;
+
+            string[] Named(SyntaxNode node)
+            {
+                var model = Model(node.SyntaxTree);
+                var types = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+                foreach (var name in OurNames(_compilation, node.DescendantNodes(), theirs: true))
+                    if (model.GetSymbolInfo(name, _ct).Symbol is { } s && ((s as INamedTypeSymbol ?? s.ContainingType)?.OriginalDefinition) is { } of && IsAppCode(of)) types.Add(of);
+                return types.Cast<INamedTypeSymbol>().Select(MetadataName).Distinct().ToArray();
+            }
         }
 
         private EqualsValueClauseSyntax? StaticInitializer(ISymbol s) => s switch
@@ -377,14 +394,19 @@ namespace Blazor.AutoGen.Generator
             return any;
         }
 
+        // A value that is made without running anything: a number, a text, an empty list or dictionary.
+        private static readonly Regex RunsNothing = new(@"^\(?(-?[0-9][0-9.]*n?|""([^""\\]|\\.)*""|true|false|null|\[\]|\$newList\(\[\]\)|new \$Hash\([\w$, ]*\))\)?$", RegexOptions.CultureInvariant);
+
         private void WriteStatics(StringBuilder sb)
         {
             foreach (var state in _statics.Values)
             {
                 var order = state.Type.GetMembers().Where(IsStaticValue).ToList();
                 var slot = "$s" + state.Name.Substring(2);
-                sb.Append("  ").Append(state.Name).Append(": () => $C.").Append(slot).Append(" ?? $static(").Append(Str(state.Type.ToDisplayString())).Append(", ")
-                    .Append(Str(state.Type.ContainingType is null ? state.Type.ToDisplayString() : state.Type.Name)).Append(", $C, ").Append(Str(slot)).Append(", () => [")
+                var plain = state.Constructor is null && state.Values.Values.All(v => v is null || RunsNothing.IsMatch(v));
+                sb.Append("  ").Append(state.Name).Append(": () => $C.").Append(slot).Append(plain ? " ?? $statics(" : " ?? $static(").Append(Str(state.Type.ToDisplayString()));
+                if (!plain) sb.Append(", ").Append(Str(state.Type.ContainingType is null ? state.Type.ToDisplayString() : state.Type.Name));
+                sb.Append(", $C, ").Append(Str(slot)).Append(", () => [")
                     .Append(string.Join(", ", state.Values.OrderBy(v => order.IndexOf(v.Key)).Select(v =>
                         "[" + Str(Name(v.Key.Name)) + ", " + Closing(state.Type, null, () => Default(ValueType(v.Key), null)) + (StaticInitializer(v.Key) is null ? "" : ", () => " + Wrap(v.Value!)) + "]")))
                     .Append("]").Append(state.Constructor is null ? "" : ", " + state.Constructor).Append("),\n");

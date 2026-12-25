@@ -128,6 +128,7 @@ namespace Blazor.AutoGen.Generator
                         public bool IsDefault => _items == null;
                         public bool IsDefaultOrEmpty => _items == null || _items.Length == 0;
                         public T this[int index] => Items[index];
+                        public ImmutableArray<T> Slice(int start, int length) { Range(start >= 0 && start <= Length, "start"); Range(length >= 0 && start + length <= Length, "length"); var made = new List<T>(); for (var i = 0; i < length; i++) made.Add(_items![start + i]); return From(made); }
                         public ImmutableArray<T> Clear() => Empty;
                         public Builder ToBuilder() => new Builder(Items, Length);
                         public IEnumerator<T> GetEnumerator() { var items = Items; return Each(items); }

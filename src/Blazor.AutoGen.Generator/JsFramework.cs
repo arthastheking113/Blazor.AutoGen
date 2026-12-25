@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -223,6 +224,7 @@ namespace Blazor.AutoGen.Generator
         private IMethodSymbol? StandIn(ISymbol member)
         {
             var asked = member is IMethodSymbol { ReducedFrom: { } extension } ? extension : member;
+            if (asked is { IsStatic: true, ContainingType: { } numbers } && OfNumber(asked, numbers) is { } known && !(member is IMethodSymbol written && MethodTemplate(written, _model.SyntaxTree.GetRoot(_ct)) is not null)) return known;
             if (!CanOwn || ClientSources.Original(_compilation) is null || asked.ContainingType is not { } of || WrittenAgain(of) || IsAppCode(of) || member is IMethodSymbol mine && MethodTemplate(mine, _model.SyntaxTree.GetRoot(_ct)) is not null) return null;
             var definition = of.OriginalDefinition;
             var name = MetadataName(definition).Replace('.', '_').Replace('`', '_').Replace('+', '_');
@@ -235,6 +237,20 @@ namespace Blazor.AutoGen.Generator
                 && m.Parameters.Select((p, i) => i == 0 && !asked.IsStatic ? Shown(p.Type) : p.RefKind + Shown(p.Type)).SequenceEqual(wanted));
             return found is null || arguments.Length == 0 ? found : found.Construct(arguments);
         }
+
+        // A number type's member for generic code (T.Zero, T.CreateChecked(x), a + b), as ClientGeneric writes it: s, of the interface or of the type itself.
+        private IMethodSymbol? OfNumber(ISymbol s, ITypeSymbol type)
+        {
+            if (!CanOwn || !IsNumeric(type) && !IsWide(type) || type.SpecialType == SpecialType.None || _compilation.GetTypeByMetadataName(ClientMembers.Namespace + "." + ClientGeneric.Prefix + type.Name) is not { } holder) return null;
+            var name = s.Name.Substring(s.Name.LastIndexOf('.') + 1); // (System.Numerics.INumberBase<System.Int32>.Zero)
+            var parameters = (s as IMethodSymbol)?.Parameters ?? (s as IPropertySymbol)?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty;
+            // (T.CreateChecked<int>(x): written for each type it may be given.)
+            if (s is IMethodSymbol { TypeArguments: { Length: 1 } from }) return holder.GetMembers(name).OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, Closed(from[0])));
+            return holder.GetMembers(name).OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.Length == parameters.Length
+                && m.Parameters.Zip(parameters, (x, y) => (x, y)).All(p => p.y.RefKind == RefKind.None && SymbolEqualityComparer.Default.Equals(p.x.Type, Closed(p.y.Type))));
+        }
+
+        private bool IsOfNumber(ISymbol? s) => s is IMethodSymbol { ContainingType: { IsStatic: true } t } && t.Name.StartsWith(ClientGeneric.Prefix, StringComparison.Ordinal) && WrittenAgain(t);
 
         private string StandInCall(IMethodSymbol m, string? self, List<string> args, SyntaxNode node)
         {

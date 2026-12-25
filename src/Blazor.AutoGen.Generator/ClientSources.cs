@@ -98,19 +98,20 @@ namespace Blazor.AutoGen.Generator
             var sb = new StringBuilder();
             foreach (var token in node.DescendantTokens())
             {
-                var inText = token.Parent?.AncestorsAndSelf().OfType<InterpolatedStringExpressionSyntax>().Any() == true;
-                Trivia(token.LeadingTrivia, inText);
+                Trivia(token.LeadingTrivia, token);
                 // (A name 'field' that isn't C# 14's keyword, which it would be in a property where a newer C# reads it.)
                 sb.Append(token.IsKind(SyntaxKind.IdentifierToken) && token.Text == "field" ? "@field" : token.Text);
-                Trivia(token.TrailingTrivia, inText);
+                Trivia(token.TrailingTrivia, token);
             }
             return sb.Append('\n').ToString();
 
-            void Trivia(SyntaxTriviaList list, bool asIs)
+            void Trivia(SyntaxTriviaList list, SyntaxToken of)
             {
                 if (list.Count == 0) return;
-                if (asIs) { sb.Append(list.ToFullString()); return; }
-                var line = list.Any(t => t.IsKind(SyntaxKind.EndOfLineTrivia) || t.IsDirective || t.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) || t.IsKind(SyntaxKind.DisabledTextTrivia));
+                for (var p = of.Parent; p is not null and not StatementSyntax and not MemberDeclarationSyntax; p = p.Parent)
+                    if (p is InterpolatedStringExpressionSyntax) { sb.Append(list.ToFullString()); return; }
+                var line = false;
+                foreach (var t in list) line |= t.IsKind(SyntaxKind.EndOfLineTrivia) || t.IsDirective || t.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) || t.IsKind(SyntaxKind.DisabledTextTrivia);
                 var last = sb.Length == 0 ? '\n' : sb[sb.Length - 1];
                 if (last == '\n' || last == ' ' && !line) return;
                 if (last == ' ') sb.Length--;
@@ -198,6 +199,8 @@ namespace Blazor.AutoGen.Generator
         /// <summary>What a compilation with framework types written again was made from; null for another.</summary>
         public static Compilation? Original(Compilation merged) => Originals.TryGetValue(merged, out var original) ? original : null;
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Type, CSharpParseOptions? Options), SyntaxTree> Written = new();
+
         private static List<Compilation> Merge(Compilation compilation, IReadOnlyCollection<string> framework, CancellationToken ct)
         {
             var options = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
@@ -236,10 +239,12 @@ namespace Blazor.AutoGen.Generator
                 if (mine.Count > 0) from.Add(reference);
             }
             if (trees.Count == 0 && framework.Count == 0) return new List<Compilation>();
-            var merged = compilation.AddSyntaxTrees(trees.Concat(framework.Select(f => CSharpSyntaxTree.ParseText(ClientFramework.Code(f), options, PathPrefix + ClientFramework.Project + "/" + f, Encoding.UTF8, ct))));
+            var merged = compilation.AddSyntaxTrees(trees.Concat(framework.Select(f => Written.GetOrAdd((f, options), static x => CSharpSyntaxTree.ParseText(ClientFramework.Code(x.Type), x.Options, PathPrefix + ClientFramework.Project + "/" + x.Type, Encoding.UTF8)))));
             var made = new List<Compilation> { merged };
             if (from.Count > 0) made.Insert(0, from.Aggregate(merged, (c, r) => c.ReplaceReference(r, r.WithAliases(new[] { "BlazorAutoGenCompiled" }))));
             foreach (var m in made) Noted.Add(m, notes);
+            var types = JsTranslator.TypesNamed.Of(compilation);
+            for (var i = 0; i < made.Count; i++) types.Take(i + " " + string.Join(",", framework), made[i]);
             if (framework.Count > 0) foreach (var m in made) Originals.Add(m, compilation);
             return made;
         }

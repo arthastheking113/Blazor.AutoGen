@@ -20,12 +20,12 @@ namespace Blazor.AutoGen.Generator
         public static IEnumerable<string> Named(IEnumerable<string> texts)
         {
             var all = string.Join("\n", texts);
-            return Types.Concat(ClientTypes.Types).Concat(ClientNumbers.Types).Concat(ClientMembers.Types).Where(t => t.Value.Asked.Any(name => all.Contains(name))).Select(t => t.Key);
+            return Types.Concat(ClientTypes.Types).Concat(ClientNumbers.Types).Concat(ClientMore.Types).Concat(ClientMembers.Types).Where(t => t.Value.Asked.Any(name => all.Contains(name))).Select(t => t.Key);
         }
 
         // (The usings inside each namespace: a class of the app's named Task or Math, or a global using of one, isn't .NET's.)
         public static string Code(string type) => "#nullable enable\n" + Usings + System.Text.RegularExpressions.Regex.Replace(
-            Types.TryGetValue(type, out var whole) || ClientTypes.Types.TryGetValue(type, out whole) || ClientNumbers.Types.TryGetValue(type, out whole) ? whole.Code
+            Types.TryGetValue(type, out var whole) || ClientTypes.Types.TryGetValue(type, out whole) || ClientNumbers.Types.TryGetValue(type, out whole) || ClientMore.Types.TryGetValue(type, out whole) ? whole.Code
                 : "namespace " + ClientMembers.Namespace + "\n{\n" + ClientMembers.Types[type].Code + "\n}\n",
             @"^([ \t]*namespace [\w.]+\s*\{)", m => m.Value + "\n" + Usings, System.Text.RegularExpressions.RegexOptions.Multiline);
 
@@ -514,6 +514,20 @@ namespace Blazor.AutoGen.Generator
                             while (true) { var result = Bits() >> (64 - bits); if (result < range) return unchecked((long)result + minValue); }
                         }
                         public void NextBytes(byte[] buffer) { ArgumentNullException.ThrowIfNull(buffer); for (var i = 0; i < buffer.Length; i++) buffer[i] = unchecked((byte)Internal()); }
+                        public T[] GetItems<T>(T[] choices, int length) { ArgumentNullException.ThrowIfNull(choices); return GetItems(new ReadOnlySpan<T>(choices), length); }
+                        public T[] GetItems<T>(ReadOnlySpan<T> choices, int length)
+                        {
+                            if (length < 0) throw new ArgumentOutOfRangeException(nameof(length), length, $"length ('{length}') must be a non-negative value.");
+                            var items = new T[length];
+                            Pick(choices, items);
+                            return items;
+                        }
+                        public void GetItems<T>(ReadOnlySpan<T> choices, Span<T> destination) { var items = new T[destination.Length]; Pick(choices, items); for (var i = 0; i < items.Length; i++) destination[i] = items[i]; }
+                        private void Pick<T>(ReadOnlySpan<T> choices, T[] items)
+                        {
+                            if (choices.IsEmpty) throw new ArgumentException("Span may not be empty.", nameof(choices));
+                            for (var i = 0; i < items.Length; i++) items[i] = choices[Next(choices.Length)];
+                        }
                         public void Shuffle<T>(T[] values)
                         {
                             ArgumentNullException.ThrowIfNull(values);
