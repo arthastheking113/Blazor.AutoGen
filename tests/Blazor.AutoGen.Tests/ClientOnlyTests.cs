@@ -1432,6 +1432,12 @@ public sealed class ClientOnlyTests
     [InlineData("_ = Http.GetJson<Rs>(\"u\"); return 0;", "is required and")]
     [InlineData("var d = new Da(); return d.L.IndexOf(d.L[0]) + Environment.TickCount;", "TickCount")]
     [InlineData("var t = Out(); return 0;", "a task of a task")]
+    [InlineData("Array a = new[] { 1, 2 }; return System.Linq.Enumerable.Count(System.Linq.Enumerable.OfType<int>(a));", "keep it as its own type")]
+    [InlineData("var c = new System.Net.Http.HttpClient(); return 0;", "Http.GetJson<T>(url)")]
+    [InlineData("var t = new System.Threading.Timer(_ => { }, null, 1, 1); return 0;", "PeriodicTimer")]
+    [InlineData("return System.Linq.Enumerable.Count(System.Linq.Enumerable.Select(new[] { 1 }, new DateOnly(2025, 1, 1).AddDays));", "value => new DateOnly(2025, 1, 1).AddDays(value)")]
+    [InlineData("var k = 1; switch (k) { case 1: goto x; case 2: x: return 1; } return 0;", "write goto case")]
+    [InlineData("return System.Globalization.CultureInfo.GetCultureInfo(\"fr-FR\").LCID;", "and no others")]
     public void What_would_differ_silently_fails_the_build(string body, string reason)
     {
         var source = Usings + $$"""
@@ -2060,7 +2066,7 @@ public sealed class ClientOnlyTests
     [InlineData("BAG031", "[ClientOnly] public static partial class Ui { public static void M() { } public static void M(Element e) { } }")] // both Js.M()
     [InlineData("BAG031", "public static class Outer { [ClientOnly] public static partial class Ui { public static void M() { } } }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { private static void M(nint id) { } }")]
-    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.OfType<int>(a).Count(); }")]
+    [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static int M(int[] a) => System.Linq.Enumerable.Count(System.Linq.Enumerable.OfType<long>(a)); }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M() => System.Environment.MachineName; }")]
     [InlineData("BAG032", "public enum E { A, B = 0 } [ClientOnly] public static partial class Ui { public static string M(E e) => $\"{e}\"; }")]
     [InlineData("BAG032", "[ClientOnly] public static partial class Ui { public static string M(double d) => $\"{d:C}\"; }")]

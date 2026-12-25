@@ -3567,4 +3567,93 @@ public sealed partial class ClientOnlySameTests
         L("" + "hello".Cast<char>().Count(x => x == 'l')); L("" + new Dictionary<string, int> { ["a"] = 2 }.Cast<KeyValuePair<string, int>>().Sum(p => p.Value)); L("" + new List<int> { 1, 2 }.Cast<object>().Cast<int>().Sum()); static IEnumerable<T> G<T>(IEnumerable<T> s) => s.OfType<T>(); L("" + G(new[] { 1, 2 }).Sum() + G(new[] { "a", null }).Count()); L("" + new[] { (1, 2) }.Cast<(int, int)>().First().Item2 + new List<int>().Cast<int>().Count() + new Queue<int>(new[] { 4 }).Cast<int>().First()); M(() => "" + new int?[] { 1, null }.Cast<int>().Sum()); L("" + new[] { 1, 2, 2 }.OfType<int>().Distinct().Count() + new[] { 1 }.OfType<object>().First() + new int?[] { 1, null }.OfType<object>().Count() + (from object x in new[] { 1, 2 } select x.ToString()).First() + (from int? x in new[] { 1, 2 } select x).Last() + (from a in new[] { 1, 2 } join int b in new List<int> { 2 } on a equals b select b).Single()); List<int>? nl = null; L("" + (nl?.Cast<int>().Count() is null)); nl = new() { 3 }; L("" + nl?.Cast<int>().Sum()); System.Collections.IEnumerable pl = nl; L("" + pl.Cast<int>().Sum() + pl.OfType<int>().Sum());
         """)]
     public void Random_programs_found_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Random_programs_foundTypes, body);
+
+    // Idioms the last fresh reader wrote: string.Join of mixed values by a char, Enum.GetValues(typeof(T)) as an array, [] for a stack.
+    private const string Ordinary_idiomsTypes = """
+        public enum Col { Red, Green, Blue }
+        public delegate int MyD(int x);
+        public class Nm { public string Name { get; set; } = ""; public override bool Equals(object? o) => o is Nm n && string.Equals(n.Name, Name, StringComparison.OrdinalIgnoreCase); public override int GetHashCode() => Name.GetHashCode(StringComparison.OrdinalIgnoreCase); }
+        """;
+
+    [Theory]
+    [InlineData("join", """
+        int? n = null; string? s = null; L(string.Join(';', "a", 4, n, 1.5m) + string.Join(',', new object?[] { 1, "x", null, true }) + string.Join('|', 1, Col.Green, s, 'c') + string.Join(';', s, 4)); L(string.Join(';', "a", "b") + string.Join(';', new[] { 1, 2 }));
+        """)]
+    [InlineData("enum array", """
+        var v = (Col[])Enum.GetValues(typeof(Col)); L(v.Length + "" + v[1] + (int)v[2] + v.Contains(Col.Blue)); var w = Enum.GetValues(typeof(Col)) as Col[]; L("" + w!.Length + w[0]);
+        """)]
+    [InlineData("enum getvalue", """
+        var v = Enum.GetValues(typeof(Col)); L("" + v.GetValue(1) + (Col)v.GetValue(2)!); var r = new Random(5); L("" + (Col)v.GetValue(r.Next(v.Length))!); M(() => "" + v.GetValue(3)); L("" + v.GetLength(0));
+        """)]
+    [InlineData("hash", """
+        var a = new HashSet<Nm> { new() { Name = "Ab" } }; L("" + a.Contains(new Nm { Name = "aB" }) + a.Contains(new Nm { Name = "b" })); L("" + ("Ab".GetHashCode(StringComparison.OrdinalIgnoreCase) == "aB".GetHashCode(StringComparison.OrdinalIgnoreCase)) + ("a".GetHashCode(StringComparison.Ordinal) == "a".GetHashCode()));
+        """)]
+    [InlineData("empties", """
+        Stack<int> s = []; s.Push(1); Queue<string> q = []; q.Enqueue("a"); L("" + s.Peek() + q.Peek());
+        """)]
+    [InlineData("newdel", """
+        var d = new MyD(x => x + 1); L("" + d(2)); var f = new Func<int, int>(x => x * 2); L("" + f(4)); static int G(int x) => x; MyD g = G; L("" + g(7));
+        """)]
+    [InlineData("escape", """
+        L(System.Text.RegularExpressions.Regex.Escape("a.b*c [x] #1\t(y)|{z}^$+?\\\n\r\f"));
+        """)]
+    [InlineData("arrays", """
+        Array v = Enum.GetValues(typeof(Col)); foreach (Col c in v) L("" + c); L("" + v.Cast<Col>().Count() + v.OfType<Col>().Last()); int[] a = { 1, 2 }; L("" + a.GetValue(1)); M(() => "" + a.GetValue(5)); Array.Copy(a, 0, a, 1, 1); Array.Clear(a, 0, 1); L(string.Join(",", a)); var z = (Col[]?)null; L("" + (z is null));
+        """)]
+    [InlineData("hex", """
+        L(Convert.ToHexString(new byte[] { 1, 255 }) + Convert.ToHexStringLower(new byte[] { 1, 255 }));
+        """)]
+    public void Ordinary_idioms_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Ordinary_idiomsTypes, body);
+
+    // What attacks on the last fixes found: written casts to IEnumerable, classes that inherit Equals seen through an interface, == of interfaces, ThrowIf of other numbers.
+    private const string Last_fixes_attackedTypes = """
+        public enum Gr { Red, Green, Blue }
+        public interface IEnt { }
+        public abstract class Ent : IEnt { public int Id { get; set; } public override bool Equals(object? o) => o is Ent e && e.Id == Id; public override int GetHashCode() => Id; }
+        public class Cat : Ent { }
+        public class Dog : Ent { }
+        public class Fox : Ent { public override bool Equals(object? o) => o is Fox f && f.Id == Id; public override int GetHashCode() => Id; }
+        public class Plain : IEnt { }
+        public record Rec(int A) : IEnt;
+        public struct Stc : IEnt { public int V { get; set; } }
+        public interface IShape { }
+        public record Sq(int A) : IShape;
+        public class Ow : IShape { public int A { get; set; } public override bool Equals(object? o) => o is Ow w && w.A == A; public override int GetHashCode() => A; }
+        public interface IOt { }
+        public record Ot(int A) : IOt;
+        [ClientOnly] public static partial class LibUi { public static bool Has(List<IOt> l, IOt s) => l.Contains(s); public static int Many(List<IOt> l) => l.Distinct().Count(); }
+        """;
+
+    [Theory]
+    [InlineData("written cast", """
+        var xs = new List<int> { 1, 2 }; L("" + ((System.Collections.IEnumerable)xs).OfType<int>().Sum() + ((System.Collections.IEnumerable)xs).Cast<int>().Sum() + (xs as System.Collections.IEnumerable).Cast<int>().Sum() + Enumerable.Cast<int>((System.Collections.IEnumerable)xs).Sum()); L("" + ((System.Collections.IEnumerable)"abc").OfType<char>().Count() + ((System.Collections.IEnumerable)new[] { DayOfWeek.Friday }).OfType<DayOfWeek>().Count() + ((System.Collections.IEnumerable)xs).Cast<object>().First()); foreach (int x in (System.Collections.IEnumerable)xs) L("" + x); foreach (var x in (System.Collections.IEnumerable)xs) L("" + x); System.Collections.IEnumerable r = (System.Collections.IEnumerable)xs; L("" + r.Cast<int>().Sum());
+        """)]
+    [InlineData("inherited equals", """
+        IEnt c = new Cat { Id = 1 }, d = new Dog { Id = 1 }, f = new Fox { Id = 1 }, p = new Plain(); L("" + c.Equals(d) + d.Equals(c) + new List<IEnt> { c }.Contains(d) + new HashSet<IEnt> { c, d }.Count + new[] { c, d, p }.Distinct().Count() + new Dictionary<IEnt, int> { [c] = 4 }[d] + f.Equals(c) + c.Equals(f) + p.Equals(c) + p.Equals(p) + c.Equals(new Cat { Id = 2 }) + new List<IEnt> { new Rec(1), c }.IndexOf(d));
+        """)]
+    [InlineData("hash", """
+        IShape a = new Sq(1), b = new Sq(1); L("" + (a.GetHashCode() == b.GetHashCode()));
+        """)]
+    [InlineData("hash2", """
+        IShape a = new Ow { A = 1 }, b = new Ow { A = 1 }; L("" + (HashCode.Combine(a) == HashCode.Combine(b)));
+        """)]
+    [InlineData("lib", """
+        L("" + LibUi.Has(new List<IOt> { new Ot(1) }, new Ot(1)) + LibUi.Many(new List<IOt> { new Ot(1), new Ot(1) }));
+        """)]
+    [InlineData("pair contains", """
+        var d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["a"] = 1 }; L("" + d.Contains(new KeyValuePair<string, int>("A", 1)) + d.Contains(new KeyValuePair<string, int>("A", 2)) + d.Contains(new KeyValuePair<string, int>("b", 2)));
+        """)]
+    [InlineData("span null", """
+        string? s = null; int[]? a = null; M(() => "" + s.AsSpan(..).Length); M(() => "" + s.AsSpan(1..).Length); M(() => "" + a.AsSpan(..).Length); M(() => "" + s.AsSpan(0..0).Length); M(() => "" + "abc".AsSpan(1..9).Length); M(() => "" + new[] { 1 }.AsSpan(3..1).Length); M(() => "" + new[] { 1 }.AsSpan(^9..).Length); M(() => "abc".AsSpan(1..).ToString());
+        """)]
+    [InlineData("empty takes", """
+        var log = 0; IEnumerable<int> S() { for (var i = 0; i < 5; i++) { log++; yield return i; } } L("" + S().TakeLast(0).Count() + S().TakeLast(-1).Count() + S().Take(^0..).Count() + S().Take(^2..^2).Count() + S().Take(^2..^4).Count() + "|" + log); L("" + S().TakeLast(2).Sum() + S().Take(^3..^1).Sum() + "|" + log);
+        """)]
+    [InlineData("iface refs", """
+        IEnt a = new Rec(1), b = new Rec(1), c = a, n = null!; Rec r = new Rec(1); IEnt q = r; L("" + (a == b) + (a == c) + (a != b) + (n == null) + (n == a) + (q == r) + (r == q)); IEnt s = new Stc { V = 1 }, t = s, u = new Stc { V = 1 }; L("" + (s == t) + (s == u)); var items = new List<IEnt> { a, b, s }; L("" + items.Any(x => x == b) + items.Count(x => x != a)); L("" + s.Equals(new Stc { V = 1 }) + s.Equals(new Stc { V = 2 }) + s.Equals(a));
+        """)]
+    [InlineData("throwif kinds", """
+        decimal m = -1.5m; double g = 2.5; long k = 0; float h = -0f; double nan = double.NaN; M(() => { ArgumentOutOfRangeException.ThrowIfNegative(m); return ""; }); M(() => { ArgumentOutOfRangeException.ThrowIfGreaterThan(g, 1.5); return ""; }); M(() => { ArgumentOutOfRangeException.ThrowIfZero(k); return ""; }); M(() => { ArgumentOutOfRangeException.ThrowIfNegative(h); return ""; }); M(() => { ArgumentOutOfRangeException.ThrowIfNegative(nan); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfLessThan(nan, 1.0); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfEqual(nan, double.NaN); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfNegativeOrZero(0m); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(1.10m, 1.1m); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfEqual(1.10m, 1.1m); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfNotEqual(5L, 5L); return "ok"; }); M(() => { ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(5UL, 5UL); return "ok"; }); try { ArgumentOutOfRangeException.ThrowIfNegative(m); } catch (ArgumentOutOfRangeException e) { L(e.ParamName!); }
+        """)]
+    public void Last_fixes_attacked_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Last_fixes_attackedTypes, body);
 }

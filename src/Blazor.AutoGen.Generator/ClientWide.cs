@@ -538,7 +538,7 @@ namespace Blazor.AutoGen.Generator
                 set: (_, k, v) => { if (at(k) >= 0 && at(k) < n) a[i + at(k)] = v; return true; }, has: (_, k) => at(k) >= 0 ? at(k) < n : k in Array.prototype });
             };
             const $viewFrom = (a, i, p) => $view(a, i, a.length - i, p);
-            const $viewCut = (a, i, ie, j, je) => { const n = a.length; if (ie) i = n - i; if (je) j = n - j; return $view(a, i, j - i); };
+            const $viewCut = (a, i, ie, j, je, p) => { const n = a.length; if (ie) i = n - i; if (je) j = n - j; return $view(a, i, j - i, p); };
             const $spanText = s => typeof s === "string" ? s : s.join("");
             const $placed = (a, i) => i < 0 ? a.length - ~i : i;
             const $indexText = i => i < 0 ? "^" + ~i : String(i);
@@ -606,7 +606,7 @@ namespace Blazor.AutoGen.Generator
             const $search = (a, x, order) => { let lo = 0, hi = a.length - 1; while (lo <= hi) { const i = lo + (hi - lo >> 1), c = order(a[i], x); if (c === 0) return i; if (c < 0) lo = i + 1; else hi = i - 1; } return ~lo; };
             // (Of a list or an array: by its indexes, as .NET does, which a change of the list doesn't stop.)
             const $qCut = (l, a, ae, b, be) => $qLazy(() => { const n = l.length, j = be ? n - b : b; let i = Math.max(0, ae ? n - a : a); return { next: () => i < j && i < l.length ? { value: l[i++], done: false } : $qEnd }; });
-            const $qTakeRange = (s, a, ae, b, be) => { s = $qSrc(s); if (!ae && !be && a >= b) return []; if (Array.isArray(s)) return $qCut(s, a, ae, b, be); if (!ae) return $qPipe(s, it => { let i = 0; const next = be ? $held(it, b) : () => i++ < b ? it.next() : $qEnd; return () => { while (i < a) { if (it.next().done) { i = b; return $qEnd; } i++; } return next(); }; }); return $qLazy(() => { const l = [...$each(s)], n = l.length, i = Math.max(0, ae ? n - a : a), j = Math.min(n, be ? n - b : b); return l.slice(i, Math.max(i, j))[Symbol.iterator](); }); };
+            const $qTakeRange = (s, a, ae, b, be) => { s = $qSrc(s); if (!ae && !be && a >= b || ae && (a === 0 || be && b >= a)) return []; if (Array.isArray(s)) return $qCut(s, a, ae, b, be); if (!ae) return $qPipe(s, it => { let i = 0; const next = be ? $held(it, b) : () => i++ < b ? it.next() : $qEnd; return () => { while (i < a) { if (it.next().done) { i = b; return $qEnd; } i++; } return next(); }; }); return $qLazy(() => { const l = [...$each(s)], n = l.length, i = Math.max(0, ae ? n - a : a), j = Math.min(n, be ? n - b : b); return l.slice(i, Math.max(i, j))[Symbol.iterator](); }); };
             const $qAtEnd = (s, n, or) => { const l = [...$each($qSrc(s))], i = l.length - n; if (i >= 0 && i < l.length) return l[i]; if (or) return or[0]; throw new Error((Array.isArray(s) ? "Index was out of range. Must be non-negative and less than the size of the collection." : "Specified argument was out of the range of valid values.") + " (Parameter 'index')"); };
             const $chk = (n, lo, hi) => { if (!(n >= lo && n <= hi)) throw new Error("Arithmetic operation resulted in an overflow."); return n + 0; };
             const $chkTo = (x, lo, hi, big) => { if (typeof x === "number") x = Math.trunc(x); if (!(x >= lo && x <= hi)) throw new Error("Arithmetic operation resulted in an overflow."); return big ? BigInt(x) : Number(x) + 0; };
@@ -745,9 +745,13 @@ namespace Blazor.AutoGen.Generator
             const $nonBlank = (s, p) => { if ($notNull(s, p) === "" || $blank(s)) throw new Error("The value cannot be an empty string or composed entirely of whitespace. (Parameter '" + p + "')"); return s; };
             const $throwIf = (how, v, o, p) => {
               if (typeof o === "string" || p === undefined) { p = o; o = undefined; }
-              const [bad, text] = { Zero: [v === 0, "a non-zero value"], Negative: [v < 0, "a non-negative value"], NegativeOrZero: [v <= 0, "a non-negative and non-zero value"], Equal: [v === o, "not be equal to"], NotEqual: [v !== o, "equal to"],
-                GreaterThan: [v > o, "less than or equal to"], GreaterThanOrEqual: [v >= o, "less than"], LessThan: [v < o, "greater than or equal to"], LessThanOrEqual: [v <= o, "greater than"] }[how];
-              if (bad) throw $ex("ArgumentOutOfRangeException", new Error(p + " ('" + $numI(v) + "') must " + (how === "Equal" ? "" : "be ") + text + (o === undefined ? "" : " '" + $numI(o) + "'") + ". (Parameter '" + p + "')\nActual value was " + $numI(v) + "."));
+              // (how: its name; with the text of a number of another type than int, and what it is: "f" a double, "d" a decimal, "" a long.)
+              const [name, write, k] = typeof how === "string" ? [how, $numI] : how, real = k === "f", none = k === "d" ? $d("0") : 0;
+              const cmp = (a, b) => k === "d" ? $dcmp(a, b) : real && (a !== a || b !== b) ? (b !== b) - (a !== a) : a < b ? -1 : a > b ? 1 : 0;
+              const zero = cmp(v, none) === 0, less = real ? v < 0 || v !== v || Object.is(v, -0) : cmp(v, none) < 0, c = o === undefined ? 0 : cmp(v, o);
+              const [bad, text] = { Zero: [zero, "a non-zero value"], Negative: [less, "a non-negative value"], NegativeOrZero: [less || zero, "a non-negative and non-zero value"], Equal: [c === 0, "not be equal to"], NotEqual: [c !== 0, "equal to"],
+                GreaterThan: [c > 0, "less than or equal to"], GreaterThanOrEqual: [c >= 0, "less than"], LessThan: [c < 0, "greater than or equal to"], LessThanOrEqual: [c <= 0, "greater than"] }[name];
+              if (bad) throw $ex("ArgumentOutOfRangeException", new Error(p + " ('" + write(v) + "') must " + (name === "Equal" ? "" : "be ") + text + (o === undefined ? "" : " '" + write(o) + "'") + ". (Parameter '" + p + "')\nActual value was " + write(v) + "."));
             };
             // An enum's members by name, its type's range and name: a name, several with commas, or a number. (undefined: neither.)
             const $enumOf = ([names, min, max, type], s, ci) => {
@@ -788,7 +792,7 @@ namespace Blazor.AutoGen.Generator
               $js() { return [...this]; }
               [Symbol.iterator]() { const v = this[$ver]; let i = 0; return { next: () => { if (this[$ver] !== v) throw new Error(this.st ? "Collection was modified after the enumerator was instantiated." : "Collection was modified; enumeration operation may not execute."); return i < this.length ? { value: this.st ? this.a[this.a.length - 1 - i++] : this.a[this.h + i++], done: false } : { value: undefined, done: true }; } }; }
             };
-            const $qFromEnd = (s, n, skip) => { s = $qSrc(s); n = Math.max(n, 0); if (Array.isArray(s)) return skip ? $qCut(s, 0, false, n, true) : $qCut(s, n, true, 0, true); return skip ? $qPipe(s, it => $held(it, n)) : $qLazy(() => { const a = [...$each(s)]; return a.slice(Math.max(a.length - n, 0))[Symbol.iterator](); }); };
+            const $qFromEnd = (s, n, skip) => { s = $qSrc(s); n = Math.max(n, 0); if (Array.isArray(s)) return skip ? $qCut(s, 0, false, n, true) : $qCut(s, n, true, 0, true); return skip ? $qPipe(s, it => $held(it, n)) : n === 0 ? [] : $qLazy(() => { const a = [...$each(s)]; return a.slice(Math.max(a.length - n, 0))[Symbol.iterator](); }); };
             // All but the last n: each is given once n more are read.
             const $held = (it, n) => { const q = []; return () => { for (;;) { const r = it.next(); if (r.done) return $qEnd; q.push(r.value); if (q.length > n) return { value: q.shift(), done: false }; } }; };
             // ---- LINQ's sums, and the order of decimals

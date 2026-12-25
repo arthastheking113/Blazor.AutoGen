@@ -26,6 +26,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Convert.ToInt32(string, int)"] = "$fromBase({0}, {1}, 32)",
             ["System.Convert.ToByte(string, int)"] = "(($s, $b) => { const $n = $fromBase($s, $b, 32); if ($n < 0 && $b === 10) throw new Error(\"The string was being parsed as an unsigned number and could not have a negative sign.\"); if ($n < 0 || $n > 255) throw $tooBig(\"Byte\"); return $n; })({0}, {1})",
             ["System.Convert.ToString(int, int)"] = "$toBase({0}, {1}, 32)",
+            ["System.Convert.ToHexStringLower(byte[])"] = "$notNull({0}, \"inArray\").map($b => $b.toString(16).padStart(2, \"0\")).join(\"\")",
             ["System.Convert.ToHexString(byte[])"] = "$notNull({0}, \"inArray\").map($b => $b.toString(16).padStart(2, \"0\")).join(\"\").toUpperCase()",
             ["System.Convert.FromHexString(string)"] = "$fromHex({0})",
             ["System.Math.CopySign(double, double)"] = "(($x, $y) => ($signed($y) ? -1 : 1) * Math.abs($x))({0}, {1})",
@@ -115,6 +116,10 @@ namespace Blazor.AutoGen.Generator
         };
 
         // What's seen as an ICollection<T> or an IList<T>: a list, an array (whose length is fixed) or a set.
+        // Whether a dictionary has a pair: its key, with that value. Null when values of that type aren't compared here.
+        private string? PairFound(string d, string p, INamedTypeSymbol pair) => Equality(pair.TypeArguments[1]) is not (var by, null) ? null
+            : d + ".has(" + p + ".key) && " + (by is null ? "$qSame(" + d + ".get(" + p + ".key), " + p + ".value)" : "(($k) => $k(" + d + ".get(" + p + ".key)) === $k(" + p + ".value))(" + by + ")");
+
         private string? AsCollection(IMethodSymbol d, IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv, Func<string> receiver)
         {
             // (A ReadOnlyCollection's Contains and IndexOf are its list's.)
@@ -128,8 +133,8 @@ namespace Blazor.AutoGen.Generator
                 {
                     "Clear" => Wrap(receiver()) + ".clear()",
                     "Add" => "(($d, $p) => $d.put($p.key, $p.value, 1))($self(" + receiver() + "), " + Arguments(operation, inv)[0] + ")",
-                    "Contains" or "Remove" when Equality(((INamedTypeSymbol)item).TypeArguments[1]) is (var by, null) =>
-                        "(($d, $p) => $d.has($p.key) && " + (by is null ? "$qSame($d.get($p.key), $p.value)" : by + "($d.get($p.key)) === " + by + "($p.value)") + (d.Name == "Remove" ? " && $d.del($p.key)" : "") + ")($self(" + receiver() + "), " + Arguments(operation, inv)[0] + ")",
+                    "Contains" or "Remove" when PairFound("$d", "$p", (INamedTypeSymbol)item) is { } found =>
+                        "(($d, $p) => " + found + (d.Name == "Remove" ? " && $d.del($p.key)" : "") + ")($self(" + receiver() + "), " + Arguments(operation, inv)[0] + ")",
                     _ => null,
                 } : null;
             string? key = null;
@@ -217,11 +222,17 @@ namespace Blazor.AutoGen.Generator
                 }
             }
 
+            // values.GetValue(i): the item as object.
+            if (key == "System.Array.GetValue(int)" && !bound && _model.GetTypeInfo(((MemberAccessExpressionSyntax)inv.Expression).Expression, _ct).Type is { } holds)
+                return holds is IArrayTypeSymbol { Rank: 1 } line ? (Held(Closed(line.ElementType), _compilation.ObjectType) ? Box("$at(" + Receiver() + ", " + Arg(0) + ")", line.ElementType) : "$at(" + Receiver() + ", " + Arg(0) + ")")
+                    : holds is IArrayTypeSymbol ? null : "$at(" + Receiver() + ", " + Arg(0) + ")";
             if (d.ContainingType.ToDisplayString() == "System.ArgumentOutOfRangeException" && d.Name.StartsWith("ThrowIf", StringComparison.Ordinal))
             {
                 var type = m.Parameters[0].Type;
-                if (IntRange(type) is null || type.TypeKind == TypeKind.Enum) return Error(inv, $"{d.Name} checks int and the smaller integers here; write the if and the throw");
-                return "$throwIf(\"" + d.Name.Substring(7) + "\", " + string.Join(", ", Arguments(operation, inv)) + ")";
+                if (type.TypeKind == TypeKind.Enum || IsNullable(type) || IntRange(type) is null && !IsWide(type) && !IsReal(type)) return Error(inv, $"{d.Name} checks numbers here; write the if and the throw");
+                var how = Str(d.Name.Substring(7));
+                if (IntRange(type) is null) how = "[" + how + ", " + NumberText(type) + ", \"" + (IsReal(type) ? "f" : IsDecimalType(type) ? "d" : "") + "\"]";
+                return "$throwIf(" + how + ", " + string.Join(", ", Arguments(operation, inv)) + ")";
             }
 
             if (d.ContainingType.SpecialType == SpecialType.System_Enum && (d.IsStatic && !(d.Name == "GetName" && d.IsGenericMethod) || d.Name == "HasFlag")) return EnumCall(m, d, operation, inv);
@@ -313,6 +324,11 @@ namespace Blazor.AutoGen.Generator
                 + " }, " + Number(IntRange(e)!.Value.Item1) + ", " + Number(IntRange(e)!.Value.Item2) + ", " + Str(e.EnumUnderlyingType!.Name) + "]";
         }
 
+        // What the generic form gives, for one called with typeof(T).
+        private string EnumList(INamedTypeSymbol listed, string name, InvocationExpressionSyntax inv) =>
+            _compilation.GetSpecialType(SpecialType.System_Enum).GetMembers(name).OfType<IMethodSymbol>().FirstOrDefault(x => x.IsGenericMethod && x.Parameters.Length == 0) is { } generic
+                ? EnumCall(generic.Construct(listed), generic, null, inv) : Error(inv, $"write Enum.{name}<{listed.Name}>()");
+
         // Enum.GetValues<T>(), GetNames<T>(), IsDefined(v), Parse<T>(s), TryParse<T>(s, out v), value.HasFlag(f).
         private string EnumCall(IMethodSymbol m, IMethodSymbol d, IInvocationOperation? operation, InvocationExpressionSyntax inv)
         {
@@ -352,9 +368,9 @@ namespace Blazor.AutoGen.Generator
             // Enum.GetValues(typeof(Color)), whose items are objects, and GetNames(typeof(Color)).
             if (d.Name is "GetValues" or "GetNames" && !d.IsGenericMethod && ArgumentSyntaxFor(operation, 0) is { } typed && UnwrapParens(typed) is TypeOfExpressionSyntax { Type: var named }
                 && _model.GetTypeInfo(named, _ct).Type is { } asked && Closed(asked) is INamedTypeSymbol { TypeKind: TypeKind.Enum } listed && IntRange(listed) is not null
-                && _compilation.GetSpecialType(SpecialType.System_Enum).GetMembers(d.Name).OfType<IMethodSymbol>().FirstOrDefault(x => x.IsGenericMethod && x.Parameters.Length == 0) is { } generic)
+                )
             {
-                var all = EnumCall(generic.Construct(listed), generic, null, inv);
+                var all = EnumList(listed, d.Name, inv);
                 return d.Name == "GetNames" ? all : all + ".map($v => " + Box("$v", listed) + ")";
             }
             return Error(inv, $"'Enum.{d.Name}' with these arguments isn't supported; the generic forms are, for an enum of int or smaller: Enum.GetValues<T>(), GetNames<T>(), IsDefined(value), Parse<T>(text), TryParse<T>(text, out var value)");

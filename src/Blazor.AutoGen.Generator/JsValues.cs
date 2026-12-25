@@ -35,7 +35,7 @@ namespace Blazor.AutoGen.Generator
         {
             type = Closed(type);
             if (OwnEquality(type) is { } mine) return mine;
-            if (OnlyObjects(type)) return (null, null);
+            if (OnlyObjects(type)) { NoteKinds((INamedTypeSymbol)type, Tagged((INamedTypeSymbol)type), "Equals"); return (null, null); }
             if (Unkeyed(type) is { } why) return (null, why);
             if (type is IArrayTypeSymbol || Collected(type)) return ("$eid", null);
             if (OwnKey(type) is { } own) return (own, null);
@@ -75,8 +75,9 @@ namespace Blazor.AutoGen.Generator
                 var (depth, end) = (0, i + 5);
                 do { if (code[end] == '(') depth++; else if (code[end] == ')') depth--; else if (code[end] == '"') while (code[++end] != '"') if (code[end] == '\\') end++; end++; } while (depth > 0);
                 var name = "$u" + made.Count;
-                made.Add("const " + name + " = " + code.Substring(i, end - i).Replace("$uniq(", "$uni\u0001q(") + ";");
-                code = code.Substring(0, i) + name + code.Substring(end);
+                var one = code.Substring(i, end - i);
+                made.Add("const " + name + " = " + one.Replace("$uniq(", "$uni\u0001q(") + ";");
+                code = code.Replace(one, name); // (the same one everywhere: what's equal has one number)
             }
             return "(() => { " + string.Join(" ", made).Replace("$uni\u0001q(", "$uniq(") + " return " + code + "; })()";
         }
@@ -99,7 +100,7 @@ namespace Blazor.AutoGen.Generator
             if (IsDecimalType(t)) return "$hcDec(" + code + ")";
             if (ClrTypeName(t) == "System.Guid") return "$hcGuid(" + code + ")";
             var (key, why) = Equality(type);
-            if (why is not null && !Untyped(t)) return Error(node, why);
+            if (why is not null && (!Untyped(t) || Faced(t))) return Error(node, why);
             if (OwnEquality(type) is { Key: not null } && t is INamedTypeSymbol own && Bases(own).SelectMany(b => b.GetMembers("GetHashCode")).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsOverride && Handwritten(m)) is { } mine)
                 return "(($v) => $v == null ? 0 : " + OwnCall(mine, "$v", new List<string>(), node) + ")(" + code + ")";
             return key is not null ? "$hc(" + key + "(" + code + "))" : t.IsValueType || IsString(t) ? "$hc(" + code + ")" : "$hc($id(" + code + "))";
@@ -112,6 +113,9 @@ namespace Blazor.AutoGen.Generator
             var of = m.ContainingType.OriginalDefinition.ToDisplayString();
             if (m.Name == "Combine" && of == "System.HashCode")
                 return "$hcMix(" + string.Join(", ", args.Select((a, i) => Hashed(m.TypeArguments[i], Value(a.Expression), a))) + ")";
+            // text.GetHashCode(StringComparison.OrdinalIgnoreCase)
+            if (m.Name == "GetHashCode" && !m.IsStatic && IsString(m.ContainingType) && args.Count == 1 && inv.Expression is MemberAccessExpressionSyntax { Expression: var text }
+                && _model.GetConstantValue(args[0].Expression, _ct) is { HasValue: true, Value: int how } && how is 4 or 5) return "$hc(" + (how == 5 ? "$ci" : "") + "($self(" + Expr(text) + ")))";
             if (m.Name != "GetHashCode" || m.Parameters.Length != 1 || inv.Expression is not MemberAccessExpressionSyntax { Expression: var by } || _model.GetSymbolInfo(by, _ct).Symbol is not IPropertySymbol p) return null;
             if (of == "System.Collections.Generic.EqualityComparer<T>" && p.Name == "Default") return Hashed(m.ContainingType.TypeArguments[0], Value(args[0].Expression), inv);
             return p.ContainingType.ToDisplayString() == "System.StringComparer" && p.Name is "Ordinal" or "OrdinalIgnoreCase" && IsString(_model.GetTypeInfo(args[0].Expression, _ct).Type)
@@ -203,14 +207,18 @@ namespace Blazor.AutoGen.Generator
                 NoteKinds(face, Tagged(face), "Equals");
                 var by = making.Start(id, "$k");
                 var ways = new List<string>();
+                var shared = new List<string>();
                 foreach (var one in Tagged(face).Where(x => !x.IsAbstract))
                 {
-                    var (its, unlike) = OwnEquality(one) is { } mine ? mine : (null, Unkeyed(one));
+                    // (Classes that inherit one Equals are compared by it with one another: a cat and a dog of one Id.)
+                    var above = one.IsRecord || one.IsValueType ? null : Bases(one).LastOrDefault(b => b.GetMembers("Equals").OfType<IMethodSymbol>().Any(m => m.IsOverride && m.Parameters.Length == 1 && Handwritten(m)));
+                    if (above is not null && !SymbolEqualityComparer.Default.Equals(above, one)) shared.Add(Str(Tag(one)) + ": " + Str(Tag(above)));
+                    var (its, unlike) = OwnEquality(above ?? one) is { } mine ? mine : (null, Unkeyed(one));
                     if (unlike is null && its is null) its = ByMembers(one) ? KeyCode(one, making, out unlike, exact: true) : "$id";
                     if (unlike is not null) { why = $"'{face.Name}' may be a '{one.Name}': {unlike}"; return "0"; }
                     ways.Add(Str(Tag(one)) + ": " + its);
                 }
-                return making.End(by, "$v == null ? null : $vk($v[$ty], $virtual({ " + string.Join(", ", ways) + " }, $v))");
+                return making.End(by, "$v == null ? null : $vk(" + (shared.Count == 0 ? "$v[$ty]" : "({ " + string.Join(", ", shared) + " })[$v[$ty]] ?? $v[$ty]") + ", $virtual({ " + string.Join(", ", ways) + " }, $v))");
             }
             // A record others derive from: its own type's name, and what that type compares.
             if (!exact && type is INamedTypeSymbol { IsRecord: true, TypeKind: TypeKind.Class, IsAnonymousType: false } root) NoteKinds(root, Tagged(root));
@@ -694,7 +702,7 @@ namespace Blazor.AutoGen.Generator
             // (A record of a type deriving from it, or the other way round: as two of the base.)
             if (_model.GetTypeInfo(other, _ct).Type is not { } given) return Error(other, "Equals with a value of another type isn't supported; convert it first");
             if (RecordType(type) && type.IsReferenceType && RecordType(given) && _compilation.ClassifyConversion(type, given) is { IsImplicit: true, IsReference: true }) type = given;
-            else if (!(_compilation.ClassifyConversion(given, type) is var same && (same.IsIdentity || type.TypeKind == TypeKind.Interface && same is { IsImplicit: true, IsReference: true } || RecordType(type) && same is { IsImplicit: true, IsReference: true }))) return Error(other, "Equals with a value of another type isn't supported; convert it first");
+            else if (!(_compilation.ClassifyConversion(given, type) is var same && (same.IsIdentity || type.TypeKind == TypeKind.Interface && same is { IsImplicit: true } and ({ IsReference: true } or { IsBoxing: true }) || RecordType(type) && same is { IsImplicit: true, IsReference: true }))) return Error(other, "Equals with a value of another type isn't supported; convert it first");
             var (key, unequal) = Equality(type);
             if (unequal is not null) return Error(call.Node, unequal);
             return key is null && OnlyObjects(type) ? "(" + Self() + " === " + Expr(other) + ")" : key is null ? "$qSame(" + Self() + ", " + Expr(other) + ")" : "(($k, $a, $b) => $k($a) === $k($b))(" + key + ", " + Self() + ", " + Expr(other) + ")";
