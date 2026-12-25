@@ -114,6 +114,37 @@ namespace Blazor.AutoGen.Generator
             ["System.ArgumentException.ThrowIfNullOrWhiteSpace(string, string)"] = "$nonBlank({0}, {1})",
         };
 
+        // What's seen as an ICollection<T> or an IList<T>: a list, an array (whose length is fixed) or a set.
+        private string? AsCollection(IMethodSymbol d, IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv, Func<string> receiver)
+        {
+            if (d.IsStatic || d.ContainingType.OriginalDefinition.SpecialType is not (SpecialType.System_Collections_Generic_ICollection_T or SpecialType.System_Collections_Generic_IList_T) || m.ContainingType.TypeArguments[0] is not { } declared) return null;
+            var of = inv.Expression is MemberAccessExpressionSyntax { Expression: var on } ? _model.GetTypeInfo(on, _ct).Type : inv.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault(c => c.WhenNotNull.Span.Contains(inv.Expression.SpanStart)) is { } within ? _model.GetTypeInfo(within.Expression, _ct).Type : null;
+            if (of?.OriginalDefinition.SpecialType is not (SpecialType.System_Collections_Generic_ICollection_T or SpecialType.System_Collections_Generic_IList_T)) return null;
+            var item = Closed(declared);
+            if (item is INamedTypeSymbol { Name: "KeyValuePair" }) return null;
+            string? key = null;
+            if (d.Name is "Contains" or "Remove" or "IndexOf")
+            {
+                if (ByValue(item) is { } byValue) return Error(inv, byValue);
+                key = EqualityKey(item);
+            }
+            var index = key is null ? "$indexOf($l, $x)" : "$vIndex($l, $x, " + key + ")";
+            var (list, set) = d.Name switch
+            {
+                "Add" => ("$bump($grows($l)).push($x)", "Add(T)"),
+                "Contains" => (index + " >= 0", "Contains(T)"),
+                "Remove" => (key is null ? "$remove($grows($l), $x)" : "$vRemove($grows($l), $x, " + key + ")", "Remove(T)"),
+                "Clear" => ("$bump($grows($l, 1)).splice(0)", "Clear()"),
+                "IndexOf" => (index, null),
+                "Insert" => ("$insert($grows($l), $x, $y)", null),
+                "RemoveAt" => ("$removeAt($grows($l), $x)", null),
+                _ => ((string?)null, (string?)null),
+            };
+            if (list is null) return null;
+            var other = set is not null && Template("System.Collections.Generic.HashSet<T>." + set, out var ofSet) ? " : $l instanceof $Hash ? " + CallTemplate(ofSet!, "$l", d.Parameters.Length == 0 ? new List<string>() : new List<string> { "$x" }, inv) : "";
+            return "(($l, $x, $y) => Array.isArray($l) ? " + list + other + " : $throw($untold(\"what it is\")))(" + string.Join(", ", new[] { "$self(" + receiver() + ")" }.Concat(Arguments(operation, inv))) + ")";
+        }
+
         // Null when it's another member.
         private string? Everyday(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
         {
@@ -127,6 +158,7 @@ namespace Blazor.AutoGen.Generator
             if (d.ContainingType.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_ICollection_T && d.Name is "Contains" or "Remove" or "Clear" && inv.Expression is MemberAccessExpressionSyntax { Expression: var set }
                 && _model.GetTypeInfo(set, _ct).Type?.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.ISet<T>" && Template(key.Replace("ICollection<T>", "HashSet<T>"), out var ofSet))
                 return CallTemplate(ofSet!, Receiver(), d.Parameters.Select((_, i) => Arg(i)).ToList(), inv);
+            if (AsCollection(d, m, operation, inv, Receiver) is { } changed) return changed;
             // n.GetValueOrDefault(), n.GetValueOrDefault(5), n.Equals(5) of a nullable.
             if (d.ContainingType.SpecialType == SpecialType.System_Nullable_T && inv.Expression is MemberAccessExpressionSyntax)
             {
@@ -323,7 +355,7 @@ namespace Blazor.AutoGen.Generator
             var type = Closed(given).WithNullableAnnotation(NullableAnnotation.None);
             string Object() => bound ? _binding! : value is null ? _self! : Expr(value);
             if (IsObject(type)) return "$oname(" + Object() + ")";
-            if (IsException(type)) return "$xt($self(" + Object() + ")).split(\".\").pop()";
+            if (IsException(type)) return "$xt($self(" + Object() + ")).split(/[.+]/).pop()";
             if (type is INamedTypeSymbol app && IsAppCode(app) && (IsDto(app) || app.TypeKind == TypeKind.Interface))
             {
                 var types = Tagged(app).Where(t => !t.IsAbstract).ToList();

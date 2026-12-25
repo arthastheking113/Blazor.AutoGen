@@ -553,6 +553,23 @@ namespace Blazor.AutoGen.Generator
                     }
                 }
                 """),
+            ["Lock"] = (new[] { "System.Threading.Lock" }, """
+                namespace System.Threading
+                {
+                    public sealed class Lock
+                    {
+                        private int _held;
+                        public void Enter() => _held++;
+                        public bool TryEnter() { _held++; return true; }
+                        public bool TryEnter(int millisecondsTimeout) => TryEnter();
+                        public bool TryEnter(TimeSpan timeout) => TryEnter();
+                        public void Exit() { if (_held == 0) throw new SynchronizationLockException("The calling thread does not hold the lock."); _held--; }
+                        public bool IsHeldByCurrentThread => _held > 0;
+                        public Scope EnterScope() { _held++; return new Scope(this); }
+                        public ref struct Scope { private Lock? _of; internal Scope(Lock of) { _of = of; } public void Dispose() { var of = _of; if (of == null) return; _of = null; of.Exit(); } }
+                    }
+                }
+                """),
             ["SemaphoreSlim"] = (new[] { "System.Threading.SemaphoreSlim" }, """
                 namespace System.Threading
                 {
@@ -671,7 +688,7 @@ namespace Blazor.AutoGen.Generator
                         public Uri(Uri baseUri, string? relativeUri) : this(Joined(baseUri, relativeUri), UriKind.Absolute) { }
                         public Uri(Uri baseUri, Uri relativeUri) : this(Joined(baseUri, relativeUri.OriginalString), UriKind.Absolute) { }
                         private Uri(string uriString, UriKind uriKind, bool tried) { _given = uriString; _tried = Read(uriString, uriKind) == null; }
-                        private readonly bool _tried;
+                        private readonly bool _tried; private bool _asGiven;
                         public static bool TryCreate(string? uriString, UriKind uriKind, out Uri? result)
                         {
                             result = null;
@@ -730,7 +747,7 @@ namespace Blazor.AutoGen.Generator
                             else if (known) return "The Authority/Host could not be parsed.";
                             var seen = "";
                             var hash = rest.IndexOf('#'); if (hash >= 0 && _scheme != "mailto") { _fragment = Escaped(rest.Substring(hash)); seen = Shown(Sound(rest.Substring(hash))); if (_fragment != rest.Substring(hash)) seen = "#" + seen.Substring(1).Replace("#", "%23"); rest = rest.Substring(0, hash); }
-                            var ask = rest.IndexOf('?'); if (ask >= 0) { _query = Escaped(rest.Substring(ask)); seen = Shown(Sound(rest.Substring(ask))) + seen; rest = rest.Substring(0, ask); }
+                            var ask = rest.IndexOf('?'); if (ask >= 0 && _scheme == "ftp") rest = rest.Replace("?", "%3F"); else if (ask >= 0) { _query = Escaped(rest.Substring(ask)); seen = Shown(Sound(rest.Substring(ask))) + seen; rest = rest.Substring(0, ask); }
                             if (_scheme == "mailto" && rest.IndexOf('@') is > 0 and var sign)
                             {
                                 _user = rest.Substring(0, sign); _host = rest.Substring(sign + 1).ToLowerInvariant(); _kind = UriHostNameType.Dns; _port = 25; rest = "";
@@ -906,7 +923,8 @@ namespace Blazor.AutoGen.Generator
                             {
                                 if (s[i] != '%' || i + 2 >= s.Length) { made.Append(s[i]); continue; }
                                 var bytes = new List<byte>(); var k = i;
-                                while (k + 2 < s.Length && s[k] == '%') { bytes.Add((byte)Convert.ToInt32(s.Substring(k + 1, 2), 16)); k += 3; }
+                                while (k + 2 < s.Length && s[k] == '%' && Uri.IsHexDigit(s[k + 1]) && Uri.IsHexDigit(s[k + 2])) { bytes.Add((byte)Convert.ToInt32(s.Substring(k + 1, 2), 16)); k += 3; }
+                                if (bytes.Count == 0) { made.Append('%'); continue; }
                                 for (var b = 0; b < bytes.Count; b++)
                                 {
                                     var c = (char)bytes[b];
@@ -988,7 +1006,7 @@ namespace Blazor.AutoGen.Generator
                             UriPartial.Query => Known().Start + (Disk ? "/" : "") + _path + _query,
                             _ => throw new ArgumentException($"The specified value '{part}' is not a valid UriPartial.", nameof(part)),
                         };
-                        public override string ToString() => _absolute ? Shown(Start) + _seen : Unicode(_given) ? Shown(_given) : _given;
+                        public override string ToString() => _absolute ? Shown(Start) + _seen : Unicode(_given) || _given.Contains('%') && !_asGiven ? Shown(_given) : _given;
                         public bool Equals(Uri? other) => other is not null && _absolute == other._absolute && (_absolute ? _scheme == other._scheme && _host == other._host && _port == other._port && (_scheme != "mailto" || _user == other._user) && _path + _query == other._path + other._query : _given == other._given);
                         public override int GetHashCode() => _absolute ? (_scheme + _host + _port + _path + _query).GetHashCode() : _given.GetHashCode();
                         public static bool operator ==(Uri? uri1, Uri? uri2) => uri1 is null ? uri2 is null : uri1.Equals(uri2);
@@ -1026,7 +1044,7 @@ namespace Blazor.AutoGen.Generator
                             else if (i == a.Length && i == b.Length) made = "";
                             else { made = ""; for (; i < a.Length; i++) if (a[i] == '/') made += "../"; if (made.Length == 0 && b.Length - 1 == slash) made = "./"; else made += b.Substring(slash + 1); }
                             var mark = made.IndexOfAny(new[] { ':', '\\', '/', '?', '#' }); if (mark >= 0 && made[mark] == ':') made = "./" + made;
-                            return new Uri(made + uri._query + uri._fragment, UriKind.Relative);
+                            var relative = new Uri(made + uri._query + uri._fragment, UriKind.Relative); relative._asGiven = true; return relative;
                         }
                         public bool IsBaseOf(Uri uri)
                         {
@@ -1063,6 +1081,7 @@ namespace Blazor.AutoGen.Generator
                         public int Port { get => _port; set { if (value < -1 || value > 65535) throw new ArgumentOutOfRangeException(nameof(value), value, $"value ('{value}') must be less than or equal to '65535'."); _port = value; } }
                         public string UserName { get; set; } = "";
                         public string Password { get; set; } = "";
+                        private static string Told(string user) => user.Replace("@", "%40").Replace("/", "%2F").Replace("?", "%3F").Replace("#", "%23").Replace("\\", "%5C");
                         [JsTemplate("encodeURI({0}).replace(/%25([0-9a-f][0-9a-f])/gi, \"%$1\")")] private static string EncodedPath(string path) => throw null!;
                         private static string Encoded(string path) => EncodedPath(path).Replace("?", "%3F").Replace("#", "%23");
                         public string Path { get => _path; set => _path = string.IsNullOrEmpty(value) ? "/" : Encoded(value.Replace('\\', '/')); }
@@ -1073,7 +1092,7 @@ namespace Blazor.AutoGen.Generator
                         {
                             if (UserName.Length == 0 && Password.Length != 0) throw new UriFormatException("Invalid URI: The username:password construct is badly formed.");
                             var path = _path.Length > 0 && _path[0] != '/' && _host.Length > 0 ? "/" + _path : _path;
-                            return _scheme + (_scheme.Length > 0 ? _scheme == "mailto" || _host.Length == 0 && _scheme is not ("http" or "https" or "ws" or "wss" or "ftp" or "file") ? ":" : "://" : "") + UserName + (Password.Length > 0 ? ":" + Password : "") + (UserName.Length > 0 ? "@" : "") + _host + (_port != -1 && _host.Length > 0 ? ":" + _port : "") + path + _query + _fragment;
+                            return _scheme + (_scheme.Length > 0 ? _scheme == "mailto" || _host.Length == 0 && _scheme is not ("http" or "https" or "ws" or "wss" or "ftp" or "file") ? ":" : "://" : "") + Told(UserName) + (Password.Length > 0 ? ":" + Told(Password) : "") + (UserName.Length > 0 ? "@" : "") + _host + (_port != -1 && _host.Length > 0 ? ":" + _port : "") + path + _query + _fragment;
                         }
                     }
                 }

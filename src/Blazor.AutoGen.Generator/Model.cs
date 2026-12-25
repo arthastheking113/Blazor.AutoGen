@@ -110,6 +110,9 @@ namespace Blazor.AutoGen.Generator
     internal sealed record ClientOnlyModel(string Namespace, string Name, string ScriptName, string? Script, string Kinds, bool CanEmit,
         EquatableArray<HelperModel> Helpers, EquatableArray<DiagnosticInfo> Diagnostics);
 
+    /// <summary>Referenced projects' [ClientOnly] classes translated again with the types of all, and what couldn't be (see ClientOnly.Retell).</summary>
+    internal sealed record RetoldModel(EquatableArray<ClientScriptModel> Scripts, EquatableArray<DiagnosticInfo> Diagnostics);
+
     /// <summary>A [ClientOnly] method's Js helper: a C# method returning the JavaScript that calls it.</summary>
     internal sealed record HelperModel(string Name, string Script, EquatableArray<HelperParameter> Parameters, bool Internal = false);
 

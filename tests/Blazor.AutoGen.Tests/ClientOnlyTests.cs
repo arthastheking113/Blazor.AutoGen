@@ -2092,7 +2092,9 @@ public sealed class ClientOnlyTests
     [InlineData("has no JavaScript equivalent", "[ClientOnly] public static partial class Ui { private static void M() => System.IO.File.WriteAllText(\"a\", \"b\"); }")]
     public void Server_and_dotnet_code_fail_the_build_not_the_browser(string reason, string source)
     {
-        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out var output, out var diagnostics);
+        // (An app, as a WebAssembly client is: a library's interface may be for others to implement.)
+        var app = Compile(Usings + source, ProjectKind.BlazorWasm);
+        Driver().RunGeneratorsAndUpdateCompilation(app.WithOptions(app.Options.WithOutputKind(OutputKind.ConsoleApplication)), out var output, out var diagnostics);
         var errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         Assert.True(errors.Count > 0, "no build error");
         Assert.All(errors, d => Assert.Equal("BAG032", d.Id));

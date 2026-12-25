@@ -19,12 +19,26 @@ namespace Blazor.AutoGen.Generator
         private bool Held(ITypeSymbol? from, ITypeSymbol? to)
         {
             if (from is null || to is null || !IsObject(to = Closed(to)) || IsObject(from = Closed(from))) return false;
-            return from.IsValueType && from.TypeKind is TypeKind.Struct or TypeKind.Enum || from is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface } app && (IsAppCode(app) || app.IsAnonymousType) && IsDto(app) && !IsException(app);
+            return Gathers(from) || from.IsValueType && from.TypeKind is TypeKind.Struct or TypeKind.Enum || from is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface } app && (IsAppCode(app) || app.IsAnonymousType) && IsDto(app) && !IsException(app);
         }
+
+        // An array, a List, a HashSet or a Dictionary; and what's seen as one of their interfaces, whose own type isn't known (it says so).
+        private static bool Gathers(ITypeSymbol t) => t is IArrayTypeSymbol { Rank: 1 } || IsList(t) || IsHash(t) || Gathered(t);
+
+        private static bool Gathered(ITypeSymbol t) => t is INamedTypeSymbol { TypeKind: TypeKind.Interface } i && i.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.ICollection<T>"
+            or "System.Collections.Generic.IReadOnlyCollection<T>" or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.IDictionary<TKey, TValue>" or "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>";
+
+        private static string HeldAs(ITypeSymbol t) => t is INamedTypeSymbol { IsAnonymousType: true } a ? "<>f__AnonymousType[" + string.Join(",", a.GetMembers().OfType<IPropertySymbol>().Select(p => p.Name + " " + ClrTypeName(p.Type))) + "]"
+            : (Gathered(t) ? "\u0001" : "") + ClrTypeName(t);
 
         private string Box(string code, ITypeSymbol from)
         {
             from = Closed(from);
+            if (Gathers(from))
+            {
+                NoteHeld(from);
+                return "$seen(" + Str(HeldAs(from)) + ", " + code + ", " + (Gathered(from) ? "undefined, undefined" : "() => " + Str(ClrTypeName(from)) + ", 0") + ")";
+            }
             if (IsNullable(from)) return "(($a) => $a == null ? null : " + Box("$a", Underlying(from)!) + ")(" + code + ")";
             var (text, key, equality) = Says(from);
             // (What's in another project's code is asked for by an error: see ClientOnly's merging.)
@@ -34,7 +48,7 @@ namespace Blazor.AutoGen.Generator
             {
                 NoteMade(own);
                 NoteHeld(own);
-                return "$seen(" + Str(own.IsAnonymousType ? "<>f__AnonymousType" : Tag(own)) + ", " + (own.IsValueType ? Copy(own, code) : code) + ", " + (text ?? "undefined") + ", " + key + ")";
+                return "$seen(" + Str(own.IsAnonymousType ? HeldAs(own) : Tag(own)) + ", " + (own.IsValueType ? Copy(own, code) : code) + ", " + (text ?? "undefined") + ", " + key + ")";
             }
             NoteHeld(from);
             // (A library gets a DateOnly, a TimeOnly or a TimeSpan as its JSON's text, see TicksText.)
@@ -65,7 +79,8 @@ namespace Blazor.AutoGen.Generator
 
         private void NoteHeld(ITypeSymbol t)
         {
-            if (t is INamedTypeSymbol { IsTupleType: false, IsAnonymousType: false } own && (IsAppCode(own) && IsDto(own) && own.TypeKind != TypeKind.Interface || own.TypeKind == TypeKind.Enum && (StringEnumType(own) || ConverterOf(own) is not null)) && !Open(own))
+            if ((Gathers(t) || t is INamedTypeSymbol { IsAnonymousType: true }) && !Open(t)) _boxed[HeldAs(t)] = t;
+            else if (t is INamedTypeSymbol { IsTupleType: false, IsAnonymousType: false } own && (IsAppCode(own) && IsDto(own) && own.TypeKind != TypeKind.Interface || own.TypeKind == TypeKind.Enum && (StringEnumType(own) || ConverterOf(own) is not null)) && !Open(own))
                 _boxed[own.TypeKind == TypeKind.Enum ? ClrTypeName(own) : Tag(own)] = own;
         }
 
@@ -109,7 +124,7 @@ namespace Blazor.AutoGen.Generator
         private string Told(IEnumerable<ITypeSymbol> types, string code)
         {
             var kinds = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            foreach (var t in types.OfType<INamedTypeSymbol>().Where(t => !t.IsAnonymousType).SelectMany(t => (t.TypeKind == TypeKind.Interface ? Tagged(t) : Tagged(t).Append(t)).Where(x => !x.IsAbstract && x.TypeKind != TypeKind.Interface)))
+            foreach (var t in types.OfType<INamedTypeSymbol>().Where(t => !t.IsAnonymousType && IsAppCode(t)).SelectMany(t => (t.TypeKind == TypeKind.Interface ? Tagged(t) : Tagged(t).Append(t)).Where(x => !x.IsAbstract && x.TypeKind != TypeKind.Interface)))
             {
                 NoteHeld(t);
                 _varied[Tag(t)] = t;

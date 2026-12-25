@@ -190,10 +190,23 @@ namespace Blazor.AutoGen.Generator
                 .Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.GroupBy(m => m.ScriptName).Select(g => g.First())
                     .OrderBy(m => m.ScriptName, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientOnlyClasses");
+            // A referenced project's class whose script tells types apart that this one, or another here, has more of: again, with all of them.
+            var retold = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => node is TypeDeclarationSyntax { BaseList: not null }, static (ctx, _) => ctx.Node)
+                .Collect()
+                .Combine(context.CompilationProvider)
+                .Select(static (x, _) => new ClientInput(x.Left, x.Right, whole: true))
+                .WithComparer(ClientInput.Comparer.Instance)
+                .Select(static (x, ct) =>
+                {
+                    if (!IsServer(x.Compilation)) return new RetoldModel(default, default);
+                    try { return ClientOnly.Retell(x.Compilation, ct); }
+                    finally { ClientSources.Forget(x.Compilation); }
+                })
+                .WithTrackingName("ClientOnlyRetold");
             var scriptSources = clientOnly.Combine(context.CompilationProvider.Select(static (c, ct) => ScriptsFromReferences(c, ct)));
-            var scripts = scriptSources
-                .Select(static (x, _) => new EquatableArray<ClientScriptModel>(x.Left.Where(m => m.Script is not null)
-                    .Select(m => new ClientScriptModel(m.ScriptName, m.Script!)).Concat(x.Right)
+            var scripts = scriptSources.Combine(retold)
+                .Select(static (x, _) => new EquatableArray<ClientScriptModel>(x.Left.Left.Where(m => m.Script is not null)
+                    .Select(m => new ClientScriptModel(m.ScriptName, m.Script!)).Concat(x.Right.Scripts).Concat(x.Left.Right)
                     .GroupBy(s => s.Name).Select(g => g.First()).OrderBy(s => s.Name, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientScripts");
             // Two [ClientOnly] classes of one name (this project's and a reference's, or two references'): the browser
@@ -216,13 +229,14 @@ namespace Blazor.AutoGen.Generator
             var servesNoPages = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
                 o.GlobalOptions.TryGetValue("build_property.OutputType", out var type) && string.Equals(type.Trim(), "Library", System.StringComparison.OrdinalIgnoreCase)
                 || o.GlobalOptions.TryGetValue("build_property.IsTestProject", out var test) && string.Equals(test.Trim(), "true", System.StringComparison.OrdinalIgnoreCase));
-            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled).Combine(scriptClashes).Combine(servesNoPages)
+            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled).Combine(scriptClashes).Combine(servesNoPages).Combine(retold)
                 .Select(static (x, _) =>
                 {
-                    var ((((((models, served), caps), maps), on), clashes), noPages) = x;
+                    var (((((((models, served), caps), maps), on), clashes), noPages), again) = x;
                     var found = models.SelectMany(m => m.Diagnostics).ToList();
                     if (on && caps.IsServer && caps.Supported && !caps.FromReference && served.Count > 0 && !maps && !noPages)
                         found.Add(Diag(Diagnostics.ClientScriptNotServed, null, string.Join(", ", served.Select(s => s.Name))));
+                    if (on && caps.IsServer && caps.Supported && !caps.FromReference && !noPages) found.AddRange(again.Diagnostics);
                     if (on && caps.IsServer && caps.Supported && !caps.FromReference)
                         foreach (var name in clashes)
                             found.Add(Diag(Diagnostics.InvalidClientOnly, null,
@@ -809,7 +823,7 @@ namespace Blazor.AutoGen.Generator
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, Box<bool>> ServerCache = new();
 
         // Same test as Capabilities.IsServer, cached per compilation for the per-class transform.
-        private static bool IsServer(Compilation c) =>
+        internal static bool IsServer(Compilation c) =>
             ServerCache.GetValue(c, static c => new Box<bool>(
                 c.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder") is not null
                 && c.GetTypeByMetadataName("Microsoft.AspNetCore.Http.HttpRequestJsonExtensions") is not null)).Value;

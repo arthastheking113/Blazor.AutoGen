@@ -74,7 +74,7 @@ namespace Blazor.AutoGen.Generator
                             if (!(kind >= 'A' && kind <= 'Z')) return Custom(value, format, provider);
                             for (var i = 1; i < format.Length; i++) { if (format[i] < '0' || format[i] > '9') return Custom(value, format, provider); size = size * 10 + (format[i] - '0'); }
                             if (kind == 'D' || round && (kind == 'G' || kind == 'R')) return Padded(value, size, provider);
-                            if (kind == 'G' && size == 0) return Plain(value, provider);
+                            if (kind == 'R' || kind == 'G' && size == 0) return Plain(value, provider);
                             if (kind == 'G') return General(value, size, format[0] == 'g' ? "e" : "E", provider);
                             if (kind == 'N' || kind == 'F' || kind == 'P') return Standard(value, kind.ToString(), format.Length > 1 ? size : -1, provider);
                             if (kind == 'E') return Standard(value, format[0].ToString(), format.Length > 1 ? size : -1, provider);
@@ -279,7 +279,7 @@ namespace Blazor.AutoGen.Generator
                             if (!(kind >= 'A' && kind <= 'Z')) return Custom(value, format, provider);
                             for (var i = 1; i < format.Length; i++) { if (format[i] < '0' || format[i] > '9') return Custom(value, format, provider); size = size * 10 + (format[i] - '0'); }
                             if (kind == 'D' || round && (kind == 'G' || kind == 'R')) return Padded(value, size, provider);
-                            if (kind == 'G' && size == 0) return Plain(value, provider);
+                            if (kind == 'R' || kind == 'G' && size == 0) return Plain(value, provider);
                             if (kind == 'G') return General(value, size, format[0] == 'g' ? "e" : "E", provider);
                             if (kind == 'N' || kind == 'F' || kind == 'P') return Standard(value, kind.ToString(), format.Length > 1 ? size : -1, provider);
                             if (kind == 'E') return Standard(value, format[0].ToString(), format.Length > 1 ? size : -1, provider);
@@ -458,7 +458,7 @@ namespace Blazor.AutoGen.Generator
                             if (!(kind >= 'A' && kind <= 'Z')) return Custom(value, format, provider);
                             for (var i = 1; i < format.Length; i++) { if (format[i] < '0' || format[i] > '9') return Custom(value, format, provider); size = size * 10 + (format[i] - '0'); }
                             if (kind == 'D' || round && (kind == 'G' || kind == 'R')) return Padded(value, size, provider);
-                            if (kind == 'G' && size == 0) return Plain(value, provider);
+                            if (kind == 'R' || kind == 'G' && size == 0) return Plain(value, provider);
                             if (kind == 'G') return General(value, size, format[0] == 'g' ? "e" : "E", provider);
                             if (kind == 'N' || kind == 'F' || kind == 'P') return Standard(value, kind.ToString(), format.Length > 1 ? size : -1, provider);
                             if (kind == 'E') return Standard(value, format[0].ToString(), format.Length > 1 ? size : -1, provider);
@@ -701,7 +701,7 @@ namespace Blazor.AutoGen.Generator
                             // (The digits cut there, or one more: the one that is this number again; the nearer of two, at the middle the even one.)
                             for (var n = 1; ; n++)
                             {
-                                var kept = double.Parse(digits.Substring(0, n), System.Globalization.CultureInfo.InvariantCulture); var power = "e" + (int.Parse(exact.Substring(at + 1)) - n + 1);
+                                var kept = double.Parse(digits.Substring(0, n), System.Globalization.CultureInfo.InvariantCulture); var power = "e" + (int.Parse(exact.Substring(at + 1), System.Globalization.CultureInfo.InvariantCulture) - n + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
                                 double down = Read(kept + power), up = Read((kept + 1) + power);
                                 bool low = Of(down)._v == Math.Abs(_v), high = Of(up)._v == Math.Abs(_v);
                                 if (!low && !high) continue;
@@ -720,7 +720,7 @@ namespace Blazor.AutoGen.Generator
                             var kind = char.ToUpperInvariant(format[0]); var size = 0;
                             if (!(kind >= 'A' && kind <= 'Z')) return Custom(_v == 0 || !double.IsFinite(_v) ? _v : Read(Standard(_v, "E", 4, System.Globalization.CultureInfo.InvariantCulture)), format, provider);
                             for (var i = 1; i < format.Length; i++) { if (format[i] < '0' || format[i] > '9') return Custom(_v == 0 || !double.IsFinite(_v) ? _v : Read(Standard(_v, "E", 4, System.Globalization.CultureInfo.InvariantCulture)), format, provider); size = size * 10 + (format[i] - '0'); }
-                            if (kind == 'R' || kind == 'G' && size == 0) return Shortest().ToString(provider);
+                            if (kind == 'R' || kind == 'G' && size == 0) return format[0] == 'r' || format[0] == 'g' ? Shortest().ToString("g", provider) : Shortest().ToString(provider);
                             if (kind == 'G') return General(_v, size, format[0] == 'g' ? "e" : "E", provider);
                             if (kind == 'N' || kind == 'F' || kind == 'P') return Standard(_v, kind.ToString(), format.Length > 1 ? size : -1, provider);
                             if (kind == 'E') return Standard(_v, format[0].ToString(), format.Length > 1 ? size : -1, provider);

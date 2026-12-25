@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,417 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,466 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1662,8 +1662,8 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   use gets into the script. The same setting turns it off. Code that names a type of which two projects have different ones under one full
   name (an `internal static class Guard` in each) is a build error: a script can't keep them apart.
 
-  A library's `[ClientOnly]` method can be given a class of yours that derives from one of the library's: its override runs. Only a library
-  class with static fields that change can't take one when its methods tell such classes apart (a build error), since its script is made with the library.
+  A library's `[ClientOnly]` methods work with your classes too: overrides of its classes, implementations of its interfaces, exceptions deriving from
+  its own. The app that serves the script translates such a library class again, with your types.
 
 Where that can't reach:
 * **Projects and packages without Blazor.AutoGen.** Reference the package in every project that holds data types these
@@ -1781,7 +1781,9 @@ Of .NET's own members, these work:
 * **`Uri` and `UriBuilder`**, for the web's addresses and files' (`C:\\a.txt`, as on Windows); not `GetComponents`, `Compare` or `IsWellFormedUriString`.
 * **Streams in memory:** `MemoryStream`, `StreamReader` and `StreamWriter` (UTF-8), `StringReader` and `StringWriter`.
 * **Values held as `object`:** `o is int n`, `switch` on types, unboxing, `o.Equals(5)`, `ToString`, `GetType().Name`, `OfType<int>()`. A boxed `5`, `5L`
-  and `5.0` are different values, as in .NET.
+  and `5.0` are different values, as in .NET. A `List`, an array, a `HashSet`, a `Dictionary` or an anonymous object held as `object` says what it is too
+  (a payload of `Dictionary<string, object>`, `o is List<object>`); one that became `object` as an interface (`IEnumerable<int>`) can be sent, but its text,
+  its type's name or a type test of it throws.
 * **Others:** `Lazy<T>`, `Tuple`, `Version`, `Stopwatch`, `Interlocked`, `PropertyChangedEventArgs`, `Guid`'s parsing and formats, `ISOWeek`, and the names of days and months
   (`DateTimeFormatInfo.GetDayName`...).
 * **LINQ:** nearly all of it: filtering, projecting, ordering, grouping, joining (`Join`, `GroupJoin`, `LeftJoin`, `RightJoin`), sets,
@@ -1792,7 +1794,7 @@ Of .NET's own members, these work:
   queries throws `ArgumentOutOfRangeException` with Enumerable's message where .NET uses the list's.
 * **Tasks:** `Task.Delay`, `WhenAll`, `WhenAny` (awaited where it's called), `FromResult`, `FromException`, `CompletedTask`, `Yield`, `ConfigureAwait`, `ValueTask`,
   `TaskCompletionSource`, `CancellationTokenSource` with its token, a task's state (`IsCompleted`, `Status`, `Exception`, `Result` once it has finished),
-  `ContinueWith`, `Task.Run` (on the browser's one thread), `SemaphoreSlim` and `PeriodicTimer`.
+  `ContinueWith`, `Task.Run` (on the browser's one thread), `SemaphoreSlim`, `Lock` and `PeriodicTimer`.
 * **`Uri.EscapeDataString`**, `Guid.NewGuid`, `Environment.NewLine` (`\n`, as in the browser's .NET).
 
 **Your data types** bring what they do along: fields and a primary constructor's parameters (kept in the object, private ones too,

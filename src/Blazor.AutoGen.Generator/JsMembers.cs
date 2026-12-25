@@ -376,6 +376,7 @@ namespace Blazor.AutoGen.Generator
             NoteKinds(m.ContainingType, types);
             // (A generic method's, for the same types.)
             if (m.IsGenericMethod) methods = methods.Select(x => (x.Type, x.Method?.ConstructedFrom.Construct(m.TypeArguments.ToArray()))).ToList();
+            if (methods.Count == 0 && ForOthers(m.ContainingType)) return "{ }";
             if (methods.Count == 0) { Error(node, $"no class of this app that the browser can make implements '{m.ContainingType.Name}.{m.Name}' (an interface marked [Remote] is called on the server)"); return ""; }
             var entries = new List<string>();
             foreach (var (t, method) in methods)
@@ -399,6 +400,7 @@ namespace Blazor.AutoGen.Generator
             var types = Tagged(p.ContainingType).Where(t => !t.IsAbstract).ToList();
             NoteKinds(p.ContainingType, types);
             p = (IPropertySymbol)AsClosed(p);
+            if (types.Count == 0 && ForOthers(p.ContainingType)) return "$virtual({ }, " + self + ")";
             if (types.Count == 0) return Error(node, $"no type here implements '{p.ContainingType.Name}'");
             if (self[0] == Binding) { _guard = true; self = self.Substring(1); }
             var reads = new List<(string Tag, string Read)>();
@@ -797,7 +799,9 @@ namespace Blazor.AutoGen.Generator
         private List<INamedTypeSymbol> AppTypes() => _appTypes ??= new[] { _compilation.Assembly }.Concat(_compilation.SourceModule.ReferencedAssemblySymbols.Where(IsAppAssembly))
             .SelectMany((a, i) => AssemblyTypes.GetValue(a, x => AllTypes(x.GlobalNamespace).Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && (t.Interfaces.Length > 0 || t.BaseType is { SpecialType: SpecialType.None })).ToList())
                 // (One whose code is here too is that one: see ClientSources.)
-                .Where(t => i == 0 || _compilation.Assembly.GetTypeByMetadataName(MetadataName(t)) is not { } here || ClientSources.ProjectOf(here.DeclaringSyntaxReferences[0].SyntaxTree) is null)).ToList();
+                .Where(t => i == 0 || _compilation.Assembly.GetTypeByMetadataName(MetadataName(t)) is not { } here || ClientSources.ProjectOf(here.DeclaringSyntaxReferences[0].SyntaxTree) is null))
+            // (Of those whose code is here, what the browser's code names: an interface may have a class of the server's too. An exception may come from there.)
+            .Where(t => Source(t).Length == 0 || IsException(t) || WrittenAgain(t) || InTheBrowser().Contains(MetadataName(t))).ToList();
 
         internal static bool IsAppAssembly(IAssemblySymbol a) => !a.Name.StartsWith("System", StringComparison.Ordinal) && !a.Name.StartsWith("Microsoft", StringComparison.Ordinal) && a.Name is not ("mscorlib" or "netstandard");
 
@@ -814,12 +818,26 @@ namespace Blazor.AutoGen.Generator
                                       || SymbolEqualityComparer.Default.Equals(to, Underlying(input)))) return code + " != null";
             // (Any value of a type that derives from T is one.)
             if (input is INamedTypeSymbol { TypeKind: TypeKind.Class } && !Untyped(input) && _compilation.ClassifyConversion(input, to) is { IsReference: true, IsImplicit: true }) return code + " != null";
-            if (IsException(to)) return ExceptionTest(code, to);
+            // (Anything may be held as an object: only an error says which exception it is.)
+            if (IsException(to)) return IsObject(input) ? "($e => $e instanceof Error && " + ExceptionTest("$e", to) + ")(" + code + ")" : ExceptionTest(code, to);
             // A value's own type is known: T x; x is int, in code written out for each T.
             if (input is { IsValueType: true } && to.TypeKind != TypeKind.Interface) return "(" + code + ", " + (_compilation.ClassifyConversion(input, to).IsBoxing ? "true" : "false") + ")";
             if (IsObject(input) && IsString(to)) return "typeof " + code + " === \"string\"";
             if (IsObject(input) && to is { IsValueType: true } && Underlying(to) is { } boxed && !(boxed is INamedTypeSymbol { TypeKind: TypeKind.Struct } own && IsAppCode(own) && IsDto(own)))
                 return "$isa(" + code + ", [" + Str(ClrTypeName(boxed)) + "])";
+            // (A collection held as object says which it is. One whose items .NET takes for others' says it isn't known here.)
+            if (IsObject(input) && Gathers(to))
+            {
+                AskHeld();
+                bool Text(ITypeSymbol? s) => s is not null && IsString(s);
+                var fits = _boxed.Where(b => b.Value is not INamedTypeSymbol { IsAnonymousType: true } && _compilation.ClassifyConversion(b.Value, to) is { IsImplicit: true } c && (c.IsReference || c.IsIdentity)).ToList();
+                if (fits.All(b => Gathers(b.Value)))
+                {
+                    bool Alike(ITypeSymbol t) => ElementType(t) is var one && ElementType(to) is var other && (SymbolEqualityComparer.Default.Equals(one, other) || Text(one)) || t is INamedTypeSymbol { TypeArguments.Length: 2 };
+                    return "$isc(" + code + ", [" + string.Join(", ", fits.Where(b => Alike(b.Value) && !Gathered(b.Value)).Select(b => Str(b.Key))) + "], [" + string.Join(", ", fits.Where(b => !Alike(b.Value)).Select(b => Str(b.Key))) + "], "
+                        + (_compilation.ClassifyConversion(_compilation.GetSpecialType(SpecialType.System_String), to) is { IsImplicit: true, IsReference: true } ? "true" : "false") + ")";
+                }
+            }
             if (to is INamedTypeSymbol n && IsAppCode(n) && (n.TypeKind == TypeKind.Interface || IsDto(n)) && Tagged(n).Where(t => !t.IsAbstract || t.TypeKind == TypeKind.Interface).ToList() is { Count: > 0 } types && types.All(t => t.TypeKind == TypeKind.Interface || IsTagged(t)))
             {
                 NoteKinds(n, types);
@@ -837,8 +855,10 @@ namespace Blazor.AutoGen.Generator
         // Whether an error is this exception. One of a generic type says which in $g: "ApiException`1[System.Int32]".
         private string ExceptionTest(string code, ITypeSymbol type)
         {
-            if (Closed(type) is not INamedTypeSymbol { IsGenericType: true } closed) return "$isx(" + code + ", [" + string.Join(", ", ExceptionTypes(type).Select(ShortName).Select(Str)) + "])";
-            var types = new[] { closed }.Concat(AppTypes().Select(x => As(x, closed)).OfType<INamedTypeSymbol>()).Select(t => t.IsGenericType ? GenericError(t) : ShortName(MetadataName(t))).Distinct();
+            if (Closed(type) is not INamedTypeSymbol { IsGenericType: true } closed) NoteKinds((INamedTypeSymbol)Closed(type), AppTypes().Where(t => !Open(t) && Is(t, (INamedTypeSymbol)Closed(type))));
+            else NoteKinds(closed, AppTypes().Select(x => As(x, closed)).OfType<INamedTypeSymbol>().Append(closed));
+            if (Closed(type) is not INamedTypeSymbol { IsGenericType: true } closed2) return "$isx(" + code + ", [" + string.Join(", ", ExceptionTypes(type).Select(ShortName).Select(Str)) + "])";
+            var types = new[] { closed2 }.Concat(AppTypes().Select(x => As(x, closed2)).OfType<INamedTypeSymbol>()).Select(t => t.IsGenericType ? GenericError(t) : ShortName(MetadataName(t))).Distinct();
             return "(($e) => [" + string.Join(", ", types.Select(Str)) + "].includes($e?.$g ?? $xt($e)))(" + code + ")";
         }
 
@@ -859,7 +879,7 @@ namespace Blazor.AutoGen.Generator
             "System.IO.IOException", "System.IO.FileNotFoundException", "System.Net.Http.HttpRequestException", "System.Net.Http.HttpIOException", "System.Text.Json.JsonException", "System.ComponentModel.DataAnnotations.ValidationException", "System.Runtime.CompilerServices.SwitchExpressionException",
             "System.IO.DirectoryNotFoundException", "System.IO.EndOfStreamException", "System.IO.PathTooLongException", "System.IO.DriveNotFoundException", "System.IO.FileLoadException", "System.IO.InvalidDataException",
             "System.Net.WebException", "System.Net.ProtocolViolationException", "System.NotFiniteNumberException", "System.Globalization.CultureNotFoundException", "System.PlatformNotSupportedException", "System.UriFormatException",
-            "System.RankException", "System.ArrayTypeMismatchException", "System.DuplicateWaitObjectException", "System.MissingMemberException", "System.MissingMethodException", "System.MissingFieldException", "System.Security.SecurityException",
+            "System.RankException", "System.Diagnostics.UnreachableException", "System.ArrayTypeMismatchException", "System.DuplicateWaitObjectException", "System.MissingMemberException", "System.MissingMethodException", "System.MissingFieldException", "System.Security.SecurityException",
         };
 
         // e.Message == "x" && retry, retries < 3

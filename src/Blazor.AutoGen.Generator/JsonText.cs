@@ -64,8 +64,8 @@ namespace Blazor.AutoGen.Generator
                     if (known.Name == "Web") ForWeb();
                     return true;
                 case IFieldSymbol { IsStatic: true, IsReadOnly: true } f when depth < 4:
-                    // (Another project's may change where that isn't recorded.)
-                    return Source(f).FirstOrDefault() is { } code && ClientSources.ProjectOf(code.SyntaxTree) is null && code.GetSyntax(_ct) is VariableDeclaratorSyntax { Initializer.Value: { } made } && !Changed(f) && JsonOptions(made, how, depth + 1);
+                    // (Another project's may change where that isn't recorded, but for a private one.)
+                    return Source(f).FirstOrDefault() is { } code && (ClientSources.ProjectOf(code.SyntaxTree) is null || f.DeclaredAccessibility == Accessibility.Private) && code.GetSyntax(_ct) is VariableDeclaratorSyntax { Initializer.Value: { } made } && !Changed(f) && JsonOptions(made, how, depth + 1);
             }
             if (e is not BaseObjectCreationExpressionSyntax creation || ModelOf(e).GetTypeInfo(e, _ct).Type?.ToDisplayString() != "System.Text.Json.JsonSerializerOptions") return false;
             if (creation.ArgumentList is { Arguments.Count: > 0 } given)

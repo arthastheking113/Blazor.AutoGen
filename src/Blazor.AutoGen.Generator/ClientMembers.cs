@@ -207,9 +207,11 @@ namespace Blazor.AutoGen.Generator
                     {
                         if (fromBase != 2 && fromBase != 8 && fromBase != 10 && fromBase != 16) throw new ArgumentException("Invalid Base.");
                         if (value == null) return 0;
-                        if (value.Length == 0) throw new ArgumentOutOfRangeException(null, "Index was out of range. Must be non-negative and less than the size of the collection.");
+                        if (value.Length == 0) throw new ArgumentOutOfRangeException("Index was out of range. Must be non-negative and less than the size of the collection.");
+                        if (value[0] == '-' && fromBase == 10) throw new OverflowException("The string was being parsed as an unsigned number and could not have a negative sign.");
                         if (value[0] == '-') throw new ArgumentException("String cannot contain a minus sign if the base is not 10.");
-                        var at = fromBase == 16 && value.Length > 1 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X') ? 2 : 0;
+                        var at = value[0] == '+' ? 1 : 0;
+                        if (fromBase == 16 && value.Length > at + 1 && value[at] == '0' && (value[at + 1] == 'x' || value[at + 1] == 'X')) at += 2;
                         var start = at; ulong total = 0; var limit = most / (ulong)fromBase;
                         for (; at < value.Length; at++)
                         {
@@ -223,11 +225,11 @@ namespace Blazor.AutoGen.Generator
                         if (at < value.Length) throw new FormatException("Additional non-parsable characters are at the end of the string.");
                         return total;
                     }
-                    public static long ToInt64(string? value, int fromBase) => fromBase == 10 ? value == null ? 0 : long.Parse(value, System.Globalization.CultureInfo.InvariantCulture) : (long)Digits(value, fromBase, ulong.MaxValue, "a UInt64");
+                    public static long ToInt64(string? value, int fromBase) => fromBase == 10 ? value is { Length: > 1 } && value[0] == '-' ? value[1] == '+' || value[1] == '-' ? throw new FormatException("Could not find any recognizable digits.") : (long)(0 - Digits(value.Substring(1), 10, 9223372036854775808UL, "an Int64")) : value == "-" ? throw new FormatException("Could not find any recognizable digits.") : (long)Digits(value, 10, long.MaxValue, "an Int64") : (long)Digits(value, fromBase, ulong.MaxValue, "a UInt64");
                     public static ulong ToUInt64(string? value, int fromBase) => Digits(value, fromBase, ulong.MaxValue, "a UInt64");
                     public static uint ToUInt32(string? value, int fromBase) => (uint)Digits(value, fromBase, uint.MaxValue, "a UInt32");
-                    public static short ToInt16(string? value, int fromBase) { var n = Convert.ToInt32(value, fromBase); if (fromBase != 10 && n >= 0 && n <= 65535) return (short)n; if (n < short.MinValue || n > short.MaxValue) throw new OverflowException("Value was either too large or too small for an Int16."); return (short)n; }
-                    public static sbyte ToSByte(string? value, int fromBase) { var n = Convert.ToInt32(value, fromBase); if (fromBase != 10 && n >= 0 && n <= 255) return (sbyte)n; if (n < sbyte.MinValue || n > sbyte.MaxValue) throw new OverflowException("Value was either too large or too small for a signed byte."); return (sbyte)n; }
+                    public static short ToInt16(string? value, int fromBase) { var n = Convert.ToInt32(value, fromBase); if (fromBase != 10 && n >= 0 && n <= 65535) return (short)n; if (n < short.MinValue || n > short.MaxValue || fromBase != 10 && n < 0) throw new OverflowException("Value was either too large or too small for an Int16."); return (short)n; }
+                    public static sbyte ToSByte(string? value, int fromBase) { var n = Convert.ToInt32(value, fromBase); if (fromBase != 10 && n >= 0 && n <= 255) return (sbyte)n; if (n < sbyte.MinValue || n > sbyte.MaxValue || fromBase != 10 && n < 0) throw new OverflowException("Value was either too large or too small for a signed byte."); return (sbyte)n; }
                     public static ushort ToUInt16(string? value, int fromBase) { var n = Convert.ToInt32(value, fromBase); if (fromBase == 10 && n < 0) throw new OverflowException("The string was being parsed as an unsigned number and could not have a negative sign."); if (n < 0 || n > 65535) throw new OverflowException("Value was either too large or too small for a UInt16."); return (ushort)n; }
                 }
                 """),

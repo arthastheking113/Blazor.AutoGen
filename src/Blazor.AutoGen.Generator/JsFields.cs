@@ -78,6 +78,7 @@ namespace Blazor.AutoGen.Generator
             {
                 var types = Tagged(e.ContainingType).Where(t => !t.IsAbstract).ToList();
                 NoteKinds(e.ContainingType, types);
+                if (types.Count == 0 && ForOthers(e.ContainingType)) return "$virtual({ }, $self(" + self + "), " + handler + ")";
                 if (types.Count == 0) return Error(a, $"no type here implements '{e.ContainingType.Name}'");
                 var puts = new List<string>();
                 foreach (var t in types)

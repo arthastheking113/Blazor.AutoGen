@@ -16,11 +16,14 @@ namespace Blazor.AutoGen.Generator
     /// </summary>
     internal sealed class ClientInput
     {
-        public ClientInput(ImmutableArray<SyntaxNode> classes, Compilation compilation) => (Classes, Compilation) = (classes, compilation);
+        public ClientInput(ImmutableArray<SyntaxNode> classes, Compilation compilation, bool whole = false) => (Classes, Compilation, Whole) = (classes, compilation, whole);
 
         public ImmutableArray<SyntaxNode> Classes { get; }
 
         public Compilation Compilation { get; }
+
+        /// <summary>Scripts of other projects' classes are made too: what this one references matters even when it has none.</summary>
+        public bool Whole { get; }
 
         /// <summary>Two inputs give the same scripts when they differ only inside methods of files out of the browser's reach.</summary>
         public sealed class Comparer : IEqualityComparer<ClientInput>
@@ -33,7 +36,7 @@ namespace Blazor.AutoGen.Generator
             {
                 if (ReferenceEquals(x, y)) return true;
                 if (x is null || y is null || !x.Classes.SequenceEqual(y.Classes)) return false;
-                if (x.Classes.IsEmpty) return true;
+                if (x.Classes.IsEmpty) return !x.Whole || x.Compilation.References.Count() == y.Compilation.References.Count() && x.Compilation.References.Zip(y.Compilation.References, ReferenceEquals).All(same => same);
                 var (a, b) = (x.Compilation, y.Compilation);
                 if (ReferenceEquals(a, b)) return true;
                 if (a.AssemblyName != b.AssemblyName || !a.Options.Equals(b.Options) || a.References.Count() != b.References.Count() || !a.References.Zip(b.References, ReferenceEquals).All(same => same)

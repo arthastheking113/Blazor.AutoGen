@@ -44,9 +44,12 @@ namespace Blazor.AutoGen.Generator
             const $wheld = by => o => { if (o == null || typeof o === "string") return o; const w = by[o[$ty]], held = $bv in Object(o); if (w) return w(held ? o[$bv] : o); if (!held || o[$ty].startsWith("System.ValueTuple")) throw $untold("how it's sent"); return o[$bv]; };
             const $bare = o => o != null && typeof o === "object" && $bv in o ? o.j ? o.j(o[$bv]) : o[$bv] : o;
             const $strs = o => o == null ? "" : $str(o);
-            const $unbox = (o, type, under, named) => { if (o == null) throw new Error("Object reference not set to an instance of an object."); if ($bv in Object(o) ? (under ? o.u === under : o[$ty] === type) : o[$ty] === type) return $bv in o ? o[$bv] : o; throw $ex("InvalidCastException", new Error("Unable to cast object of type '" + ($clr(o) ?? o.constructor.name) + "' to type '" + (named ?? type) + "'.")); };
+            // (A cast's message names a nested type without the one it's in.)
+            const $inmost = t => t.includes("[") ? t : t.split("+").pop();
+            const $unbox = (o, type, under, named) => { if (o == null) throw new Error("Object reference not set to an instance of an object."); if ($bv in Object(o) ? (under ? o.u === under : o[$ty] === type) : o[$ty] === type) return $bv in o ? o[$bv] : o; throw $ex("InvalidCastException", new Error("Unable to cast object of type '" + $inmost($clr(o) ?? o.constructor.name) + "' to type '" + $inmost(named ?? type) + "'.")); };
             const $oeq = (a, b) => { if (a === b || a == null || b == null) return a === b || a == null && b == null; if (typeof a === "string" || typeof b === "string") return false; if (Array.isArray(a) || Array.isArray(b)) return false; const x = $clr(a), y = $clr(b); const key = $says(a, $ek, 1); if (!x || !y || key === undefined) throw $untold("how it's compared"); if (key.eq) return key.eq($bv in a ? a[$bv] : a, b); if (x !== y || key === 0) return false; const p = key($bv in a ? a[$bv] : a), q = key($bv in b ? b[$bv] : b); return p === q || p !== p && q !== q; };
-            const $oname = o => { const t = $clr($self(o)); if (!t) throw $untold("its type"); return t.split("[")[0].split(/[.+]/).pop(); };
+            const $oname = o => { const t = $clr($self(o)); if (!t || t[0] === "\u0001") throw $untold("its type"); return t.split("[")[0].split(/[.+]/).pop() + (/(\[\])+$/.exec(t)?.[0] ?? ""); };
+            const $isc = (o, types, other, text) => { if (o == null) return false; if (typeof o === "string") return text; const t = $clr(o); if (types.includes(t)) return true; if (!t || t[0] === "\u0001" || other.includes(t)) throw $untold("its type"); return false; };
             const $isa = (o, types) => o != null && types.includes(o[$ty]);
             // (One that doesn't say its type comes from a project where nothing derives from it: it's the type it's seen as, the first.)
             const $virtual = (methods, o, ...a) => methods[o[$ty] ?? Object.keys(methods)[0]](o, ...a);
@@ -56,7 +59,7 @@ namespace Blazor.AutoGen.Generator
             const $inner = e => $self(e).$i ?? e.$all?.[0] ?? null;
             const $param = e => { const p = $self(e).$p; return p !== void 0 ? p : / \(Parameter '([^']*)'\)/.exec($message(e))?.[1] ?? null; };
             const $manyMsg = (m, all) => (m ?? "One or more errors occurred.") + all.map(e => " (" + $message(e) + ")").join("");
-            const $baseError = e => { $self(e); for (let i; (i = $inner(e)) != null;) e = i; return e; };
+            const $baseError = e => { $self(e); for (let i; (e.$all?.length ?? 1) === 1 && (i = $inner(e)) != null;) e = i; return e; };
             const $xt = e => e?.$t ?? (m => /^Object reference not set/.test(m) ? "NullReferenceException" : /^Value cannot be null/.test(m) ? "ArgumentNullException" : /^Attempted to divide by zero/.test(m) ? "DivideByZeroException"
               : /^Index was outside the bounds of the array/.test(m) ? "IndexOutOfRangeException" : /^The given key '[^]*' was not present in the dictionary/.test(m) ? "System.Collections.Generic.KeyNotFoundException"
               : /^(The input string '[^]*' was not in a correct format|Input string was not in a correct format|String '[^]*' (was not recognized as a valid|contains parts which)|Format specifier '|Cannot find a matching quote|The UTC representation|The DateTime represented by the string)/.test(m) ? "FormatException"
@@ -72,7 +75,14 @@ namespace Blazor.AutoGen.Generator
             const $coll = how => $colls[how] ??= new Intl.Collator(how & 2 ? "en" : void 0, how & 1 ? { sensitivity: "accent" } : {});
             // (Ignoring case, .NET still tells hiragana from katakana, and wide letters from narrow ones, which ICU ignores with it.)
             const $wide = /[\u3000-\u30ff\uff00-\uffee]/;
-            const $cmp = (a, b, how) => $coll(how).compare(a, b) || (how & 1 && ($wide.test(a) || $wide.test(b)) ? $coll(how & 2).compare(a.toLowerCase(), b.toLowerCase()) : 0);
+            const $cmp = (a, b, how) => how & 1 && ($wide.test(a) || $wide.test(b)) ? $kana(a, b, how) : $coll(how).compare(a, b);
+            // (To .NET a katakana letter is one of its own, after its hiragana, and a wide or narrow letter after the usual one.)
+            const $folds = s => (s.match(/[^][\p{M}\uff9e\uff9f]*/gu) ?? []).map(x => { const y = x.normalize("NFKC"), z = y.replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 96)); return [z, (y !== z) + (y !== x.normalize("NFC") && /^[\uff00-\uffee]/.test(x))]; });
+            const $kana = (a, b, how) => {
+              const x = $folds(a), y = $folds(b), base = $colls[how + 4] ??= new Intl.Collator(how & 2 ? "en" : void 0, { sensitivity: "base" }), text = (l, n) => l.slice(0, n).map(p => p[0]).join("");
+              for (let i = 0; i < x.length && i < y.length; i++) if (x[i][1] !== y[i][1]) return base.compare(text(x, i + 1), text(y, i + 1)) || x[i][1] - y[i][1];
+              return $coll(how).compare(text(x), text(y));
+            };
             const $collate = (a, b, how = 0) => a == null || b == null ? (b == null) - (a == null) : a === b ? 0 : Math.sign($cmp(a, b, how));
             // IndexOf (0), LastIndexOf (1), StartsWith (2) and EndsWith (3): a match is a slice the culture finds equal; it neither starts nor
             // ends before an accent of the letter before, and starts after what it ignores (a soft hyphen).
@@ -520,9 +530,12 @@ namespace Blazor.AutoGen.Generator
             const $tsParse = (s, inv) => {
               $notNull(s, "input");
               const d = $culture(inv).d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), bad = $ex("FormatException", new Error("String '" + s + "' was not recognized as a valid TimeSpan."));
-              const m = new RegExp("^\\s*(-?)(?:(\\d+)|(?:(\\d+)(?:\\.|:(?=\\d+:\\d+:\\d+)))?(\\d+):(\\d+)(?::(\\d+)(?:(?:\\.|" + d + ")(\\d+))?)?)\\s*$").exec(s);
-              if (!m) throw bad;
-              const [, neg, only, days = only ?? "0", h = "0", mi = "0", sec = "0", f = "0"] = m;
+              const m = new RegExp("^\\s*(-?)(?:(\\d+)|(?:(\\d+)(\\.|:(?=\\d+:\\d+:\\d+)))?(\\d+):(\\d+)(?::(\\d+)(?:(\\.|" + d + ")(\\d+))?)?)\\s*$").exec(s);
+              // (After days with a dot, the fraction's sign is a dot; after days with a colon, the culture's.)
+              if (!m || m[8] && (m[4] === "." && m[8] !== "." || m[4] === ":" && m[8] !== $culture(inv).d)) throw bad;
+              let [, neg, only, days = only ?? "0", , h = "0", mi = "0", sec = "0", , f = "0"] = m;
+              // (24:10:30 has too many hours: it's days, hours and minutes.)
+              if (m[3] === undefined && m[7] !== undefined && m[9] === undefined && +h > 23) [days, h, mi, sec] = [h, mi, sec, "0"];
               if (days.replace(/^0+/, "").length > 8 || +days > 10675199 || +h > 23 || +mi > 59 || +sec > 59 || f.length > 7) throw $ex("OverflowException", new Error("The TimeSpan string '" + s + "' could not be parsed because at least one of the numeric components is out of range or contains too many digits."));
               const ticks = ((BigInt(days) * 24n + BigInt(h)) * 60n + BigInt(mi)) * 600000000n + BigInt(sec) * 10000000n + BigInt(f.padEnd(7, "0"));
               if (ticks > 9223372036854775807n + (neg ? 1n : 0n)) throw $ex("OverflowException", new Error("The TimeSpan string '" + s + "' could not be parsed because at least one of the numeric components is out of range or contains too many digits."));
@@ -537,13 +550,14 @@ namespace Blazor.AutoGen.Generator
             const $fromBase = (s, b) => {
               if (![2, 8, 10, 16].includes(b)) throw $badBase();
               if (s == null) return 0;
-              if (b === 10) return $parseInt(s, true);
               if (!s) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values. (Parameter 'Index was out of range. Must be non-negative and less than the size of the collection.')"));
-              if (s[0] === "-") throw $ex("ArgumentException", new Error("String cannot contain a minus sign if the base is not 10."));
-              const t = b === 16 ? s.replace(/^0[xX]/, "") : s, d = "0123456789abcdef".slice(0, b);
-              if (!t || !d.includes(t[0].toLowerCase())) throw $ex("FormatException", new Error("Could not find any recognizable digits."));
-              if ([...t].some(c => !d.includes(c.toLowerCase()))) throw $ex("FormatException", new Error("Additional non-parsable characters are at the end of the string."));
-              const n = parseInt(t, b); if (n > 4294967295) throw $ex("OverflowException", new Error("Value was either too large or too small for a UInt32.")); return n | 0;
+              const neg = s[0] === "-"; if (neg && b !== 10) throw $ex("ArgumentException", new Error("String cannot contain a minus sign if the base is not 10."));
+              let at = /^[+-]/.test(s) ? 1 : 0; if (b === 16 && /^0[xX]/.test(s.slice(at))) at += 2;
+              const t = new RegExp("^[" + "0123456789abcdef".slice(0, b) + "]*", "i").exec(s.slice(at))[0];
+              if (!t) throw $ex("FormatException", new Error("Could not find any recognizable digits."));
+              const n = parseInt(t, b); if (n > (b === 10 ? 2147483647 + neg : 4294967295)) throw b === 10 ? $tooBig("Int32") : $ex("OverflowException", new Error("Value was either too large or too small for a UInt32."));
+              if (at + t.length < s.length) throw $ex("FormatException", new Error("Additional non-parsable characters are at the end of the string."));
+              return neg ? 0 - n : n | 0;
             };
             const $fromHex = s => { $notNull(s, "s"); if (s.length % 2) throw new Error("The input is not a valid hex string as its length is not a multiple of 2."); if (/[^\da-fA-F]/.test(s)) throw new Error("The input is not a valid hex string as it contains a non-hex character."); return (s.match(/../g) ?? []).map(x => parseInt(x, 16)); };
             const $parseSmall = (type, lo, hi) => (s, inv) => { let n; try { n = $parseLong(s, inv); } catch (e) { throw /Int64/.test(e.message) ? $tooBig(type) : e; } if (n < lo || n > hi) throw $tooBig(type); return Number(n); };
@@ -592,7 +606,8 @@ namespace Blazor.AutoGen.Generator
             const $later = f => ({ [Symbol.asyncIterator]: f });
             const $failed = e => $settle(Promise.reject($notNull(e, "exception")), { d: 1, e: [e], f: 1 });
             // A task's Status (f: it was told to fail, and isn't cancelled whatever it failed with), Exception, Result and GetResult().
-            const $status = t => { const s = $state(t); return !s.d ? 1 : !s.e ? 5 : !s.f && /(^|\.)(Task|Operation)CanceledException$/.test(s.e[0]?.$t) ? 6 : 7; };
+            const $status = t => { const s = $state(t); return !s.d ? 1 : !s.e ? 5 : !s.f && $stopped(s.e[0]) ? 6 : 7; };
+            const $stopped = e => /(^|\.)(Task|Operation)CanceledException$/.test(e?.$t);
             const $manyOf = all => Object.assign($ex("AggregateException", new Error($manyMsg(null, all))), { $all: all });
             const $failure = t => $status(t) === 7 ? $manyOf($state(t).e) : null;
             const $noWait = () => $ex("PlatformNotSupportedException", new Error("Cannot wait on monitors on this runtime."));
@@ -721,7 +736,7 @@ namespace Blazor.AutoGen.Generator
               if (/^[+-]?\d+$/.test(t)) { const n = Number(t); if (n < min || n > max) throw $tooBig(type); return n + 0; }
               let v = 0;
               for (const part of t.split(",")) { const p = part.trim(), k = Object.keys(names).find(k => k === p || ci && $ci(k) === $ci(p)); if (k === undefined) return; v |= names[k]; }
-              return v;
+              return min === 0 ? v >>> 0 : v;
             };
             // An enum JSON has as its names (JsonStringEnumConverter): read, a number too; written, a value without a name as its number.
             const $jvNames = e => (v, k, type, path, min, max) => { if (typeof v !== "string") return $jvInt(v, "e", type, path, min, max); let r; try { r = $enumOf(e, v, true); } catch { } if (r === undefined) throw $jsonNull(type, path); return r; };

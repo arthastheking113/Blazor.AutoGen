@@ -338,11 +338,14 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   be, it is again in a compilation that has the recorded types as its own (then once more with the projects' compiled types out of sight, since
   an extension method found twice is ambiguous), and the result with the fewest errors is kept. An error in recorded code is
   reported at the code of this project that uses it. An edit reads its own file again.
-- **A library's script knows the library's types** (`JsBoundary`). What tells objects apart (an overridden method, `is`, a record's equality) is written for
-  the types the class's own project has. The script says which (`ClientScript.Kinds`), and a call that may give it another type is an error in the
-  first translation, which starts the second: there the method is translated again, in the class that calls it. One of a class with static fields that change
-  stays an error, since there would be two of each. An object made in a project where nothing derives from its type doesn't say which it is; it's the
-  type it's seen as (`$virtual` takes the first).
+- **A library's script knows the library's types** (`JsBoundary`, `ClientOnly.Retell`). What tells objects apart (an overridden method, `is`, `catch`, a record's equality,
+  JSON of a base class) is written for the types the class's own project has, and the script says which (`ClientScript.Kinds`). The project that serves the scripts sees every type: where
+  code in the browser names one that a script doesn't know, that class is translated again there, from its recorded C#, and that script is served instead. Static state is the
+  page's (`$B.$s`), whichever script reads it. Types that only server code uses don't count. What can't be translated with the app's types is an error at the type that's the reason.
+  An object made where nothing derives from its type doesn't say which it is; it's the type it's seen as (`$virtual` takes the first).
+- **A collection held as `object`** is the collection itself, which says its .NET type (`$seen`), as an object of the app's does: its text, its JSON (`$wheld`,
+  by the types held anywhere in the browser's code: `JsBoundary.AllHeld`) and type tests (`$isc`) go by that. One given as an interface says only that much ("\u0001"
+  before the name): what it's sent as is known, where its items can't be of a derived type, and nothing else.
 - **Framework types written again in C#** (`ClientFramework`): sorted collections, `LinkedList`, `PriorityQueue`, a seeded `Random`, `Lazy`, `Tuple`,
   `Version`, `ObservableCollection`... are classes in their .NET namespaces that the translator treats as the app's own. They join that second
   compilation only when an error names one, so a build that uses none pays nothing, and a member that isn't written is an error as any
@@ -705,7 +708,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 2,417 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 2,466 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

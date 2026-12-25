@@ -50,6 +50,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (!CanOwn || Underlying(type) is not INamedTypeSymbol t || IsTuple(t) || t.IsAnonymousType || !IsAppCode(t) || !IsDto(t) || Source(t).Length == 0) return null;
             var all = Tagged(t).SelectMany(Bases).ToList();
+            NoteKinds(t, Tagged(t), "Equals");
             var written = all.SelectMany(b => b.GetMembers("Equals")).OfType<IMethodSymbol>().Where(m => !m.IsStatic && m.Parameters.Length == 1 && Handwritten(m)).ToList();
             if (written.Count == 0) return null;
             // IEquatable<T>'s, else object's: what EqualityComparer<T>.Default calls.
@@ -326,7 +327,7 @@ namespace Blazor.AutoGen.Generator
             if (t is INamedTypeSymbol { TypeKind: TypeKind.Enum } e)
             {
                 if (EnumText(e) is { } named) return named;
-                why = $"'{e.Name}' has members of one value (or negative flags), which .NET names in a way JavaScript can't; cast it to int or use a switch";
+                why = $"'{e.Name}' has members of one value (or flags with a negative one), which .NET names in a way JavaScript can't; cast it to int or use a switch";
                 return "0";
             }
             if (IsNumeric(t) || IsWide(t)) return NumberText(t);
@@ -341,7 +342,7 @@ namespace Blazor.AutoGen.Generator
             }
             if (IsIndex(t)) return "$indexText";
             if (IsRange(t)) return "($r => $indexText($r.Start) + \"..\" + $indexText($r.End))";
-            if (TextDefault(t) is not null || Untyped(t) || IsDelegate(t) || IsBrowserType(t) || IsTask(t))
+            if (TextDefault(t) is not null || Untyped(t) && !(t is INamedTypeSymbol { TypeKind: TypeKind.Interface } faced && IsAppCode(faced) && CanOwn && Tagged(faced).Any(x => !x.IsAbstract)) || IsDelegate(t) || IsBrowserType(t) || IsTask(t))
             {
                 why = $"'{type.ToDisplayString()}' has no text form in JavaScript";
                 return "0";
@@ -353,7 +354,7 @@ namespace Blazor.AutoGen.Generator
             if (t is INamedTypeSymbol { IsAnonymousType: true } a)
                 return Written("{ ", a.GetMembers().OfType<IPropertySymbol>().Select(p => (p.Name + " = ", p.Type, Access(p))), " }", out why);
             // An object of a type others derive from (or an interface's) says which it is, and writes itself as that one does.
-            if (!exact && t is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface, IsAnonymousType: false } root && IsAppCode(root)) NoteKinds(root, Tagged(root), "ToString");
+            if (!exact && t is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface, IsAnonymousType: false } root && IsAppCode(root)) NoteKinds(root, Tagged(root), Bases(root).Any(b => b.IsRecord || b.GetMembers("ToString").Any(m => m.IsOverride)) ? "ToString" : ""); // (else its own name)
             if (!exact && CanOwn && t is INamedTypeSymbol { IsAnonymousType: false } family && IsAppCode(family) && (family.TypeKind == TypeKind.Interface || IsDto(family) && Below(family, _ => true)))
             {
                 var table = new List<string>();
@@ -649,7 +650,7 @@ namespace Blazor.AutoGen.Generator
             if (symbol.Name == "Equals" && symbol.Parameters.Length == 1 && symbol.Parameters[0].Type.SpecialType == SpecialType.System_Object && !IsNullable(type) && call.Argument is { } held && IsObject(TypeOf(held)) && (type.IsValueType || IsString(type) || RecordType(type)))
                 return "$oeq(" + (Held(type, _compilation.ObjectType) ? Box(Self(), type) : Self()) + ", " + Expr(held) + ")";
             if (symbol.Name == "ToString" && symbol.Parameters.Length == 0 && !IsException(type)
-                && (ByMembers(type) || Underlying(type)!.TypeKind == TypeKind.Enum || type is INamedTypeSymbol { TypeKind: TypeKind.Class } app && IsAppCode(app) && IsDto(app)))
+                && (ByMembers(type) || Underlying(type)!.TypeKind == TypeKind.Enum || type is INamedTypeSymbol { TypeKind: TypeKind.Class } app && IsAppCode(app) && IsDto(app) || Closed(type) is INamedTypeSymbol { TypeKind: TypeKind.Interface } face && IsAppCode(face)))
             {
                 var (write, why) = TextOf(type);
                 return write is null ? Error(call.Node, why!) : write + "(" + Self() + ")";

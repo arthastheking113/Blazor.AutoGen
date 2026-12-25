@@ -106,7 +106,7 @@ namespace Blazor.AutoGen.Generator
                 const c = { d: pattern({ dateStyle: "short" }), D: pattern({ dateStyle: "full" }), t: pattern({ timeStyle: "short" }), T: pattern({ timeStyle: "medium" }), M: pattern({ month: "long", day: "numeric" }), Y: pattern({ year: "numeric", month: "long" }),
                   months: year.map(m => name({ month: "long" }, on(m, 1))), gen: year.map(m => name({ month: "long", day: "numeric" }, on(m, 1))), mon: year.map(m => name({ month: "short" }, on(m, 1))), mgen: year.map(m => name({ month: "short", day: "numeric" }, on(m, 1))),
                   days: week.map(d => pick({ weekday: "long" }, on(8, 1 + d), "weekday")), day3: week.map(d => pick({ weekday: "short" }, on(8, 1 + d), "weekday")),
-                  am: clean(pick({ hour: "numeric", hour12: true }, on(2, 4, 4), "dayPeriod")), pm: clean(pick({ hour: "numeric", hour12: true }, on(2, 4, 16), "dayPeriod")) };
+                  era: clean(pick({ era: "short", year: "numeric" }, on(2, 4), "era")), am: clean(pick({ hour: "numeric", hour12: true }, on(2, 4, 4), "dayPeriod")), pm: clean(pick({ hour: "numeric", hour12: true }, on(2, 4, 16), "dayPeriod")) };
                 c.ds = /^[^dMy]*[dMy]+([^dMy]+)/.exec(c.d)?.[1].replace(/'/g, "") ?? "/"; c.ts = /[hH]([^hHm\s']+)m/.exec(c.T)?.[1] ?? ":";
                 return c;
               } catch (e) { return $dfi; }
@@ -119,7 +119,7 @@ namespace Blazor.AutoGen.Generator
               let out = "";
               for (let i = 0; i < f.length;) {
                 const l = f[i]; let n = 1; while (f[i + n] === l) n++;
-                if (what === 1 && /[hHmsfFtzK]/.test(l) || what === 2 && /[dMygzK/]/.test(l)) throw bad();
+                if (what === 1 && /[hHmsfFtzK:]/.test(l) || what === 2 && /[dMygzK/]/.test(l)) throw bad();
                 switch (l) {
                   case "d": out += n < 3 ? $pad2(d, n) : (n === 3 ? c.day3 : c.days)[$dow(n0)]; break;
                   case "M": out += n < 3 ? $pad2(mo, n) : (n === 3 ? dated ? c.mgen : c.mon : dated ? c.gen : c.months)[mo - 1]; break;
@@ -131,7 +131,7 @@ namespace Blazor.AutoGen.Generator
                   case "f": if (n > 7) throw bad(); out += frac.slice(0, n); break;
                   case "F": { if (n > 7) throw bad(); const t = frac.slice(0, n).replace(/0+$/, ""); if (t) out += t; else if (out.endsWith(".")) out = out.slice(0, -1); break; }
                   case "t": { const p = h < 12 ? c.am : c.pm; out += n === 1 ? p.slice(0, 1) : p; break; }
-                  case "g": out += "A.D."; break;
+                  case "g": out += c.era ?? "A.D."; break;
                   case "z": out += $offText(off(), n); break;
                   case "K": n = 1; out += x.o !== undefined ? $offText(x.o, 3) : x.k === 1 ? "Z" : x.k === 2 ? $offText($zoneOf(x.t, x.a), 3) : ""; break;
                   case ":": n = 1; out += c.ts; break;
@@ -176,19 +176,19 @@ namespace Blazor.AutoGen.Generator
               const num = (a, b) => { let n = 0; while (n < b && /\d/.test(s[at + n] ?? "")) n++; if (n < a) throw no(); at += n; return Number(s.slice(at - n, at)); };
               const lit = t => { if (s.substr(at, t.length) !== t) throw no(); at += t.length; };
               const word = (...lists) => { let best = -1, len = 0; for (const l of lists) l.forEach((w, i) => { if (w.length > len && s.substr(at, w.length).toLowerCase() === w.toLowerCase()) { best = i; len = w.length; } }); if (best < 0) throw no(); at += len; return best; };
-              const set = (old, v) => { if (old !== undefined && old !== v) throw no(); return v; };
+              const set = (old, v, l) => { if (old !== undefined && old !== v) throw type === "DateTime" ? new Error("DateTime pattern '" + l + "' appears more than once with different values.") : no(); return v; };
               for (let i = 0; i < f.length;) {
                 const l = f[i]; let n = 1; while (f[i + n] === l) n++;
                 switch (l) {
-                  case "d": if (n < 3) d = set(d, num(n, 2)); else week = set(week, word(n === 3 ? c.day3 : c.days)); break;
-                  case "M": named ||= n > 2; mo = set(mo, n < 3 ? num(n, 2) : word(...(n === 3 ? [c.mon, c.mgen] : [c.months, c.gen])) + 1); break;
-                  case "y": if (n < 3) { const v = num(n, 2); y = set(y, v + (v < 50 ? 2000 : 1900)); } else y = set(y, num(n, n)); break;
-                  case "h": h12 = set(h12, num(Math.min(n, 2), 2)); if (h12 > 12) throw no(); break;
-                  case "H": h = set(h, num(Math.min(n, 2), 2)); break;
-                  case "m": m = set(m, num(Math.min(n, 2), 2)); break;
-                  case "s": sec = set(sec, num(Math.min(n, 2), 2)); break;
+                  case "d": if (n < 3) d = set(d, num(n, 2), l); else week = set(week, word(n === 3 ? c.day3 : c.days), l); break;
+                  case "M": named ||= n > 2; mo = set(mo, n < 3 ? num(n, 2) : word(...(n === 3 ? [c.mon, c.mgen] : [c.months, c.gen])) + 1, l); break;
+                  case "y": if (n < 3) { const v = num(n, 2); y = set(y, v + (v < 50 ? 2000 : 1900), l); } else y = set(y, num(n, n), l); break;
+                  case "h": h12 = set(h12 ?? h, num(Math.min(n, 2), 2), l); if (h12 > 12) throw no(); break;
+                  case "H": h = set(h ?? h12, num(Math.min(n, 2), 2), l); break;
+                  case "m": m = set(m, num(Math.min(n, 2), 2), l); break;
+                  case "s": sec = set(sec, num(Math.min(n, 2), 2), l); break;
                   case "f": case "F": { const from = at; let k = 0; while (k < n && /\d/.test(s[at + k] ?? "")) k++; if (l === "f" && k < n) throw no(); at += k; frac = Number(s.slice(from, at).padEnd(7, "0").slice(0, 7)); if (l === "F" && !k && f[i - 1] === "." && s[at - 1] !== ".") { } break; }
-                  case "t": { if (n === 1) { const a = [c.am[0], c.pm[0]].indexOf(s[at]); if (a < 0) throw no(); at++; pm = set(pm, a); break; } pm = set(pm, word([c.am, c.pm])); break; }
+                  case "t": { if (n === 1) { const a = [c.am[0], c.pm[0]].indexOf(s[at]); if (a < 0) throw no(); at++; pm = set(pm, a, l); break; } pm = set(pm, word([c.am, c.pm]), l); break; }
                   case "z": case "K": {
                     if (l === "K") { n = 1; if (s[at] === "Z") { at++; z = true; off = 0; break; } if (!/[+-]/.test(s[at] ?? "")) break; }
                     const g = s[at++]; if (g !== "+" && g !== "-") throw no(); const hh = num(l === "K" || n > 1 ? 2 : 1, 2); let mm = 0; if (l === "K" || n > 2) { lit(":"); mm = num(2, 2); } if (hh > 14 || mm > 59) throw no(); off = (hh * 60 + mm) * (g === "-" ? -1 : 1); break;
@@ -203,12 +203,13 @@ namespace Blazor.AutoGen.Generator
                 }
                 i += n;
               }
-              if (at !== s.length) throw no(); if (h > 23 || m > 59 || sec > 59) throw out(); if (h !== undefined && h12 !== undefined && h % 12 !== h12 % 12) throw no();
-              if (h12 !== undefined && h === undefined) h = h12 % 12 + (pm ? 12 : 0); else if (pm !== undefined && h !== undefined && (h >= 12 ? 1 : 0) !== pm) throw no();
+              if (at !== s.length) throw no(); if (h > 23 || m > 59 || sec > 59) throw out(); if (h !== undefined && h12 !== undefined && h !== h12) throw no();
+              if (h12 !== undefined) h = h12 % 12 + (pm ? 12 : 0); else if (pm !== undefined && ((h ?? 0) >= 12 ? 1 : 0) !== pm) throw no();
               const time = BigInt((h ?? 0) * 3600 + (m ?? 0) * 60 + (sec ?? 0)) * $tk.s + BigInt(frac);
               // (A DateOnly's format may have a time, and a TimeOnly's a date, which .NET reads and leaves, but no offset, nor a TimeOnly's a month's name.)
               if (type !== "DateTime" && (off !== undefined || named && type === "TimeOnly")) throw new Error("String '" + s + "' contains parts which are not specific to the " + type + ".");
-              const today = y === undefined ? mo === undefined && d === undefined ? $ymd($dtDays($dtNow().t)) : [$ymd($dtDays($dtNow().t))[0], 1, 1] : [y, 1, 1];
+              // (Today where the offset is, when there's one.)
+              const now = $ymd($dtDays(off === undefined ? $dtNow().t : $utcNow().t + BigInt(off) * $tk.m)), today = y === undefined ? mo === undefined && d === undefined ? now : [now[0], 1, 1] : [y, 1, 1];
               let n; try { n = $days(y ?? today[0], mo ?? today[1], d ?? today[2]); } catch (e) { throw out(); }
               if (week !== undefined && $dow(n) !== week) throw type !== "DateTime" ? no() : new Error("String '" + s + "' was not recognized as a valid " + type + " because the day of week was incorrect.");
               return { time, days: n, t: BigInt(n) * $tk.d + time, off, z, u: whole === "u" || whole === "R" || whole === "r" };

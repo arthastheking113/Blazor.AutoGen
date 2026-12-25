@@ -178,6 +178,8 @@ namespace Blazor.AutoGen.Generator
                 ? Wrap(Expr(ma.Expression)) + ".tryTake(" + (m.Name == "TryPeek" ? "true" : "false") + ", " + (OutTarget(ArgumentSyntaxFor(operation, 0), inv) is { Length: > 0 } set ? m.Name == "TryPeek" && IsStructDto(m.ContainingType.TypeArguments[0]) ? "$x => (" + set.Substring(2) + ")(" + Copy(m.ContainingType.TypeArguments[0], "$x") + ")" : set.Substring(2) : "null") + ", " + Default(m.ContainingType.TypeArguments[0], inv) + ")"
                 : null;
 
+        private bool _cloneCast; // (int[])a.Clone(): the cast needn't ask what it is
+
         // Array.Copy(a, b, n), a.CopyTo(b, i), list.CopyTo(b), Array.Resize(ref a, n) and (T[])a.Clone(). Null for another method.
         private string? ArrayMove(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
         {
@@ -194,7 +196,12 @@ namespace Blazor.AutoGen.Generator
             var rank = Rank(receiver ?? given[0]);
             if (rank > 1 && m.Name == "Clone") return "(($g) => new $Grid($g.d, $g.a" + (copy is null ? ".slice()" : ".map(" + copy + ")") + "))(" + self + ")";
             if (m.Name == "Copy" && Rank(given[m.Parameters.Length == 3 ? 1 : 2]) != rank || rank > 1 && m.Name == "CopyTo") return Error(inv, "arrays of different dimensions aren't copied to each other: .NET throws a RankException");
-            if (m.Name == "Clone") return self + (copy is null ? ".slice()" : ".map(" + copy + ")");
+            if (m.Name == "Clone")
+            {
+                var made = self + (copy is null ? ".slice()" : ".map(" + copy + ")");
+                var told = inv.Expression is MemberAccessExpressionSyntax { Expression: var of } && !_cloneCast ? _model.GetTypeInfo(of, _ct).Type : null;
+                return told is IArrayTypeSymbol ? Box(made, told) : made;
+            }
             if (m.Name == "Resize") return "$resize(" + RefArgument(given[0], inv) + ", " + Expr(given[1]) + ", () => " + Wrap(Default(item, inv)) + ")";
             var args = given.Select(g => Expr(g) is var each && Rank(g) > 1 ? Wrap(each) + "?.a" : each).ToList();
             // from, its start, to, its start, how many (null: all)

@@ -18,6 +18,7 @@ namespace Blazor.AutoGen.Generator
         private string? _why;
         private readonly List<string?> _groups = new(); // in the order written: a name, or null
         private readonly List<int> _open = new();       // the groups this place is in
+        private readonly HashSet<int> _hollow = new();  // the groups that may match nothing
         private readonly HashSet<int> _sure = new();    // the groups that matched once this place is reached
 
         private JsRegex(string pattern, int options)
@@ -214,7 +215,7 @@ namespace Blazor.AutoGen.Generator
             if (behind && inner.Captures) return Refuse("a group within a lookbehind");
             if (wrap == "(?!" && inner.Captures) return Refuse("a group within a negative lookahead");
             if (look && wrap != "(?=") { _sure.Clear(); _sure.UnionWith(before); }
-            if (capture >= 0) { _open.Remove(capture); _sure.Add(capture); }
+            if (capture >= 0) { _open.Remove(capture); _sure.Add(capture); if (inner.Empty) _hollow.Add(capture); }
             return new Part { Code = wrap + inner.Code + ")", Empty = look || inner.Empty, Drops = inner.Drops, Captures = inner.Captures || capture >= 0, Assertion = look };
         }
 
@@ -256,7 +257,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (group < 0 || _open.Contains(group) || !_sure.Contains(group)) return Refuse("a reference to a group that may not have matched");
             if (_ignoreCase) return Refuse("a reference to a group where case is ignored");
-            return new Part { Code = "(?:\\" + (group + 1).ToString(CultureInfo.InvariantCulture) + ")", Empty = true };
+            return new Part { Code = "(?:\\" + (group + 1).ToString(CultureInfo.InvariantCulture) + ")", Empty = _hollow.Contains(group) };
         }
 
         // \d, \w, \s, \p{L} and their opposites, after the \, as a class's inside; null for another letter.

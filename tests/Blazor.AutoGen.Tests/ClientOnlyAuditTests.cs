@@ -956,16 +956,16 @@ public sealed class ClientOnlyAuditTests
         Assert.Contains(refused, r => r.Contains(reason));
     }
 
-    // A library's script tells apart the types its project knows. One of the app's is another: the method is translated again with it, which
-    // one with state can't be (there would be two of it). One that overrides nothing it calls is fine.
+    // A library's script tells apart the types its project knows. The app that serves it makes it again with its own; what can't be
+    // translated with those is an error, at the type that's the reason. A class only the server uses is no reason.
     [Theory]
-    [InlineData("D.Show(new Own())", "doesn't know 'Own', and what's given here may be one: its script would take it for another 'Solo'. (It's translated again here where it can be: not when it has static fields that change")]
-    [InlineData("D.Show(new Solo())", null)]
-    [InlineData("D.Show(new Plain())", null)]
-    public void A_librarys_script_with_state_isnt_given_types_it_doesnt_know(string call, string? reason)
+    [InlineData("D.Same(new Own())", "public class Own : Solo { public override bool Equals(object? o) => o is Own; public override int GetHashCode() => 1; }", "'Library' doesn't know 'Own', which its script would take for another type, and with it the class can't be translated: 'l.Distinct()': a type deriving from 'Solo' defines Equals")]
+    [InlineData("D.Same(new Solo())", "public class Own : Solo { public override bool Equals(object? o) => o is Own; public override int GetHashCode() => 1; }", null)]
+    [InlineData("D.Tx(new Own())", "public class Own : Solo { public override string Tx() => \"own\"; } public class Files : Solo { public override string Tx() => System.IO.File.ReadAllText(\"a\"); }", null)]
+    public void A_librarys_script_is_made_again_for_the_apps_types(string call, string types, string? reason)
     {
-        var (_, refused) = TwoProjects([Usings + "public class Solo { public string Id = \"i\"; public virtual string Tx() => \"solo\"; } [ClientOnly] public static partial class D { static int _n; public static string Show(Solo b) => b.Tx() + ++_n; public static string Id(Solo b) => b.Id; }"],
-            "public class Own : Solo { public override string Tx() => \"own\"; } public class Plain : Solo { } " + App("return " + call + ";"));
+        var (_, refused) = TwoProjects(["using System.Linq; " + Usings + "public class Solo { public virtual string Tx() => \"solo\"; } [ClientOnly] public static partial class D { static int _n; public static string Tx(Solo b) => b.Tx() + ++_n; public static string Same(Solo b) { var l = new List<Solo> { b, b }; return \"\" + l.Distinct().Count(); } }"],
+            types + App("return " + call + ";"));
         if (reason is null) Assert.Empty(refused);
         else Assert.Contains(refused, r => r.Contains(reason));
     }

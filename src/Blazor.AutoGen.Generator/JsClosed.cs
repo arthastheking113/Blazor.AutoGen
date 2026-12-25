@@ -220,6 +220,15 @@ namespace Blazor.AutoGen.Generator
                 var (value, unequal) = Equality(known);
                 return unequal is not null ? Error(inv, unequal) : "(($a, $b) => $b != null && " + (value is null ? "$qSame($a, $b)" : "(($k) => $k($a) === $k($b))(" + value + ")") + ")($self(" + Expr(of) + "), " + Expr(inv.ArgumentList.Arguments[0].Expression) + ")";
             }
+            // Of two objects of a class of the app's that has no Equals: whether they're the same one.
+            if (m is { Name: "Equals", IsStatic: false, Parameters.Length: 1, ContainingType.SpecialType: SpecialType.System_Object } && inv.Expression is MemberAccessExpressionSyntax { Expression: var one } && _model.GetTypeInfo(one, _ct).Type is { } its
+                && Closed(its) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAnonymousType: false } own && IsAppCode(own) && IsDto(own) && inv.ArgumentList.Arguments[0].Expression is var given)
+            {
+                if (IsNullLiteral(given)) return "($self(" + Expr(one) + "), false)";
+                var (value, unequal) = Equality(own);
+                if (unequal is not null) return Error(inv, unequal);
+                if (value is null && _model.GetTypeInfo(given, _ct).Type is { IsReferenceType: true }) return "$qSame($self(" + Expr(one) + "), " + Expr(given) + ")";
+            }
             if (m.Name != "Equals" || m.Parameters.Length != 2 || m.ContainingType.OriginalDefinition.ToDisplayString() != "System.Collections.Generic.EqualityComparer<T>"
                 || inv.Expression is not MemberAccessExpressionSyntax { Expression: var comparer } || _model.GetSymbolInfo(comparer, _ct).Symbol is not IPropertySymbol { Name: "Default" }) return null;
             var (key, why) = Equality(Underlying(Closed(m.ContainingType.TypeArguments[0]))!);

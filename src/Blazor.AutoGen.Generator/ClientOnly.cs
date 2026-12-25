@@ -33,6 +33,45 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
+        /// <summary>
+        /// The scripts of referenced projects' classes that must be made again here: a class is translated with the types its project
+        /// knows, and tells objects apart by those (<see cref="ClientScriptModel.Kinds"/>). Where a project here has others that code
+        /// in the browser names, it's translated once more from its recorded C#, in a compilation that has every project's (see ClientSources).
+        /// </summary>
+        public static RetoldModel Retell(Compilation compilation, CancellationToken ct)
+        {
+            var carried = compilation.SourceModule.ReferencedAssemblySymbols.Where(JsTranslator.IsAppAssembly).SelectMany(a => FromAssembly(a).Select(s => (Assembly: a, Script: s)))
+                .Where(x => x.Script.Kinds is { Length: > 0 }).ToList();
+            if (carried.Count == 0 || !carried.Any(x => JsTranslator.Stranger(compilation, x.Script.Kinds!, ct) is not null)) return new RetoldModel(default, default);
+            var scripts = new List<ClientScriptModel>();
+            var problems = new List<DiagnosticInfo>();
+            var all = ClientSources.With(compilation, Array.Empty<string>(), ct);
+            foreach (var merged in all) JsTranslator.IsWhole(merged);
+            foreach (var (assembly, script) in carried)
+            {
+                ct.ThrowIfCancellationRequested();
+                ClientOnlyModel? made = null;
+                INamedTypeSymbol? stranger = null;
+                foreach (var merged in all)
+                {
+                    if (JsTranslator.ScriptClass(merged, script.Name) is not { } type || JsTranslator.Stranger(merged, script.Kinds!, ct) is not { } found) continue;
+                    stranger ??= found;
+                    var again = Read(type, merged, ct);
+                    if (made is null || again.Script is not null) made = again;
+                    if (made.Script is not null) break;
+                }
+                if (stranger is null) continue;
+                if (made?.Script is { } better) { scripts.Add(new ClientScriptModel(script.Name, better)); continue; }
+                var why = made?.Diagnostics.FirstOrDefault(d => d.Id == Diagnostics.NotTranslatable.Id);
+                var here = compilation.Assembly.GetTypeByMetadataName(JsTranslator.MetadataName(stranger));
+                problems.Add(new DiagnosticInfo(Diagnostics.NotTranslatable.Id, here is null ? null : LocationInfo.From(here), new EquatableArray<string>(new[]
+                {
+                    script.Name, $"'{assembly.Name}' doesn't know '{stranger.ToDisplayString()}', which its script would take for another type, and with it the class can't be translated: " + (why is null ? "its code isn't recorded" : "'" + why.Arguments.First() + "': " + why.Arguments.ElementAt(1)), "",
+                })));
+            }
+            return new RetoldModel(new EquatableArray<ClientScriptModel>(scripts), new EquatableArray<DiagnosticInfo>(problems));
+        }
+
         private static ClientOnlyModel ReadClass(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
         {
             var diagnostics = new List<DiagnosticInfo>();
@@ -683,7 +722,7 @@ namespace Blazor.AutoGen.Generator
             // (ArraySortHelper<T>: insertion sort up to 16, else quicksort by a median of three, else heapsort.)
             // (double and float without a comparer: .NET first moves the NaNs to the front, swapping, then sorts the rest,
             // which orders 0 and -0 its own way.)
-            "const $sort = (l, compare, type, array, nans) => {\n" +
+            "const $sort = (l, compare, type, array, nans, from = 0, count = l.length) => {\n" +
             "  const wrong = () => new Error(\"Unable to sort because the IComparer.Compare() method returns inconsistent results. Either a value does not compare equal to itself, or one value repeatedly compared to another value yields different results. IComparer: 'System.Comparison`1[\" + type + \"]'.\");\n" +
             "  const c = (a, b) => { try { return compare(a, b); } catch (e) { throw e?.message === \"Index was outside the bounds of the array.\" ? wrong() : new Error(\"Failed to compare two elements in the array.\"); } };\n" +
             "  const swap = (i, j) => { const t = l[i]; l[i] = l[j]; l[j] = t; }, order = (i, j) => { if (c(l[i], l[j]) > 0) swap(i, j); };\n" +
@@ -717,11 +756,13 @@ namespace Blazor.AutoGen.Generator
             "      n = a - o;\n" +
             "    }\n" +
             "  };\n" +
-            "  let o = 0;\n" +
-            "  if (nans && l.length > 1) for (let i = 0; i < l.length; i++) if (l[i] !== l[i]) swap(o++, i);\n" +
-            "  intro(o, l.length - o, 2 * (32 - Math.clz32(l.length - o)));\n" +
+            "  let o = from; const end = from + count;\n" +
+            "  if (nans && count > 1) for (let i = from; i < end; i++) if (l[i] !== l[i]) swap(o++, i);\n" +
+            "  intro(o, end - o, 2 * (32 - Math.clz32(end - o)));\n" +
             "  if (!array) $bump(l); // (an array has no version: a foreach over it carries on)\n" +
             "};\n" +
+            "const $grows = (l, clears) => { if ($ver in l) return l; throw $ex(\"NotSupportedException\", new Error(clears ? \"Collection is read-only.\" : \"Collection was of a fixed size.\")); };\n" +
+            "const $sortPart = (l, i, n, compare, nans) => { $rangeArgs(l, i, n); if (n > 1) $sort(l, compare, undefined, true, nans, i, n); $bump(l); };\n" +
             "const $insert = (l, i, x) => { if (!(i <= l.length && i >= 0)) throw new Error(\"Index must be within the bounds of the List. (Parameter 'index')\"); $bump(l).splice(i, 0, x); };\n" +
             "const $cap = n => { if (n < 0) throw new Error(\"Non-negative number required. (Parameter 'capacity')\"); };\n" +
             "const $hashCap = n => ($cap(n), n);\n" +
@@ -871,7 +912,7 @@ namespace Blazor.AutoGen.Generator
             "};\n" +
             // A [Flags] enum's value as .NET writes it: its name, or its flags' names from the largest down, written smallest first; a
             // number when they don't make it up.
-            "const $flags = (v, ns, vs) => { let i = vs.indexOf(v); if (i >= 0) return ns[i]; let r = v; const out = []; for (i = vs.length - 1; i >= 0 && r; i--) if (vs[i] && (r & vs[i]) === vs[i]) { r -= vs[i]; out.unshift(ns[i]); } return r || !out.length ? $numI(v) : out.join(\", \"); };\n" +
+            "const $flags = (v, ns, vs) => { let i = vs.indexOf(v); if (i >= 0) return ns[i]; let r = v; const out = []; for (i = vs.length - 1; i >= 0 && r; i--) if (vs[i] && (typeof r === \"bigint\" ? r & vs[i] : (r & vs[i]) >>> 0) === vs[i]) { r -= vs[i]; out.unshift(ns[i]); } return r || !out.length ? $numI(v) : out.join(\", \"); };\n" +
             // .NET's sizes for a set's slots (HashHelpers.GetPrime), which decide when copying a set keeps its gaps.
             "const $prime = n => { for (const p of [3,7,11,17,23,29,37,47,59,71,89,107,131,163,197,239,293,353,431,521,631,761,919,1103,1327,1597,1931,2333,2801,3371,4049,4861,5839,7013,8419,10103,12143,14591,17519,21023,25229,30293,36353,43627,52361,62851,75431,90523,108631,130363,156437,187751,225307,270371,324449,389357,467237,560689,672827,807403,968897,1162687,1395263,1674319,2009191,2411033,2893249,3471899,4166287,4999559,5999471,7199369]) if (p >= n) return p; for (let i = n | 1; ; i += 2) if ((i - 1) % 101) { let ok = true; for (let j = 3; j * j <= i; j += 2) if (i % j === 0) { ok = false; break; } if (ok) return i; } };\n" +
             // Values .NET compares by their members (records, structs, tuples, anonymous types): $keyed's function, made once for
@@ -1165,17 +1206,18 @@ namespace Blazor.AutoGen.Generator
             "  const a = [...ps];\n" +
             "  if (a.some(p => p == null)) throw new Error(\"The tasks argument included a null value. (Parameter 'tasks')\");\n" +
             // All finished: a finished task, failed with the first failure in the tasks' order when one failed.
-            "  const all = () => a.flatMap(p => $state(p).e ?? []);\n" +
+            // (A failure wins over a cancellation: the task is failed then, not cancelled.)
+            "  const end = l => { const bad = l.filter(p => $state(p).e), f = bad.filter(p => $status(p) === 7); return bad[0] && { d: 1, e: (f[0] ? f : bad.slice(0, 1)).flatMap(p => $state(p).e), f: !!f[0] }; };\n" +
             "  if (a.every(p => $state(p).d)) {\n" +
-            "    const e = all(), v = a.map(p => $state(p).v);\n" +
-            "    return e.length ? $settle(Promise.reject(e[0]), { d: 1, e }) : $finish(Promise.resolve(v), v);\n" +
+            "    const s = end(a), v = a.map(p => $state(p).v);\n" +
+            "    return s ? $settle(Promise.reject(s.e[0]), s) : $finish(Promise.resolve(v), v);\n" +
             "  }\n" +
             "  const s = {};\n" +
             "  return $settle(new Promise((ok, fail) => {\n" +
-            "    const out = new Array(a.length); let left = a.length, first = -1, failure;\n" +
+            "    const out = new Array(a.length); let left = a.length; const bad = [];\n" +
             "    if (left === 0) { ok(out); return; }\n" +
-            "    a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, e => { if (first < 0 || byIndex && i < first) { first = i; failure = e; } })\n" +
-            "      .then(() => { if (--left === 0) { s.d = 1; if (first >= 0) { s.e = [failure, ...all().filter(e => e !== failure)]; fail(failure); } else ok(s.v = out); } }));\n" +
+            "    a.forEach((p, i) => Promise.resolve(p).then(v => { out[i] = v; }, () => bad.push(p))\n" +
+            "      .then(() => { if (--left === 0) { s.d = 1; if (bad[0]) fail(Object.assign(s, end(byIndex ? a : bad)).e[0]); else ok(s.v = out); } }));\n" +
             "  }), s);\n" +
             "};\n" +
             Numbers + "\n" + ClientWide.Script + "\n" + ClientDates.Script;

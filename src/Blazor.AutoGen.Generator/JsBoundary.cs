@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Blazor.AutoGen.Generator
@@ -10,118 +11,130 @@ namespace Blazor.AutoGen.Generator
     /// <summary>
     /// A [ClientOnly] class of another project was translated there, with the types that project knows. Its script tells
     /// objects apart by those: given one of a type it never heard of, it would take it for another. So a script says which
-    /// types it tells apart (<c>ClientScript.Kinds</c>), and a method that may be given another is translated again where it's called,
-    /// from its recorded code (see ClientSources), with that project's types.
+    /// types it tells apart (<c>ClientScript.Kinds</c>), and the project that serves the scripts, which sees every type, makes
+    /// again those that don't know one (<see cref="ClientOnly.Retell"/>). A class's static state is the page's, whichever script reads it.
     /// </summary>
     internal sealed partial class JsTranslator
     {
         // "Ns.Shape", tab, a member (or nothing), tab, the types it knows of it: what tells them apart, a member's calls only where
-        // one overrides it. ">Ns.Class": a [ClientOnly] class it calls, which may tell others apart.
+        // one overrides it.
         private readonly SortedSet<string> _kinds = new(StringComparer.Ordinal);
-        private Dictionary<string, string?>? _kindsOf;
 
-        private void NoteKinds(INamedTypeSymbol family, IEnumerable<INamedTypeSymbol> known, string member = "")
+        // The types whose values are written as JSON while held as object.
+        private const string HeldKind = "object";
+
+        private bool NoteKinds(INamedTypeSymbol family, IEnumerable<INamedTypeSymbol> known, string member = "")
         {
-            if (family.IsSealed || family.IsValueType || family.TypeKind is not (TypeKind.Class or TypeKind.Interface) || !IsAppCode(family)) return;
-            _kinds.Add(Tag((INamedTypeSymbol)Closed(family)) + "\t" + member + "\t" + string.Join("\t", known.Where(t => !t.IsAbstract).Select(Tag).OrderBy(t => t, StringComparer.Ordinal)));
+            if (family.IsSealed || family.IsValueType || family.TypeKind is not (TypeKind.Class or TypeKind.Interface) || !IsAppCode(family) && !IsException(family)) return true;
+            _kinds.Add(Tag((INamedTypeSymbol)Closed(family)) + "\t" + member + "\t" + string.Join("\t", known.Where(t => !t.IsAbstract).Select(Tag).Distinct().OrderBy(t => t, StringComparer.Ordinal)));
+            return true;
         }
 
-        // The function to call instead when what's given to a method of another project's [ClientOnly] class may be of a type its script
-        // doesn't know: that method, translated here. "undefined" when reported; null when its script is right.
-        private string? Strange(IMethodSymbol method, SyntaxNode node)
+        // Whether a type of a library's is for the projects that reference it to implement, or derive from: none does here.
+        private bool ForOthers(INamedTypeSymbol family)
         {
-            var type = method.ContainingType;
-            if (SymbolEqualityComparer.Default.Equals(type, _class)) return null;
-            _kinds.Add(">" + ScriptName(type));
-            // (Its code is here only when it's translated again with what other projects recorded.)
-            var recorded = Source(type).FirstOrDefault()?.SyntaxTree is { } tree ? ClientSources.ProjectOf(tree) : null;
-            if (Source(type).Length > 0 && recorded is null) return null;
-            var told = new List<string[]>();
-            var classes = new HashSet<string>(StringComparer.Ordinal);
-            void Read(string name)
+            if (InWhole() is not null) return !family.AllInterfaces.Append(family).Any(IsRemoteInterface); // (nor does code of the browser anywhere)
+            // (In an app there's no one else: an interface that nothing implements is a service that isn't marked [Remote].)
+            if (_compilation.Options.OutputKind != OutputKind.DynamicallyLinkedLibrary || family.AllInterfaces.Append(family).Any(IsRemoteInterface)) return false;
+            for (var t = family; t is not null; t = t.ContainingType) if (t.DeclaredAccessibility != Accessibility.Public) return false;
+            // (Something of a project referenced here does: what that makes of it is known where its code is here too.)
+            if (AppTypes().Any(t => !t.IsAbstract && !SymbolEqualityComparer.Default.Equals(t.ContainingAssembly, _compilation.Assembly)
+                && Bases(t).Skip(1).Concat(t.AllInterfaces).Any(b => SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, family.OriginalDefinition)))) return false;
+            NoteKinds(family, Enumerable.Empty<INamedTypeSymbol>());
+            return true;
+        }
+
+        /// <summary>A type here that a script which tells apart what these say (see NoteKinds) doesn't know; null when there's none.</summary>
+        public static INamedTypeSymbol? Stranger(Compilation compilation, string kinds, CancellationToken ct)
+        {
+            var t = new JsTranslator(compilation, ct);
+            var whole = t.InWhole() is not null;
+            var told = kinds.Split('\n').Select(l => l.Split('\t')).ToList();
+            if (told.FirstOrDefault(k => k[0] == HeldKind) is { } sent)
             {
-                if (!classes.Add(name) || !KindsOf().TryGetValue(name, out var kinds) || kinds is null) return;
-                foreach (var line in kinds.Split('\n'))
-                    if (line.StartsWith(">", StringComparison.Ordinal)) Read(line.Substring(1));
-                    else if (line.Length > 0) told.Add(line.Split('\t'));
+                // (Before the projects' code is here, any type may be.)
+                if (!whole) return Anyone();
+                foreach (var held in t.AllHeld()) t.NoteHeld(held);
+                if (t._boxed.Where(b => !sent.Skip(2).Contains(b.Key)).Select(b => b.Value).ToList() is { Count: > 0 } more) return more.OfType<INamedTypeSymbol>().FirstOrDefault(IsAppCode) ?? Anyone();
             }
-            Read(ScriptName(type));
-            if (told.Count == 0) return null;
-            foreach (var given in Given(method, node))
-                foreach (var one in Reachable(given.Type, given.Exact))
-                {
-                    var tag = Tag(one);
-                    var bases = Bases(one).Concat(one.AllInterfaces).Select(b => (Type: b, Tag: Tag(b))).ToList();
-                    foreach (var kind in told)
-                    {
-                        if (kind.Skip(2).Contains(tag) || !bases.Any(b => b.Tag == kind[0])) continue;
-                        // (One that has the member of a type it knows is as good as that one, where it's called without asking.)
-                        if (kind[1].Length > 0 && one.IsReferenceType && !Bases(one).TakeWhile(b => !kind.Skip(2).Contains(Tag(b)) && Tag(b) != kind[0]).Any(b => b.IsRecord || b.GetMembers(kind[1]).Any(m => m.IsOverride))) continue;
-                        if (recorded is not null && !Keeps(type)) return OwnMethod(method.ReducedFrom is null ? method : method.GetConstructedReducedFrom() ?? method.ReducedFrom, node) ?? "undefined";
-                        return Error(node, $"'{type.Name}' is translated with its own project, '{recorded ?? type.ContainingAssembly.Name}', which doesn't know '{one.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat)}', and what's given here may be one: its script would take it for another '{ShortTag(kind[0])}'. (It's translated again here where it can be: not when it has static fields that change, which would be two then, nor without its recorded code.) Move '{type.Name}' to this project, or '{one.Name}' to that one, or give '{method.Name}' values it needs instead");
-                    }
-                }
+            var families = told.ToLookup(k => k[0], StringComparer.Ordinal);
+            var open = new HashSet<string>(told.Select(k => k[0].Split('[')[0]), StringComparer.Ordinal);
+            foreach (var type in t.AppTypes().Where(x => !x.IsAbstract))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!Open(type)) { if (Unknown(type)) return type; }
+                else if (Bases(type).Skip(1).Concat(type.AllInterfaces).Any(b => open.Contains(MetadataName(b.OriginalDefinition))) && (!whole || t.Made(type).Any(Unknown))) return type;
+            }
             return null;
-        }
 
-        // Whether a class (or one nested in it) has state, which a second translation of its methods wouldn't share.
-        private bool Keeps(INamedTypeSymbol type) => type.GetMembers().Any(m => IsStaticValue(m) && m is not (IFieldSymbol { IsReadOnly: true } or IPropertySymbol { SetMethod: null }) || m is INamedTypeSymbol { IsStatic: true } nested && Keeps(nested));
+            INamedTypeSymbol? Anyone() => t.AppTypes().FirstOrDefault() ?? AllTypes(compilation.Assembly.GlobalNamespace).FirstOrDefault();
 
-        private static string ShortTag(string tag) => tag.Split('[')[0].Split('`')[0].Split('.', '+').Last();
-
-        private Dictionary<string, string?> KindsOf()
-        {
-            if (_kindsOf is null)
+            bool Unknown(INamedTypeSymbol one)
             {
-                _kindsOf = new(StringComparer.Ordinal);
-                foreach (var assembly in (ClientSources.Original(_compilation) ?? _compilation).SourceModule.ReferencedAssemblySymbols.Where(IsAppAssembly))
-                    foreach (var script in ClientOnly.FromAssembly(assembly)) _kindsOf[script.Name] = script.Kinds;
+                var tag = t.Tag(one);
+                return Bases(one).Skip(1).Concat(one.AllInterfaces).Any(b => families[t.Tag(b)].Any(kind => !kind.Skip(2).Contains(tag)
+                    // (One that has the member of a type it knows is as good as that one, where it's called without asking.)
+                    && (kind[1].Length == 0 || !one.IsReferenceType || Bases(one).TakeWhile(x => !kind.Skip(2).Contains(t.Tag(x)) && t.Tag(x) != kind[0]).Any(x => x.IsRecord || x.GetMembers(kind[1]).Any(m => m.IsOverride)))));
             }
-            return _kindsOf;
         }
 
-        // The types of what a call gives, as the arguments are written (new Circle() is no other shape); a method passed around is
-        // given what its parameters say.
-        private IEnumerable<(ITypeSymbol Type, bool Exact)> Given(IMethodSymbol method, SyntaxNode node)
+        // The compilations that have the code of every project here.
+        private static readonly ConditionalWeakTable<Compilation, object> WholeApps = new();
+
+        /// <summary>Says that a compilation has every project's code: it's the app, all of it.</summary>
+        public static void IsWhole(Compilation compilation) => WholeApps.GetValue(compilation, _ => new object());
+
+        private HashSet<string>? InWhole() => WholeApps.TryGetValue(_compilation, out _) || ClientSources.Original(_compilation) is { } original && WholeApps.TryGetValue(original, out _) ? InTheBrowser() : null;
+
+        private static readonly ConditionalWeakTable<Compilation, HashSet<string>> InReach = new();
+
+        // The types of this compilation that code in the browser names, whose objects may be there.
+        private HashSet<string> InTheBrowser()
         {
-            if (node is not InvocationExpressionSyntax call) return method.Parameters.Select(p => (p.Type, false));
-            var given = call.ArgumentList.Arguments.Select(a => a.Expression).ToList();
-            if (method.ReducedFrom is not null && call.Expression is MemberAccessExpressionSyntax { Expression: var on }) given.Add(on);
-            var types = given.Select(e => (Info: _model.GetTypeInfo(e, _ct), Exact: e is BaseObjectCreationExpressionSyntax))
-                .Select(t => (Type: t.Info.Type is { TypeKind: not TypeKind.Error } own ? own : t.Info.ConvertedType, t.Exact)).Where(t => t.Type is not null).Select(t => (t.Type!, t.Exact)).ToList();
-            return given.Count > types.Count || method.ReducedFrom is not null && call.Expression is not MemberAccessExpressionSyntax ? types.Concat((method.ReducedFrom ?? method).Parameters.Select(p => (p.Type, false))) : types;
+            return InReach.GetValue(_compilation, _ => new HashSet<string>(InBrowser().Select(n => Model(n.SyntaxTree).GetDeclaredSymbol(n, _ct)).OfType<INamedTypeSymbol>().SelectMany(AndNested).Select(MetadataName), StringComparer.Ordinal));
+
+            static IEnumerable<INamedTypeSymbol> AndNested(INamedTypeSymbol t) => t.GetTypeMembers().SelectMany(AndNested).Append(t);
         }
 
-        // The app's types whose objects a value may be, or hold.
-        private IEnumerable<INamedTypeSymbol> Reachable(ITypeSymbol from, bool exact)
+        /// <summary>The class a script is of, by the name it has there; null when its code isn't here.</summary>
+        public static INamedTypeSymbol? ScriptClass(Compilation compilation, string script) =>
+            compilation.Assembly.GetTypeByMetadataName(script) is { } type && type.DeclaringSyntaxReferences.Length > 0 && IsClientOnly(type) ? type : null;
+
+        private static readonly ConditionalWeakTable<Compilation, List<ITypeSymbol>> HeldAnywhere = new();
+
+        // What's held as object anywhere may come here: what's translated knows those types.
+        private void AskHeld()
         {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var found = new List<INamedTypeSymbol>();
-            var next = new Stack<ITypeSymbol>(new[] { from });
-            while (next.Count > 0 && seen.Count < 2000)
+            if (!_askedHeld)
             {
-                var t = Closed(next.Pop());
-                if (t is IArrayTypeSymbol array) { next.Push(array.ElementType); continue; }
-                if (IsObject(t))
+                _askedHeld = true;
+                foreach (var held in HeldAnywhere.GetValue(_compilation, _ => AllHeld())) NoteHeld(held);
+            }
+            _kinds.Add(HeldKind + "\t\t" + string.Join("\t", _boxed.Keys.OrderBy(k => k, StringComparer.Ordinal)));
+        }
+
+        // The app's types whose values code in the browser holds as object somewhere.
+        private List<ITypeSymbol> AllHeld()
+        {
+            var found = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            foreach (var node in InBrowser())
+            {
+                var model = Model(node.SyntaxTree);
+                foreach (var e in node.DescendantNodes().OfType<ExpressionSyntax>())
                 {
-                    if (!seen.Add("object")) continue;
-                    _askedHeld = true;
-                    foreach (var held in _boxed.Values) next.Push(held);
-                    continue;
-                }
-                if (t is not INamedTypeSymbol n || n.TypeKind is TypeKind.Enum or TypeKind.Error || n.IsAnonymousType && !seen.Add(n.ToDisplayString()) || !n.IsAnonymousType && !seen.Add(OfTypes(n))) continue;
-                foreach (var of in n.TypeArguments) next.Push(of);
-                if (!IsAppCode(n) && !n.IsAnonymousType) continue;
-                if (!n.IsAnonymousType && !IsDto(n) && n.TypeKind != TypeKind.Interface) continue;
-                foreach (var one in n.IsAnonymousType ? new List<INamedTypeSymbol> { n } : exact && SymbolEqualityComparer.Default.Equals(n, Closed(from)) ? new List<INamedTypeSymbol> { n } : Tagged(n))
-                {
-                    if (!one.IsAnonymousType && !one.IsAbstract && one.TypeKind != TypeKind.Interface) found.Add(one);
-                    foreach (var m in Bases(one).SelectMany(b => b.GetMembers()).Where(m => !m.IsStatic))
-                        if (m is IFieldSymbol f) next.Push(f.Type);
-                        else if (m is IPropertySymbol { Parameters.Length: 0 } p) next.Push(p.Type);
+                    _ct.ThrowIfCancellationRequested();
+                    var info = model.GetTypeInfo(e, _ct);
+                    if (info.Type is null || info.ConvertedType is null || SymbolEqualityComparer.Default.Equals(info.Type, info.ConvertedType)) continue;
+                    if (IsObject(info.ConvertedType)) Note(info.Type);
+                    else if (info.ConvertedType is INamedTypeSymbol { IsGenericType: true } to && to.TypeArguments.Any(IsObject) && info.Type is INamedTypeSymbol from) foreach (var t in from.TypeArguments) Note(t);
                 }
             }
-            return found;
+            return found.ToList();
+
+            void Note(ITypeSymbol t)
+            {
+                if (Underlying(t) is { } n && !Open(n) && (Gathers(n) || n is INamedTypeSymbol app && (IsAppCode(app) || app.IsAnonymousType))) found.Add(n);
+            }
         }
     }
 }
