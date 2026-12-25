@@ -39,6 +39,8 @@ namespace Blazor.AutoGen.Generator
             // An object's field: the object held, as C# takes the field's address once. (In a struct: what's in the struct's place.)
             if (e is MemberAccessExpressionSyntax inside && _model.GetSymbolInfo(e, _ct).Symbol is IFieldSymbol { ContainingType.IsValueType: true } part && IsOwnField(part))
                 return "(($h) => (" + Accessors("$h()" + SlotAccess(part)) + "))(" + Place(inside.Expression) + ")";
+            if (e is MemberAccessExpressionSyntax ofTuple && _model.GetSymbolInfo(e, _ct).Symbol is IFieldSymbol { ContainingType.IsTupleType: true } item)
+                return "(($h) => (" + Accessors("$h()." + ItemName(item)) + "))(" + Place(ofTuple.Expression) + ")";
             if (e is IdentifierNameSyntax or MemberAccessExpressionSyntax && _model.GetSymbolInfo(e, _ct).Symbol is IFieldSymbol field && IsOwnField(field))
                 return "(($h) => (" + Accessors("$h" + SlotAccess(field)) + "))(" + (e is MemberAccessExpressionSyntax through ? "$self(" + Expr(through.Expression) + ")" : _self ?? "$this") + ")";
             if (e is not null && _model.GetSymbolInfo(e, _ct).Symbol is IFieldSymbol { IsStatic: true, IsConst: false } shared && IsAppCode(shared.ContainingType)) return Accessors(StaticField(shared, e));
@@ -74,7 +76,7 @@ namespace Blazor.AutoGen.Generator
                         values.AddRange(items.Expressions);
                         continue;
                     }
-                    if (p.Type is IArrayTypeSymbol) return Error(inv, "string.Format with an array of values isn't supported; pass them one by one, or write $\"...\"");
+                    if (p.Type is IArrayTypeSymbol || Written(a) is { } many && _model.GetTypeInfo(many, _ct).Type is IArrayTypeSymbol) return Error(inv, "string.Format with an array of values isn't supported; pass them one by one, or write $\"...\"");
                     if (Written(a) is { } value) values.Add(value);
                 }
                 else if (a.ArgumentKind != ArgumentKind.DefaultValue) values.AddRange(inv.ArgumentList.Arguments.Skip(p.Ordinal).Select(x => x.Expression));
@@ -155,7 +157,7 @@ namespace Blazor.AutoGen.Generator
                 ("ToString", 2) => ".sub(" + args[0] + ", " + args[1] + ")",
                 _ => null,
             };
-            if (code is null) return Error(inv, $"StringBuilder.{m.Name} with these arguments isn't supported");
+            if (code is null) return Error(inv, $"StringBuilder.{m.Name} with these arguments isn't supported" + (m.Name == "AppendJoin" ? "; write Append(string.Join(separator, ...))" : ""));
             return code.Contains("{s}") ? "(($b) => $b" + code.Replace("{s}", "$b.s") + ")(" + self + ")" : self + code;
         }
 

@@ -87,6 +87,14 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
         var script = BlazorAutoGenScripts.Script + "\nBlazorAutoGen.Test = BlazorAutoGen['TestClient.ParamsCollections'];";
         if (await Task.Run(() => ClientOnlyTests.InNode(script, "Test")) is { } result) Assert.Equal(ParamsCollections.Run(), result);
     }
+
+    // C# 14's partial constructors and events, operators that change their object, and 'field'.
+    [Fact]
+    public async Task New_members_run_as_in_dotnet()
+    {
+        var script = BlazorAutoGenScripts.Script + "\nBlazorAutoGen.Test = BlazorAutoGen['TestClient.NewMembers'];";
+        if (await Task.Run(() => ClientOnlyTests.InNode(script, "Test")) is { } result) Assert.Equal(NewMembers.Run(), result);
+    }
 #endif
 
     // The requests in the order they came, but for those made at once (Task.WhenAll), which come in any order: neighbors to one

@@ -69,7 +69,7 @@ namespace Blazor.AutoGen.Generator
             var add = a.IsKind(SyntaxKind.AddAssignmentExpression);
             var how = add ? "$both" : "$less";
             var left = UnwrapParens(a.Left);
-            var self = e.IsStatic ? null : left is MemberAccessExpressionSyntax { Expression: var of } ? of is BaseExpressionSyntax ? _self : Wrap(Expr(of)) : _self;
+            var self = e.IsStatic ? null : left is MemberBindingExpressionSyntax ? _binding : left is MemberAccessExpressionSyntax { Expression: var of } ? of is BaseExpressionSyntax ? _self : Wrap(Expr(of)) : _self;
             if (!e.IsStatic && self is null) return Error(a, $"'{e.Name}' has no receiver");
             var handler = Value(a.Right);
             string Put(IEventSymbol own, string o, string h) => own.IsStatic ? EventPlace(own, null, a) + " = " + how + "(" + EventPlace(own, null, a) + ", " + h + ")"

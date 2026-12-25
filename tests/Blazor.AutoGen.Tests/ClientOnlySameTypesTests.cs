@@ -4642,4 +4642,59 @@ public sealed partial class ClientOnlySameTests
         public static string Run() => D<Fr>(4);
         """)]
     public void GenericInClass12_run_as_in_dotnet(string name, string body) => SameElsewhere(name, GenericInClass12Types, body);
+
+    // The thirteenth audit's: static properties of generic types, named tuples' arrays, a struct's 'with', a span's structs, spreads.
+    private const string Audited13Types = """
+        public readonly record struct Maybe<T>(bool Has, T? V) { public static Maybe<T> None => default; public static Maybe<T> Of(T? v) => v is null ? None : new(true, v); public static string Nm => typeof(T).Name; }
+        public static class G { public static Maybe<T> First<T>(List<T> l) => l.Count > 0 ? new(true, l[0]) : Maybe<T>.None; public static string N<T>() => Maybe<T>.Nm; public static int Cnt<T>() where T : struct, Enum => Vals<T>.All.Length; public static bool Eq<T>(T a, T b) => Cp<T>.C.Equals(a, b); public static T Two<T>() where T : System.Numerics.INumber<T> => Num<T>.Two; }
+        public class Vals<T> where T : struct, Enum { public static T[] All => Enum.GetValues<T>(); public static string Names { get { return string.Join("|", Enum.GetNames<T>()); } } }
+        public class Cp<T> { public static EqualityComparer<T> C => EqualityComparer<T>.Default; }
+        public class Num<T> where T : System.Numerics.INumber<T> { public static T Two => T.One + T.One; }
+        public class Opt<T> { public T? V { get; init; } public static Opt<T> Empty => new() { V = default }; public Opt<T> Or(bool b) => b ? this : Empty; public static int Ct { get; set; } }
+        public enum Co { Red, Blue }
+        public class Pt { public (string Name, int Q)[] R { get; set; } = new (string, int)[1]; public (string Name, int Q)[] Get() { return new[] { ("g", 3) }; } }
+        public class W<T> { public required T R { get; set; } }
+        public struct Mx { int _c; public int C { get => _c; set => _c = Math.Max(0, value); } public int D { get; set; } }
+        public struct Pn { public int X; public Pn(int x) { X = x; } public void Inc() { X++; } }
+        public struct En : IEnumerable<int> { public IEnumerator<int> GetEnumerator() { yield return 1; yield return 2; } System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        """;
+
+    [Theory]
+    [InlineData("opt", """
+        L("" + (new Opt<int> { V = 3 }.Or(false).V) + new Opt<string> { V = "q" }.Or(false).V + new Opt<int> { V = 3 }.Or(true).V); Opt<int>.Ct++; L("" + Opt<int>.Ct + Opt<string>.Ct);
+        """)]
+    [InlineData("none", """
+        L(G.First([1]) + ""); L(G.First(new List<string>()).Has + ""); L("" + Maybe<string>.Of(null).Has + Maybe<int>.Of(3).V); L(G.N<int>() + G.N<string>());
+        """)]
+    [InlineData("vals", """
+        L("" + G.Cnt<Co>() + Vals<Co>.Names); L("" + G.Two<int>() + G.Two<double>());
+        """)]
+    [InlineData("tup", """
+        (string N, int Q)[] a = new[] { ("a", 1) }; (string N, int Q)[] b = new List<int> { 1 }.Select(x => ("k", x)).ToArray(); L(a[0].N + b[0].Q); var p = new Pt { R = new[] { ("z", 2) } }; L(p.R[0].Name + p.Get()[0].Name); p.R = new[] { ("y", 2) }; L(p.R[0].Name); a = a.Select(x => (x.N, x.Q + 1)).ToArray(); L("" + a[0].Q); L("" + new Pt().R[0].Q);
+        """)]
+    [InlineData("reft", """
+        void Up(ref int x) => x++; var t = (A: 1, B: 2); Up(ref t.A); L("" + t.A); (int A, int B)[] arr = [(1, 2)]; Up(ref arr[0].A); L("" + arr[0].A); Interlocked.Increment(ref t.B); L("" + t.B); int.TryParse("4", out t.A); L("" + t);
+        """)]
+    [InlineData("req", """
+        try { System.Text.Json.JsonSerializer.Deserialize<W<int>>("{}"); } catch (System.Text.Json.JsonException e) { L(e.Message); }
+        """)]
+    [InlineData("with", """
+        var a = new Mx { C = 1, D = 1 }; var b = a with { C = 5, D = 7 }; L("" + b.C + b.D + a.C); L("" + (a with { C = -4 }).C); var log = ""; int F(int i) { log += i; return i; } var c = new Mx() with { D = F(1), C = F(-2) }; L(log + c.C + c.D);
+        """)]
+    [InlineData("span", """
+        Pn[] a = [new(1), new(5)]; Span<Pn> s = a; s[0].Inc(); L("" + a[0].X); a.AsSpan()[1].Inc(); L("" + a[1].X); Memory<Pn> m = a; m.Span[0].Inc(); L("" + a[0].X); Span<Pn> k = stackalloc Pn[2]; k[1].Inc(); L("" + k[1].X); ReadOnlySpan<Pn> ro = a; ro[0].Inc(); L("" + a[0].X); s[^1].Inc(); L("" + a[1].X);
+        """)]
+    [InlineData("spread", """
+        System.Collections.Immutable.ImmutableArray<int> ia = [1, 2]; int[] x = [0, .. ia]; L(string.Join(",", x)); List<int> y = [.. ia, 3]; L(string.Join(",", y)); ia = [.. ia, 3]; L(string.Join(",", ia)); HashSet<int> z = [.. ia]; L("" + z.Count); int[] w = [.. new En(), 5]; L(string.Join(",", w));
+        """)]
+    [InlineData("awaits", """
+        async Task T() { await Task.Delay(1); throw new Exception("boo"); } try { await T().ConfigureAwait(ConfigureAwaitOptions.None); } catch (Exception e) { L(e.Message); } try { await T().ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext); } catch (Exception e) { L(e.Message); }
+        """)]
+    [InlineData("base64 lines", """
+        { foreach (var n in new[] { 0, 1, 56, 57, 58, 114, 115 }) foreach (var how in new[] { Base64FormattingOptions.None, Base64FormattingOptions.InsertLineBreaks }) { var b = Enumerable.Range(0, n).Select(i => (byte)(i * 3)).ToArray(); var s = Convert.ToBase64String(b, how); L(s.Length + "," + s.IndexOf("\r\n") + "," + s.EndsWith("\n") + "," + (s == Convert.ToBase64String(b.AsSpan(), how)) + "," + Convert.FromBase64String(s).Length); } }
+        { var b = Enumerable.Range(0, 200).Select(i => (byte)i).ToArray(); L(Convert.ToBase64String(b.AsSpan(), Base64FormattingOptions.InsertLineBreaks).Replace("\r", "<r>").Replace("\n", "<n>")); }
+        { ReadOnlySpan<byte> s = new byte[] { 1, 2, 255 }; L(Convert.ToBase64String(s)); L(Convert.ToHexString(s)); L(Convert.ToHexString([1, 255])); L(Convert.ToHexStringLower([1, 255])); L(Convert.ToBase64String(s, Base64FormattingOptions.None)); }
+        { byte[] n = null!; try { L(Convert.ToHexString((ReadOnlySpan<byte>)n) + "|"); L(Convert.ToBase64String((ReadOnlySpan<byte>)n) + "|"); } catch (Exception e) { L(e.Message); } }
+        """)]
+    public void Audited13_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited13Types, body);
 }

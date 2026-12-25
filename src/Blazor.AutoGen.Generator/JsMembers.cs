@@ -356,7 +356,7 @@ namespace Blazor.AutoGen.Generator
         {
             e = UnwrapParens(e);
             if (e is ThisExpressionSyntax or BaseExpressionSyntax) return true;
-            if (e is ElementAccessExpressionSyntax ea && _model.GetTypeInfo(ea.Expression, _ct).Type is IArrayTypeSymbol) return true;
+            if (e is ElementAccessExpressionSyntax ea && _model.GetTypeInfo(ea.Expression, _ct).Type is var many && (many is IArrayTypeSymbol || IsSpan(many) && many!.Name == "Span")) return true;
             return _model.GetSymbolInfo(e, _ct).Symbol switch
             {
                 ILocalSymbol { IsUsing: false } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,

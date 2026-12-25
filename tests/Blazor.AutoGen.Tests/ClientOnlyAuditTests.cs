@@ -47,7 +47,7 @@ public sealed class ClientOnlyAuditTests
     [InlineData("which has its own Select", "public class Op<T>(T v) { public T V = v; public Op<U> Select<U>(Func<T, U> f) => new(f(V)); } private static int One() => 1; public static int M() => (from x in new Op<int>(1) select x + 1).V;")]
     [InlineData("Js is for markup", "public static void Del(int id) { } public static string M(List<int> l) => string.Concat(l.Select(i => $\"<button onclick='{Js.Del(i)}'>x</button>\"));")]
     [InlineData("write a lambda: (strA, strB) => string.Compare(strA, strB)", "public static void M(List<string> l) => l.Sort(string.Compare);")]
-    [InlineData("with these parameters (another form of it does)", "public static bool M() => Convert.ToHexString([1, 255]) == \"01FF\";")]
+    [InlineData("with these parameters (another form of it does)", "public static bool M() => Convert.ToHexString([1, 255], 1, 1) == \"FF\";")]
     [InlineData("holds more than", "public class Rc<T> { public T? V { get; set; } public Rc<Rc<T>>? X { get; set; } } public static async Task M() { await Http.GetJson<Rc<int>>(\"u\"); }")]
     [InlineData("[JsonRequired] and no setter", "public class Rq { [JsonConstructor] public Rq(string a) { A = a; } [JsonRequired] public string A { get; } } public static async Task M() { await Http.GetJson<Rq>(\"u\"); }")]
     [InlineData("test what an object is with 'is'", "public class Tq; public static bool M(Tq a, Tq b) => a.GetType() == b.GetType();")]
@@ -1269,5 +1269,36 @@ public sealed class ClientOnlyAuditTests
         string Made(GeneratorDriver d) => string.Join("\n", d.GetRunResult().GeneratedTrees.Select(t => t.ToString()));
         Assert.Contains("Pager.(size", Made(driver));
         Assert.Equal(Made(Driver().RunGenerators(compilation)), Made(driver));
+    }
+
+    // In another part of the type, or where the name was another object's member before.
+    [Theory]
+    [InlineData("public partial class Pager(int size) { public int Page { get; set; } = 1; } public partial class Pager { public int Skip() { return @; } }", "0", "size * Page")]
+    [InlineData("public class Z { public int size { get; set; } } public class Pager(int size) { public int Page { get; set; } = 1; public int Skip(Z z) => @; }", "z.size", "z.size + size")]
+    [InlineData("public class Pager(int size) { public int Page { get; set; } = 1; public int Skip(int[] a) => a.Sum(@); }", "size => size", "x => size")]
+    public void An_edit_that_uses_a_primary_constructors_parameter_elsewhere_records_it(string code, string from, string to)
+    {
+        SyntaxTree Tree(string body) => CSharpSyntaxTree.ParseText("using System.Linq; " + code.Replace("@", body), new CSharpParseOptions(LanguageVersion.CSharp12), "Pager.cs");
+        var before = Tree(from);
+        var compilation = Compile("public class Other;", ProjectKind.BlazorWasm).AddSyntaxTrees(before);
+        var driver = Driver().RunGenerators(compilation);
+        compilation = compilation.ReplaceSyntaxTree(before, Tree(to));
+        driver = driver.RunGenerators(compilation);
+        string Made(GeneratorDriver d) => string.Join("\n", d.GetRunResult().GeneratedTrees.Select(t => t.ToString()));
+        Assert.Contains("Pager.(size", Made(driver));
+        Assert.Equal(Made(Driver().RunGenerators(compilation)), Made(driver));
+    }
+
+    // Refused with a reason that's true, and advice that works.
+    [Theory]
+    [InlineData("await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);", "SuppressThrowing isn't supported; write try")]
+    [InlineData("await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);", "ForceYielding isn't supported; write await Task.Yield()")]
+    [InlineData("await Task.CompletedTask; var s = System.Net.WebUtility.HtmlDecode(\"&lt;\");", "decode it on the server")]
+    [InlineData("await Task.CompletedTask; Action a = () => { }; var c = (Action)Delegate.Combine(a, a)!;", "write a += b")]
+    [InlineData("await Task.CompletedTask; var v = new[] { \"a\", \"b\" }; var s = string.Format(\"{0}{1}\", v);", "with an array of values isn't supported")]
+    public void Refusals_say_what_to_write(string body, string expected)
+    {
+        var errors = Driver().RunGenerators(Compile("using System; using System.Threading.Tasks; using Blazor.AutoGen; [ClientOnly] public static partial class C { public static async Task M() { " + body + " } }", ProjectKind.BlazorWasm)).GetRunResult().Diagnostics;
+        Assert.Contains(errors, d => d.GetMessage().Contains(expected));
     }
 }

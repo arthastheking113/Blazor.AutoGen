@@ -699,7 +699,7 @@ namespace Blazor.AutoGen.Generator
               bytes: s => (encodeURIComponent($wstr(s)).match(/%..|[^]/g) ?? []).map(c => c.length > 1 ? parseInt(c.slice(1), 16) : c.charCodeAt()),
               text: b => { try { return decodeURIComponent(b.map(x => "%" + x.toString(16).padStart(2, "0")).join("")); } catch { return new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(b)); } },
             };
-            const $base64 = b => btoa($notNull(b, "inArray").map(x => String.fromCharCode(x)).join(""));
+            const $base64 = (b, o) => { const s = btoa($notNull(b, "inArray").map(x => String.fromCharCode(x)).join("")); return o ? s.replace(/.{76}(?=.)/g, "$&\r\n") : s; };
             const $unbase64 = s => {
               const t = $notNull(s, "s").replace(/[ \t\r\n]/g, "");
               if (t.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(t)) throw $ex("FormatException", new Error("The input is not a valid Base-64 string as it contains a non-base 64 character, more than two padding characters, or an illegal character among the padding characters."));

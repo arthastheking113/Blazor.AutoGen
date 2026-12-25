@@ -519,7 +519,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (Parts(type, targets.Count) is not { } parts)
             {
-                Error(whole, "deconstruction works on tuples, records' positional properties and key/value pairs, and types with a Deconstruct method of their own; read this one's members, or call its Deconstruct(out var a, out var b)");
+                Error(whole, "deconstruction works on tuples, records' positional properties and key/value pairs, and types with a Deconstruct method of their own; " + (IsTime(whole is AssignmentExpressionSyntax { Right: var taken } ? _model.GetTypeInfo(taken, _ct).Type : null) ? "read this one's members: d.Year, d.Month, d.Day" : "read this one's members"));
                 return "{ }";
             }
             var written = new List<string>();

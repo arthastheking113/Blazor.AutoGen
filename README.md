@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,802 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,822 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1530,7 +1530,8 @@ item by item. So the endpoint's `[Authorize]`, validation and filters on the ser
 
 Only the parameter needs the interface. You can pass it on to other methods, to a class of yours that takes it in its constructor
 (`new OrderStore(orders)`), or as an interface it derives from (`ICrud<T, K>`). Code of yours that the method calls is translated with it, wherever it is: static classes don't need
-`[ClientOnly]`, extension methods, C# 14 extension blocks and other projects' included (with Blazor.AutoGen in them).
+`[ClientOnly]`, extension methods, the methods and readable properties of C# 14 extension blocks (not setters or operators in one, nor
+one that extends a `ref`) and other projects' included (with Blazor.AutoGen in them).
 
 What the browser doesn't have is your .NET client's setup: an `IRemoteCallFilter`, an `HttpClient` of your own (another base address, a
 bearer token) and JSON options given to `AddRemoteClients` don't apply. The call goes to where the script came from, on the page's own site,
