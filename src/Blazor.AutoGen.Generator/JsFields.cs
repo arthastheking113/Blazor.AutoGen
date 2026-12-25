@@ -222,6 +222,9 @@ namespace Blazor.AutoGen.Generator
 
         // $C.$m3().Red: .NET makes a type's static fields in the order they're written, all when one is first used, and so does $static,
         // once for the page.
+        // (static int IC<B>.Id { get; }: its name has the interface's.)
+        private static string StaticName(ISymbol s) => s.Name.IndexOf('.') < 0 ? Name(s.Name) : "$x_" + Regex.Replace(s.Name, @"[^\w]", "_");
+
         private string StaticValue(ISymbol s, SyntaxNode node)
         {
             var type = s.ContainingType;
@@ -239,7 +242,7 @@ namespace Blazor.AutoGen.Generator
                     if (StaticConstructor(type) is not null || StaticInitializer(x) is { } init && MadeByItself(type, init.Value)) state.Values[x] = null;
             }
             if (!state.Values.ContainsKey(s)) state.Values[s] = null;
-            return "$C." + state.Name + "()." + Name(s.Name);
+            return "$C." + state.Name + "()." + StaticName(s);
         }
 
         private readonly Dictionary<ISymbol, (SyntaxNode Node, SyntaxNode? Asked)?> _staticReads = new(SymbolEqualityComparer.Default); // (null: something here sets it)
@@ -408,7 +411,7 @@ namespace Blazor.AutoGen.Generator
                 if (!plain) sb.Append(", ").Append(Str(state.Type.ContainingType is null ? state.Type.ToDisplayString() : state.Type.Name));
                 sb.Append(", $C, ").Append(Str(slot)).Append(", () => [")
                     .Append(string.Join(", ", state.Values.OrderBy(v => order.IndexOf(v.Key)).Select(v =>
-                        "[" + Str(Name(v.Key.Name)) + ", " + Closing(state.Type, null, () => Default(ValueType(v.Key), null)) + (StaticInitializer(v.Key) is null ? "" : ", () => " + Wrap(v.Value!)) + "]")))
+                        "[" + Str(StaticName(v.Key)) + ", " + Closing(state.Type, null, () => Default(ValueType(v.Key), null)) + (StaticInitializer(v.Key) is null ? "" : ", () => " + Wrap(v.Value!)) + "]")))
                     .Append("]").Append(state.Constructor is null ? "" : ", " + state.Constructor).Append("),\n");
             }
         }

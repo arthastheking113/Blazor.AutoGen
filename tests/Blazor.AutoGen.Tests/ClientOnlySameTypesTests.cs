@@ -4117,4 +4117,442 @@ public sealed partial class ClientOnlySameTests
         L(new Rs(5)[^1] + "" + new Rs(5)[1..^1].N); M(() => "" + default(System.Collections.Immutable.ImmutableArray<int>)[^1]);
         """)]
     public void GenericAlone_run_as_in_dotnet(string name, string body) => SameElsewhere(name, GenericAloneTypes, body);
+
+    // From the eleventh audit: ++ of a T?, operators implemented explicitly, checked ones a type hasn't, == of a record as T.
+    private const string Audited11Types = """
+        public enum Co { Red = 1, Green = 2, Blue = 4, Azure = 4 }
+        public struct Mo : System.Numerics.IAdditionOperators<Mo, Mo, Mo>, System.Numerics.IIncrementOperators<Mo> { public int V; static Mo System.Numerics.IAdditionOperators<Mo, Mo, Mo>.operator +(Mo a, Mo b) => new Mo { V = a.V + b.V }; public static Mo operator ++(Mo a) => new Mo { V = a.V + 1 }; }
+        public struct Mp : System.Numerics.IAdditionOperators<Mp, Mp, Mp> { public int V; public static Mp operator +(Mp a, Mp b) => new Mp { V = a.V + b.V }; }
+        public interface IC<T> where T : IC<T> { static abstract int Id { get; } static abstract int Cn { get; set; } static abstract bool operator !(T a); static abstract bool operator <(T a, T b); static abstract bool operator >(T a, T b); static abstract implicit operator int(T a); }
+        public class B : IC<B> { static int IC<B>.Id { get; } = 5; static int IC<B>.Cn { get; set; } = 7; static bool IC<B>.operator !(B a) => true; static bool IC<B>.operator <(B a, B b) => true; static bool IC<B>.operator >(B a, B b) => false; public static implicit operator int(B a) => 9; }
+        public readonly record struct Money(decimal A) : System.Numerics.IEqualityOperators<Money, Money, bool>;
+        public record Rc(int A) : System.Numerics.IEqualityOperators<Rc, Rc, bool>;
+        public class Bag : IEnumerable<int> { public List<int> L = new(); public void Add(int x) => L.Insert(0, x); public IEnumerator<int> GetEnumerator() => L.GetEnumerator(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        public static class P1
+        {
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        }
+        """;
+
+    [Theory]
+    [InlineData("ninc", """
+        L("" + P1.Inc<int>(int.MaxValue)); L("" + P1.Inc<byte>(255)); L("" + P1.Inc<long>(5)); L("" + P1.Inc<decimal>(1.5m)); L("" + (P1.Inc<int>(null) is null)); L("" + P1.Inc<double>(1.5)); M(() => "" + P1.IncC<int>(int.MaxValue)); L("" + P1.IncP(new int?[] { 1, 5 }) + P1.IncP(new long?[] { 1, 5 }) + P1.IncP(new decimal?[] { 1, null }));
+        """)]
+    [InlineData("expl", """
+        L("" + P1.Ad(new Mo { V = 1 }, new Mo { V = 2 }).V);
+        """)]
+    [InlineData("explc", """
+        L("" + P1.Ac(new Mp { V = 1 }, new Mp { V = 2 }).V + P1.Ac(new Mo { V = 1 }, new Mo { V = 2 }).V);
+        """)]
+    [InlineData("oinc", """
+        L("" + P1.In(new Mo { V = 1 }).V);
+        """)]
+    [InlineData("ninco", """
+        Mo? m = new Mo { V = 1 }; m++; ++m; L("" + m!.Value.V); m = null; m++; L("" + (m is null));
+        """)]
+    [InlineData("ic", """
+        L(P1.Cc(new B(), new B()));
+        """)]
+    [InlineData("cv", """
+        L("" + P1.Cv(new B()));
+        """)]
+    [InlineData("eq", """
+        L("" + P1.Eq(new Money(1), new Money(1.0m)) + P1.Eq(new Money(1), new Money(2)) + P1.Eq(new Rc(1), new Rc(1)) + P1.Eq(1, 1) + P1.Eq(double.NaN, double.NaN));
+        """)]
+    [InlineData("rng", """
+        M(() => System.Security.Cryptography.RandomNumberGenerator.GetHexString(-1));
+        """)]
+    [InlineData("ianull", """
+        System.Collections.Immutable.ImmutableArray<int>? x = [1]; L("" + x!.Value.Length);
+        """)]
+    [InlineData("sb", """
+        var sb = new StringBuilder("abc"); L("" + sb[^1] + sb[^3]); if (sb[^1] == 'c') sb.Length--; L(sb.ToString()); M(() => "" + sb[^5]); M(() => "" + sb[^0]);
+        """)]
+    public void Audited11_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited11Types, body);
+
+    // Generic methods of the [ClientOnly] class itself, whose T is an interface's with static members.
+    private const string GenericInClassTypes = """
+        public enum Co { Red = 1, Green = 2, Blue = 4, Azure = 4 }
+        public struct Mo : System.Numerics.IAdditionOperators<Mo, Mo, Mo>, System.Numerics.IIncrementOperators<Mo> { public int V; static Mo System.Numerics.IAdditionOperators<Mo, Mo, Mo>.operator +(Mo a, Mo b) => new Mo { V = a.V + b.V }; public static Mo operator ++(Mo a) => new Mo { V = a.V + 1 }; }
+        public struct Mp : System.Numerics.IAdditionOperators<Mp, Mp, Mp> { public int V; public static Mp operator +(Mp a, Mp b) => new Mp { V = a.V + b.V }; }
+        public interface IC<T> where T : IC<T> { static abstract int Id { get; } static abstract int Cn { get; set; } static abstract bool operator !(T a); static abstract bool operator <(T a, T b); static abstract bool operator >(T a, T b); static abstract implicit operator int(T a); }
+        public class B : IC<B> { static int IC<B>.Id { get; } = 5; static int IC<B>.Cn { get; set; } = 7; static bool IC<B>.operator !(B a) => true; static bool IC<B>.operator <(B a, B b) => true; static bool IC<B>.operator >(B a, B b) => false; public static implicit operator int(B a) => 9; }
+        public readonly record struct Money(decimal A) : System.Numerics.IEqualityOperators<Money, Money, bool>;
+        public record Rc(int A) : System.Numerics.IEqualityOperators<Rc, Rc, bool>;
+        public class Bag : IEnumerable<int> { public List<int> L = new(); public void Add(int x) => L.Insert(0, x); public IEnumerator<int> GetEnumerator() => L.GetEnumerator(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        """;
+
+    [Theory]
+    [InlineData("ninc", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.Inc<int>(int.MaxValue)); L("" + C.Inc<byte>(255)); L("" + C.Inc<long>(5)); L("" + C.Inc<decimal>(1.5m)); L("" + (C.Inc<int>(null) is null)); L("" + C.Inc<double>(1.5)); M(() => "" + C.IncC<int>(int.MaxValue)); L("" + C.IncP(new int?[] { 1, 5 }) + C.IncP(new long?[] { 1, 5 }) + C.IncP(new decimal?[] { 1, null }));
+        return o.ToString(); }
+        """)]
+    [InlineData("expl", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.Ad(new Mo { V = 1 }, new Mo { V = 2 }).V);
+        return o.ToString(); }
+        """)]
+    [InlineData("explc", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.Ac(new Mp { V = 1 }, new Mp { V = 2 }).V + C.Ac(new Mo { V = 1 }, new Mo { V = 2 }).V);
+        return o.ToString(); }
+        """)]
+    [InlineData("oinc", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.In(new Mo { V = 1 }).V);
+        return o.ToString(); }
+        """)]
+    [InlineData("ninco", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        Mo? m = new Mo { V = 1 }; m++; ++m; L("" + m!.Value.V); m = null; m++; L("" + (m is null));
+        return o.ToString(); }
+        """)]
+    [InlineData("ic", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L(C.Cc(new B(), new B()));
+        return o.ToString(); }
+        """)]
+    [InlineData("cv", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.Cv(new B()));
+        return o.ToString(); }
+        """)]
+    [InlineData("eq", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.Eq(new Money(1), new Money(1.0m)) + C.Eq(new Money(1), new Money(2)) + C.Eq(new Rc(1), new Rc(1)) + C.Eq(1, 1) + C.Eq(double.NaN, double.NaN));
+        return o.ToString(); }
+        """)]
+    [InlineData("rng", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        M(() => System.Security.Cryptography.RandomNumberGenerator.GetHexString(-1));
+        return o.ToString(); }
+        """)]
+    [InlineData("ianull", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        System.Collections.Immutable.ImmutableArray<int>? x = [1]; L("" + x!.Value.Length);
+        return o.ToString(); }
+        """)]
+    [InlineData("sb", """
+            public static T? Inc<T>(T? a) where T : struct, System.Numerics.INumber<T> { a++; return a; }
+            public static T? IncC<T>(T? a) where T : struct, System.Numerics.INumber<T> { checked { a++; } return a; }
+            public static T? IncP<T>(T?[] a) where T : struct, System.Numerics.INumber<T> { var o = a[0]++; --a[1]; return o + a[1]; }
+            public static T Ad<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T Ac<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => checked(a + b);
+            public static T In<T>(T a) where T : System.Numerics.IIncrementOperators<T> { a++; ++a; return a; }
+            public static string Cc<T>(T a, T b) where T : IC<T> { T.Cn = T.Cn + 1; return "" + T.Id + T.Cn + !a + (a < b) + (a > b); }
+            public static int Cv<T>(T a) where T : IC<T> => a;
+            public static bool Eq<T>(T a, T b) where T : System.Numerics.IEqualityOperators<T, T, bool> => a == b && !(a != b);
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        var sb = new StringBuilder("abc"); L("" + sb[^1] + sb[^3]); if (sb[^1] == 'c') sb.Length--; L(sb.ToString()); M(() => "" + sb[^5]); M(() => "" + sb[^0]);
+        return o.ToString(); }
+        """)]
+    public void GenericInClass_run_as_in_dotnet(string name, string body) => SameElsewhere(name, GenericInClassTypes, body);
+
+    // One operator of such a T, there.
+    private const string GenericAloneInClassTypes = """
+        public record Vec(int X, int Y) : System.Numerics.IAdditionOperators<Vec, Vec, Vec> { public static Vec operator +(Vec a, Vec b) => new(a.X + b.X, a.Y + b.Y); }
+
+        public readonly struct Rs { public readonly int N; public Rs(int n) { N = n; } public int Length => N; public int this[int i] => i * 10; public Rs Slice(int a, int b) => new(b); }
+        """;
+
+    [Theory]
+    [InlineData("ovf", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        M(() => "" + C.AddChecked(int.MaxValue, 1)); M(() => "" + C.AddChecked((byte)255, (byte)1)); L("" + C.Add(int.MaxValue, 1) + " " + C.Add((byte)255, (byte)1) + " " + C.Add((sbyte)127, (sbyte)1) + " " + C.Add(long.MaxValue, 1L) + " " + C.Add(uint.MaxValue, 1u) + " ");
+        return o.ToString(); }
+        """)]
+    [InlineData("div", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        M(() => "" + C.Div(1, 0)); M(() => "" + C.Div(1m, 0m)); L("" + C.Div(1.0, 0.0) + C.Div(-7, 2) + C.Div(-7L, 2L) + C.Div(7m, 2m)); L("" + C.Mod(-7, 3) + C.Mod(-7.5, 2) + C.Mod(-7m, 3m) + C.Mod((short)-7, (short)3)); M(() => "" + C.Div(int.MinValue, -1));
+        return o.ToString(); }
+        """)]
+    [InlineData("shift", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.Shift(5, 33) + " " + C.Shift((byte)200, 3) + " " + C.Shift(-5L, 65) + " " + C.Shift((ushort)60000, 2) + " " + C.Shift(0x80000000u, 1) + " " + C.Shift((sbyte)-100, 1));
+        return o.ToString(); }
+        """)]
+    [InlineData("avg", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.Avg(1, 2, 4) + " " + C.Avg(1.0, 2, 4) + " " + C.Avg(1m, 2, 4) + " " + C.Avg<byte>(200, 100)); L("" + C.Cmp(double.NaN, 1) + C.Cmp(1, 2) + C.Cmp(2m, 2m));
+        return o.ToString(); }
+        """)]
+    [InlineData("parse", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.P<int>("12") + C.P<double>("1.5") + C.P<decimal>("1.50") + C.P<long>("-9007199254740993")); M(() => "" + C.P<int>("x")); M(() => "" + C.P<byte>("300"));
+        return o.ToString(); }
+        """)]
+    [InlineData("nul", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.Nul<int>(null, 1) + "|" + C.Nul<double>(1.5, 1) + "|" + C.Dbl(3) + C.Dbl(1.5m) + C.Dbl(1.5f));
+        return o.ToString(); }
+        """)]
+    [InlineData("vec", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L("" + C.Add(new Vec(1, 2), new Vec(3, 4)));
+        return o.ToString(); }
+        """)]
+    [InlineData("lp", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        System.Collections.Immutable.ImmutableArray<int> a = [1, 2, 3]; L("" + (a is [1, .. var r] ? r.Length + "" + r[0] : "-")); var q = a[1..]; L("" + q.Length + a.Slice(1, 1)[0] + a[^1]); M(() => "" + a.Slice(2, 2).Length); M(() => "" + a[4..].Length); System.Collections.Immutable.ImmutableList<int> l = [3, 4]; L("" + (l is [_, 4])); string s = "abc"; L("" + (s is ['a', .. var t] ? t : "-")); Span<int> sp = [1, 2]; L("" + (sp is [1, ..]));
+        return o.ToString(); }
+        """)]
+    [InlineData("spn", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        ReadOnlySpan<char> s = "hello"; L("" + (s is ['h', .. var m, 'o'] ? m.Length : -1)); int[] n = [1, 2, 3, 4]; L(n is [var f, .., var e] ? f + e + "" : "no"); List<int> li = [1, 2]; L("" + (li is [.., 2]) + (li is []) + (li is [> 0, < 5]));
+        return o.ToString(); }
+        """)]
+    [InlineData("own", """
+        public static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
+            public static T AddChecked<T>(T a, T b) where T : System.Numerics.INumber<T> => checked(a + b);
+            public static T Div<T>(T a, T b) where T : System.Numerics.INumber<T> => a / b;
+            public static T Mod<T>(T a, T b) where T : System.Numerics.INumber<T> => a % b;
+            public static T Shift<T>(T a, int n) where T : System.Numerics.IBinaryInteger<T> => (a << n) ^ (a >> 1) | ~a;
+            public static T Avg<T>(params T[] a) where T : System.Numerics.INumber<T> => a.Aggregate(T.Zero, (x, y) => x + y) / T.CreateChecked(a.Length);
+            public static bool Cmp<T>(T a, T b) where T : System.Numerics.INumber<T> => a < b || a >= b && a != b;
+            public static T P<T>(string s) where T : System.Numerics.INumber<T> => T.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+            public static T? Nul<T>(T? a, T b) where T : struct, System.Numerics.INumber<T> => a + b;
+            public static T Dbl<T>(T a) where T : System.Numerics.INumber<T> { T x = a; Func<T, T> f = y => y * (T.One + T.One); x = f(x); return x; }
+        public static string Run() { var o = new StringBuilder(); void L(string s) => o.Append(s).Append((char)10); void M(Func<string> f) { try { L(f()); } catch (Exception e) { L((char)33 + e.Message); } }
+        L(new Rs(5)[^1] + "" + new Rs(5)[1..^1].N); M(() => "" + default(System.Collections.Immutable.ImmutableArray<int>)[^1]);
+        return o.ToString(); }
+        """)]
+    public void GenericAloneInClass_run_as_in_dotnet(string name, string body) => SameElsewhere(name, GenericAloneInClassTypes, body);
+
+    // Cells of a T[,] read and written: +=, ++, of strings, bools and structs.
+    private const string GridsTypes = """
+        public struct Cell { public int N; public string S; public void Up() { N++; } }
+        public class Bd { public int[,] G { get; } = new int[3, 3]; public char[,] C = new char[2, 2]; public static readonly int[,] St = { { 1, 2 }, { 3, 4 } }; public void Put(int x, int y) { G[x, y] = 5; } }
+        public enum Sq { Empty, X, O }
+        """;
+
+    [Theory]
+    [InlineData("tuple", """
+        int[,] g = { { 1, 2 }, { 3, 4 } }; (g[0, 0], g[1, 1]) = (g[1, 1], g[0, 0]); L(string.Join(",", g.Cast<int>())); string?[,] s = new string?[2, 2]; s[0, 0] ??= "q"; s[0, 0] ??= "z"; L(s[0, 0]! + (s[1, 1] is null));
+        """)]
+    [InlineData("cells", """
+        var g = new Cell[2, 2]; g[0, 1].N = 4; g[0, 1].S = "a"; g[0, 1].Up(); var c = g[0, 1]; c.N = 100; L(g[0, 1].N + g[0, 1].S + c.N); var h = (Cell[,])g.Clone(); h[0, 1].N = 9; L("" + g[0, 1].N);
+        """)]
+    [InlineData("enums", """
+        var g = new Sq[3, 3]; g[1, 1] = Sq.X; g[0, 2] = Sq.O; var sb = new StringBuilder(); for (int i = 0; i < g.GetLength(0); i++) { for (int j = 0; j < g.GetLength(1); j++) sb.Append(g[i, j] switch { Sq.X => 'X', Sq.O => 'O', _ => '.' }); sb.Append('\n'); } L(sb.ToString());
+        """)]
+    [InlineData("bounds", """
+        var g = new int[2, 3]; int n = 0; int F() { n++; return 1; } M(() => { g[2, 0] = F(); return ""; }); L("" + n); M(() => { g[0, -1] = 1; return ""; }); M(() => "" + g[0, 3]); int[,]? z = null; M(() => { z![0, 0] = F(); return ""; }); L("" + n + g.Rank + g.Length + g.GetUpperBound(1));
+        """)]
+    [InlineData("bools", """
+        var g = new bool[2, 2]; g[0, 1] = !g[0, 1]; g[1, 1] |= true; g[0, 1] ^= true; L(string.Join(",", g.Cast<bool>()));
+        """)]
+    [InlineData("doubles", """
+        var g = new double[2, 2]; int i = 0; g[i++, i++] += 2.5; g[0, 1] *= 3; g[0, 1]++; L("" + g[0, 1] + i); decimal[,] d = new decimal[1, 1]; d[0, 0] += 1.10m; d[0, 0] *= 2; L("" + d[0, 0]);
+        """)]
+    [InlineData("obj", """
+        var b = new Bd(); b.Put(1, 1); b.G[1, 2] = b.G[1, 1] + 1; b.C[0, 0] = 'x'; L(b.G[1, 2] + "" + b.C[0, 0] + (int)b.C[1, 1] + Bd.St[1, 0]);
+        """)]
+    [InlineData("strs", """
+        var g = new string[2, 2]; g[0, 0] += "a"; g[0, 0] += 1; g[1, 1] = g[0, 0] + "b"; foreach (var s in g) L(s ?? "null"); byte[,] y = new byte[1, 1]; y[0, 0] = 250; y[0, 0] = (byte)(y[0, 0] + 10); L("" + y[0, 0]);
+        """)]
+    [InlineData("inc1", """
+        var g = new int[2, 2]; g[0, 1]++; L("" + g[0, 1]);
+        """)]
+    [InlineData("inc2", """
+        var g = new int[2, 2]; g[0, 1] = g[0, 1] + 1; L("" + g[0, 1]);
+        """)]
+    [InlineData("inc3", """
+        var b = new Bd(); b.G[1, 1] -= 3; L("" + b.G[1, 1]);
+        """)]
+    [InlineData("inc4", """
+        var g = new long[2, 2]; g[1, 1] += 3; ++g[1, 1]; L("" + g[1, 1]);
+        """)]
+    [InlineData("more", """
+        var i = new int[2, 2]; i[0, 0] += 4; i[0, 0] <<= 2; i[1, 1]--; L(i[0, 0] + " " + i[1, 1]++ + i[1, 1]); var s = new string[1, 1]; s[0, 0] += null; L("[" + s[0, 0] + "]"); s[0, 0] += 'c'; L(s[0, 0]); var h = new short[1, 1]; h[0, 0] = short.MaxValue; h[0, 0]++; L("" + h[0, 0]); var f = new float[1, 1]; f[0, 0] += 0.1f; L("" + f[0, 0]); var ch = new char[1, 1]; ch[0, 0] = 'a'; ch[0, 0]++; L("" + ch[0, 0]);
+        """)]
+    public void Grids_run_as_in_dotnet(string name, string body) => SameElsewhere(name, GridsTypes, body);
 }

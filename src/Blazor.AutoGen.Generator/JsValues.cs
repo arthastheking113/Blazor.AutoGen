@@ -273,6 +273,8 @@ namespace Blazor.AutoGen.Generator
         {
             var (left, right) = (TypeOf(b.Left) ?? _model.GetTypeInfo(b.Left, _ct).ConvertedType, TypeOf(b.Right) ?? _model.GetTypeInfo(b.Right, _ct).ConvertedType);
             if (left is null || right is null) return null;
+            // (Of a T with an ==: the one the compiler wrote for the record T stands for.)
+            if (left is ITypeParameterSymbol && right is ITypeParameterSymbol && OperatorOf(b) is { ContainingType.TypeKind: not TypeKind.Interface } of && Generated(of)) (left, right) = (Closed(left), Closed(right));
             var not = b.IsKind(SyntaxKind.NotEqualsExpression);
             if (IsTuple(left) && IsTuple(right))
                 return IsNullable(left) || IsNullable(right) ? Error(b, "== of tuples that may be null isn't supported; test them for null first")

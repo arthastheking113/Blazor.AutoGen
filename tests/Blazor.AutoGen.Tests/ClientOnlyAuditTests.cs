@@ -1209,4 +1209,48 @@ public sealed class ClientOnlyAuditTests
         Assert.Single(reasons, r => r is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged);
         Assert.Equal(Driver().RunGenerators(compilation).GetRunResult().GeneratedTrees.Select(t => t.ToString()), driver.GetRunResult().GeneratedTrees.Select(t => t.ToString()));
     }
+
+    // A library's script tells apart the types the app's scripts name: an edit that names one more writes it again.
+    [Fact]
+    public void An_edit_that_names_a_type_writes_a_librarys_script_again()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "namespace L; public abstract class Animal { public abstract int Legs(); } public class Dog : Animal { public override int Legs() => 4; } [ClientOnly] public static partial class LibUi { public static int Count(Animal a) => a.Legs(); }", ProjectKind.BlazorWasm), out var library, out _);
+        using var dll = new MemoryStream();
+        Assert.True(library.Emit(dll).Success);
+        static string Ui(string body) => Usings + "using System; using Blazor.AutoGen; [ClientOnly] public static partial class Ui { public static int M() { " + body + " } }";
+        var compilation = Compile("public class Cat : L.Animal { public override int Legs() => 3; }", ProjectKind.Server, extra: [MetadataReference.CreateFromImage(dll.ToArray())]);
+        SyntaxTree Tree(string body) => CSharpSyntaxTree.ParseText(Ui(body), (CSharpParseOptions)compilation.SyntaxTrees[0].Options, "Ui.cs");
+        var before = Tree("return 0;");
+        compilation = compilation.AddSyntaxTrees(before);
+        var driver = Driver().RunGenerators(compilation);
+        compilation = compilation.ReplaceSyntaxTree(before, Tree("return L.LibUi.Count(new Cat());"));
+        driver = driver.RunGenerators(compilation);
+        var made = driver.GetRunResult().GeneratedTrees.Select(t => t.ToString()).ToList();
+        Assert.Contains(made, t => t.Contains("Cat") && t.Contains("LibUi"));
+        Assert.Equal(Driver().RunGenerators(compilation).GetRunResult().GeneratedTrees.Select(t => t.ToString()), made);
+    }
+
+    // The editor keeps one driver for as long as it's open: it lets go of the files that were edited since.
+    [Fact]
+    public void Edited_files_are_let_go()
+    {
+        var compilation = Compile(Usings + "[ClientOnly] public static partial class Ui { public static int M() => new Dto().A(); }", ProjectKind.BlazorWasm);
+        SyntaxTree Tree(int n) => CSharpSyntaxTree.ParseText("public class Dto { public int A() { return " + n + "; } }", (CSharpParseOptions)compilation.SyntaxTrees[0].Options, "Dto.cs");
+        var driver = Driver();
+        var old = new List<WeakReference>();
+        for (var i = 0; i < 12; i++) Edit(i);
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        Assert.True(old.Count(w => w.IsAlive) <= 4, old.Count(w => w.IsAlive) + " of 12 versions of a file are kept");
+        GC.KeepAlive(driver);
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        void Edit(int i)
+        {
+            var tree = Tree(i);
+            var last = compilation.SyntaxTrees.FirstOrDefault(t => t.FilePath == "Dto.cs");
+            compilation = last is null ? compilation.AddSyntaxTrees(tree) : compilation.ReplaceSyntaxTree(last, tree);
+            driver = driver.RunGenerators(compilation);
+            old.Add(new WeakReference(tree));
+        }
+    }
 }

@@ -79,6 +79,14 @@ public class ClientOnlyRemoteTests : IAsyncLifetime
         var script = BlazorAutoGenScripts.Script + "\nBlazorAutoGen.Test = BlazorAutoGen['TestClient.ExtensionBlocks'];";
         if (await Task.Run(() => ClientOnlyTests.InNode(script, "Test")) is { } result) Assert.Equal(expected, result);
     }
+
+    // (C# 13)
+    [Fact]
+    public async Task Params_collections_run_as_in_dotnet()
+    {
+        var script = BlazorAutoGenScripts.Script + "\nBlazorAutoGen.Test = BlazorAutoGen['TestClient.ParamsCollections'];";
+        if (await Task.Run(() => ClientOnlyTests.InNode(script, "Test")) is { } result) Assert.Equal(ParamsCollections.Run(), result);
+    }
 #endif
 
     // The requests in the order they came, but for those made at once (Task.WhenAll), which come in any order: neighbors to one

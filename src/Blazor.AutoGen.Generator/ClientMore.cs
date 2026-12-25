@@ -83,19 +83,30 @@ namespace Blazor.AutoGen.Generator
                     }
                     public static class FrozenSet
                     {
-                        public static FrozenSet<T> ToFrozenSet<T>(IEnumerable<T> source, IEqualityComparer<T>? comparer = null) { ArgumentNullException.ThrowIfNull(source); return new FrozenSet<T>(new HashSet<T>(source, comparer)); }
+                        public static FrozenSet<T> ToFrozenSet<T>(IEnumerable<T> source, IEqualityComparer<T>? comparer = null) { ArgumentNullException.ThrowIfNull(source); return new FrozenSet<T>(new HashSet<T>(source, comparer), comparer); }
                         public static FrozenSet<T> Create<T>(ReadOnlySpan<T> source) => new FrozenSet<T>(new HashSet<T>(source.ToArray()));
                         public static FrozenSet<T> Create<T>(params T[] source) => new FrozenSet<T>(new HashSet<T>(source));
-                        public static FrozenSet<T> Create<T>(IEqualityComparer<T>? equalityComparer, params T[] source) => new FrozenSet<T>(new HashSet<T>(source, equalityComparer));
+                        public static FrozenSet<T> Create<T>(IEqualityComparer<T>? equalityComparer, params T[] source) => new FrozenSet<T>(new HashSet<T>(source, equalityComparer), equalityComparer);
                     }
                     public class FrozenSet<T>
                     {
                         private readonly HashSet<T> _all;
-                        internal FrozenSet(HashSet<T> all) { _all = all; }
+                        private readonly IEqualityComparer<T>? _by;
+                        private Dictionary<T, T>? _held;
+                        internal FrozenSet(HashSet<T> all, IEqualityComparer<T>? by = null) { _all = all; _by = by; }
                         public static FrozenSet<T> Empty => new FrozenSet<T>(new HashSet<T>());
                         public int Count => _all.Count;
                         public bool Contains(T item) => _all.Contains(item);
-                        public bool TryGetValue(T equalValue, out T actualValue) => _all.TryGetValue(equalValue, out actualValue!);
+                        public bool TryGetValue(T equalValue, out T actualValue)
+                        {
+                            if (equalValue == null) { actualValue = equalValue; return _all.Contains(equalValue); }
+                            if (_held == null)
+                            {
+                                _held = new Dictionary<T, T>(_by);
+                                foreach (var item in _all) if (item != null) _held[item] = item;
+                            }
+                            return _held.TryGetValue(equalValue, out actualValue!);
+                        }
                         public bool IsSubsetOf(IEnumerable<T> other) => _all.IsSubsetOf(other);
                         public bool IsProperSubsetOf(IEnumerable<T> other) => _all.IsProperSubsetOf(other);
                         public bool IsSupersetOf(IEnumerable<T> other) => _all.IsSupersetOf(other);
@@ -242,7 +253,7 @@ namespace Blazor.AutoGen.Generator
                         }
                         public static string GetHexString(int stringLength, bool lowercase = false)
                         {
-                            if (stringLength < 0) throw new ArgumentOutOfRangeException(nameof(stringLength), stringLength, "stringLength ('" + stringLength + "') must be a non-negative value.");
+                            if (stringLength < 0) throw new ArgumentOutOfRangeException("length");
                             return stringLength == 0 ? "" : GetString(lowercase ? "0123456789abcdef" : "0123456789ABCDEF", stringLength);
                         }
                         public static T[] GetItems<T>(ReadOnlySpan<T> choices, int length)

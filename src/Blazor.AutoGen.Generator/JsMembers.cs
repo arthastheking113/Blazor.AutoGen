@@ -502,7 +502,12 @@ namespace Blazor.AutoGen.Generator
         }
 
         private bool IsOwnOperator(ISymbol? symbol) => IsOfNumber(symbol) ||
-            symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m && IsAppCode(m.ContainingType) && (IsDto(m.ContainingType) || m is { IsAbstract: false, ContainingType.TypeKind: TypeKind.Interface });
+            symbol is IMethodSymbol m && (m.MethodKind is MethodKind.UserDefinedOperator or MethodKind.Conversion || IsExplicitOperator(m)) && IsAppCode(m.ContainingType) && (IsDto(m.ContainingType) || m is { IsAbstract: false, ContainingType.TypeKind: TypeKind.Interface });
+
+        // static Money IAdditionOperators<Money, Money, Money>.operator +(Money a, Money b)
+        private static bool IsExplicitOperator(IMethodSymbol m) => m is { IsStatic: true, MethodKind: MethodKind.ExplicitInterfaceImplementation } && LastName(m).StartsWith("op_", StringComparison.Ordinal);
+
+        private static string LastName(ISymbol s) => s.Name.Substring(s.Name.LastIndexOf('.') + 1);
 
         // A user-defined operator or conversion: the function of its operands. Null when it isn't a data type's.
         private string? OwnOperator(ISymbol? symbol, SyntaxNode node, params string[] operands) =>
@@ -517,7 +522,7 @@ namespace Blazor.AutoGen.Generator
             var names = operands.Select((_, i) => i == 0 ? "$a" : "$b").ToArray();
             var call = OwnOperator(m, node, names) ?? "undefined";
             var none = string.Join(" || ", names.Select(n => n + " == null"));
-            return "((" + string.Join(", ", names) + ") => " + none + " ? " + m.Name switch
+            return "((" + string.Join(", ", names) + ") => " + none + " ? " + LastName(m) switch
             {
                 "op_Equality" => "$a == $b",
                 "op_Inequality" => "$a != $b",
@@ -530,6 +535,7 @@ namespace Blazor.AutoGen.Generator
         // for (long x = money, whose operator gives an int). A null of a nullable type stays null.
         private string OwnConversion(IMethodSymbol conversion, string code, ITypeSymbol? from, ITypeSymbol? to, SyntaxNode node)
         {
+            conversion = OfInterface(conversion);
             var takes = conversion.Parameters[0].Type;
             var lifted = IsNullable(from) && !IsNullable(takes) && takes.IsValueType;
             var value = lifted ? "$a" : code;

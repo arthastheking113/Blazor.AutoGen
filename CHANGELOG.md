@@ -77,7 +77,7 @@ All notable changes to this project are documented here. The format follows
   - **Of .NET's members:** the common ones of `string`, `List<T>`, arrays, `Math`, `Task` and the numbers, such as
     `Math.Round`, `List.Sort`, `int.TryParse(s, out var n)` and `string.Join`. Not LINQ, dates or dictionaries.
   - **A small script.** Minified, compressed, cached by its hash, and with only the runtime helpers your methods
-    use: 715 bytes for a class that toggles a menu.
+    use: 739 bytes for a class that toggles a menu.
   - **Errors** in a method an attribute runs go to `BlazorAutoGen.onError`, or the console. A missing script tag
     says what to add.
   - **The script is public.** Constants and initial values of the data types these methods use can be in it.

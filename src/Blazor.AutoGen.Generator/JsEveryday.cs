@@ -383,15 +383,20 @@ namespace Blazor.AutoGen.Generator
                 var valued = ArgumentSyntaxFor(operation, 1) is { } second && _model.GetTypeInfo(second, _ct).Type is { } of ? Closed(of) : null;
                 var number = SymbolEqualityComparer.Default.Equals(valued, x) || SymbolEqualityComparer.Default.Equals(valued, x.EnumUnderlyingType);
                 var fields = x.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).ToList();
+                var alike = $"'{x.Name}' has members of one value, whose order .NET doesn't promise; list them";
+                var twice = fields.Select(f => f.ConstantValue).Distinct().Count() != fields.Count;
                 switch (d.Name)
                 {
+                    // (As an object it says its name wherever it's written.)
+                    case "Parse" or "TryParse" when twice && !(inv.Parent is CastExpressionSyntax into && SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(into, _ct).Type, x)):
+                        return Error(inv, alike);
                     case "Parse" when IsString(d.Parameters[1].Type):
                         return Box("$parseEnum(" + EnumTable(x) + ", " + Arg(1) + ", " + ignores + ")", x);
                     case "TryParse" when IsString(d.Parameters[1].Type):
                         var to = OutTarget(ArgumentSyntaxFor(operation, d.Parameters.Length - 1), inv);
                         return "(($s, $c) => { let $r; const $k = $tryEnum(" + EnumTable(x) + ", $s, $c, $v => { $r = $v; }); " + (to.Length > 0 ? "(" + to.Substring(2) + ")($k ? " + Box("$r", x) + " : null); " : "") + "return $k; })(" + Arg(1) + ", " + ignores + ")";
                     case "GetName" when number:
-                        if (fields.Select(f => f.ConstantValue).Distinct().Count() != fields.Count) return Error(inv, $"'{x.Name}' has members of one value, whose order .NET doesn't promise; list them");
+                        if (twice) return Error(inv, alike);
                         return "(" + EnumNames(x) + "[" + Arg(1) + "] ?? null)";
                     case "IsDefined" when number || IsString(valued):
                         return "[" + string.Join(", ", fields.Select(f => number ? Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)! : Str(f.Name)).Distinct()) + "].includes($notNull(" + Arg(1) + ", \"value\"))";

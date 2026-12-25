@@ -66,6 +66,11 @@ namespace Blazor.AutoGen.Generator
 
         private static string TypeText(ITypeSymbol t) => t.ToDisplayString(InstanceFormat);
 
+        // Whether a T of a method's is an interface's with static members (T : INumber<T>): a + b of two bytes is a byte then, and T.Zero is
+        // the interface's, which with byte written in T's place they aren't. Such a method is translated as a data type's is, from its own code.
+        internal static bool ByStatics(IMethodSymbol m) => m.OriginalDefinition.TypeParameters.Any(p => p.ConstraintTypes.OfType<INamedTypeSymbol>()
+            .SelectMany(c => c.AllInterfaces.Concat(new[] { c })).Any(i => i.TypeKind == TypeKind.Interface && i.GetMembers().Any(x => x.IsStatic && (x.IsAbstract || x.IsVirtual))));
+
         // The generic methods the class's methods call, each with the types it's called with, as methods written out in a
         // compilation of their own; and those they call in turn.
         private static (Compilation, Dictionary<string, Instance>) Instantiate(IReadOnlyList<SyntaxNode> bodies, IEnumerable<IMethodSymbol> wanted, Compilation compilation, CancellationToken ct)
@@ -91,6 +96,7 @@ namespace Blazor.AutoGen.Generator
                 void Add(IMethodSymbol m)
                 {
                     m = m.ReducedFrom is null ? m : m.GetConstructedReducedFrom() ?? m;
+                    if (ByStatics(m)) return;
                     var key = InstanceKey(m);
                     if (found.Count >= MaxInstances || found.ContainsKey(key) || m.TypeArguments.Any(HasNoName) || m.TypeArguments.Any(t => Depth(t) > 10)) return;
                     if (Written(m) is not { } declaration) return;

@@ -770,7 +770,7 @@ namespace Blazor.AutoGen.Generator
             // An enum JSON has as its names (JsonStringEnumConverter): read, a number too; written, a value without a name as its number.
             const $jvNames = e => (v, k, type, path, min, max) => { if (typeof v !== "string") return $jvInt(v, "e", type, path, min, max); let r; try { r = $enumOf(e, v, true); } catch { } if (r === undefined) throw $jsonNull(type, path); return r; };
             const $wnames = (text, whole) => v => { if (v == null) return v; const s = text(v); return /^[^\p{L}\p{Nl}_]?\d+$/u.test(s) ? whole ? whole(v) : v : s; };
-            const $parseEnum = (e, s, ci) => { const v = $enumOf(e, $notNull(s, "value"), ci); if (v === undefined) throw new Error("Requested value '" + s + "' was not found."); return v; };
+            const $parseEnum = (e, s, ci) => { const v = $enumOf(e, $notNull(s, "value"), ci); if (v === undefined) throw new Error("Requested value '" + s.trimStart() + "' was not found."); return v; };
             const $tryEnum = (e, s, ci, set) => { let v; try { v = s == null ? undefined : $enumOf(e, s, ci); } catch { } if (set) set(v ?? 0); return v !== undefined; };
             // ---- StringBuilder, Queue and Stack (st)
             const $nonNeg = (n, p) => { if (n < 0) throw new Error(p + " ('" + $numI(n) + "') must be a non-negative value. (Parameter '" + p + "')\nActual value was " + $numI(n) + "."); return n; };

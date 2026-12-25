@@ -483,7 +483,7 @@ namespace Blazor.AutoGen.Generator
                         Error(fe.Type, "a cast that checks the value's type (unboxing, or to a derived type or an interface) isn't supported: JavaScript values don't carry .NET types");
                     // foreach (byte b in ints) casts each item: explicit conversions (numbers, nullables, enums) and your own
                     // aren't done here; implicit ones (a char to int, an int to float) are, as Converted does them.
-                    else if (info.ElementConversion is { IsUserDefined: true } || info.ElementConversion is { IsExplicit: true } && !info.ElementConversion.IsIdentity)
+                    else if (info.ElementType is not null && info.ElementConversion is { IsUserDefined: true } || info.ElementType is not null && info.ElementConversion is { IsExplicit: true } && !info.ElementConversion.IsIdentity)
                         Error(fe.Type, "a foreach variable of another type than the items converts each one, which isn't supported here; write 'foreach (var x in ...)' and convert x in the body");
                     var converted = cast ?? Converted("$v", info.ElementType, local?.Type);
                     // A string's for...of yields code points; C# yields UTF-16 chars, as Length and the indexer count them.
@@ -971,7 +971,8 @@ namespace Blazor.AutoGen.Generator
                 var said = error.GetMessage(CultureInfo.InvariantCulture);
                 // (A member it doesn't have there. What C# says next, that a using may be missing, isn't so.)
                 return NotTheirs + (error.Id is "CS1061" or "CS0117" && said.Split('\'') is { Length: > 3 } parts ? $"there, '{parts[1]}' has no '{parts[3]}'"
-                    : error.Id is "CS0029" or "CS0266" or "CS1503" && said.Split('\'') is { Length: > 3 } types ? $"there, a '{types[1]}' isn't a '{types[3]}'; keep it as its own type" : said)
+                    : error.Id is "CS0029" or "CS0266" or "CS1503" && said.Split('\'') is { Length: > 3 } types ? $"there, a '{types[1]}' isn't a '{types[3]}'; keep it as its own type"
+                    : error.Id is "CS0315" or "CS0311" && said.Contains("System.Numerics.I") && said.Split('\'') is { Length: > 1 } number ? $"generic math works on the whole number types up to 64 bits, float, double, decimal and number types of yours, not on '{number[1]}'" : said)
                     // (.NET keeps them in the order of hashes of its own.)
                     + (said.Contains("Frozen") ? "; the order a frozen collection keeps its items in is .NET's own: go through the list or dictionary it was made from" : "");
             }
@@ -1326,11 +1327,23 @@ namespace Blazor.AutoGen.Generator
         // The operator a node calls. (Of a ?? b, x = y or x++ whose value is converted by the app's code, Roslyn gives that conversion.)
         private ISymbol? OperatorOf(SyntaxNode node) => _model.GetSymbolInfo(node, _ct).Symbol is var symbol && symbol is IMethodSymbol { MethodKind: MethodKind.Conversion } ? null
             // (a + b of a T : INumber<T>, or of an interface of the app's with operators: that of the type T stands for.)
-            : symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator, ContainingType.TypeKind: TypeKind.Interface } op && (op.IsAbstract || op.IsVirtual)
-                && op.Parameters.Select(p => Underlying(p.Type)).OfType<ITypeParameterSymbol>().FirstOrDefault() is { } self && Closed(self) is INamedTypeSymbol given
-                // (A number's, before its operators are part of the compilation: the interface's, which asks for them. See UserOperator.)
-                ? OfNumber(op, given) ?? (IsNumeric(given) || IsWide(given) || given.SpecialType == SpecialType.System_Char ? null : given.FindImplementationForInterfaceMember(AsClosed(op))) ?? symbol
-            : symbol;
+            : symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } op ? OfInterface(op) : symbol;
+
+        // An operator or a conversion an interface has: that of the type T stands for.
+        private IMethodSymbol OfInterface(IMethodSymbol op)
+        {
+            if (op.ContainingType.TypeKind != TypeKind.Interface || !op.IsAbstract && !op.IsVirtual
+                || op.Parameters.Select(p => p.Type).Append(op.ReturnType).Select(Underlying).OfType<ITypeParameterSymbol>().FirstOrDefault() is not { } self || Closed(self) is not INamedTypeSymbol given) return op;
+            // (A number's, before its operators are part of the compilation: the interface's, which asks for them. See UserOperator.)
+            if (OfNumber(op, given) is { } number) return number;
+            if (IsNumeric(given) || IsWide(given) || given.SpecialType == SpecialType.System_Char) return op;
+            var own = given.FindImplementationForInterfaceMember(AsClosed(op)) as IMethodSymbol;
+            // checked(a + b) of a type with no checked + of its own: .NET's interfaces give it the other one.
+            if (own is null or { ContainingType.TypeKind: TypeKind.Interface } && !IsAppCode(op.ContainingType) && op.Name.StartsWith("op_Checked", StringComparison.Ordinal)
+                && op.ContainingType.GetMembers("op_" + op.Name.Substring("op_Checked".Length)).OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.Length == op.Parameters.Length) is { } plain)
+                return given.FindImplementationForInterfaceMember(AsClosed(plain)) as IMethodSymbol ?? op;
+            return own ?? op;
+        }
 
         // ---------------------------------------------------------------- struct copies
 
@@ -1607,7 +1620,7 @@ namespace Blazor.AutoGen.Generator
         // What to write for a method of .NET's people often reach for, that isn't here.
         private const string OwnHttp = "write Http.GetJson<T>(url) and the like, or take a [Remote] interface as a parameter";
         private const string OneHash = "write HashCode.Combine(a, b, ...)";
-        private const string OneTimer = "write a loop with a PeriodicTimer, or Window.SetInterval";
+        private const string OneTimer = "write a loop with a PeriodicTimer, or Window.SetInterval; to wait until typing stops, cancel the last CancellationTokenSource and await Task.Delay(300, token)";
         private const string OneCulture = "a browser has CultureInfo.InvariantCulture and CultureInfo.CurrentCulture (its own language), and no others";
 
         private static string? Instead(IMethodSymbol m) => (m.ContainingType.OriginalDefinition.ToDisplayString() + "." + m.Name) switch
@@ -1616,6 +1629,9 @@ namespace Blazor.AutoGen.Generator
             "System.TimeZoneInfo.ConvertTimeFromUtc" or "System.TimeZoneInfo.ConvertTime" or "System.TimeZoneInfo.ConvertTimeToUtc" or "System.TimeZoneInfo.FindSystemTimeZoneById" => "the browser's own time zone is there with ToLocalTime() and ToUniversalTime(), and a known difference with DateTimeOffset.ToOffset",
             "object.MemberwiseClone" => "copy the properties into a new object, or make the type a record and write x with { }",
             "System.Globalization.CultureInfo.GetCultureInfo" or "System.Globalization.CultureInfo.CreateSpecificCulture" => OneCulture,
+            "System.BitConverter.ToString" => "write Convert.ToHexString(bytes)",
+            "System.Text.Json.JsonDocument.Parse" or "System.Text.Json.Nodes.JsonNode.Parse" => "write a class with the properties you read, and JsonSerializer.Deserialize<T>(text)",
+            "System.Collections.Generic.HashSet<T>.TryGetValue" or "System.Collections.Generic.HashSet<T>.SymmetricExceptWith" => "a SortedSet<T> has it",
             "string.GetHashCode" => "write StringComparer.OrdinalIgnoreCase.GetHashCode(text), or text.GetHashCode()",
             "System.HashCode.Add" or "System.HashCode.ToHashCode" => OneHash,
             "System.Array.GetValue" => "with one index it works; for more, keep the array as its own type",
@@ -1677,7 +1693,7 @@ namespace Blazor.AutoGen.Generator
         // operator would do something else. Null (go on) for a built-in operator.
         private string? UserOperator(SyntaxNode node, ISymbol? symbol) =>
             // (A time's own operators are translated, see TimeOperator; two Guids are equal as their texts are.)
-            symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m && !IsTime(m.ContainingType)
+            symbol is IMethodSymbol m && (m.MethodKind is MethodKind.UserDefinedOperator or MethodKind.Conversion || IsExplicitOperator(m)) && !IsTime(m.ContainingType)
             && !(m.ContainingType.ToDisplayString() == "System.Guid" && m.Name is "op_Equality" or "op_Inequality")
                 ? Error(node, $"'{m.ContainingType.ToDisplayString()}' defines this {(m.MethodKind == MethodKind.Conversion ? "conversion" : "operator")} in .NET code, which isn't in the browser; " + (m.ContainingType.ToDisplayString() == "System.Type" ? "test what an object is with 'is' (x is Order), or compare the types' Names" : "write what it does in this method"))
                 : null;
@@ -1721,6 +1737,7 @@ namespace Blazor.AutoGen.Generator
             {
                 method = Closed(method);
                 _callsOwn = true;
+                if (CanOwn && ByStatics(method) && Source(method).Length > 0) return OwnMethod(method, node) ?? "undefined";
                 if (_instances.TryGetValue(InstanceKey(method), out var instance)) return "$C." + instance.Js;
                 if (_instances.Count < MaxInstances && Source(method).Length > 0 && !method.TypeArguments.Any(t => HasNoName(t) || Depth(t) > 10))
                 {
@@ -3441,10 +3458,29 @@ namespace Blazor.AutoGen.Generator
                     IEnumerable<SyntaxNode> items = a.Value is IArrayCreationOperation { Initializer: { } init }
                         ? init.ElementValues.Select(v => v.Syntax)
                         : list?.Arguments.Skip(p.Ordinal).Where(x => x.NameColon is null).Select(x => (SyntaxNode)x.Expression) ?? Enumerable.Empty<SyntaxNode>();
-                    result.Add("[" + string.Join(", ", items.Select(x => x is ArgumentSyntax arg ? Value(arg.Expression) : x is ExpressionSyntax ex ? Value(ex) : Error(x, "unsupported argument"))) + "]");
+                    result.Add(Gathered(items.Select(x => x is ArgumentSyntax arg ? Value(arg.Expression) : x is ExpressionSyntax ex ? Value(ex) : Error(x, "unsupported argument")).ToList(), Closed(p.Type), a.Syntax));
                 }
             }
             return result;
+        }
+
+        // The items given to a params parameter, as the collection it is.
+        private string Gathered(List<string> items, ITypeSymbol target, SyntaxNode node)
+        {
+            var array = "[" + string.Join(", ", items) + "]";
+            if (target is not INamedTypeSymbol t || IsSpan(t)) return array;
+            switch (t.OriginalDefinition.ToDisplayString())
+            {
+                case "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.IReadOnlyCollection<T>":
+                    return array;
+                case "System.Collections.Generic.List<T>" or "System.Collections.Generic.IList<T>" or "System.Collections.Generic.ICollection<T>":
+                    return "$newList(" + array + ")";
+                case "System.Collections.Generic.HashSet<T>":
+                    return ByValue(t.TypeArguments[0]) is { } unlike ? Error(node, unlike) : "$setFill(new $Hash(" + (EqualityKey(t.TypeArguments[0]) ?? "false") + ", 1, undefined), " + array + ", \"collection\")";
+            }
+            if (Maker(t, out var said) is { } makes) return OwnMethod(makes, node) is { } maker ? maker + "(" + array + ")" : "undefined";
+            if (!said && CanOwn && t.TypeKind is TypeKind.Class or TypeKind.Struct && IsAppCode(t) && IsDto(t)) return Added(node, t, items.Select(i => (Item: (string?)i, Spread: (SpreadElementSyntax?)null)).ToList());
+            return Error(node, $"items given one by one to a params '{t.ToDisplayString()}' aren't supported; pass the collection");
         }
 
         // [CallerMemberName], [CallerArgumentExpression]...: the compiler passes what it says, not the default written.
@@ -3531,6 +3567,8 @@ namespace Blazor.AutoGen.Generator
         // GetSubArray of an array, Slice (GetRange) of a list. Index and Range values held in variables aren't supported.
         private string FromEnd(ExpressionSyntax ea, ExpressionSyntax index, ITypeSymbol? type, bool write, string receiver)
         {
+            if (IsBuilder(type) && index is PrefixUnaryExpressionSyntax last)
+                return write ? Error(index, "write sb[sb.Length - 1] = c") : "(($s, $n) => $s.at($s.length - $n))(" + receiver + ", " + Expr(last.Operand) + ")";
             if (type is null || !IsListLike(type) || type is not IArrayTypeSymbol && !IsString(type) && !IsList(type) && !IsSpan(type) && !(index is PrefixUnaryExpressionSyntax && (type.TypeKind == TypeKind.Interface || type.Name == "ReadOnlyCollection")))
                 return IsView(type) && index is RangeExpressionSyntax part ? "$viewCut(" + receiver + ", " + Bound(part.LeftOperand, true) + ", " + Bound(part.RightOperand, false) + ")" : OwnFromEnd(ea, index, type, write, receiver) ?? Error(index, "^ indexes and ranges work on strings, arrays, lists, and types of yours with a Count or Length and an indexer by int, or a Slice(int, int)");
             if (index is PrefixUnaryExpressionSyntax end)
@@ -3805,7 +3843,7 @@ namespace Blazor.AutoGen.Generator
         private string Step(ExpressionSyntax node, ExpressionSyntax operand, bool increment, bool postfix)
         {
             var type = _model.GetTypeInfo(operand, _ct).Type;
-            if (type is ITypeParameterSymbol) type = Closed(type);
+            if (type is not null) type = Closed(type); // (a T, a T?)
             // An operator of a data type's: what it gives is assigned.
             if (IsOwnOperator(OperatorOf(node)) && OperatorOf(node) is IMethodSymbol own && type is not null
                 && SymbolEqualityComparer.Default.Equals(own.ReturnType, own.Parameters[0].Type) && SymbolEqualityComparer.Default.Equals(own.ReturnType, IsNullable(own.ReturnType) ? type : Underlying(type)))
@@ -3870,7 +3908,7 @@ namespace Blazor.AutoGen.Generator
                 heldRead = ReadOf(left, heldTarget) == heldTarget ? heldTarget : Member(ma, ma.Expression, write: false, receiverCode: held);
             }
             else if (left is ElementAccessExpressionSyntax ea && ElementAccess(ea, write: true, byRef: true) is { } byRef
-                     && (byRef.StartsWith("$ref(", StringComparison.Ordinal) || byRef.StartsWith("$hashRef(", StringComparison.Ordinal) || byRef.StartsWith("$indexed(", StringComparison.Ordinal)) && byRef.EndsWith(").v", StringComparison.Ordinal))
+                     && (byRef.StartsWith("$ref(", StringComparison.Ordinal) || byRef.StartsWith("$hashRef(", StringComparison.Ordinal) || byRef.StartsWith("$gridRef(", StringComparison.Ordinal) || byRef.StartsWith("$indexed(", StringComparison.Ordinal)) && byRef.EndsWith(").v", StringComparison.Ordinal))
             {
                 holder = byRef.Substring(0, byRef.Length - 2);
                 heldTarget = heldRead = held + ".v";
@@ -5770,8 +5808,21 @@ namespace Blazor.AutoGen.Generator
             return "$newArray(" + Expr(ranks[0].Sizes[0]) + ", () => (" + value + "))";
         }
 
+        // The method a type says makes it of its items ([CollectionBuilder]): given them as an array, as a span is here. said: whether it says one.
+        private IMethodSymbol? Maker(ITypeSymbol? target, out bool said)
+        {
+            var builder = CanOwn && target is INamedTypeSymbol built && IsAppCode(built) ? built.OriginalDefinition.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.CollectionBuilderAttribute") : null;
+            said = builder is not null;
+            var makes = builder is { ConstructorArguments.Length: 2 } && builder.ConstructorArguments[0].Value is INamedTypeSymbol by && builder.ConstructorArguments[1].Value is string method ? by.GetMembers(method).OfType<IMethodSymbol>()
+                .FirstOrDefault(m => m.Parameters.Length == 1 && m.Parameters[0].Type.OriginalDefinition.ToDisplayString() == "System.ReadOnlySpan<T>" && m.TypeParameters.Length == ((INamedTypeSymbol)target!).TypeArguments.Length) : null;
+            return makes is { IsGenericMethod: true } ? makes.Construct(((INamedTypeSymbol)Closed(target!)).TypeArguments.ToArray()) : makes;
+        }
+
+        private ITypeSymbol? ItemOf(ITypeSymbol type) => Closed(type).AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0];
+
         private string Collection(CollectionExpressionSyntax ce, ITypeSymbol? target)
         {
+            if (IsNullable(target)) target = Underlying(target);
             if (target is INamedTypeSymbol hash && hash.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.HashSet<T>")
             {
                 var held = ((INamedTypeSymbol)Closed(hash)).TypeArguments[0];
@@ -5786,15 +5837,13 @@ namespace Blazor.AutoGen.Generator
                 if ((ByValue(by) ?? KeyEnum(by)) is { } unlike) return Error(ce, unlike);
                 return "new $Hash(" + (EqualityKey(by) ?? "false") + ", 0, " + (KeyText(by) ?? "undefined") + ")";
             }
-            // A type that says which method makes it of its items ([CollectionBuilder]): given them as an array, as a span is here.
-            var builder = CanOwn && target is INamedTypeSymbol built && IsAppCode(built) ? built.OriginalDefinition.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.CollectionBuilderAttribute") : null;
-            var makes = builder is { ConstructorArguments.Length: 2 } && builder.ConstructorArguments[0].Value is INamedTypeSymbol by2 && builder.ConstructorArguments[1].Value is string method ? by2.GetMembers(method).OfType<IMethodSymbol>()
-                .FirstOrDefault(m => m.Parameters.Length == 1 && m.Parameters[0].Type.OriginalDefinition.ToDisplayString() == "System.ReadOnlySpan<T>" && m.TypeParameters.Length == ((INamedTypeSymbol)target!).TypeArguments.Length) : null;
-            if (makes is { IsGenericMethod: true }) makes = makes.Construct(((INamedTypeSymbol)Closed(target!)).TypeArguments.ToArray());
-            if (makes is null && builder is null && CanOwn && target is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } adds && IsAppCode(adds) && IsDto(adds)) return Added(ce, adds);
+            var makes = Maker(target, out var said);
+            if (makes is null && !said && CanOwn && target is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } adds && IsAppCode(adds) && IsDto(adds))
+                return Added(ce, adds, ce.Elements.Select(x => x is SpreadElementSyntax s ? (Item: (string?)null, Spread: (SpreadElementSyntax?)s)
+                    : (Item: Converted(Value(((ExpressionElementSyntax)x).Expression), _model.GetTypeInfo(((ExpressionElementSyntax)x).Expression, _ct).ConvertedType, ItemOf(adds)), Spread: null)).ToList());
             // (A span is an array here: [1, 2] given to a span parameter, as C# 14 does for a.SequenceEqual([1, 2]).)
             if (makes is null && target is not null && !IsListLike(target) && !(target is INamedTypeSymbol n && n.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IReadOnlyCollection<T>" or "System.ReadOnlySpan<T>" or "System.Span<T>"))
-                return Error(ce, $"collection expressions work for arrays, lists, HashSets, your own collections and an empty Dictionary, not for '{target.ToDisplayString()}'; use new()");
+                return Error(ce, $"collection expressions work for arrays, lists, sets, observable and immutable collections, your own collections and an empty Dictionary, not for '{target.ToDisplayString()}'; use new()");
             // Each item converted to the element type, as C# converts it (a char to its code, an int to a float).
             var element = makes is not null ? ((INamedTypeSymbol)makes.Parameters[0].Type).TypeArguments[0] : ElementType(target);
             // When its spreads all have a count and the last is among its first three elements, C# evaluates everything up to
@@ -5835,22 +5884,17 @@ namespace Blazor.AutoGen.Generator
         }
 
         // [a, .. b] for a type with an Add: one made without arguments, then given each.
-        private string Added(CollectionExpressionSyntax ce, INamedTypeSymbol type)
+        private string Added(SyntaxNode ce, INamedTypeSymbol type, List<(string? Item, SpreadElementSyntax? Spread)> items)
         {
             if (type.IsAbstract || type.InstanceConstructors.FirstOrDefault(c => c.Parameters.All(p => p.IsOptional || p.IsParams)) is not { } ctor || ctor.Parameters.Length > 0) return Error(ce, $"'{type.Name}' needs a constructor without parameters");
             var made = type.IsValueType && ctor.IsImplicitlyDeclared ? Default(type, ce) : Construct(type, ctor, Array.Empty<string>(), ce);
-            if (ce.Elements.Count == 0) return made;
-            var element = Closed(type).AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0];
+            if (items.Count == 0) return made;
+            var element = ItemOf(type);
             var all = Bases(type).SelectMany(b => b.GetMembers("Add").OfType<IMethodSymbol>()).Where(m => !m.IsStatic && !m.IsOverride && m.Parameters.Length == 1 && !m.IsGenericMethod && m.Parameters[0].RefKind == RefKind.None && m.DeclaredAccessibility == Accessibility.Public).ToList();
             if (element is null || (all.FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(Closed(m.Parameters[0].Type), element)) ?? (all.Count == 1 ? all[0] : null)) is not { } add) return Error(ce, $"'{type.Name}' has no Add for its items; call it after making the object");
             if (ce.DescendantNodes().Any(n => n is AwaitExpressionSyntax)) return Error(ce, "await a value before the collection");
             string Add(string value) => (OwnCall(add, "$o", new List<string> { Converted(value, element, add.Parameters[0].Type) }, ce) ?? Error(ce, "this Add can't be called here")) + ";";
-            var parts = ce.Elements.Select(x => x switch
-            {
-                ExpressionElementSyntax e => Add(Converted(Value(e.Expression), _model.GetTypeInfo(e.Expression, _ct).ConvertedType, element)),
-                SpreadElementSyntax s => "for (const $i of " + Spread(s, Expr(s.Expression), element, null) + ") " + Add("$i"),
-                _ => Error(x, "unsupported element"),
-            });
+            var parts = items.Select(x => x.Spread is { } s ? "for (const $i of " + Spread(s, Expr(s.Expression), element, null) + ") " + Add("$i") : Add(x.Item!));
             return "(($o) => { " + string.Join(" ", parts) + " return $o; })(" + made + ")";
         }
 

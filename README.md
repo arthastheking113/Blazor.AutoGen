@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,734 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,782 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1753,8 +1753,9 @@ Of .NET's own members, these work:
   conversions, bases, hex and base64 text too; the types' own static functions (`int.Clamp`, `double.IsInteger`, `int.PopCount`,
   `BitOperations`...). A `ToString(format)`'s format can be one known only when it runs. With a `NumberStyles`, the one the type's own `Parse` uses (`Integer`, `Number`,
   `Float | AllowThousands`), `Float`, and the hex ones.
-* **Generic math:** `+`, `T.Zero`, `T.CreateChecked(x)`, `T.Max(a, b)` and the like on a `T : INumber<T>` (`IBinaryInteger<T>`, `IFloatingPoint<T>`...), for every
-  built-in number type of up to 64 bits, `decimal`, and number types of yours.
+* **Generic math:** `+`, `T.Zero`, `T.CreateChecked(x)`, `T.Max(a, b)` and the like on a `T : INumber<T>` (`IBinaryInteger<T>`, `IFloatingPoint<T>`...), for `byte`,
+  `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `decimal`, and number types of yours (not `Half`, `nint`, `char`
+  or `BigInteger`). The rarer functions (`T.Log2`, `T.CopySign`, a `long`'s `T.PopCount`...) are a build error.
 * **Nullables, enums and argument checks:** `GetValueOrDefault`; `HasFlag`, `Enum.GetValues<T>()`, `GetNames<T>()`, `GetName`, `IsDefined`,
   `Parse<T>` and `TryParse<T>`, with `typeof(T)` too; `ArgumentNullException.ThrowIfNull`, `ArgumentException.ThrowIfNullOrEmpty`,
   `ArgumentOutOfRangeException.ThrowIfNegative` and the like, with .NET's exceptions and messages; `numbers.OfType<int>()` of an `int?[]`, which leaves the nulls out.

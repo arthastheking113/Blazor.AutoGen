@@ -117,7 +117,7 @@ namespace Blazor.AutoGen.Generator
                 if (changed.Count == 0) return true;
                 var reach = x.Reached;
                 return !reach.All && changed.All(c => !reach.Trees.Contains(c.Was) && !FileNames.Of(c.Now).Renames && !reach.Options.Overlaps(FileNames.Of(c.Now).All))
-                    && (x._asked != JsTranslator.Asks.Types || x.Of.InBrowser is { } types && types.SetEquals(y.Of.InBrowser!));
+                    && (x._asked != JsTranslator.Asks.Types && !x.Whole || x.Of.InBrowser is { } types && types.SetEquals(y.Of.InBrowser!));
             }
         }
 
@@ -134,7 +134,7 @@ namespace Blazor.AutoGen.Generator
             private readonly WeakReference<Compilation> _compilation;
             private readonly string? _name;
             private readonly CompilationOptions _options;
-            private readonly Dictionary<Files, List<(SyntaxTree Was, SyntaxTree Now)>?> _since = new();
+            private readonly ConditionalWeakTable<Files, Tuple<List<(SyntaxTree Was, SyntaxTree Now)>?>> _since = new(); // (weak: each would keep the one before it, and its files)
             private Names? _names;
             private HashSet<string>? _inBrowser;
 
@@ -174,11 +174,7 @@ namespace Blazor.AutoGen.Generator
             // The files changed since: null when more did than what's in their methods.
             public List<(SyntaxTree Was, SyntaxTree Now)>? Since(Files old)
             {
-                lock (_since)
-                {
-                    if (!_since.TryGetValue(old, out var known)) _since.Add(old, known = Changed(old));
-                    return known;
-                }
+                lock (_since) return _since.GetValue(old, o => Tuple.Create(Changed(o))).Item1;
             }
 
             private List<(SyntaxTree, SyntaxTree)>? Changed(Files old)
