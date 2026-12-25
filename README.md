@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,466 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,467 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1843,6 +1843,7 @@ compiles runs:
   its one thread would never get to finish the task.
 * **`DateTime.Parse` without a format** takes texts in many forms; `ParseExact` says which (with `DateTimeStyles.None`).
 * **A path as an absolute `Uri`:** `Uri.TryCreate("/a/b", UriKind.Absolute, ...)` is false, as on Windows; .NET on Linux takes it for a file's.
+  The text of a relative one is as on Windows too (`/a b` for `/a%20b`, which Linux leaves); its `OriginalString` is what you gave everywhere.
 * **A currency:** a browser's language doesn't say its currency, so `C` is for the invariant culture; write `$"${price:N2}"`.
 * **Statements and types:** a `goto` to a label within a `switch` section, generic methods called with an anonymous type, an array used as an array of its base
   type.

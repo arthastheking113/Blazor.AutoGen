@@ -2014,6 +2014,14 @@ public sealed partial class ClientOnlySameTests
         """)]
     public void Big_numbers_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Big_numbersTypes, body);
 
+    // The text of a path has its harmless escapes undone, as on Windows; .NET on Linux leaves those of one that starts with a slash.
+    [Fact]
+    public void A_paths_text_is_as_on_windows()
+    {
+        var (js, _) = Run(Head + Class("L(new Uri(\"/x?q=J%20D%2DE\", UriKind.Relative) + \"|\" + new Uri(\"/a%2Fb%3Fc%23d%25e%C3%A9\", UriKind.Relative) + \"|\" + new Uri(\"/x?q=J%20D\", UriKind.Relative).OriginalString);"));
+        Assert.Contains("/x?q=J D-E|/a%2Fb%3Fc%23d%25e\u00e9|/x?q=J%20D", Call(js, "BlazorAutoGen['C'].Run()").ToString());
+    }
+
     // A path alone is no absolute address, whatever .NET runs the build: on Linux it takes one for a file's (so there's nothing to compare with).
     [Fact]
     public void A_path_alone_isnt_an_absolute_address()
@@ -3050,7 +3058,7 @@ public sealed partial class ClientOnlySameTests
         L("" + new[] { "アb", "アB", "あb" }.Distinct(StringComparer.CurrentCultureIgnoreCase).Count());
         """)]
     [InlineData("rel", """
-        foreach (var s in new[] { "/café?d=50%&x=1", "/x?q=J%20D%2DE", "/search?q=100%&x=%41", "/a%2Fb%3Fc%23d%25e%C3%A9", "a%", "%", "%4", "%zz", "%C3", "%00%7f", "a%5Cb%26%2B" }) M(() => "" + new Uri(s, UriKind.Relative)); var f = new Uri("ftp://h/a?b=1#c"); L(f.Query + f.AbsolutePath + f + f.Fragment + f.PathAndQuery);
+        foreach (var s in new[] { "café?d=50%&x=1", "x?q=J%20D%2DE", "search?q=100%&x=%41", "a%2Fb%3Fc%23d%25e%C3%A9", "a%", "%", "%4", "%zz", "%C3", "%00%7f", "a%5Cb%26%2B" }) M(() => "" + new Uri(s, UriKind.Relative)); var f = new Uri("ftp://h/a?b=1#c"); L(f.Query + f.AbsolutePath + f + f.Fragment + f.PathAndQuery);
         """)]
     [InlineData("r", """
         M(() => 5.ToString("R") + (-5).ToString("r") + 5.10m.ToString("R") + 7L.ToString("R") + ((byte)3).ToString("R") + 9UL.ToString("r") + ((Int128)5).ToString("R") + ((UInt128)5).ToString("r")); M(() => "" + (Half)2.5 + (Half)(-0.1) + ((Half)6e-8).ToString("r") + ((Half)6e-8).ToString("g") + ((Half)6e-8).ToString("R") + ((Half)6e-8) + (Half)60000 + ((Half)2.5).ToString(CultureInfo.InvariantCulture));
