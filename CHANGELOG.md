@@ -38,7 +38,7 @@ All notable changes to this project are documented here. The format follows
   - **Format strings**, standard and custom, alignment, `string.Format`; ranges and `^`; `Split` with every option; the `Find` family;
     the `char` categories; `Uri.EscapeDataString`.
   - **Generic math** (`T : INumber<T>`), static members of interfaces, `[a, .. b]` and list patterns for collections of your own.
-  - **`Progress<T>`, channels, `FrozenDictionary` and `FrozenSet`, `SHA256`, `HMACSHA256`, `RandomNumberGenerator`, `HashCode`**, and enums by `typeof(T)`.
+  - **`Progress<T>`, channels, `FrozenDictionary` and `FrozenSet`, `BitConverter`, `SHA256`, `HMACSHA256`, `RandomNumberGenerator`, `HashCode`**, and enums by `typeof(T)`.
   The README lists what's left, and why.
 - **Changed: client-only scripts are smaller**: the helpers' names are short, and a helper brings only the parts used. A to-do list's script went from 8,280 to 7,005 bytes, a form's from
     21,707 to 17,092, and one that sorts, groups and formats orders from 31,517 to 20,146 (11,360 to 7,921 with

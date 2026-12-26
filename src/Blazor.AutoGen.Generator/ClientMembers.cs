@@ -41,6 +41,20 @@ namespace Blazor.AutoGen.Generator
                     public static decimal ToDecimal(object? value, IFormatProvider? provider) => value is string v ? decimal.Parse(v, provider) : ToDecimal(value);
                     public static float ToSingle(object? value, IFormatProvider? provider) => ToSingle(value);
                     public static string ToString(DateTime value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(int value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(uint value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(long value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(ulong value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(short value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(ushort value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(byte value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(sbyte value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(float value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(double value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(decimal value, IFormatProvider? provider) => value.ToString(provider);
+                    public static string ToString(bool value, IFormatProvider? provider) => value ? "True" : "False";
+                    public static string ToString(char value, IFormatProvider? provider) => value.ToString();
+                    public static string? ToString(string? value, IFormatProvider? provider) => value;
                     public static string? ToString(object? value) => value == null ? "" : value.ToString();
                     public static string? ToString(object? value, IFormatProvider? provider) => value switch { null => "", string v => v, int v => v.ToString(provider), double v => v.ToString(provider), decimal v => v.ToString(provider), long v => v.ToString(provider), float v => v.ToString(provider), uint v => v.ToString(provider), ulong v => v.ToString(provider), short v => v.ToString(provider), ushort v => v.ToString(provider), byte v => v.ToString(provider), sbyte v => v.ToString(provider), DateTime v => v.ToString(provider), DateTimeOffset v => v.ToString(provider), DateOnly v => v.ToString(provider), TimeOnly v => v.ToString(provider), _ => value.ToString() };
                     public static sbyte ToSByte(sbyte value) { return (sbyte)value; }
@@ -397,6 +411,9 @@ namespace Blazor.AutoGen.Generator
             ["Math"] = (new[] { "'System.Math", "'int.", "'uint.", "'long.", "'ulong.", "'byte.", "'float.", "'double." }, """
                 public static class System_Math
                 {
+                    public static (double Sin, double Cos) SinCos(double x) => (Math.Sin(x), Math.Cos(x));
+                    public static double MaxMagnitude(double x, double y) { double a = Math.Abs(x), b = Math.Abs(y); return a > b || double.IsNaN(a) ? x : a == b ? double.IsNegative(x) ? y : x : y; }
+                    public static double MinMagnitude(double x, double y) { double a = Math.Abs(x), b = Math.Abs(y); return a < b || double.IsNaN(a) ? x : a == b ? double.IsNegative(x) ? x : y : y; }
                     public static double Log(double a, double newBase) =>
                         double.IsNaN(a) ? a : double.IsNaN(newBase) ? newBase : newBase == 1 || a != 1 && (newBase == 0 || double.IsPositiveInfinity(newBase)) ? double.NaN : Math.Log(a) / Math.Log(newBase);
                     public static double IEEERemainder(double x, double y)
@@ -413,6 +430,7 @@ namespace Blazor.AutoGen.Generator
                 }
                 public static class System_MathF
                 {
+                    public static (float Sin, float Cos) SinCos(float x) => (MathF.Sin(x), MathF.Cos(x));
                     public static float Abs(float x) => Math.Abs(x);
                     public static float Acos(float x) => (float)Math.Acos(x);
                     public static float Asin(float x) => (float)Math.Asin(x);
@@ -640,6 +658,48 @@ namespace Blazor.AutoGen.Generator
             ["Lists"] = (new[] { "'System.Array.", "'System.Collections.Generic.List<" }, """
                 public static class System_Array
                 {
+                    private const string From = "Index was out of range. Must be non-negative and less than or equal to the size of the collection.", Within = "Index was out of range. Must be non-negative and less than the size of the collection.", Many = "Count must be positive and count must refer to a location within the string/array/collection.";
+                    public static int IndexOf<T>(T[] array, T value, int startIndex) { ArgumentNullException.ThrowIfNull(array); return IndexOf(array, value, startIndex, array.Length - startIndex); }
+                    public static int IndexOf<T>(T[] array, T value, int startIndex, int count) { ArgumentNullException.ThrowIfNull(array); return First(i => EqualityComparer<T>.Default.Equals(array[i], value), array.Length, startIndex, count); }
+                    public static int LastIndexOf<T>(T[] array, T value, int startIndex) { ArgumentNullException.ThrowIfNull(array); return LastIndexOf(array, value, startIndex, array.Length == 0 ? 0 : startIndex + 1); }
+                    public static int LastIndexOf<T>(T[] array, T value, int startIndex, int count)
+                    {
+                        ArgumentNullException.ThrowIfNull(array);
+                        if (array.Length == 0)
+                        {
+                            if (startIndex != -1 && startIndex != 0) throw new ArgumentOutOfRangeException(nameof(startIndex), From);
+                            if (count != 0) throw new ArgumentOutOfRangeException(nameof(count), Many);
+                            return -1;
+                        }
+                        if (startIndex < 0 || startIndex >= array.Length) throw new ArgumentOutOfRangeException(nameof(startIndex), Within);
+                        if (count < 0 || startIndex - count + 1 < 0) throw new ArgumentOutOfRangeException(nameof(count), Many);
+                        for (var i = startIndex; i > startIndex - count; i--) if (EqualityComparer<T>.Default.Equals(array[i], value)) return i;
+                        return -1;
+                    }
+                    public static int FindIndex<T>(T[] array, int startIndex, Predicate<T> match) { ArgumentNullException.ThrowIfNull(array); return FindIndex(array, startIndex, array.Length - startIndex, match); }
+                    public static int FindIndex<T>(T[] array, int startIndex, int count, Predicate<T> match)
+                    {
+                        ArgumentNullException.ThrowIfNull(array);
+                        return First(i => match(array[i]), array.Length, startIndex, count, match == null);
+                    }
+                    internal static int First(Func<int, bool> at, int length, int startIndex, int count, bool none = false)
+                    {
+                        if (startIndex < 0 || startIndex > length) throw new ArgumentOutOfRangeException(nameof(startIndex), From);
+                        if (count < 0 || count > length - startIndex) throw new ArgumentOutOfRangeException(nameof(count), Many);
+                        if (none) throw new ArgumentNullException("match");
+                        for (var i = startIndex; i < startIndex + count; i++) if (at(i)) return i;
+                        return -1;
+                    }
+                    public static int FindLastIndex<T>(T[] array, int startIndex, Predicate<T> match) { ArgumentNullException.ThrowIfNull(array); return FindLastIndex(array, startIndex, startIndex + 1, match); }
+                    public static int FindLastIndex<T>(T[] array, int startIndex, int count, Predicate<T> match) { ArgumentNullException.ThrowIfNull(array); return Last(i => match(array[i]), array.Length, startIndex, count, match == null); }
+                    internal static int Last(Func<int, bool> at, int length, int startIndex, int count, bool none)
+                    {
+                        if (none) throw new ArgumentNullException("match");
+                        if (length == 0 ? startIndex != -1 : startIndex < 0 || startIndex >= length) throw new ArgumentOutOfRangeException(nameof(startIndex), Within);
+                        if (count < 0 || startIndex - count + 1 < 0) throw new ArgumentOutOfRangeException(nameof(count), Many);
+                        for (var i = startIndex; i > startIndex - count; i--) if (at(i)) return i;
+                        return -1;
+                    }
                     public static void ForEach<T>(T[] array, Action<T> action)
                     {
                         ArgumentNullException.ThrowIfNull(array); ArgumentNullException.ThrowIfNull(action);
@@ -673,6 +733,36 @@ namespace Blazor.AutoGen.Generator
                 }
                 public static class System_Collections_Generic_List_1
                 {
+                    public static int IndexOf<T>(List<T> self, T item, int index)
+                    {
+                        if (index > self.Count) throw new ArgumentOutOfRangeException(nameof(index), "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
+                        return System_Array.First(i => EqualityComparer<T>.Default.Equals(self[i], item), self.Count, index, self.Count - index);
+                    }
+                    public static int IndexOf<T>(List<T> self, T item, int index, int count)
+                    {
+                        if (index > self.Count) throw new ArgumentOutOfRangeException(nameof(index), "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
+                        if (count < 0 || index > self.Count - count) throw new ArgumentOutOfRangeException(nameof(count), "Count must be positive and count must refer to a location within the string/array/collection.");
+                        return System_Array.First(i => EqualityComparer<T>.Default.Equals(self[i], item), self.Count, index, count);
+                    }
+                    public static int LastIndexOf<T>(List<T> self, T item, int index)
+                    {
+                        if (index >= self.Count) throw new ArgumentOutOfRangeException(nameof(index), "Index was out of range. Must be non-negative and less than the size of the collection.");
+                        return LastIndexOf(self, item, index, index + 1);
+                    }
+                    public static int LastIndexOf<T>(List<T> self, T item, int index, int count)
+                    {
+                        if (self.Count != 0 && index < 0) throw new ArgumentOutOfRangeException(nameof(index), "Non-negative number required.");
+                        if (self.Count != 0 && count < 0) throw new ArgumentOutOfRangeException(nameof(count), "Non-negative number required.");
+                        if (self.Count == 0) return -1;
+                        if (index >= self.Count) throw new ArgumentOutOfRangeException(nameof(index), "Larger than collection size.");
+                        if (count > index + 1) throw new ArgumentOutOfRangeException(nameof(count), "Larger than collection size.");
+                        for (var i = index; i > index - count; i--) if (EqualityComparer<T>.Default.Equals(self[i], item)) return i;
+                        return -1;
+                    }
+                    public static int FindIndex<T>(List<T> self, int startIndex, Predicate<T> match) => FindIndex(self, startIndex, self.Count - startIndex, match);
+                    public static int FindIndex<T>(List<T> self, int startIndex, int count, Predicate<T> match) => System_Array.First(i => match(self[i]), self.Count, startIndex, count, match == null);
+                    public static int FindLastIndex<T>(List<T> self, int startIndex, Predicate<T> match) => FindLastIndex(self, startIndex, startIndex + 1, match);
+                    public static int FindLastIndex<T>(List<T> self, int startIndex, int count, Predicate<T> match) => System_Array.Last(i => match(self[i]), self.Count, startIndex, count, match == null);
                     public static int BinarySearch<T>(List<T> self, T item, IComparer<T>? comparer) => System_Array.Find(i => self[i], 0, self.Count, item, comparer);
                     public static int BinarySearch<T>(List<T> self, int index, int count, T item, IComparer<T>? comparer)
                     {
@@ -680,6 +770,139 @@ namespace Blazor.AutoGen.Generator
                         if (count < 0) throw new ArgumentOutOfRangeException(nameof(count), "Non-negative number required.");
                         if (self.Count - index < count) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
                         return System_Array.Find(i => self[i], index, count, item, comparer);
+                    }
+                }
+                """),
+            // What a value held as an IFormattable or an IComparable does, by the type it says it is.
+            ["Held"] = (new[] { "'System.IFormattable.ToString'", "'System.IComparable.CompareTo'" }, """
+                public static class System_IFormattable
+                {
+                    [JsTemplate("String({0}[$bv])")] private static string Number(IFormattable value) => throw null!;
+                    [JsTemplate("({0}.u)")] private static string Under(IFormattable value) => throw null!;
+                    [JsTemplate("($clr({0}) ?? \"object\")")] private static string Kind(IFormattable value) => throw null!;
+                    public static string ToString(IFormattable self, string? format, IFormatProvider? formatProvider) => self switch
+                    {
+                        int v => v.ToString(format, formatProvider), double v => v.ToString(format, formatProvider), decimal v => v.ToString(format, formatProvider), long v => v.ToString(format, formatProvider),
+                        float v => v.ToString(format, formatProvider), byte v => v.ToString(format, formatProvider), sbyte v => v.ToString(format, formatProvider), short v => v.ToString(format, formatProvider), ushort v => v.ToString(format, formatProvider),
+                        uint v => v.ToString(format, formatProvider), ulong v => v.ToString(format, formatProvider), DateTime v => v.ToString(format, formatProvider), DateTimeOffset v => v.ToString(format, formatProvider),
+                        DateOnly v => v.ToString(format, formatProvider), TimeOnly v => v.ToString(format, formatProvider), TimeSpan v => v.ToString(format, formatProvider), Guid v => v.ToString(format), char v => v.ToString(),
+                        Enum v => format switch
+                        {
+                            null or "" or "G" or "g" or "F" or "f" => v.ToString(), "D" or "d" => Number(self), "X" or "x" => Hex(Number(self), Under(self)),
+                            _ => throw new FormatException("Format string can be only \"G\", \"g\", \"X\", \"x\", \"F\", \"f\", \"D\" or \"d\"."),
+                        },
+                        _ => throw new NotSupportedException("In the browser a '" + Kind(self) + "' held as an IFormattable isn't written in a format."),
+                    };
+                    private static string Hex(string number, string under)
+                    {
+                        var digits = under switch { "System.Byte" or "System.SByte" => 2, "System.Int16" or "System.UInt16" => 4, "System.Int64" or "System.UInt64" => 16, _ => 8 };
+                        var text = under == "System.UInt64" ? ulong.Parse(number).ToString("X16") : long.Parse(number).ToString("X16");
+                        return text.Substring(16 - digits);
+                    }
+                }
+                public static class System_IComparable
+                {
+                    [JsTemplate("(($a, $b) => $a < $b ? -1 : $a > $b ? 1 : 0)({0}[$bv], {1}[$bv])")] private static int Order(IComparable a, object b) => throw null!;
+                    [JsTemplate("($clr({0}) ?? \"object\")")] private static string Kind(object value) => throw null!;
+                    private static int By<T>(T a, object? b, string name) where T : IComparable<T> => b is null ? 1 : b is T x ? a.CompareTo(x) : throw new ArgumentException("Object must be of type " + name + ".");
+                    public static int CompareTo(IComparable self, object? obj) => self switch
+                    {
+                        int v => By(v, obj, "Int32"), double v => By(v, obj, "Double"), decimal v => By(v, obj, "Decimal"), long v => By(v, obj, "Int64"), string v => By(v, obj, "String"), bool v => By(v, obj, "Boolean"), char v => By(v, obj, "Char"),
+                        float v => By(v, obj, "Single"), byte v => By(v, obj, "Byte"), sbyte v => By(v, obj, "SByte"), short v => By(v, obj, "Int16"), ushort v => By(v, obj, "UInt16"), uint v => By(v, obj, "UInt32"), ulong v => By(v, obj, "UInt64"),
+                        DateTime v => By(v, obj, "DateTime"), DateTimeOffset v => By(v, obj, "DateTimeOffset"), DateOnly v => By(v, obj, "DateOnly"), TimeOnly v => By(v, obj, "TimeOnly"), TimeSpan v => By(v, obj, "TimeSpan"),
+                        Guid v => obj is null ? 1 : obj is Guid x ? Math.Sign(string.CompareOrdinal(v.ToString(), x.ToString())) : throw new ArgumentException("Object must be of type Guid."),
+                        Enum => obj is null ? 1 : Kind(self) == Kind(obj) ? Order(self, obj) : throw new ArgumentException("Object must be the same type as the enum. The type passed in was '" + Kind(obj) + "'; the enum type was '" + Kind(self) + "'."),
+                        _ => throw new NotSupportedException("In the browser a '" + Kind(self) + "' held as an IComparable isn't compared."),
+                    };
+                }
+                """),
+            ["Bits"] = (new[] { "'System.BitConverter." }, """
+                public static class System_BitConverter
+                {
+                    private static byte[] Made(ulong value, int size) { var bytes = new byte[size]; for (var i = 0; i < size; i++) bytes[i] = unchecked((byte)(value >> (8 * i))); return bytes; }
+                    public static byte[] GetBytes(bool value) => new byte[] { value ? (byte)1 : (byte)0 };
+                    public static byte[] GetBytes(char value) => Made(value, 2);
+                    public static byte[] GetBytes(short value) => Made(unchecked((ulong)value), 2);
+                    public static byte[] GetBytes(ushort value) => Made(value, 2);
+                    public static byte[] GetBytes(int value) => Made(unchecked((ulong)value), 4);
+                    public static byte[] GetBytes(uint value) => Made(value, 4);
+                    public static byte[] GetBytes(long value) => Made(unchecked((ulong)value), 8);
+                    public static byte[] GetBytes(ulong value) => Made(value, 8);
+                    [JsTemplate("[...new Uint8Array(new Float32Array([{0}]).buffer)]")] public static byte[] GetBytes(float value) => throw null!;
+                    [JsTemplate("[...new Uint8Array(new Float64Array([{0}]).buffer)]")] public static byte[] GetBytes(double value) => throw null!;
+                    [JsTemplate("new Float32Array(new Uint8Array({0}).buffer)[0]")] private static float Single(byte[] value) => throw null!;
+                    [JsTemplate("new Float64Array(new Uint8Array({0}).buffer)[0]")] private static double Double(byte[] value) => throw null!;
+                    private static byte[] Part(byte[] value, int startIndex, int size)
+                    {
+                        ArgumentNullException.ThrowIfNull(value);
+                        if (startIndex < 0 || startIndex >= value.Length) throw new ArgumentOutOfRangeException(nameof(startIndex), "Index was out of range. Must be non-negative and less than the size of the collection.");
+                        if (startIndex > value.Length - size) throw new ArgumentException("The array starting from the specified index is not long enough to read a value of the specified type.", nameof(value));
+                        var part = new byte[size];
+                        for (var i = 0; i < size; i++) part[i] = value[startIndex + i];
+                        return part;
+                    }
+                    private static byte[] Part(ReadOnlySpan<byte> value, int size)
+                    {
+                        if (value.Length < size) throw new ArgumentOutOfRangeException(nameof(value));
+                        var part = new byte[size];
+                        for (var i = 0; i < size; i++) part[i] = value[i];
+                        return part;
+                    }
+                    private static ulong Read(byte[] part) { ulong all = 0; for (var i = part.Length - 1; i >= 0; i--) all = all << 8 | part[i]; return all; }
+                    public static bool ToBoolean(byte[] value, int startIndex) => Part(value, startIndex, 1)[0] != 0;
+                    public static char ToChar(byte[] value, int startIndex) => (char)Read(Part(value, startIndex, 2));
+                    public static short ToInt16(byte[] value, int startIndex) => unchecked((short)Read(Part(value, startIndex, 2)));
+                    public static ushort ToUInt16(byte[] value, int startIndex) => (ushort)Read(Part(value, startIndex, 2));
+                    public static int ToInt32(byte[] value, int startIndex) => unchecked((int)Read(Part(value, startIndex, 4)));
+                    public static uint ToUInt32(byte[] value, int startIndex) => (uint)Read(Part(value, startIndex, 4));
+                    public static long ToInt64(byte[] value, int startIndex) => unchecked((long)Read(Part(value, startIndex, 8)));
+                    public static ulong ToUInt64(byte[] value, int startIndex) => Read(Part(value, startIndex, 8));
+                    public static float ToSingle(byte[] value, int startIndex) => Single(Part(value, startIndex, 4));
+                    public static double ToDouble(byte[] value, int startIndex) => Double(Part(value, startIndex, 8));
+                    public static bool ToBoolean(ReadOnlySpan<byte> value) => Part(value, 1)[0] != 0;
+                    public static char ToChar(ReadOnlySpan<byte> value) => (char)Read(Part(value, 2));
+                    public static short ToInt16(ReadOnlySpan<byte> value) => unchecked((short)Read(Part(value, 2)));
+                    public static ushort ToUInt16(ReadOnlySpan<byte> value) => (ushort)Read(Part(value, 2));
+                    public static int ToInt32(ReadOnlySpan<byte> value) => unchecked((int)Read(Part(value, 4)));
+                    public static uint ToUInt32(ReadOnlySpan<byte> value) => (uint)Read(Part(value, 4));
+                    public static long ToInt64(ReadOnlySpan<byte> value) => unchecked((long)Read(Part(value, 8)));
+                    public static ulong ToUInt64(ReadOnlySpan<byte> value) => Read(Part(value, 8));
+                    public static float ToSingle(ReadOnlySpan<byte> value) => Single(Part(value, 4));
+                    public static double ToDouble(ReadOnlySpan<byte> value) => Double(Part(value, 8));
+                }
+                """),
+            ["Days"] = (new[] { "'System.TimeOnly.", "'System.DateTime.ToOADate'", "'System.DateTime.FromOADate'" }, """
+                public static class System_TimeOnly
+                {
+                    public static TimeOnly Add(TimeOnly self, TimeSpan value, out int wrappedDays)
+                    {
+                        long ticks = self.Ticks + value.Ticks % TimeSpan.TicksPerDay, days = value.Ticks / TimeSpan.TicksPerDay;
+                        if (ticks < 0) { days--; ticks += TimeSpan.TicksPerDay; } else if (ticks >= TimeSpan.TicksPerDay) { days++; ticks -= TimeSpan.TicksPerDay; }
+                        wrappedDays = (int)days;
+                        return new TimeOnly(ticks);
+                    }
+                    public static TimeOnly AddHours(TimeOnly self, double value, out int wrappedDays) => Add(self, new TimeSpan((long)(value * TimeSpan.TicksPerHour)), out wrappedDays);
+                    public static TimeOnly AddMinutes(TimeOnly self, double value, out int wrappedDays) => Add(self, new TimeSpan((long)(value * TimeSpan.TicksPerMinute)), out wrappedDays);
+                }
+                public static class System_DateTime
+                {
+                    private const long Day = 86400000, From = 693593L * TimeSpan.TicksPerDay;
+                    public static double ToOADate(DateTime self)
+                    {
+                        var value = self.Ticks;
+                        if (value == 0) return 0.0;
+                        if (value < TimeSpan.TicksPerDay) value += From;
+                        if (value < 36159L * TimeSpan.TicksPerDay) throw new OverflowException("Not a legal OleAut date.");
+                        var millis = (value - From) / TimeSpan.TicksPerMillisecond;
+                        if (millis < 0) { var rest = millis % Day; if (rest != 0) millis -= (Day + rest) * 2; }
+                        return (double)millis / Day;
+                    }
+                    public static DateTime FromOADate(double d)
+                    {
+                        if (!(d < 2958466.0 && d > -657435.0)) throw new ArgumentException("Not a legal OleAut date.");
+                        var millis = (long)(d * Day + (d >= 0 ? 0.5 : -0.5));
+                        if (millis < 0) millis -= millis % Day * 2;
+                        return new DateTime((millis + From / TimeSpan.TicksPerMillisecond) * TimeSpan.TicksPerMillisecond);
                     }
                 }
                 """),

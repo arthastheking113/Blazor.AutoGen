@@ -265,7 +265,8 @@ public sealed class ClientScriptSizeTests
         }
         var options = new Microsoft.CodeAnalysis.CSharp.CSharpParseOptions(Microsoft.CodeAnalysis.CSharp.LanguageVersion.Latest);
         var whole = Compile("", ProjectKind.Server).AddSyntaxTrees(all.Select((c, i) => Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(c, options, "F" + i + ".cs")));
-        Assert.Empty(whole.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.ToString()));
+        var wrong = whole.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d + " in: " + d.Location.SourceTree?.GetText().Lines[d.Location.GetLineSpan().StartLinePosition.Line]).ToList();
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
     }
 
     [Fact]

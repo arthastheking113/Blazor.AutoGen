@@ -263,6 +263,7 @@ namespace Blazor.AutoGen.Generator
             ["System.TimeSpan.Zero"] = "0n", ["System.Threading.Timeout.InfiniteTimeSpan"] = "-10000n", ["System.TimeSpan.MinValue"] = "-9223372036854775808n", ["System.TimeSpan.MaxValue"] = "9223372036854775807n",
             ["System.TimeSpan.TicksPerDay"] = "864000000000n", ["System.TimeSpan.TicksPerSecond"] = "10000000n",
             ["System.EventArgs.Empty"] = "$noArgs",
+            ["System.BitConverter.IsLittleEndian"] = "true",
             ["System.Guid.Empty"] = "\"00000000-0000-0000-0000-000000000000\"",
         };
 

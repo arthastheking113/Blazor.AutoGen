@@ -145,6 +145,22 @@ namespace Blazor.AutoGen.Generator
         }
 
         // The value of a box known to be of this type (a nullable one: of the type under it).
+        // f.ToString("N2", culture), c.CompareTo(other) of a value known only as an IFormattable or an IComparable: as the types of the app's that
+        // are held say it, or else as ClientMembers writes it for .NET's. Null for another call.
+        private string? ThroughFramework(IMethodSymbol m, InvocationExpressionSyntax inv)
+        {
+            if (!CanOwn || m.ContainingType.ToDisplayString() is not ("System.IFormattable" or "System.IComparable") || inv.Expression is not MemberAccessExpressionSyntax { Expression: var of } || _model.GetTypeInfo(of, _ct).Type is not { TypeKind: TypeKind.Interface }
+                || StandIn(m) is not { } theirs || _model.GetOperation(inv, _ct) is not IInvocationOperation call) return null;
+            AskHeld();
+            var given = m.Parameters.Select((_, i) => "$x[" + i + "]").ToList();
+            var ways = new List<string>();
+            foreach (var held in _boxed.Values.OfType<INamedTypeSymbol>().Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && IsAppCode(t) && IsDto(t)).OrderBy(t => Tag(t), StringComparer.Ordinal).ToList())
+                if (held.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, m.ContainingType)) && held.FindImplementationForInterfaceMember(m) is IMethodSymbol its && OwnCall(its, "$o", given, inv) is { } made)
+                    ways.Add("$isa($o, [" + Str(Tag(held)) + "]) ? " + made + " : ");
+            var theirsCall = StandInCall(theirs, "$o", given, inv);
+            return "(($o, ...$x) => " + string.Concat(ways) + theirsCall + ")(" + string.Join(", ", new[] { "$self(" + Expr(of) + ")" }.Concat(Arguments(call.Arguments, inv.ArgumentList))) + ")";
+        }
+
         private string Unboxed(string code, ITypeSymbol to, bool copy = true) => Underlying(to) is not { IsValueType: true } value ? code
             : value is INamedTypeSymbol own && !own.IsTupleType && IsAppCode(own) && IsDto(own) ? copy ? Copy(own, code) : code : code + "[$bv]";
 

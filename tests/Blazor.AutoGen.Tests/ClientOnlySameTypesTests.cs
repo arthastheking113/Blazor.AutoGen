@@ -4918,4 +4918,315 @@ public sealed partial class ClientOnlySameTests
         { var d = new Dn(); void All<T>(T? t) where T : class, IDisposable => t?.Dispose(); All(d); L(d.Gone + ""); }
         """)]
     public void Audited15b_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited15bTypes, body);
+
+    // Deconstruction that converts, comparers as values, values after nested braces, Deconstruct in patterns, frozen and concurrent collections gone through, ref returns
+    private const string Conversions17Types = """
+        public class Rt { public int W { get; set; } public int H { get; set; } public void Deconstruct(out int w, out int h) { w = W; h = H; } }
+        public struct Sp { public int A; public string B; public void Deconstruct(out int a, out string b) { a = A; b = B; } }
+        public class Wn { public int A; public int B; public Wn(int a, int b) { A = a; B = b; } }
+        public class St { public List<string> Recent { get; } = new(); public Wn? W { get; set; } public Rt R { get; set; } = new(); public int N { get; set; } public object? O { get; set; } }
+        public static class Rf { public static ref int At(int[] a, int i) => ref a[i]; public static ref T First<T>(List<T> l, T[] a) { if (a.Length == 0) throw new InvalidOperationException("none"); return ref a[0]; } }
+        public class Gd { int[] _c = new int[9]; public ref int this[int x, int y] => ref _c[y * 3 + x]; public ref int Cell(int i) { return ref _c[i]; } int _n; public ref int N => ref _n; public int Sum => _c.Sum() + _n; }
+        public static class Wv { }
+        """;
+
+    [Theory]
+    [InlineData("d1", """
+        (long a, long b) = (0, 1); (a, b) = (b, a + b); L(a + " " + b); decimal m; double y; (m, y) = (1, 2.5); L(m + " " + y); long p, q; (p, q) = (3, 4); L(p + q + ""); (long z, _) = (int.MaxValue, 1); L(z + 1 + ""); object o1; (o1, int i) = (5, 6); L(o1.Equals(5) + "" + i); int? nn; (nn, i) = (5, 6); L(nn + ""); (long u, (decimal v, string w)) = (1, (2, "x")); L(u + " " + v + w); int c; (c, i) = ('a', 1); L(c + ""); foreach ((long k, decimal t) in new[] { (1, 2), (3, 4) }) L(k + "" + t); var arr = new long[2]; (arr[0], arr[1]) = (1, 2); L(arr[0] + arr[1] + "");
+        """)]
+    [InlineData("d2", """
+        long a = 5; int x = 1; (a, x) = (x, 7); L(a + "" + x); float f; (f, x) = (16777217, 1); L(f + ""); (double g, double h) = (1, 2); L(g / h + "");
+        """)]
+    [InlineData("e1", """
+        IEqualityComparer<string> c = EqualityComparer<string>.Default; L(c.Equals("a", "a") + "" + c.Equals("a", null)); var d = new Dictionary<string, int>(c) { ["a"] = 1 }; L(d["a"] + ""); var ce = EqualityComparer<int>.Default; L(ce.Equals(1, 1) + "" + ce.Equals(1, 2)); IEqualityComparer<string>? n = null; var k = n ?? EqualityComparer<string>.Default; L(k.Equals("x", "x") + ""); bool Same<T>(T p, T q, IEqualityComparer<T>? by = null) { by ??= EqualityComparer<T>.Default; return by.Equals(p, q); } L(Same(1.5, 1.5) + "" + Same((1, "a"), (1, "a")) + Same("A", "a", StringComparer.OrdinalIgnoreCase) + Same<string?>(null, null)); L(new[] { "a", "a" }.Distinct(EqualityComparer<string>.Default).Count() + "");
+        """)]
+    [InlineData("n1", """
+        var s = new St { Recent = { "a" }, W = new(10, -5), N = 3 }; L(s.W!.A + "" + s.N + s.Recent[0]); var next = 0; int Next() => ++next; var q = new St { R = { W = Next() }, N = next * 10, O = new Wn(Next(), 1) }; L(q.N + "" + next); var i = 1; var r = new St { Recent = { "" + i++ }, N = i + 1, W = new(i, i++) , R = { H = i } }; L(r.N + "" + r.W!.A + r.W.B + r.R.H);
+        """)]
+    [InlineData("p1", """
+        string F(object v) => v switch { Rt (2, var h) => "two" + h, Rt (_, > 5) { W: 1 } => "tall", Rt (var w, var h) r when w == h => "sq" + r.W, Rt => "rt", _ => "?" }; foreach (var x in new object[] { new Rt { W = 2, H = 3 }, new Rt { W = 1, H = 9 }, new Rt { W = 4, H = 4 }, new Rt { W = 7, H = 1 }, "s" }) L(F(x)); var rt = new Rt { W = 1, H = 2 }; L((rt is (1, 2)) + "" + (rt is (1, 3))); Rt? nl = null; L((nl is (1, 2)) + "" + (nl is (_, _))); var sp = new Sp { A = 1, B = "b" }; L(sp switch { (1, "b") => "y", _ => "n" }); if (rt is var (a, b)) L(a + "" + b); L(((rt, 5) is ((1, _), 5)) + "");
+        """)]
+    [InlineData("c1", """
+        var d = new System.Collections.Concurrent.ConcurrentDictionary<int, string>(); d[1] = "a"; d[2] = "b"; d.TryAdd(3, "c"); foreach (var (k, v) in d) L(k + v); foreach (var kv in d) if (kv.Key == 1) d.TryRemove(kv.Key, out _); L(string.Join(",", d.Keys) + string.Join(",", d.Values) + d.Keys.Count + d.Count(p => p.Key > 1) + d.ToArray().Length); L(d.OrderByDescending(p => p.Key).First().Value + d.Select(p => p.Value).Aggregate((a, b) => a + b) + d.Any() + d.Values.Contains("b")); d.TryRemove(KeyValuePair.Create(2, "zz")); L(d.Count + ""); L(d.ToDictionary(p => p.Key, p => p.Value).Count + "" + d.Sum(p => p.Key));
+        """)]
+    [InlineData("c2", """
+        var f = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 }); L(f.Sum(p => p.Value) + "" + f.Keys.Length + f.Values.Length + f.OrderBy(p => p.Key).First().Key); foreach (var (k, v) in f.OrderBy(p => p.Key)) L(k + v); var s = System.Collections.Frozen.FrozenSet.ToFrozenSet(new[] { 3, 1, 2 }); L(string.Join(",", s.OrderBy(x => x)) + s.Items.Length + s.Max()); var t = 0; foreach (var x in s) t += x; L(t + "" + s.ToList().Count + s.Any(x => x == 3)); L(f.GetValueOrDefault("zz") + "" + f.GetValueOrDefault("a", 9));
+        """)]
+    [InlineData("r1", """
+        var a = new[] { 1, 2, 3 }; Rf.At(a, 1) = 20; L(string.Join(",", a)); ref var x = ref Rf.At(a, 0); x += 5; L(a[0] + "" + Rf.At(a, 2)); Rf.At(a, 2)++; L(a[2] + ""); int y = Rf.At(a, 2); y = 0; L(a[2] + ""); void Inc(ref int n) => n++; Inc(ref Rf.At(a, 2)); L(a[2] + ""); try { Rf.At(a, 9) = 1; } catch (IndexOutOfRangeException) { L("oor"); } L(Rf.First(new List<string>(), new[] { "q" }));
+        """)]
+    [InlineData("r2", """
+        var g = new Gd(); g[1, 1] = 5; g[1, 1]++; g.Cell(0) += 2; g.N = 7; ref var n = ref g.N; n++; ref int c = ref g[2, 2]; c = 1; L(g.Sum + " " + g[1, 1] + g.Cell(8) + g.N); ref int Loc(int[] z) => ref z[0]; var ar = new[] { 1 }; Loc(ar) = 4; L(ar[0] + "" + Loc(ar)); var ps = new[] { new Sp { A = 1 } }; ref Sp Pt() => ref ps[0]; Pt().A = 9; L(ps[0].A + ""); var cp = Pt(); cp.A = 1; L(ps[0].A + "");
+        """)]
+    [InlineData("d3", """
+        (int X, int Y) t = (3, 4); (long a, double b) = t; L(a + " " + b / 8); var n = ((1, 2), 3); ((long c, decimal d), long e) = n; L(c + d + e + ""); (object s, long z) = ("q", 1); L(s + "" + z); (string? w, long y) = (null, 2); L((w ?? "null") + y); IEnumerable<(int, byte)> q = new[] { (1, (byte)2) }; foreach (var (g, h) in q) L(g + h + ""); (double k, float l) = (t.X, t.Y); L(k + l + ""); (long, long) both = (a, 1); (a, var r) = both; L(a + r + "");
+        """)]
+    [InlineData("e2", """
+        var ec = EqualityComparer<(int, string)>.Default; L(ec.Equals((1, "a"), (1, "a")) + "" + (ec.GetHashCode((1, "a")) == ec.GetHashCode((1, "a")))); IEqualityComparer<string> sc = EqualityComparer<string>.Default; L((sc.GetHashCode("a") == sc.GetHashCode("a")) + ""); var h = new HashSet<string>(sc) { "a", "A" }; L(h.Count + ""); var g = new[] { "a", "b", "a" }.GroupBy(x => x, EqualityComparer<string>.Default); L(g.Count() + "");
+        """)]
+    public void Conversions17_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Conversions17Types, body);
+
+    // Values held as object by what they can do (IFormattable, IComparable), and rarer methods
+    private const string Interfaces17Types = """
+        public enum Cl { Red, Blue } public class Dz : IDisposable { public int N; public void Dispose() { N++; } } public static class Fx { public static string Show(object? o) => o switch { null => "null", IFormattable f => "F" + f, IComparable c => "C" + c, _ => "other" }; public static string Gen<T>(T t) => t is IFormattable f ? "F" + f.ToString() : "no"; public static string Cell(object? o) => o is IFormattable f ? f.ToString("N2", null) : o?.ToString() ?? ""; }
+        public class Mo : IFormattable, IComparable { public decimal V; public string ToString(string? f, IFormatProvider? p) => V.ToString(f ?? "F1", p) + "!"; public override string ToString() => ToString(null, null); public int CompareTo(object? o) => o is Mo m ? V.CompareTo(m.V) : throw new ArgumentException("no"); }
+        public enum By8 : byte { A = 200 }
+        """;
+
+    [Theory]
+    [InlineData("i1", """
+        foreach (var q in new object?[] { 1, 2.5, 3m, "s", true, 'c', Cl.Blue, new DateOnly(2024, 1, 2), TimeSpan.FromSeconds(5), new Dz(), new[] { 1 }, null, (1, 2), 5L, (byte)3 }) L(Fx.Show(q));
+        """)]
+    [InlineData("i2", """
+        object q = new Dz(); if (q is IDisposable d) { d.Dispose(); L(((Dz)q).N + ""); } foreach (var x in new object[] { 1, "s", 2.0, new Dz(), Cl.Red, true, Guid.Empty }) L((x is IComparable) + "" + (x is IConvertible) + (x is IFormattable) + (x is IDisposable) + (x is IEquatable<int>) + (x is System.Collections.IEnumerable));
+        """)]
+    [InlineData("i3", """
+        L(Fx.Gen(1) + Fx.Gen("s") + Fx.Gen(2.5m) + Fx.Gen(Cl.Red) + Fx.Gen(true));
+        """)]
+    [InlineData("i4", """
+        L(Fx.Cell(1234.5) + Fx.Cell(1234) + Fx.Cell(9.876m) + Fx.Cell("s") + Fx.Cell(null));
+        """)]
+    [InlineData("i5", """
+        var f = "N2"; L(1234.5.ToString(f)); L(1234.5m.ToString(f, System.Globalization.CultureInfo.InvariantCulture)); L(12.ToString(f)); L(new DateTime(2024, 1, 2).ToString("yy" + f.Length)); f = "yyyy-MM"; L(new DateTime(2024, 1, 2).ToString(f));
+        """)]
+    [InlineData("i6", """
+        object a = 1, b = 2; if (a is IComparable c) { L(c.CompareTo(b) + "" + c.CompareTo(1) + c.CompareTo(null)); try { c.CompareTo("s"); } catch (ArgumentException e) { L(e.Message); } } IComparable s = "b"; L((s.CompareTo("a") > 0) + "");
+        """)]
+    [InlineData("i7", """
+        object q = new List<int> { 1, 2 }; if (q is System.Collections.IEnumerable e) foreach (var x in e) L(x + "");
+        """)]
+    [InlineData("m1", """
+        var (s, c) = Math.SinCos(1.0); L(Math.Round(s + c, 6) + "");
+        """)]
+    [InlineData("m2", """
+        L(string.Join(",", BitConverter.GetBytes(258)) + "|" + string.Join(",", BitConverter.GetBytes(1.5)) + "|" + string.Join(",", BitConverter.GetBytes(-2L)) + "|" + string.Join(",", BitConverter.GetBytes((short)5)) + "|" + string.Join(",", BitConverter.GetBytes(true)) + "|" + string.Join(",", BitConverter.GetBytes(1.5f)) + string.Join(",", BitConverter.GetBytes('a')) + string.Join(",", BitConverter.GetBytes(7u)) + string.Join(",", BitConverter.GetBytes(7ul)));
+        """)]
+    [InlineData("m3", """
+        var b = BitConverter.GetBytes(123456789); L(BitConverter.ToInt32(b, 0) + "" + BitConverter.ToString(b) + BitConverter.ToInt32(b) + BitConverter.IsLittleEndian + BitConverter.ToDouble(BitConverter.GetBytes(2.5), 0) + BitConverter.ToInt64(new byte[] { 1, 0, 0, 0, 0, 0, 0, 1 }, 0) + BitConverter.ToUInt16(b, 1) + BitConverter.ToBoolean(b, 0) + BitConverter.ToSingle(b, 0));
+        """)]
+    [InlineData("m4", """
+        var l = new List<int> { 1, 2, 3, 2, 1 }; L(l.IndexOf(2, 2) + "" + l.IndexOf(1, 1, 2) + l.LastIndexOf(2, 2) + l.FindIndex(1, x => x == 2) + l.FindLastIndex(2, x => x == 2) + l.FindIndex(2, 2, x => x > 5));
+        """)]
+    [InlineData("m5", """
+        var a = new[] { 1, 2, 3, 2, 1 }; L(Array.FindIndex(a, 2, x => x == 2) + "" + Array.IndexOf(a, 2, 2) + Array.IndexOf(a, 2, 2, 1) + Array.LastIndexOf(a, 1, 3) + Array.FindLastIndex(a, 3, x => x == 1) + Array.FindIndex(a, 1, 2, x => x == 1));
+        """)]
+    [InlineData("m6", """
+        var q = new PriorityQueue<string, int>(); q.Enqueue("a", 2); q.Enqueue("b", 1); L(q.UnorderedItems.Count + "" + string.Join(",", q.UnorderedItems.Select(x => x.Element).OrderBy(x => x)));
+        """)]
+    [InlineData("m7", """
+        var pq = new PriorityQueue<string, int>(); pq.Enqueue("a", 2); pq.Enqueue("b", 1); L(pq.Remove("a", out var el, out var pr) + el + pr + pq.Count + pq.Remove("z", out _, out _));
+        """)]
+    [InlineData("m8", """
+        var t = new TimeOnly(23, 0).Add(TimeSpan.FromHours(3), out var days); L(t + "" + days); L(new TimeOnly(1, 0).AddHours(-2, out var dd) + "" + dd + new TimeOnly(1, 0).AddMinutes(-90, out dd) + dd);
+        """)]
+    [InlineData("m9", """
+        L(new DateTime(2024, 3, 1, 6, 0, 0).ToOADate() + "" + DateTime.FromOADate(45352.25).ToString("s") + new DateTime(1890, 1, 1, 6, 0, 0).ToOADate() + DateTime.FromOADate(-5.25).ToString("s"));
+        """)]
+    [InlineData("m10", """
+        var d = new SortedDictionary<string, int> { ["a"] = 1 }; L(d.TryAdd("b", 2) + ""); var dd = new Dictionary<string, int> { ["a"] = 1 }; L(dd.Remove("a", out var v) + "" + v);
+        """)]
+    [InlineData("m12", """
+        var t0 = Environment.TickCount64; L((Environment.TickCount64 - t0 < 1000) + "" + (Environment.TickCount64 > 0)); int x = 5; Interlocked.Or(ref x, 2); L(x + ""); Interlocked.And(ref x, 3); L(x + ""); long y = 1; Interlocked.Add(ref y, 5); L(y + "" + Interlocked.Read(ref y));
+        """)]
+    [InlineData("m13", """
+        L("aXbX".Replace("x", "-", StringComparison.OrdinalIgnoreCase));
+        """)]
+    [InlineData("m14", """
+        L(Convert.ToString(1.5, System.Globalization.CultureInfo.InvariantCulture) + Convert.ToString(5) + Convert.ToString(255, 16) + Convert.ToString(new DateTime(2024, 1, 2), System.Globalization.CultureInfo.InvariantCulture)); L(FormattableString.Invariant($"{1.5}"));
+        """)]
+    [InlineData("m15", """
+        var w = new StringWriter(); w.WriteLine("x"); w.Write(1.5); w.Write(true); L(w.ToString().Replace("\r", ""));
+        """)]
+    [InlineData("m16", """
+        L(Random.Shared.GetString("ab", 5).Length + "" + Random.Shared.GetHexString(6).Length); L(Math.BigMul(3, 4) + "" + Math.DivRem(7, 2, out var rem) + rem + Math.ScaleB(1.5, 3) + Math.ILogB(8) + Math.BitIncrement(1) + Math.CopySign(3, -1) + Math.MaxMagnitude(-3, 2));
+        """)]
+    [InlineData("m17", """
+        var ll = new LinkedList<int>(new[] { 1, 2 }); L(ll.Count + ""); var st = new Stack<int>(new[] { 1, 2 }); L(st.TryPeek(out var tp) + "" + tp); var ss = new SortedSet<int> { 3, 1, 2 }; L(""+ss.Min + ss.Max + string.Join(",", ss.Reverse())); var sl = new SortedList<int, string> { [2] = "b", [1] = "a" }; L(sl.Keys[0] + sl.Values[1] + sl.IndexOfKey(2) + sl.GetKeyAtIndex(0) + sl.GetValueAtIndex(1));
+        """)]
+    [InlineData("m18", """
+        var l = new List<int> { 1, 2, 3, 4, 5 }; l.CopyTo(1, new int[3], 0, 2); l.Reverse(1, 3); L(string.Join(",", l)); l.Sort(0, 3, null); L(string.Join(",", l)); L(l.ConvertAll(x => x * 2).Count + "" + l.TrueForAll(x => x > 0) + l.GetRange(1, 2)[0] + l.Slice(1, 2)[1]); l.EnsureCapacity(10); l.TrimExcess(); var a2 = new int[5]; Array.Fill(a2, 7, 1, 2); Array.Resize(ref a2, 6); L(string.Join(",", a2)); Array.Sort(a2, 1, 3); Array.Reverse(a2, 0, 3); L(string.Join(",", a2)); Array.Copy(l.ToArray(), 1, a2, 0, 2); L(a2[0] + "");
+        """)]
+    [InlineData("i8", """
+        object x = new Mo { V = 2.5m }; if (x is IFormattable f) { L(f.ToString("N2", null)); L(f.ToString() + $"{f}"); } object[] all = { 1.5, 2, 3.25m, Cl.Blue, new DateTime(2024, 5, 6), TimeSpan.FromMinutes(5), 'x', 7L, By8.A }; foreach (var a in all) if (a is IFormattable g) L(g.ToString(null, System.Globalization.CultureInfo.InvariantCulture) + "|" + g.ToString("", null)); var fmt = "X"; foreach (var a in new object[] { Cl.Blue, By8.A, 255 }) L(((IFormattable)a).ToString(fmt, null)); fmt = "D"; L(((IFormattable)Cl.Blue).ToString(fmt, null)); try { L(((IFormattable)Cl.Blue).ToString("Q", null)); } catch (FormatException e) { L(e.Message); }
+        """)]
+    [InlineData("i9", """
+        object a = new Mo { V = 1 }, b = new Mo { V = 2 }; if (a is IComparable c && b is IComparable d) L(c.CompareTo(d) + "" + d.CompareTo(c)); IComparable e1 = Cl.Red; L(e1.CompareTo(Cl.Blue) + ""); try { e1.CompareTo(1); } catch (ArgumentException e) { L(e.Message); } IComparable Mx(IComparable p, IComparable q) => p.CompareTo(q) >= 0 ? p : q; L(Mx(1, 2) + "" + Mx("a", "b") + Mx(new DateOnly(2024, 1, 1), new DateOnly(2023, 1, 1)));
+        """)]
+    [InlineData("i10", """
+        object[] all = { 1, "s", new List<int> { 1 }, new Dictionary<string, int>(), new[] { "a" }, Cl.Red, new Mo(), (1, 2) }; foreach (var a in all) L((a is Enum) + "" + (a is ValueType) + (a is System.Collections.IList) + (a is System.Collections.IDictionary) + (a is System.Collections.ICollection) + (a is IFormattable) + (a is IComparable<int>) + (a is not IDisposable)); L(all.OfType<IFormattable>().Count() + "" + all.Count(x => x is IComparable));
+        """)]
+    [InlineData("i11", """
+        int? n = 5; L((n is IFormattable) + ""); n = null; L((n is IFormattable) + ""); string s = "x"; L((s is IComparable) + "" + (s is IFormattable)); List<IFormattable> l = new() { 1, 2.5m, DateTime.UnixEpoch }; L(string.Join("|", l.Select(v => v.ToString("0000", System.Globalization.CultureInfo.InvariantCulture)).Take(2))); var y = 5 as IFormattable; L(y.ToString("N1", null)); object o9 = 3; var z = o9 as IFormattable; L(z?.ToString("N1", null) + "" + (o9 as IDisposable == null));
+        """)]
+    [InlineData("m19", """
+        foreach (var act in new Action[] { () => new List<int> { 1 }.IndexOf(1, 5), () => new List<int> { 1 }.IndexOf(1, -1), () => new List<int> { 1 }.IndexOf(1, 0, 3), () => new List<int> { 1 }.LastIndexOf(1, 3), () => new List<int> { 1 }.LastIndexOf(1, 0, 3), () => new List<int> { 1 }.LastIndexOf(1, -1), () => new List<int> { 1 }.FindIndex(4, x => true), () => new List<int> { 1 }.FindIndex(0, 4, x => true), () => new List<int> { 1 }.FindLastIndex(4, x => true), () => new List<int> { 1 }.FindLastIndex(0, 4, x => true), () => Array.IndexOf(new[] { 1 }, 1, 5), () => Array.IndexOf(new[] { 1 }, 1, 0, 5), () => Array.LastIndexOf(new[] { 1 }, 1, 5), () => Array.LastIndexOf(new[] { 1 }, 1, 0, 5), () => Array.FindIndex(new[] { 1 }, 3, x => true), () => Array.FindIndex(new[] { 1 }, 0, 3, x => true), () => Array.FindLastIndex(new[] { 1 }, 3, x => true), () => BitConverter.ToInt32(new byte[3], 0), () => BitConverter.ToInt32(new byte[3], 3), () => BitConverter.ToInt32(new byte[3]), () => DateTime.FromOADate(1e9), () => { new List<int>().EnsureCapacity(-1); } }) try { act(); L("ok"); } catch (Exception e) { L(e.GetType().Name + e.Message); } L(new List<int>().LastIndexOf(1, -1) + "" + new List<int>().FindLastIndex(-1, x => true) + Array.LastIndexOf(new int[0], 1, -1, 0) + new List<int>().IndexOf(1, 0));
+        """)]
+    [InlineData("m21", """
+        var pq = new PriorityQueue<int, int>(); foreach (var i in new[] { 5, 3, 8, 1, 9, 2, 7 }) pq.Enqueue(i * 10, i); L(string.Join(",", pq.UnorderedItems.Select(x => x.Element + ":" + x.Priority))); pq.Remove(30, out var e1, out var p1); L(string.Join(",", pq.UnorderedItems.Select(x => x.Element))); while (pq.TryDequeue(out var a, out _)) L(a + "");
+        """)]
+    [InlineData("m22", """
+        foreach (var act in new Action[] { () => BitConverter.ToInt16(new byte[3], 2), () => BitConverter.ToInt64(new byte[9], 2), () => BitConverter.ToDouble(new byte[9], 2), () => BitConverter.ToSingle(new byte[9], 7), () => BitConverter.ToChar(new byte[3], 2), () => BitConverter.ToBoolean(new byte[3], 3), () => BitConverter.ToInt32((byte[])null!, 0), () => BitConverter.ToUInt32(new byte[5], -1) }) try { act(); L("ok"); } catch (Exception e) { L(e.GetType().Name + e.Message); } var v = 5 as IComparable; L(v.CompareTo(6) + ""); L(double.IsNaN(BitConverter.ToDouble(BitConverter.GetBytes(double.NaN))) + "" + BitConverter.ToUInt64(BitConverter.GetBytes(ulong.MaxValue)) + BitConverter.ToInt16(BitConverter.GetBytes((short)-5)));
+        """)]
+    public void Interfaces17_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Interfaces17Types, body);
+
+    // What is held as object, gone through as an IEnumerable
+    private const string PlainItems17Types = """
+        public enum Cl { Red, Blue }
+        """;
+
+    [Theory]
+    [InlineData("a1", """
+        System.Collections.IEnumerable e = new List<int> { 1, 2 }; foreach (var x in e) L(x + "");
+        """)]
+    [InlineData("a2", """
+        System.Collections.IEnumerable e = new List<string> { "a" }; foreach (string x in e) L(x + ""); L(e.Cast<string>().First());
+        """)]
+    [InlineData("a3", """
+        object q = new[] { 1, 2 }; if (q is System.Collections.IEnumerable e) L(e.Cast<object>().Count() + "");
+        """)]
+    [InlineData("a4", """
+        object q = new[] { 1, 2 }; if (q is System.Collections.IEnumerable e) foreach (int x in e) L(x + 1 + "");
+        """)]
+    [InlineData("a5", """
+        foreach (var q in new object[] { new[] { 1, 2 }, new List<string> { "a" }, "hi", new Dictionary<string, int> { ["k"] = 1 }, new HashSet<Cl> { Cl.Blue }, 5, new List<(int, string)> { (1, "z") }, new[] { 1.5m }, new List<int?> { 1, null }, new List<object> { 1, "b" }, new[] { new[] { 1 } } }) { if (q is System.Collections.IEnumerable e) { var n = 0; foreach (var x in e) { n++; L(x is null ? "null" : x is int i ? "int" + i : x is System.Collections.IEnumerable and not string ? "seq" : x.ToString()); } L(n + ""); } else L("no"); var c = q as System.Collections.IEnumerable; L((c == null) + ""); }
+        """)]
+    [InlineData("a6", """
+        object q = new[] { 1, 2 }; foreach (var x in (System.Collections.IEnumerable)q) L(x + ""); try { foreach (var x in (System.Collections.IEnumerable)(object)5) L("a"); } catch (InvalidCastException) { L("bad"); } string Show(object? v) => v switch { null => "-", string s => s, System.Collections.IEnumerable many => "[" + string.Join(",", many.Cast<object?>().Select(Show)) + "]", IFormattable f => f.ToString(null, System.Globalization.CultureInfo.InvariantCulture), _ => v.ToString()! }; L(Show(new object[] { 1, "a", new[] { 1.5, 2 }, new List<bool> { true }, null! }));
+        """)]
+    public void PlainItems17_run_as_in_dotnet(string name, string body) => SameElsewhere(name, PlainItems17Types, body);
+
+    // Virtual Deconstructs, refs to structs and through interfaces, comparers that are held
+    private const string Refs17Types = """
+        public class Pt { public int X; public long Y { get; set; } public string? S; public virtual void Deconstruct(out int x, out long y) { x = X; y = Y; } }
+        public class P3 : Pt { public int Z; public override void Deconstruct(out int x, out long y) { x = X * 10; y = Y; } public void Deconstruct(out int x, out long y, out int z) { x = X; y = Y; z = Z; } }
+        public readonly struct Mny { public decimal V { get; init; } public static implicit operator Mny(decimal d) => new() { V = d }; }
+        public record Rc(int A) { public List<int> L { get; } = new(); public int B { get; init; } public string? N { get; init; } }
+        public struct Sv { public int A; public int B; public Sv() { } public readonly int Sum => A + B; public void Up() => A++; }
+        public interface IGrid { ref int Cell(int i); }
+        public class Gr : IGrid { protected int[] _c = { 1, 2, 3 }; public virtual ref int Cell(int i) => ref _c[i]; public ref readonly int Peek(int i) => ref _c[i]; public Sv S; public ref Sv Sr => ref S; public string? T; public ref string? Tr() => ref T; public override string ToString() => string.Join(",", _c); int _k; public ref int Next() { _k++; return ref _c[_k % 3]; } }
+        public class G2 : Gr { public override ref int Cell(int i) => ref _c[2 - i]; }
+        public static class Xt { public static void Deconstruct(this DateTime d, out int y, out int m) { y = d.Year; m = d.Month; } public static ref T Max<T>(ref T a, ref T b) where T : IComparable<T> { if (a.CompareTo(b) >= 0) return ref a; return ref b; } static int s_n; public static ref int Count => ref s_n; public static int Log(List<string> l, string s, int v) { l.Add(s); return v; } }
+        """;
+
+    [Theory]
+    [InlineData("a1", """
+        var p = new P3 { X = 1, Y = 2, Z = 3 }; L((p is (10, 2)) + "" + (p is (1, 2, 3)) + ((Pt)p is (10, _))); (double a, decimal b) = p; L(a + "" + b); (long c, long d, _) = p; L(c + d + ""); object q = p; L(q switch { P3 (var x, var y, 3) => x + y, _ => -1 } + "");
+        """)]
+    [InlineData("a3", """
+        var l = new List<string>(); long[] a = new long[3]; int i = 0; (a[i++], a[i++]) = (Xt.Log(l, "x", 7), Xt.Log(l, "y", 8)); L(string.Join(",", a) + i + string.Join(",", l)); var t = ((long, double))(1, 2); L(t.Item2 / 4 + ""); long u; double w; var r = (u, w) = (3, 4); L(r.Item1 + r.Item2 / 8 + ""); int[] fs = { 1, 2, 3 }; long s1 = 0, s2 = 1; foreach (var f in fs) (s1, s2) = (s2, s1 + f); L(s1 + "," + s2); (byte bb, short ss) = (5, 6); L(bb + ss + "");
+        """)]
+    [InlineData("a4", """
+        try { (Mny m, int k) = (1.5m, 2); L(m.V + "" + k); } catch (Exception) { }
+        """)]
+    [InlineData("a5", """
+        var n = 0; var r = new Rc(++n) { L = { ++n, ++n }, B = ++n, N = "x" + n }; L(r.A + "" + r.B + r.N + string.Join(",", r.L) + n); var r2 = new Rc(1) { B = 2, L = { 5 }, N = null }; L(r2.B + "" + r2.L.Count);
+        """)]
+    [InlineData("a6", """
+        var g = new Gr(); IGrid ig = g; ig.Cell(0) = 9; ig.Cell(1) += 5; L(g + ""); ig = new G2(); ig.Cell(0)++; L(ig + ""); Gr gg = new G2(); gg.Cell(2) *= 4; L(gg + ""); L(g.Peek(1) + ""); ref readonly int pk = ref g.Peek(2); g.Cell(2) = 77; L(pk + "");
+        """)]
+    [InlineData("a7", """
+        var g = new Gr(); g.Sr.A = 5; g.Sr.Up(); L(g.S.A + "" + g.Sr.Sum); var cp = g.Sr; cp.A = 1; L(g.S.A + ""); g.Sr = new Sv { A = 8, B = 1 }; L(g.S.Sum + ""); ref var sr = ref g.Sr; sr.B = 10; L(g.S.B + ""); g.Tr() ??= "a"; g.Tr() += "b"; L(g.T + "" + g.Tr()!.Length); g.Next() += 10; L(g + "");
+        """)]
+    [InlineData("a8", """
+        int x = 3, y = 5; Xt.Max(ref x, ref y) = 0; L(x + "" + y); ref int mx = ref Xt.Max(ref x, ref y); mx = 9; L(x + "" + y); string s = "a", t = "b"; Xt.Max(ref s, ref t) = "z"; L(s + t); Xt.Count++; Xt.Count += 2; L(Xt.Count + ""); ref int e = ref (x > 100 ? ref x : ref y); e = 42; L(x + "," + y); (x > 100 ? ref x : ref y) = 43; L(y + ""); var v = x > 100 ? ref x : ref y; L(v + "");
+        """)]
+    [InlineData("a9", """
+        var arr = new[] { 1, 2, 3 }; ref int Find(int v) { for (var i = 0; i < arr.Length; i++) if (arr[i] == v) return ref arr[i]; throw new InvalidOperationException("none"); } Find(2) = 20; L(string.Join(",", arr)); try { Find(99) = 1; } catch (InvalidOperationException ex) { L(ex.Message); } int.TryParse("55", out Find(1)); L(arr[0] + ""); (Find(3), Find(20)) = (30, 200); L(string.Join(",", arr)); var sp = arr.AsSpan(); ref int s0 = ref sp[1]; s0 = 7; L(arr[1] + ""); foreach (ref var q in arr.AsSpan()) q *= 2; L(string.Join(",", arr)); L(Find(14).ToString("N1") + $"{Find(14)}");
+        """)]
+    [InlineData("b1", """
+        IEqualityComparer<string>? c = null; var cmp = c ?? EqualityComparer<string>.Default; var d = new Dictionary<string, int>(cmp); d["a"] = 1; L(d.ContainsKey("A") + ""); var dc = new Dictionary<Rc, int>(EqualityComparer<Rc>.Default) { }; L(dc.Count + ""); Func<int, int, bool> eq = EqualityComparer<int>.Default.Equals; L(eq(1, 1) + "" + eq(1, 2)); L(new[] { 1, 2 }.SequenceEqual(new[] { 1, 2 }, EqualityComparer<int>.Default) + "" + new[] { 1.0, double.NaN }.Contains(double.NaN, EqualityComparer<double>.Default));
+        """)]
+    [InlineData("b2", """
+        var c = EqualityComparer<string?>.Default; L(c.GetHashCode(null!) + "" + c.Equals(null, null) + c.Equals("a", null)); var n = EqualityComparer<int?>.Default; L(n.Equals(null, null) + "" + n.Equals(null, 0) + n.Equals(3, 3));  var p = EqualityComparer<Pt>.Default; var x = new Pt(); L(p.Equals(x, x) + "" + p.Equals(x, new Pt())); var dd = EqualityComparer<double>.Default; L(dd.Equals(double.NaN, double.NaN) + "" + dd.Equals(0.0, -0.0));
+        """)]
+    [InlineData("b3", """
+        var d = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase); d["A"] = 1; d["b"] = 2; foreach (var (k, v) in d) d[k] = v + 1; L(d["a"] + d["B"] + ""); foreach (var kv in d) { d.TryRemove("b", out _); } IReadOnlyDictionary<string, int>? z = null; L(d.GetOrAdd("q", (k, arg) => k.Length + arg, 5) + ""); L(d.Where(p => p.Value > 1).Select(p => p.Key).Count() + "" + d.Keys.OrderBy(x => x).First() + d.IsEmpty + d.Max(p => p.Value) + d.ToList().Count);
+        """)]
+    [InlineData("b4", """
+        Pt[] ps = { new Pt { X = 1, Y = 2 }, new P3 { X = 1, Y = 2 } }; foreach (var (x, y) in ps) L(x + "" + y); L(ps.Count(z => z is (> 5, _)) + ""); Pt? nl = null; try { var (a, b) = nl!; L(a + ""); } catch (NullReferenceException) { L("nre"); }
+        """)]
+    [InlineData("b5", """
+        var g = new Gr(); g.Cell(0) = g.Cell(1) = 50; L(g + ""); int k = g.Cell(0)++ + ++g.Cell(0); L(k + "" + g); g.Cell(1) <<= 1; checked { try { g.Cell(2) = int.MaxValue; g.Cell(2)++; } catch (OverflowException) { L("ov"); } } L(g + ""); var h = g.Cell(0) switch { > 10 => "big", _ => "small" }; L(h); L(string.Join(",", Enumerable.Range(0, 3).Select(i => g.Cell(i) > 5))); Gr? nn = null; try { nn!.Cell(0) = 1; } catch (NullReferenceException) { L("nre"); } try { g.Cell(7) = 1; } catch (IndexOutOfRangeException) { L("oor"); } void Sw(ref int a, ref int b) { (a, b) = (b, a); } Sw(ref g.Cell(0), ref g.Cell(1)); L(g + "");
+        """)]
+    [InlineData("b6", """
+        var ar = new Sv[2]; ref Sv At(int i) => ref ar[i]; ref int Fa() => ref ar[0].B; ref var r = ref ar[0]; r.A = 5; ref var q = ref r.B; q = 9; L(ar[0].A + "" + ar[0].B); At(0).A++; At(0).Up(); L(ar[0].A + ""); Fa() += 1; L(ar[0].B + ""); At(0) = new Sv { B = 3 }; Fa() += 1; L(ar[0].B + "" + r.B); q = 77; L(ar[0].B + "" + r.B); var s = r; At(1) = s; s.B = 0; L(ar[1].B + ""); At(1).B = 4; L(ar[1].B + ""); void Set(ref Sv v) { v.A = 66; v = new Sv { A = v.A + 1 }; } Set(ref At(1)); L(ar[1].A + "" + ar[1].B); L(At(1).Sum + "" + At(1).Equals(At(1)));
+        """)]
+    public void Refs17_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Refs17Types, body);
+
+    // The same as an app uses them: table cells, a board by ref, a cache with a comparer, forms
+    private const string InApps17Types = """
+        public record Money(decimal Amount, string Cur) : IFormattable, IComparable<Money>, IComparable { public string ToString(string? f, IFormatProvider? p) => Amount.ToString(f ?? "N2", p) + " " + Cur; public override string ToString() => ToString(null, null); public int CompareTo(Money? o) => o is null ? 1 : Amount.CompareTo(o.Amount); public int CompareTo(object? o) => CompareTo(o as Money); }
+        public class Row { public string Name { get; set; } = ""; public decimal Price { get; set; } public int Qty { get; set; } public DateOnly Day { get; set; } public Money? M { get; set; } public object?[] Cells => new object?[] { Name, Price, Qty, Day, M }; }
+        public class Board { readonly char[,] _c = new char[3, 3]; public ref char this[int r, int c] { get { if (r is < 0 or > 2 || c is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(r)); return ref _c[r, c]; } } public string Text() { var s = ""; for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) s += this[i, j] == '\0' ? '.' : this[i, j]; return s; } }
+        public class Cache<K, V> where K : notnull { readonly IEqualityComparer<K> _by; readonly List<(K, V)> _l = new(); public Cache(IEqualityComparer<K>? by = null) => _by = by ?? EqualityComparer<K>.Default; public void Put(K k, V v) { for (var i = 0; i < _l.Count; i++) if (_by.Equals(_l[i].Item1, k)) { _l[i] = (k, v); return; } _l.Add((k, v)); } public V? Get(K k) { foreach (var (a, b) in _l) if (_by.Equals(a, k) && _by.GetHashCode(a) == _by.GetHashCode(k)) return b; return default; } }
+        public class Form { public Dictionary<string, string> Errors { get; } = new(); public List<Row> Rows { get; } = new(); public Row Head { get; set; } = new(); public int Id { get; init; } public Action? Done { get; set; } }
+        public class Range2 { public int A, B; public Range2(int a, int b) { A = a; B = b; } public void Deconstruct(out int from, out int to) => (from, to) = (A, B); }
+        public class Buf<T> { T[] _a = new T[2]; int _n; public ref T Add() { if (_n == _a.Length) Array.Resize(ref _a, _n * 2); return ref _a[_n++]; } public int Count => _n; public T At(int i) => _a[i]; public ref T Ref(int i) => ref _a[i]; }
+        """;
+
+    [Theory]
+    [InlineData("a1", """
+        var rows = new List<Row> { new() { Name = "b", Price = 1234.5m, Qty = 3, Day = new(2024, 5, 6), M = new(5m, "EUR") }, new() { Name = "a", Price = 2m, Qty = 10, Day = new(2023, 1, 2), M = new(4m, "USD") } }; string Cell(object? v, string? f = null) => v switch { null => "", IFormattable x => x.ToString(f, System.Globalization.CultureInfo.CurrentCulture), _ => v.ToString() ?? "" }; foreach (var r in rows) L(string.Join("|", r.Cells.Select(c => Cell(c)))); for (var col = 0; col < 5; col++) { var c = col; rows.Sort((x, y) => x.Cells[c] is IComparable p && y.Cells[c] is { } q ? p.CompareTo(q) : 0); L(rows[0].Name); }
+        """)]
+    [InlineData("a2", """
+        var b = new Board(); b[1, 1] = 'X'; b[0, 0] = 'O'; ref var z = ref b[2, 2]; z = 'X'; L(b.Text()); try { b[3, 0] = 'q'; } catch (ArgumentOutOfRangeException e) { L(e.ParamName!); } L((b[1, 1] == 'X') + "" + char.IsLetter(b[0, 0]));
+        """)]
+    [InlineData("a3", """
+        var c = new Cache<string, int>(); c.Put("a", 1); c.Put("A", 2); c.Put("a", 3); L(c.Get("a") + "" + c.Get("A") + c.Get("z")); var d = new Cache<(int, string), string>(); d.Put((1, "x"), "one"); L(d.Get((1, "x")) + (d.Get((2, "x")) == null)); var e = new Cache<string, int>(StringComparer.OrdinalIgnoreCase); e.Put("a", 1); L(e.Get("A") + ""); var f = new Cache<Money, int>(); f.Put(new(1.0m, "E"), 5); L(f.Get(new(1.00m, "E")) + "");
+        """)]
+    [InlineData("a4", """
+        var done = 0; var f = new Form { Errors = { ["a"] = "x", ["b"] = "y" }, Rows = { new() { Name = "r" }, new Row { Name = "s", M = new(1, "X") } }, Head = { Name = "h", Qty = 4 }, Id = 7, Done = () => done++ }; f.Done(); L(f.Errors.Count + f.Rows[1].M!.Cur + f.Head.Name + f.Id + done); var g = new Form { Head = { Qty = 1 }, Rows = { new Row { Qty = 2 } }, Id = f.Id + 1, Done = f.Done }; g.Done!(); L(g.Id + "" + done + g.Rows[0].Qty);
+        """)]
+    [InlineData("a5", """
+        foreach (var r in new[] { new Range2(1, 5), new Range2(3, 3), new Range2(9, 2) }) L(r switch { (var a, var b) when a == b => "one", var (a, b) when a > b => "bad" + (a - b), (> 0, _) and { B: 5 } => "five", _ => "?" }); (double x, double y) = new Range2(1, 2); L(x / y + ""); foreach ((long a, _) in new List<Range2> { new(1, 2) }) L(a + ""); if (new Range2(4, 5) is not (4, var to)) return ""; L(to + "");
+        """)]
+    [InlineData("a6", """
+        var b = new Buf<Row>(); b.Add() = new Row { Name = "1" }; b.Add() = new Row { Name = "2" }; b.Add() = new Row { Name = "3" }; L(b.Count + b.At(2).Name); b.Ref(1).Name += "!"; L(b.At(1).Name); var n = new Buf<int>(); for (var i = 0; i < 5; i++) n.Add() = i * i; n.Ref(4)--; n.Ref(3) %= 5; L(n.At(4) + "" + n.At(3)); var s = new Buf<(int A, string B)>(); s.Add() = (1, "a"); s.Ref(0).A = 9; s.Ref(0).B += "z"; L(s.At(0) + "");
+        """)]
+    [InlineData("a7", """
+        var d = new System.Collections.Concurrent.ConcurrentDictionary<string, List<int>>(); foreach (var w in "one two three two".Split(' ')) d.GetOrAdd(w, _ => new()).Add(w.Length); foreach (var kv in d.OrderBy(p => p.Key)) L(kv.Key + kv.Value.Count); var counts = new System.Collections.Concurrent.ConcurrentDictionary<char, int>(); foreach (var ch in "hello") counts.AddOrUpdate(ch, 1, (_, o) => o + 1); L(string.Join(",", counts.OrderByDescending(p => p.Value).ThenBy(p => p.Key).Select(p => $"{p.Key}{p.Value}"))); L(counts.Values.Sum() + "" + counts.Keys.Contains('h')); var snap = counts.ToArray(); counts.Clear(); L(snap.Length + "" + counts.IsEmpty);
+        """)]
+    [InlineData("a8", """
+        object[] xs = { 3, 1.5, "a", 2m, null!, new Money(5, "E"), DateTime.UnixEpoch }; L(string.Join(";", xs.OfType<IFormattable>().Select(x => x.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)).Take(3))); L(xs.Count(x => x is IComparable) + ""); var byType = xs.Where(x => x is IConvertible).Select(x => Convert.ToString(x, System.Globalization.CultureInfo.InvariantCulture)); L(string.Join(";", byType.Take(4))); IComparable? best = null; foreach (var x in new object[] { 3, 7, 5 }) if (x is IComparable c && (best is null || c.CompareTo(best) > 0)) best = c; L(best + "");
+        """)]
+    public void InApps17_run_as_in_dotnet(string name, string body) => SameElsewhere(name, InApps17Types, body);
+
+    // And mixed with each other
+    private const string Mixed17Types = """
+        public class Nd { public int V; public Nd? Next; public string? T { get; set; } public List<int> Xs { get; set; } = new(); public Nd2 In { get; set; } = new(); public int W { get; set; } }
+        public class Nd2 { public int A { get; set; } public Dictionary<string, int> D { get; } = new(); public Nd3 Deep { get; } = new(); }
+        public class Nd3 { public string S { get; set; } = "d"; public int Z { get; set; } }
+        public class Bs { public virtual int P { get; set; } public object? Tag { get; set; } }
+        public class Dv : Bs { int _p; public static readonly List<string> Log = new(); public override int P { get => _p; set { Log.Add("P" + value); _p = value; } } public Nd2 In { get; } = new(); }
+        public class Tmp : IDisposable { public static int N; public void Dispose() => N++; }
+        public struct Vc { public float X, Y; public ref float this[int i] => throw new NotSupportedException(); public void Deconstruct(out float x, out float y) { x = X; y = Y; } }
+        public static class Sx { static readonly int[] s_a = { 1, 2, 3 }; public static ref int R(int i) => ref s_a[i]; public static async Task<int> Later(int x) { await Task.Yield(); return x; } public static bool Is<T>(object? v) => v is T; }
+        """;
+
+    [Theory]
+    [InlineData("a1", """
+        var n = 1; var x = new Nd { V = n++, In = { A = n++, D = { ["k"] = n++ }, Deep = { S = "s" + n, Z = n++ } }, W = n++, Xs = { n, n + 1 }, T = "t" + n, Next = new Nd { V = n, In = { A = 5 }, W = ++n } }; L($"{x.V} {x.In.A} {x.In.D["k"]} {x.In.Deep.S} {x.In.Deep.Z} {x.W} {string.Join(",", x.Xs)} {x.T} {x.Next.V} {x.Next.W} {x.Next.In.A} {n}");
+        """)]
+    [InlineData("a2", """
+        Dv.Log.Clear(); var k = 0; var d = new Dv { P = ++k, In = { A = ++k }, Tag = ++k }; L(d.P + "" + d.In.A + d.Tag + string.Join(",", Dv.Log)); int[] xs = { 1, 2 }; var l = xs.Select(i => new Nd { In = { A = i }, W = i * k, T = i.ToString() }).ToList(); L(l[1].W + l[1].T + l[1].In.A);
+        """)]
+    [InlineData("a3", """
+        (long a, var b, (decimal c, string? d)) = (1, 2, (3, null)); L(a + b + c + (d ?? "n") + ""); long q = 0; int w = 0; (q, w) = (w = 5, 6); L(q + "" + w); (object x, object y) = (1, "s"); L(x + "" + y + (x is int)); (double z, _) = (1 / 2, 0); L(z + ""); (float f, double g) = (0.1f, 0.1f); L(g + "" + f); (int? h, long? i) = (null, 5); L((h == null) + "" + i); (IEnumerable<int> e, int r) = (new[] { 1, 2 }, 1); L(e.Count() + ""); (char ch, int ci) = ('a', 'b'); L(ch + "" + ci); (long t1, long t2) = true ? (1, 2) : (3, 4); L(t1 + t2 + "");
+        """)]
+    [InlineData("a4", """
+        var v = new Vc { X = 1.5f, Y = 2 }; (double a, double b) = v; L(a + b + ""); L((v is (1.5f, > 1)) + ""); Vc? nv = v; L((nv is (_, 2)) + "" + (nv is var (p, q0) ? "y" : "n")); nv = null; L((nv is (_, _)) + "");
+        """)]
+    [InlineData("a5", """
+        Tmp.N = 0; void End(object? o1) { if (o1 is IDisposable d) d.Dispose(); (o1 as IDisposable)?.Dispose(); } End(new Tmp()); End(5); End(null); End("s"); L(Tmp.N + ""); foreach (var z in new object?[] { new Tmp(), 1, null }) switch (z) { case IDisposable: L("disp"); break; case IFormattable f when f.ToString() == "1": L("one"); break; case null: L("null"); break; }
+        """)]
+    [InlineData("a6", """
+        L(Sx.Is<IFormattable>(1) + "" + Sx.Is<IComparable>("s") + Sx.Is<int>(1) + Sx.Is<string>(1) + Sx.Is<IEquatable<string>>("s") + Sx.Is<System.Collections.IEnumerable>("s") + Sx.Is<IFormattable>(null));
+        """)]
+    [InlineData("a7", """
+        Sx.R(0) = 10; Sx.R(1) += Sx.R(0); int m = 5; ref int rr = ref m; rr = ref Sx.R(2); rr = 99; L(Sx.R(0) + "" + Sx.R(1) + Sx.R(2) + m);  Sx.R(0) = Sx.R(0) > 2 ? Sx.R(1) : 0; L(Sx.R(0) + ""); L(Math.Max(Sx.R(0), 1) + "" + new[] { Sx.R(1) }[0] + (Sx.R(0), 2)); Func<int> fn = () => Sx.R(1); Sx.R(1) = -1; L(fn() + "");
+        """)]
+    [InlineData("a8", """
+        object b1 = 5L; if (b1 is IFormattable and not int) L("a"); if (b1 is IFormattable { } g) L(g + "!"); if (b1 is not IFormattable) L("no"); L(b1 is IComparable or string ? "yes" : "no"); object de = 2.50m; L(((IFormattable)de).ToString(null, System.Globalization.CultureInfo.InvariantCulture) + ((IFormattable)de).ToString("0.0", null)); try { var bad = (IFormattable)(object)"x"; L("?"); } catch (InvalidCastException) { L("cast"); } IFormattable? nf = null; L((nf?.ToString("N1", null) ?? "null")); try { nf!.ToString("N1", null); } catch (NullReferenceException) { L("nre"); }
+        """)]
+    public void Mixed17_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Mixed17Types, body);
 }

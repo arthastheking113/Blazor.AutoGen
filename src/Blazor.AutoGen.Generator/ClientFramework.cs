@@ -73,6 +73,27 @@ namespace Blazor.AutoGen.Generator
                             if (_nodes.Count != 0) { var root = _nodes[0]; element = root.Element; priority = root.Priority; return true; }
                             element = default!; priority = default!; return false;
                         }
+                        public bool Remove(TElement element, out TElement removedElement, out TPriority priority, IEqualityComparer<TElement>? equalityComparer = null)
+                        {
+                            equalityComparer ??= EqualityComparer<TElement>.Default;
+                            var at = -1;
+                            for (var i = 0; at < 0 && i < _nodes.Count; i++) if (equalityComparer.Equals(element, _nodes[i].Element)) at = i;
+                            if (at < 0) { removedElement = default!; priority = default!; return false; }
+                            removedElement = _nodes[at].Element; priority = _nodes[at].Priority;
+                            var last = _nodes[_nodes.Count - 1];
+                            _nodes.RemoveAt(_nodes.Count - 1);
+                            if (at < _nodes.Count) if (_comparer.Compare(last.Priority, priority) < 0) Up(last, at); else Down(last, at);
+                            return true;
+                        }
+                        public UnorderedItemsCollection UnorderedItems => new UnorderedItemsCollection(_nodes);
+                        public sealed class UnorderedItemsCollection : IEnumerable<(TElement Element, TPriority Priority)>
+                        {
+                            private readonly List<(TElement Element, TPriority Priority)> _of;
+                            internal UnorderedItemsCollection(List<(TElement Element, TPriority Priority)> of) { _of = of; }
+                            public int Count => _of.Count;
+                            public IEnumerator<(TElement Element, TPriority Priority)> GetEnumerator() { foreach (var x in _of) yield return x; }
+                            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+                        }
                         public void EnqueueRange(IEnumerable<(TElement Element, TPriority Priority)> items)
                         {
                             ArgumentNullException.ThrowIfNull(items);
@@ -534,6 +555,8 @@ namespace Blazor.AutoGen.Generator
                             if (choices.IsEmpty) throw new ArgumentException("Span may not be empty.", nameof(choices));
                             for (var i = 0; i < items.Length; i++) items[i] = choices[Next(choices.Length)];
                         }
+                        public string GetString(ReadOnlySpan<char> choices, int length) => new string(GetItems(choices, length));
+                        public string GetHexString(int stringLength, bool lowercase = false) => GetString(lowercase ? "0123456789abcdef" : "0123456789ABCDEF", stringLength);
                         public void Shuffle<T>(T[] values)
                         {
                             ArgumentNullException.ThrowIfNull(values);
@@ -633,6 +656,10 @@ namespace Blazor.AutoGen.Generator
                         public static long Exchange(ref long location1, long value) { var old = location1; location1 = value; return old; }
                         public static double Exchange(ref double location1, double value) { var old = location1; location1 = value; return old; }
                         public static int CompareExchange(ref int location1, int value, int comparand) { var old = location1; if (old == comparand) location1 = value; return old; }
+                        public static int Or(ref int location1, int value) { var old = location1; location1 = old | value; return old; }
+                        public static long Or(ref long location1, long value) { var old = location1; location1 = old | value; return old; }
+                        public static int And(ref int location1, int value) { var old = location1; location1 = old & value; return old; }
+                        public static long And(ref long location1, long value) { var old = location1; location1 = old & value; return old; }
                         public static long CompareExchange(ref long location1, long value, long comparand) { var old = location1; if (old == comparand) location1 = value; return old; }
                     }
                 }
@@ -836,7 +863,7 @@ namespace Blazor.AutoGen.Generator
             ["ConcurrentDictionary"] = (new[] { "System.Collections.Concurrent.ConcurrentDictionary<" }, """
                 namespace System.Collections.Concurrent
                 {
-                    public class ConcurrentDictionary<TKey, TValue> where TKey : notnull
+                    public class ConcurrentDictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>> where TKey : notnull
                     {
                         private readonly Dictionary<TKey, TValue> _d;
                         public ConcurrentDictionary() { _d = new(); }
@@ -858,6 +885,18 @@ namespace Blazor.AutoGen.Generator
                         public TValue? GetValueOrDefault(TKey key) => TryGetValue(key, out var value) ? value : default;
                         public TValue GetValueOrDefault(TKey key, TValue defaultValue) => TryGetValue(key, out var value) ? value : defaultValue;
                         public bool TryRemove(TKey key, out TValue value) { if (_d.TryGetValue(key, out var v)) { _d.Remove(key); value = v; return true; } value = default!; return false; }
+                        public bool TryRemove(KeyValuePair<TKey, TValue> item)
+                        {
+                            if (item.Key == null) throw new ArgumentNullException(nameof(item), "TKey is a reference type and item.Key is null.");
+                            return _d.TryGetValue(item.Key, out var v) && EqualityComparer<TValue>.Default.Equals(v, item.Value) && _d.Remove(item.Key);
+                        }
+                        // (In the order they were added: .NET's is its hashing's. What's changed while it's gone through is seen, as there.)
+                        public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() { foreach (var key in _d.Keys.ToArray()) if (_d.TryGetValue(key, out var v)) yield return new KeyValuePair<TKey, TValue>(key, v); }
+                        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+                        public KeyValuePair<TKey, TValue>[] ToArray() => _d.ToArray();
+                        public ICollection<TKey> Keys => _d.Keys.ToList();
+                        public ICollection<TValue> Values => _d.Values.ToList();
+                        public TValue GetOrAdd<TArg>(TKey key, Func<TKey, TArg, TValue> valueFactory, TArg factoryArgument) { ArgumentNullException.ThrowIfNull(valueFactory); return GetOrAdd(key, k => valueFactory(k, factoryArgument)); }
                         public bool TryUpdate(TKey key, TValue newValue, TValue comparisonValue)
                         {
                             if (!_d.TryGetValue(key, out var v) || !EqualityComparer<TValue>.Default.Equals(v, comparisonValue)) return false;

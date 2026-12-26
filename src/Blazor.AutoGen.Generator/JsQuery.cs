@@ -129,13 +129,17 @@ namespace Blazor.AutoGen.Generator
 
         // new Order { Items = { a, b }, Address = { City = "x" } }: what the braces say is added to, or set on, the value the
         // object's own initializer made.
-        private static bool IsNested(ExpressionSyntax x) =>
+        // (And what's written after such braces and could tell: set when they're done, as C# does.)
+        private bool IsNested(ExpressionSyntax x) => IsBraces(x) || x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax, Right: var later } && x.Parent is InitializerExpressionSyntax all
+            && all.Expressions.TakeWhile(e => e != x).Any(IsBraces) && (!Unseen(later) || Touched(later, all));
+
+        private static bool IsBraces(ExpressionSyntax x) =>
             x is AssignmentExpressionSyntax { Right: InitializerExpressionSyntax { RawKind: (int)SyntaxKind.ObjectInitializerExpression or (int)SyntaxKind.CollectionInitializerExpression } };
 
         // Whether the nested braces may change a variable the value reads, or run something before a division by zero.
         private bool Touched(ExpressionSyntax later, InitializerExpressionSyntax initializer)
         {
-            var braces = initializer.Expressions.Where(IsNested).ToList();
+            var braces = initializer.Expressions.Where(IsBraces).ToList();
             bool Changes(SyntaxNode n) => n is InvocationExpressionSyntax or AssignmentExpressionSyntax { Left: not IdentifierNameSyntax { Parent.Parent: InitializerExpressionSyntax } } or BaseObjectCreationExpressionSyntax or DeclarationExpressionSyntax
                 || n is PostfixUnaryExpressionSyntax { RawKind: not (int)SyntaxKind.SuppressNullableWarningExpression } || n.IsKind(SyntaxKind.PreIncrementExpression) || n.IsKind(SyntaxKind.PreDecrementExpression);
             if (!braces.Any(b => b.DescendantNodes().Any(Changes))) return false;
@@ -158,18 +162,16 @@ namespace Blazor.AutoGen.Generator
         private string Nested(string made, InitializerExpressionSyntax? initializer)
         {
             if (initializer is null || !initializer.Expressions.Any(IsNested)) return made;
-            var after = false;
-            foreach (var x in initializer.Expressions)
-            {
-                if (IsNested(x)) after = true;
-                else if (after && x is AssignmentExpressionSyntax { Right: var later } && (!Unseen(later) || Touched(later, initializer))) return Error(x, "write it before the nested { ... }: it would run before them here");
-            }
             var o = "$o" + _temp++;
             var steps = new List<string>();
-            foreach (var x in initializer.Expressions.Where(IsNested)) Fill(o, (AssignmentExpressionSyntax)x, steps);
+            foreach (var x in initializer.Expressions.Where(IsNested))
+                if (IsBraces(x)) Fill(o, (AssignmentExpressionSyntax)x, steps); else Put(o, (AssignmentExpressionSyntax)x, steps);
             if (HasAwait(initializer)) return Error(initializer, "assign the awaited values to locals first: a nested initializer can't await");
             return "((" + o + ") => (" + string.Join(", ", steps.Concat(new[] { o })) + "))(" + made + ")";
         }
+
+        private void Put(string owner, AssignmentExpressionSyntax a, List<string> steps) =>
+            steps.Add(Member(a.Left, null, write: true, receiverCode: owner) + " = " + (_model.GetTypeInfo(a.Left, _ct).Type is { } t ? DataValue(t, a.Right) : Value(a.Right)));
 
         private void Fill(string owner, AssignmentExpressionSyntax set, List<string> steps)
         {
@@ -181,8 +183,8 @@ namespace Blazor.AutoGen.Generator
             {
                 if (IsStructDto(type)) { Error(set, "a struct's property can't be set in place"); return; }
                 foreach (var x in braces.Expressions)
-                    if (IsNested(x)) Fill(target, (AssignmentExpressionSyntax)x, steps);
-                    else if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax left } a) steps.Add(Member(left, null, write: true, receiverCode: target) + " = " + (_model.GetTypeInfo(left, _ct).Type is { } t ? DataValue(t, a.Right) : Value(a.Right)));
+                    if (IsBraces(x)) Fill(target, (AssignmentExpressionSyntax)x, steps);
+                    else if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax } a) Put(target, a, steps);
                     else Error(x, "only 'Property = value' is supported in an object initializer");
                 return;
             }

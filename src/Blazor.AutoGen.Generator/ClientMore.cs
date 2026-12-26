@@ -53,7 +53,7 @@ namespace Blazor.AutoGen.Generator
                     }
                 }
                 """),
-            // (No enumeration, Keys, Values or Items: the order .NET keeps them in is its own hashing's.)
+            // (Gone through in the order the items were given: .NET's order is its own hashing's.)
             ["Frozen"] = (new[] { "System.Collections.Frozen." }, """
                 namespace System.Collections.Frozen
                 {
@@ -71,7 +71,7 @@ namespace Blazor.AutoGen.Generator
                         public static FrozenDictionary<TKey, TElement> ToFrozenDictionary<TSource, TKey, TElement>(IEnumerable<TSource> source, Func<TSource, TKey> keySelector, Func<TSource, TElement> elementSelector, IEqualityComparer<TKey>? comparer = null) where TKey : notnull =>
                             new FrozenDictionary<TKey, TElement>(source.ToDictionary(keySelector, elementSelector, comparer));
                     }
-                    public class FrozenDictionary<TKey, TValue> where TKey : notnull
+                    public class FrozenDictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>> where TKey : notnull
                     {
                         private readonly Dictionary<TKey, TValue> _all;
                         internal FrozenDictionary(Dictionary<TKey, TValue> all) { _all = all; }
@@ -80,6 +80,12 @@ namespace Blazor.AutoGen.Generator
                         public TValue this[TKey key] => _all[key];
                         public bool ContainsKey(TKey key) => _all.ContainsKey(key);
                         public bool TryGetValue(TKey key, out TValue value) => _all.TryGetValue(key, out value!);
+                        public TValue? GetValueOrDefault(TKey key) => _all.TryGetValue(key, out var value) ? value : default;
+                        public TValue GetValueOrDefault(TKey key, TValue defaultValue) => _all.TryGetValue(key, out var value) ? value : defaultValue;
+                        public System.Collections.Immutable.ImmutableArray<TKey> Keys => System.Collections.Immutable.ImmutableArray.CreateRange(_all.Keys);
+                        public System.Collections.Immutable.ImmutableArray<TValue> Values => System.Collections.Immutable.ImmutableArray.CreateRange(_all.Values);
+                        public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() { foreach (var p in _all) yield return p; }
+                        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
                     }
                     public static class FrozenSet
                     {
@@ -88,8 +94,11 @@ namespace Blazor.AutoGen.Generator
                         public static FrozenSet<T> Create<T>(params T[] source) => new FrozenSet<T>(new HashSet<T>(source));
                         public static FrozenSet<T> Create<T>(IEqualityComparer<T>? equalityComparer, params T[] source) => new FrozenSet<T>(new HashSet<T>(source, equalityComparer), equalityComparer);
                     }
-                    public class FrozenSet<T>
+                    public class FrozenSet<T> : IEnumerable<T>
                     {
+                        public System.Collections.Immutable.ImmutableArray<T> Items => System.Collections.Immutable.ImmutableArray.CreateRange(_all);
+                        public IEnumerator<T> GetEnumerator() { foreach (var item in _all) yield return item; }
+                        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
                         private readonly HashSet<T> _all;
                         private readonly IEqualityComparer<T>? _by;
                         private Dictionary<T, T>? _held;

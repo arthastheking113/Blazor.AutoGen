@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,877 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,956 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1563,8 +1563,8 @@ when your browser code names them: keep secrets out of exceptions, as out of eve
 
 **What you can write.** Ordinary C#: locals, `if`, `switch`, loops, `foreach` (with `var (key, value)` too), `try` with several
 `catch`es by type, `when` filters and `finally`, `throw`, `lock`, `async`/`await`, iterators (`yield return`), lambdas, local
-functions, `using`, `checked`, `goto`, `await foreach`, overloads, generic and extension methods, `out` and `ref` parameters, tuples and deconstruction, every pattern
-(type, property, positional of records and tuples, relational, list with `.. var rest`, `and`/`or`/`not`, `var`, `when`), switch expressions, query syntax
+functions, `using`, `checked`, `goto`, `await foreach`, overloads, generic and extension methods, `out` and `ref` parameters, `ref` locals and returns, tuples and deconstruction (converting too:
+`(long a, decimal b) = (1, 2)`), every pattern (type, property, positional of records, tuples and types with a `Deconstruct`, relational, list with `.. var rest`, `and`/`or`/`not`, `var`, `when`), switch expressions, query syntax
 (`from x in xs where ... select ...`), string interpolation with formats and alignment, ranges and `^`, object and collection
 initializers (nested ones too), records and `with`, constants, enums, and calls between `[ClientOnly]` methods, also across
 classes. It behaves as .NET 10 does, and where JavaScript would differ the generated code does what .NET does:
@@ -1765,7 +1765,7 @@ Of .NET's own members, these work:
 * **`Dictionary<TKey, TValue>`, `HashSet<T>`, `Queue<T>` and `Stack<T>`**, in .NET's order: a removed key's place is taken by the
   next one added. A change during a `foreach` throws where .NET throws.
 * **More collections:** `SortedDictionary`, `SortedList`, `SortedSet`, `LinkedList`, `PriorityQueue`, `ObservableCollection` (its event says
-  what happened and where, not the items), and `ConcurrentDictionary` (not enumerated: .NET promises no order).
+  what happened and where, not the items), and `ConcurrentDictionary` (gone through in the order its items were added: .NET promises none).
 * **Regular expressions:** `Regex`, with a pattern and options that are constants: `IsMatch`, `Match`, `Matches`, `Replace`, `Split`, groups by number and
   name, `[GeneratedRegex]`. The pattern is made into the browser's when the app is built, with .NET's `\d`, `\w`, `$` and `\b`; what the browser's
   engine does another way is a build error: atomic groups, conditionals, options within the pattern, `RightToLeft`, and a repeated group in which another group
@@ -1779,17 +1779,19 @@ Of .NET's own members, these work:
   `EnumerateLines`, `Split` and `SequenceCompareTo`, over arrays and strings.
 * **Immutable collections:** `ImmutableArray`, `ImmutableList`, `ImmutableDictionary`, `ImmutableHashSet`, the sorted ones, `ImmutableQueue` and
   `ImmutableStack`, with their builders; and `ReadOnlyDictionary`. The hash ones take no comparer, and one of these is its own type or an
-  `IEnumerable<T>`, not an `IReadOnlyList<T>` or an `IReadOnlyDictionary<TKey, TValue>`. `FrozenDictionary` and `FrozenSet`, to look things up in.
+  `IEnumerable<T>`, not an `IReadOnlyList<T>` or an `IReadOnlyDictionary<TKey, TValue>`. `FrozenDictionary` and `FrozenSet`, gone
+  through in the order their items were given, where .NET's order is its own.
 * **Big and small numbers:** `BigInteger`, `Int128`, `UInt128` and `Half`.
 * **`Uri` and `UriBuilder`**, for the web's addresses and files' (`C:\a.txt`, as on Windows); not `GetComponents`, `Compare` or `IsWellFormedUriString`.
 * **Streams in memory:** `MemoryStream`, `StreamReader` and `StreamWriter` (UTF-8), `StringReader` and `StringWriter`.
-* **Values held as `object`:** `o is int n`, `switch` on types, unboxing, `o.Equals(5)`, `ToString`, `GetType().Name`, `OfType<int>()`. A boxed `5`, `5L`
+* **Values held as `object`:** `o is int n`, `o is IFormattable f` (`IComparable`, `IDisposable`, `IEnumerable` and .NET's other interfaces, `f.ToString("N2", culture)`,
+  `c.CompareTo(other)`), `switch` on types, unboxing, `o.Equals(5)`, `ToString`, `GetType().Name`, `OfType<int>()`. A boxed `5`, `5L`
   and `5.0` are different values, as in .NET. A `List`, an array, a `HashSet`, a `Dictionary` or an anonymous object held as `object` says what it is too
   (a payload of `Dictionary<string, object>`, `o is List<object>`); one that became `object` as an interface (`IEnumerable<int>`) can be sent, but its text,
   its type's name or a type test of it throws.
 * **Hashes and secure random numbers:** `SHA256` and `HMACSHA256` (`HashData`, `ComputeHash`) of bytes, and `RandomNumberGenerator`, whose numbers are the
   browser's `crypto.getRandomValues`.
-* **Others:** `HashCode`, `Lazy<T>`, `Tuple`, `Version`, `Stopwatch`, `Interlocked`, `PropertyChangedEventArgs`, `Guid`'s parsing and formats, `ISOWeek`, and the names of days and months
+* **Others:** `BitConverter`, `EqualityComparer<T>.Default`, `HashCode`, `Lazy<T>`, `Tuple`, `Version`, `Stopwatch`, `Interlocked`, `PropertyChangedEventArgs`, `Guid`'s parsing and formats, `ISOWeek`, and the names of days and months
   (`DateTimeFormatInfo.GetDayName`...).
 * **LINQ:** nearly all of it: filtering, projecting, ordering, grouping, joining (`Join`, `GroupJoin`, `LeftJoin`, `RightJoin`), sets,
   `ToLookup`, `Zip`, `Chunk`, `Aggregate`, `CountBy`, `AggregateBy`... As in .NET, a query is lazy: it runs when it's enumerated,
@@ -1859,7 +1861,6 @@ compiles runs:
   `Array.Empty<T>()` and an empty query's `ToArray()`; in .NET a `new T[0]` or an empty `List<T>`'s `ToArray()` is another.
 * **Statements and types:** a `goto` to a label within a `switch` section, the name of an anonymous type, an array used as an array of its base
   type or as an `Array`.
-* **Going through a frozen collection:** `FrozenDictionary` and `FrozenSet` look up, count and compare; the order .NET keeps their items in is its own.
 * **Data types** whose property hides another (`new`), or that have two properties of one JSON
   name ignoring case (`URL` and `Url`); and in JSON: a `JsonConverterFactory`, `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, and
   an interface without `[JsonDerivedType]`.

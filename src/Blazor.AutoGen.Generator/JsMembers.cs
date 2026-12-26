@@ -356,6 +356,7 @@ namespace Blazor.AutoGen.Generator
         {
             e = UnwrapParens(e);
             if (e is ThisExpressionSyntax or BaseExpressionSyntax) return true;
+            if (Refers(e)) return e is ConditionalExpressionSyntax || _model.GetSymbolInfo(e, _ct).Symbol is not (IMethodSymbol { ReturnsByRefReadonly: true } or IPropertySymbol { ReturnsByRefReadonly: true });
             if (e is ElementAccessExpressionSyntax ea && _model.GetTypeInfo(ea.Expression, _ct).Type is var many && (many is IArrayTypeSymbol || IsSpan(many) && many!.Name == "Span")) return true;
             return _model.GetSymbolInfo(e, _ct).Symbol switch
             {
@@ -846,9 +847,10 @@ namespace Blazor.AutoGen.Generator
             if (input is INamedTypeSymbol { TypeKind: TypeKind.Class } && !Untyped(input) && _compilation.ClassifyConversion(input, to) is { IsReference: true, IsImplicit: true }) return code + " != null";
             // (Anything may be held as an object: only an error says which exception it is.)
             if (IsException(to)) return IsObject(input) ? "($e => $e instanceof Error && " + ExceptionTest("$e", to) + ")(" + code + ")" : ExceptionTest(code, to);
+            if (OfFramework(to)) return FrameworkTest(code, input, (INamedTypeSymbol)to);
             // A value's own type is known: T x; x is int, in code written out for each T.
             if (input is { IsValueType: true } && to.TypeKind != TypeKind.Interface) return "(" + code + ", " + (_compilation.ClassifyConversion(input, to).IsBoxing ? "true" : "false") + ")";
-            if (IsObject(input) && IsString(to)) return "typeof " + code + " === \"string\"";
+            if ((IsObject(input) || input is not null && OfFramework(input)) && IsString(to)) return "typeof " + code + " === \"string\"";
             if (IsObject(input) && to is { IsValueType: true } && Underlying(to) is { } boxed && !(boxed is INamedTypeSymbol { TypeKind: TypeKind.Struct } own && IsAppCode(own) && IsDto(own)))
                 return "$isa(" + code + ", [" + Str(ClrTypeName(boxed)) + "])";
             // (A collection held as object says which it is. One whose items .NET takes for others' says it isn't known here.)
@@ -876,6 +878,49 @@ namespace Blazor.AutoGen.Generator
                 : "type tests work between your classes and records that derive from one another (or implement an interface of yours), and on exceptions: another JavaScript value doesn't carry its .NET type";
             return null;
         }
+
+        // An interface of .NET's that says what a value can do (IFormattable, IComparable, IDisposable, IEnumerable), or Enum and ValueType.
+        private static bool OfFramework(ITypeSymbol t) => t is INamedTypeSymbol n && !IsAppCode(n) && !Gathers(n) && (n.SpecialType is SpecialType.System_Enum or SpecialType.System_ValueType || n.TypeKind == TypeKind.Interface
+            && n.ContainingNamespace.ToDisplayString() is "System" or "System.Collections" or "System.Numerics" && n.Name is not ("IServiceProvider" or "IObservable" or "IObserver" or "IProgress" or "IAsyncResult"));
+
+        // Whether a value is one: its own type says so, or, held as object, the type it names, asked here of all those there are.
+        private string FrameworkTest(string code, ITypeSymbol? input, INamedTypeSymbol to)
+        {
+            bool Fits(ITypeSymbol t) => _compilation.ClassifyConversion(t, to) is { IsImplicit: true, IsUserDefined: false } or { IsBoxing: true };
+            if (input is not null && !Untyped(input)) return Fits(Underlying(input)!) ? "(" + code + ") != null" : "(" + code + ", false)";
+            AskHeld();
+            var own = _boxed.Where(b => b.Value is not INamedTypeSymbol { TypeKind: TypeKind.Enum }).ToList();
+            var names = BoxedTypes.Select(n => _compilation.GetTypeByMetadataName(n)).OfType<INamedTypeSymbol>().Where(Fits).Select(t => t.ToDisplayString(ClrNames)).Concat(own.Where(b => Fits(b.Value)).Select(b => b.Key)).Distinct();
+            var enums = _compilation.GetSpecialType(SpecialType.System_Enum) is var all && (Fits(all) || SymbolEqualityComparer.Default.Equals(all, to));
+            var tuples = to.TypeArguments.Length == 0 && _compilation.GetTypeByMetadataName("System.ValueTuple`2") is { } two && Fits(two);
+            var others = own.Where(b => Gathers(b.Value) && !Fits(b.Value)).Select(b => b.Key);
+            return "(($o) => $o != null && (" + (enums ? "($bv in Object($o) && $o.u !== $o[$ty]) || " : "") + (tuples ? "$clr($o)?.startsWith(\"System.ValueTuple`\") || " : "")
+                + "$isc($o, [" + string.Join(", ", names.Select(Str)) + "], [], " + (Fits(_compilation.GetSpecialType(SpecialType.System_String)) ? "true" : "false") + (to.Name is "IEnumerable" or "IFormattable" or "IComparable" or "IConvertible" or "IDisposable" or "Enum" or "ValueType" or "IEquatable" ? ", true" : "") + ")))(" + code + ")";
+        }
+
+        // A value known only as an object, seen as a plain IEnumerable: each of its items as object, by the collection's own type.
+        private string PlainOf(string code, ITypeSymbol to)
+        {
+            if (to.SpecialType != SpecialType.System_Collections_IEnumerable) return code;
+            AskHeld();
+            var node = _model.SyntaxTree.GetRoot(_ct);
+            var ways = _boxed.Where(b => Gathers(b.Value) && b.Value is not INamedTypeSymbol { IsAnonymousType: true }).OrderBy(b => b.Key, StringComparer.Ordinal).ToList()
+                .Select(b => (b.Key, Item: Closed(ItemsOf(b.Value)!), b.Value)).Where(b => Held(b.Item, _compilation.ObjectType))
+                .Select(b => Str(b.Key) + ": $c => $qSelect(" + Sequenced(b.Value, "$c", node) + ", $v => " + Box("$v", b.Item) + ")").ToList();
+            return "(($o) => typeof $o === \"string\" ? $qSelect($chars($o), $v => " + Box("$v", _compilation.GetSpecialType(SpecialType.System_Char)) + ")" + (ways.Count == 0 ? "" : " : $o != null && Object.hasOwn($o, $ty) ? ({ " + string.Join(", ", ways) + " }[$o[$ty]] ?? ($c => $c))($o)") + " : $o)(" + code + ")";
+        }
+
+        private static ITypeSymbol? ItemsOf(ITypeSymbol t) => t is IArrayTypeSymbol a ? a.ElementType
+            : t.AllInterfaces.Concat(t is INamedTypeSymbol self ? new[] { self } : Array.Empty<INamedTypeSymbol>()).FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0];
+
+        private static bool PlainList(ITypeSymbol to) => to is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 0, Name: "ICollection" or "IList" or "IDictionary" } && to.ContainingNamespace.ToDisplayString() == "System.Collections";
+
+        private static string PlainListReason(ITypeSymbol to) => $"what's in an '{to.Name}' doesn't say its type in the browser; ask for its own type (value is List<int> list), or for an IEnumerable, which gives each item as an object";
+
+        private static readonly SymbolDisplayFormat ClrNames = new(typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces);
+
+        private static readonly string[] BoxedTypes = { "System.Boolean", "System.Char", "System.SByte", "System.Byte", "System.Int16", "System.UInt16", "System.Int32", "System.UInt32", "System.Int64", "System.UInt64", "System.Single", "System.Double",
+            "System.Decimal", "System.DateTime", "System.DateTimeOffset", "System.DateOnly", "System.TimeOnly", "System.TimeSpan", "System.Guid" };
 
         // System.ArgumentException as the script has it: ArgumentException (it's written at every throw).
         private static string ShortName(string type) => type.StartsWith("System.", StringComparison.Ordinal) && type.IndexOf('.', 7) < 0 ? type.Substring(7) : type;

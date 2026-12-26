@@ -789,7 +789,7 @@ public sealed class ClientOnlyTests
     [Fact]
     public void A_computed_property_of_a_type_compiled_elsewhere_is_computed_here()
     {
-        const string types = "namespace T { public class C { private readonly int _f = 3; public int A { get; set; } = 2; public int X => A * 10; public int Y { get { return X + 1; } } public int Kept => _f; public int Bad => System.Environment.TickCount; } }";
+        const string types = "namespace T { public class C { private readonly int _f = 3; public int A { get; set; } = 2; public int X => A * 10; public int Y { get { return X + 1; } } public int Kept => _f; public int Bad => System.Environment.ProcessId; } }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types, ProjectKind.PlainClient, name: "Types"), out var compiled, out _);
         using var image = new MemoryStream();
         Assert.True(compiled.Emit(image).Success);
@@ -1430,7 +1430,7 @@ public sealed class ClientOnlyTests
     [InlineData("_ = Http.GetJson<Rq>(\"u\"); return 0;", "is required and")]
     [InlineData("_ = Http.GetJson<Rr>(\"u\"); return 0;", "is required and")]
     [InlineData("_ = Http.GetJson<Rs>(\"u\"); return 0;", "is required and")]
-    [InlineData("var d = new Da(); return d.L.IndexOf(d.L[0]) + Environment.TickCount;", "TickCount")]
+    [InlineData("var d = new Da(); return d.L.IndexOf(d.L[0]) + Environment.ProcessId;", "ProcessId")]
     [InlineData("var t = Out(); return 0;", "a task of a task")]
     [InlineData("Array a = new[] { 1, 2 }; return System.Linq.Enumerable.Count(System.Linq.Enumerable.OfType<int>(a));", "keep it as its own type")]
     [InlineData("var c = new System.Net.Http.HttpClient(); return 0;", "Http.GetJson<T>(url)")]
@@ -3450,7 +3450,7 @@ public sealed class ClientOnlyTests
     }
 
     [Theory]
-    [InlineData("public class Money { public int Cents { get; set; } private int x; public static Money operator +(Money a, Money b) => new Money { Cents = a.x + Environment.TickCount }; } [ClientOnly] public static partial class Ui { private static Money M(Money a, Money b) => a + b; }")]
+    [InlineData("public class Money { public int Cents { get; set; } private int x; public static Money operator +(Money a, Money b) => new Money { Cents = a.x + Environment.ProcessId }; } [ClientOnly] public static partial class Ui { private static Money M(Money a, Money b) => a + b; }")]
     public void Dotnet_operators_fail_the_build(string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);

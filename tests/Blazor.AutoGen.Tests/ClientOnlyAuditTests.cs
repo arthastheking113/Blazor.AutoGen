@@ -41,11 +41,12 @@ public sealed class ClientOnlyAuditTests
     [InlineData("an arm awaits", "private static async Task<int> F() { await Task.Delay(1); return 1; } public static async Task<int> M(int n) => (n % 2) switch { 0 => await F(), _ => 2 };")]
     [InlineData("pass a comparison", "public class K { } public static void M(List<K> l) => l.Sort();")]
     [InlineData("a lambda keeps an out variable", "public static void M(string s, List<Func<int>> l) { while (int.TryParse(s, out var n)) l.Add(() => n); }")]
-    [InlineData("ask for the types themselves", "public static bool M(object o) => o is IFormattable;")]
-    [InlineData("EqualityComparer<T>.Default.Equals(a, b) has", "public static object M() => System.Collections.Generic.EqualityComparer<string>.Default;")]
+    [InlineData("ask for its own type", "public static int M(object o) => o is System.Collections.IList l ? l.Count : 0;")]
+    [InlineData("by code of a type's own here", "public readonly struct Mw { public int V { get; init; } public static implicit operator Mw(int v) => new() { V = v }; } private static int Q() { var t = (1, 2); (Mw a, int b) = t; return a.V + b; } public static int M() => Q();")]
     [InlineData("which a script can't change", "public static void M() => System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;")]
     [InlineData("goes in a local first", "private static System.Globalization.CultureInfo Of(bool b) => b ? System.Globalization.CultureInfo.InvariantCulture : System.Globalization.CultureInfo.CurrentCulture; public static string M(bool b, double d) => d.ToString(Of(b));")]
-    [InlineData("write it before the nested", "public class Nin { public int V { get; set; } } public class Nq { public Nin In { get; set; } = new(); public int A { get; set; } } public static int M() { var n = 0; int Next() => ++n; return new Nq { In = { V = Next() }, A = n * 10 }.A; }")]
+    [InlineData("take it by ref to return", "private static ref readonly int Mx(in int a, in int b) { if (a > b) return ref a; return ref b; } public static int M(int x, int y) => Mx(x, y);")]
+    [InlineData("isn't known in a browser", "public static int M(List<int> l) => l.EnsureCapacity(5);")]
     [InlineData("'Ek' implements 'X' explicitly", "public interface IEk { int X { get; set; } } public struct Ek : IEk { int _x; int IEk.X { get => _x; set => _x = value; } } public static int M() { T Mk<T>() where T : IEk, new() => new T { X = 3 }; return ((IEk)Mk<Ek>()).X; }")]
     [InlineData("is an IFormatProvider of its own", "public class Fp : IFormatProvider { public object? GetFormat(Type? t) => null; } public static string M(double d) { IFormatProvider p = new Fp(); return d.ToString(p); }")]
     [InlineData("one the compiler makes up", "public static string M() => new { A = 1 }.GetType().Name;")]
@@ -381,7 +382,7 @@ public sealed class ClientOnlyAuditTests
             {
                 public class Contact { public string Email { get; set; } = "none"; public bool IsValid() => Email.Length > 4; }
                 public class Cust { public string Name { get; set; } = ""; public Contact Contact { get; set; } = new(); }
-                public class Odd { public int A { get; set; } = System.Environment.TickCount; }
+                public class Odd { public int A { get; set; } = System.Environment.ProcessId; }
             }
             """;
         const string code = "[ClientOnly] public static partial class Ui { public static async Task<string> M() { var c = await Http.GetJson<T.Cust>(\"c\"); return c.Name + c.Contact.Email; } }";
@@ -394,7 +395,7 @@ public sealed class ClientOnlyAuditTests
         Assert.True(compiled.Emit(image).Success);
         var odd = Usings + "[ClientOnly] public static partial class Ui { public static async Task<int> M() => (await Http.GetJson<T.Odd>(\"c\")).A; }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(odd, ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
-        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("TickCount"));
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("ProcessId"));
     }
 
     // The limit on constructors run is for one object, not for the class.
@@ -1241,12 +1242,12 @@ public sealed class ClientOnlyAuditTests
     [Fact]
     public void A_librarys_extension_methods_arent_called_ambiguous()
     {
-        Driver().RunGeneratorsAndUpdateCompilation(Compile("using System; using System.Collections.Generic; using System.Linq; namespace L; public static class Tx { public static IEnumerable<T> WhereIf<T>(this IEnumerable<T> s, bool b, Func<T, bool> f) => b ? s.Where(f) : s; public static double Sines<T>(this IEnumerable<T> s) => Math.SinCos(s.Count()).Sin; }", ProjectKind.Contracts, name: "Lib"), out var library, out _);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile("using System; using System.Collections.Generic; using System.Linq; namespace L; public static class Tx { public static IEnumerable<T> WhereIf<T>(this IEnumerable<T> s, bool b, Func<T, bool> f) => b ? s.Where(f) : s; public static double Sines<T>(this IEnumerable<T> s) => Math.ReciprocalEstimate(s.Count()); }", ProjectKind.Contracts, name: "Lib"), out var library, out _);
         using var dll = new MemoryStream();
         Assert.True(library.Emit(dll).Success);
         var app = Compile(Usings + "using System.Collections.Generic; using Blazor.AutoGen; using L; [ClientOnly] public static partial class Ui { public static double M(List<int> l) => l.WhereIf(true, x => x > 1).Sines(); }", ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(dll.ToArray())]);
         var said = Driver().RunGenerators(app).GetRunResult().Diagnostics.Where(d => d.Id == "BAG032").Select(d => d.GetMessage()).ToList();
-        Assert.Contains(said, m => m.Contains("'System.Math.SinCos' has no JavaScript equivalent"));
+        Assert.Contains(said, m => m.Contains("'System.Math.ReciprocalEstimate' has no JavaScript equivalent"));
         Assert.DoesNotContain(said, m => m.Contains("ambiguous"));
     }
 

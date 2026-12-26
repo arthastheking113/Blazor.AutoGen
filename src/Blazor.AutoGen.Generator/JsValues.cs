@@ -501,7 +501,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         private IMethodSymbol? OwnDeconstruct(INamedTypeSymbol t, int count) => !CanOwn || !IsAppCode(t) || !IsDto(t) ? null
-            : Bases(t).SelectMany(b => b.GetMembers("Deconstruct").OfType<IMethodSymbol>()).FirstOrDefault(m => !m.IsStatic && !m.IsVirtual && !m.IsOverride && !m.IsAbstract && !m.IsGenericMethod
+            : Bases(t).SelectMany(b => b.GetMembers("Deconstruct").OfType<IMethodSymbol>()).FirstOrDefault(m => !m.IsStatic && !m.IsGenericMethod
                 && m.Parameters.Length == count && m.Parameters.All(p => p.RefKind == RefKind.Out) && Source(m).Any(r => r.GetSyntax(_ct) is MethodDeclarationSyntax));
 
         private static string Dot(string owner, string name) => owner + (name[0] == '[' ? name : name[0] == '"' ? "[" + name + "]" : "." + name);
@@ -515,7 +515,7 @@ namespace Blazor.AutoGen.Generator
         };
 
         // { Item1: a, Item2: { Item1: b } }: a deconstruction's targets, as JavaScript's.
-        private string Targets(List<SyntaxNode> targets, ITypeSymbol? type, SyntaxNode whole)
+        private string Targets(List<SyntaxNode> targets, ITypeSymbol? type, SyntaxNode whole, ExpressionSyntax? given = null)
         {
             if (Parts(type, targets.Count) is not { } parts)
             {
@@ -527,10 +527,13 @@ namespace Blazor.AutoGen.Generator
             {
                 var (from, name) = parts[i];
                 var target = targets[i];
+                // ((long a, long b) = (0, 1): C# converts each value of a tuple written out as it's evaluated.)
+                var part = given is null ? null : UnwrapParens(given) is TupleExpressionSyntax written0 && written0.Arguments.Count == targets.Count ? written0.Arguments[i].Expression : null;
+                if (part is not null && _model.GetTypeInfo(part, _ct).ConvertedType is { } made && TargetsOf(target) is null) from = made;
                 if (target is DiscardDesignationSyntax or DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax }
                     || target is IdentifierNameSyntax && _model.GetSymbolInfo(target, _ct).Symbol is IDiscardSymbol) continue;
                 if (TargetsOf(target) is { } inner && Underlying(from) is INamedTypeSymbol within && !IsTuple(within) && OwnDeconstruct(within, inner.Count) is not null) { Error(target, "a Deconstruct of yours inside another isn't supported; take that part apart by itself"); continue; }
-                if (TargetsOf(target) is { } nested) { written.Add(name + ": " + Targets(nested, from, whole)); continue; }
+                if (TargetsOf(target) is { } nested) { written.Add(name + ": " + Targets(nested, from, whole, part)); continue; }
                 if (target is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax single }) target = single;
                 ITypeSymbol? to;
                 string code;
@@ -541,8 +544,10 @@ namespace Blazor.AutoGen.Generator
                 }
                 else if (target is ExpressionSyntax e) (to, code) = (_model.GetTypeInfo(e, _ct).Type, _heldTargets.TryGetValue(UnwrapParens(e), out var place) ? place : Target(e));
                 else { Error(target, "this can't be assigned to"); continue; }
-                if (to is not null && (Converted("$v", from, to) != "$v" || _compilation.ClassifyConversion(from, to) is { IsImplicit: false } or { IsUserDefined: true }))
-                    Error(target, $"'{from.ToDisplayString()}' is converted to '{to.ToDisplayString()}' here, which a deconstruction doesn't do in JavaScript; assign it by itself");
+                if (to is not null && _compilation.ClassifyConversion(from, to) is { IsImplicit: false } or { IsUserDefined: true })
+                    Error(target, $"'{from.ToDisplayString()}' is converted to '{to.ToDisplayString()}' by code of a type's own here, which a deconstruction doesn't run in JavaScript; assign it by itself");
+                // ((long a, decimal b) = (1, 2): a place that converts what's put there.)
+                else if (to is not null && Converted("$x", from, to) is var converted && converted != "$x") code = "({ set v($x) { " + code + " = " + converted + "; } }).v";
                 written.Add(name + ": " + code);
             }
             return "{ " + string.Join(", ", written) + " }";
@@ -555,7 +560,7 @@ namespace Blazor.AutoGen.Generator
             var type = info.Type ?? info.ConvertedType;
             var targets = TargetsOf(a.Left)!;
             if (!HoldTargets(a, targets, out var holders)) return "undefined";
-            var assigned = "(" + Targets(targets, type, a) + " = " + PartsCopied(type, targets.Count, Value(a.Right), a) + ")";
+            var assigned = "(" + Targets(targets, type, a, a.Right) + " = " + PartsCopied(type, targets.Count, Value(a.Right), a) + ")";
             return holders.Count == 0 ? assigned
                 : "((" + string.Join(", ", holders.Select(h => h.Name)) + ") => " + assigned + ")(" + string.Join(", ", holders.Select(h => h.Code)) + ")";
         }
@@ -617,8 +622,8 @@ namespace Blazor.AutoGen.Generator
 
         // A record's or a pair's structs are copied into the variables; a tuple is copied whole.
         private string PartsCopied(ITypeSymbol? type, int count, string value, SyntaxNode node) =>
-            Underlying(type) is INamedTypeSymbol own && !IsTuple(own) && OwnDeconstruct(own, count) is { } mine ? OwnMethod(mine, node) is { } takes
-                ? "(($o, $a) => (" + takes + "($self($o), ...$a), { " + string.Join(", ", mine.Parameters.Select((_, i) => "Item" + (i + 1).ToString(CultureInfo.InvariantCulture) + ": $a[" + i.ToString(CultureInfo.InvariantCulture) + "].v")) + " }))(" + value
+            Underlying(type) is INamedTypeSymbol own && !IsTuple(own) && OwnDeconstruct(own, count) is { } mine ? OwnCall(mine, "$o", mine.Parameters.Select((_, i) => "$a[" + i.ToString(CultureInfo.InvariantCulture) + "]").ToList(), node) is { } takes
+                ? "(($o, $a) => (" + takes + ", { " + string.Join(", ", mine.Parameters.Select((_, i) => "Item" + (i + 1).ToString(CultureInfo.InvariantCulture) + ": $a[" + i.ToString(CultureInfo.InvariantCulture) + "].v")) + " }))(" + value
                   + ", [" + string.Join(", ", mine.Parameters.Select(_ => "{ v: undefined }")) + "])" : "undefined"
             : !IsTuple(type) && Parts(type, count) is { } parts && parts.Any(p => IsStructDto(p.Type))
                 ? "(($v) => ({ " + string.Join(", ", parts.Select(p => p.Name + ": " + (IsStructDto(p.Type) ? Copy(p.Type, Dot("$v", p.Name)) : Dot("$v", p.Name)))) + " }))(" + value + ")"
@@ -659,7 +664,7 @@ namespace Blazor.AutoGen.Generator
 
         // (1, > 2) and Point(1, _): each part's pattern, on the member it's taken apart into. Null: see Parts.
         private List<string>? Positional(string subject, ITypeSymbol input, PositionalPatternClauseSyntax clause) =>
-            Underlying(input) is INamedTypeSymbol own && !IsTuple(own) && OwnDeconstruct(own, clause.Subpatterns.Count) is not null || (Parts(input, clause.Subpatterns.Count) ?? (Underlying(input) is INamedTypeSymbol { IsRecord: true } r ? Bases(r).Skip(1).Select(b => Parts(b, clause.Subpatterns.Count)).FirstOrDefault(p => p is not null) : null)) is not { } parts ? null
+            (Parts(input, clause.Subpatterns.Count) ?? (Underlying(input) is INamedTypeSymbol { IsRecord: true } r ? Bases(r).Skip(1).Select(b => Parts(b, clause.Subpatterns.Count)).FirstOrDefault(p => p is not null) : null)) is not { } parts ? null
                 : clause.Subpatterns.Select((p, i) => p.Pattern is DiscardPatternSyntax ? null : Held(Dot(subject, parts[i].Name), p.Pattern, IsNullable(parts[i].Type))).OfType<string>().ToList();
 
         // The type whose member this code is in.
