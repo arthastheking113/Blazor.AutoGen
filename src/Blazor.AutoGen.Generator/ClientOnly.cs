@@ -124,6 +124,7 @@ namespace Blazor.AutoGen.Generator
             var known = framework.Count;
             framework = framework.Union(needed).Union(ClientFramework.Named(translation.SelectMany(d => d.Arguments))).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
             if (!first && framework.Count == known) break;
+            var tried = false;
             foreach (var merged in ClientSources.With(compilation, framework, ct))
             {
                 if (!translation.Any(d => d.Id == Diagnostics.NotTranslatable.Id)) break;
@@ -136,14 +137,15 @@ namespace Blazor.AutoGen.Generator
                     needed.AddRange(ClientFramework.Named(again.Diagnostics.SelectMany(d => d.Arguments)));
                     static int Errors(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id);
                     // (What only says that the code is elsewhere, or isn't found, is no reason once it's here.)
-                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && (d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.Contains(JsTranslator.Unresolved) && !a.Contains("<LangVersion>"))
+                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && (d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.Contains("The call is ambiguous between") || a.Contains(JsTranslator.Unresolved) && !a.Contains("<LangVersion>"))
                         // (Nor is a type of .NET's not being here, once it is: what it has no member for is.)
                         || !d.Arguments.Any(a => a.StartsWith(JsTranslator.NotTheirs, System.StringComparison.Ordinal)) && ClientFramework.Named(d.Arguments).Any()));
                     var (before, after) = (Vague(translation), Vague(again.Diagnostics));
                     // (foreach over a type that isn't gone through here: what depends on it can't be resolved, and isn't told.)
                     static bool Theirs(List<DiagnosticInfo> found) => found.Any(d => d.Arguments.Any(a => a.StartsWith(JsTranslator.NotTheirs, System.StringComparison.Ordinal)));
                     if (after >= before && Theirs(again.Diagnostics) && !Theirs(translation)) { again.Diagnostics.RemoveAll(d => d.Arguments.Any(a => a.Contains(JsTranslator.Unresolved))); after = Vague(again.Diagnostics); }
-                    if (Errors(again.Diagnostics) == 0 || after < before || after == before && (framework.Count > 0 ? Errors(again.Diagnostics) <= Errors(translation) : Errors(again.Diagnostics) < Errors(translation))) (script, translation, kinds) = again;
+                    if (Errors(again.Diagnostics) == 0 || after < before || after == before && (framework.Count > 0 && !tried ? Errors(again.Diagnostics) <= Errors(translation) : Errors(again.Diagnostics) < Errors(translation))) (script, translation, kinds) = again;
+                    tried = true; // (The next one sees a library's extension methods twice: it has to be better.)
                 }
             }
             }

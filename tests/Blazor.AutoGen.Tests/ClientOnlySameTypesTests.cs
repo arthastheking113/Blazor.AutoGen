@@ -4697,4 +4697,132 @@ public sealed partial class ClientOnlySameTests
         { byte[] n = null!; try { L(Convert.ToHexString((ReadOnlySpan<byte>)n) + "|"); L(Convert.ToBase64String((ReadOnlySpan<byte>)n) + "|"); } catch (Exception e) { L(e.Message); } }
         """)]
     public void Audited13_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited13Types, body);
+
+    // The fourteenth audit's: places given as out, read-only dictionaries' keys, char? steps, base values.
+    private const string Audited14Types = """
+        public struct Hs { public (int A, int B) T; }
+        public class Hc { public Hs H; public (int A, int B) T; }
+        public interface IHx { int X { get; set; } }
+        public struct Hx : IHx { public int X { get; set; } }
+        public static class Gx { public static T W<T>(T t) where T : struct, IHx => t with { X = 9 }; }
+        public class Vb { protected int _p; public virtual int P { get => _p; set => _p = value + 1; } public virtual string A { get; set; } = "a"; public string Both() => A + P; }
+        public class Vd : Vb { public override int P { get => base.P * 10; set { base.P = value * 2; } } public override string A { get; set; } = "d"; public string Base() => base.A + "/" + A; public void SetBase(string s) { base.A = s; } }
+        public class Ve : Vd { public override string A { get => "e" + base.A; set => base.A = value + "!"; } }
+        public static class An { public static T Id<T>(T t) => t; public static List<T> Ls<T>(T t) => new() { t }; }
+        """;
+
+    [Theory]
+    [InlineData("char nullable", """
+        char? c = 'a'; var w = c++; L("" + w + c); var p = --c; L("" + p + c); char?[] a = { null, 'z' }; a[0]++; a[1]--; L("" + a[0] + a[1] + (a[0] is null)); c = null; var q = c--; L("" + q + (++c is null));
+        """)]
+    [InlineData("bytes text", """
+        L(BitConverter.ToString(new byte[] { 1, 171 })); L("[" + BitConverter.ToString(new byte[0]) + "]"); byte[] n = null!; try { L(BitConverter.ToString(n)); } catch (Exception e) { L(e.Message); }
+        """)]
+    [InlineData("out to a place", """
+        var v = new int[2]; int i = 0; int.TryParse("5", out v[i++]); L("" + i + v[0]); int.TryParse("x", out v[0]); L("" + v[0]); try { int.TryParse("5", out v[7]); } catch (Exception e) { L(e.GetType().Name); } var d = new Dictionary<string, Hx> { ["a"] = new Hx { X = 4 } }; var hs = new Hx[1]; L("" + d.TryGetValue("a", out hs[0]) + hs[0].X); hs[0].X = 9; L("" + d["a"].X); var ls = new long[1]; L("" + long.TryParse("77", out ls[0]) + ls[0]); var ds = new DateTime[1]; L("" + DateTime.TryParseExact("2024-01-02", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out ds[0]) + ds[0].Day); var es = new DayOfWeek[2]; Enum.TryParse("Monday", out es[1]); L("" + es[1]); var g = new double[1, 2]; double.TryParse("1.5", System.Globalization.CultureInfo.InvariantCulture, out g[0, 1]); L("" + (g[0, 1] * 2)); bool.TryParse("true", out (new bool[1])[0]); d.Remove("a", out hs[0]); L("" + hs[0].X + d.Count);
+        """)]
+    [InlineData("out within a place", """
+        var h = new Hc(); int.TryParse("8", out h.T.A); int.TryParse("9", out h.H.T.B); var a = new (int Q, int R)[2]; int.TryParse("7", out a[1].Q); L($"{h.T.A}{h.H.T.B}{a[1].Q}");
+        """)]
+    [InlineData("read-only dictionary keys", """
+        var d = new System.Collections.ObjectModel.ReadOnlyDictionary<string, int>(new Dictionary<string, int> { ["b"] = 2, ["a"] = 1 }); var k = d.Keys; L(string.Join("|", k.OrderBy(x => x)) + k.Contains("b") + k.Contains("z") + string.Join("", d.Values.Select(v => v * 2))); L(System.Text.Json.JsonSerializer.Serialize(d.Values.ToList()) + d.Keys.ToArray().Length + d.Values.Max()); List<string> l = [.. d.Keys]; L("" + l.Count); foreach (var (x, y) in d) L(x + y); IEnumerable<string> e = d.Keys; L("" + e.Count()); System.Collections.ObjectModel.ReadOnlyDictionary<string, int>.KeyCollection kc = d.Keys; L("" + kc.Count);
+        """)]
+    [InlineData("with on a type parameter", """
+        L("" + Gx.W(new Hx { X = 1 }).X);
+        """)]
+    [InlineData("virtual setters", """
+        var b = new Vb { P = 1 }; Vb d = new Vd { P = 3 }; d.P += 1; L(b.Both() + d.Both());
+        """)]
+    [InlineData("the base value", """
+        var d = new Vd(); L(d.Base()); d.A = "x"; L(d.Base()); d.SetBase("q"); L(d.Base() + d.Both()); var e = new Ve(); e.A = "z"; L(e.A + e.Base()); e.SetBase("w"); L(e.A + e.Base());
+        """)]
+    [InlineData("anonymous generics", """
+        var a = An.Id(new { X = 1, Y = "q" }); L(a.X + a.Y + a); var l = An.Ls(new { X = 2 }); l.Add(new { X = 3 }); L("" + l.Sum(q => q.X) + (l[0] == l[1]) + l[0].Equals(new { X = 2 }));
+        """)]
+    public void Audited14_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited14Types, body);
+
+    // Cultures and comparisons only known when it runs, setters of structs through an interface or a T, sorted lookups.
+    private const string Audited14bTypes = """
+        public class Q { public List<string> Options { get; set; } = new(); public int Answer { get; set; } public string S { get; set; } = ""; public DateTime D { get; set; } public Q? In { get; set; } }
+        public static class Cu { public static readonly CultureInfo Inv = CultureInfo.InvariantCulture; public static readonly IFormatProvider Ip = CultureInfo.InvariantCulture; public static string Css(double d, CultureInfo c) => string.Create(c, $"{d}px"); public static string Css2(double d, IFormatProvider c) => string.Create(c, $"{d:N2}px"); public static bool Has(this string? s, string q, StringComparison c = StringComparison.OrdinalIgnoreCase) => s?.IndexOf(q, c) >= 0; }
+        public interface IHx { int X { get; set; } void Go(); int this[int i] { get; set; } }
+        public struct Hx : IHx { int _x; public int X { get => _x; set => _x = value + 1; } public void Go() => _x += 10; public int this[int i] { get => _x + i; set => _x = value; } }
+        public struct Hy : IHx { public int X { get; set; } public void Go() => X += 10; public int this[int i] { get => X + i; set => X = value; } }
+        public class Hz : IHx { int _x; public int X { get => _x; set => _x = value + 1; } public void Go() => _x += 10; public int this[int i] { get => _x + i; set => _x = value; } }
+        public static class Gz { public static int A<T>(T t) where T : struct, IHx { var c = t; c.X = 5; return c.X; } public static int B<T>(T t) where T : struct, IHx { t.X = 5; t.X += 2; t.X++; return t.X; } public static int C<T>(T t) where T : IHx { t.Go(); t[1] = 7; return t.X; } public static int D<T>(ref T t) where T : IHx { t.X = 5; return t.X; } public static int E<T>(T[] t) where T : struct, IHx { t[0].X = 5; t[0].Go(); return t[0].X; } public static int F<T>(T t) where T : struct, IHx { IHx i = t; i.X = 5; return i.X * 100 + t.X; } }
+        """;
+
+    [Theory]
+    [InlineData("culture kept in a local", """
+        var inv = CultureInfo.InvariantCulture; L(string.Create(inv, $"{1234.5}")); L(string.Create(inv, $"{1234.5:N2} {new DateTime(2024, 3, 1):MMMM} {.5:P0} {1.5m} {12345L:N0} {1.5f} {TimeSpan.FromSeconds(1.5):g} {(double?)2.5}")); var cur = CultureInfo.CurrentCulture; L(string.Create(cur, $"{1234.5:N2}"));
+        """)]
+    [InlineData("culture as a parameter", """
+        L(Cu.Css(1.5, CultureInfo.InvariantCulture) + Cu.Css(1.5, CultureInfo.CurrentCulture) + Cu.Css2(1234.5, CultureInfo.InvariantCulture) + Cu.Css2(1234.5, null!)); foreach (var c in new[] { CultureInfo.InvariantCulture, CultureInfo.CurrentCulture }) L(string.Create(c, $"{1.5}"));
+        """)]
+    [InlineData("semaphore time span", """
+        var g = new SemaphoreSlim(1); L("" + await g.WaitAsync(TimeSpan.FromSeconds(5)) + await g.WaitAsync(TimeSpan.Zero) + await g.WaitAsync(TimeSpan.FromMilliseconds(5), CancellationToken.None));
+        """)]
+    [InlineData("semaphore wait", """
+        var g = new SemaphoreSlim(1); L("" + g.Wait(TimeSpan.Zero) + g.Wait(0));
+        """)]
+    [InlineData("culture kept in a field", """
+        L(1234.5.ToString(Cu.Inv) + 1234.5.ToString("N1", Cu.Inv) + 1.5.ToString(Cu.Ip) + string.Create(Cu.Inv, $"{1.5}") + double.Parse("1.5", Cu.Inv));
+        """)]
+    [InlineData("culture chosen", """
+        IFormatProvider? p = null; L(1.5.ToString(p ?? CultureInfo.InvariantCulture)); var f = true; L(1.5.ToString(f ? CultureInfo.InvariantCulture : CultureInfo.CurrentCulture));
+        """)]
+    [InlineData("culture of Format", """
+        var inv = CultureInfo.InvariantCulture; L(string.Format(inv, "{0:P0} {1:N2}", .5, 1234.5)); var sb = new StringBuilder(); sb.AppendFormat(inv, "{0:N1}", 1234.5); sb.Append(inv, $"{1.5}"); L(sb.ToString());
+        """)]
+    [InlineData("culture of AppendLine", """
+        var sb = new StringBuilder(); sb.AppendLine(CultureInfo.InvariantCulture, $"{1.5}"); sb.AppendLine(Cu.Inv, $"{2.5}"); L(sb.ToString().Replace("\r", ""));
+        """)]
+    [InlineData("culture nested", """
+        var inv = CultureInfo.InvariantCulture; L(string.Create(inv, $"{1.5} {$"{2.5}"} {string.Create(CultureInfo.CurrentCulture, $"{3.5}")} {4.5}{(true ? 1.5 : 2)}{1.5,8:N1}|")); L(FormattableString.Invariant($"{1.5}{$"{1.5}"}"));
+        """)]
+    [InlineData("after nested braces", """
+        var i = 2; var l = new List<int> { 1 }; string? x = null; var q = new Q { Options = { "a", "b" }, Answer = i + 1 }; L("" + q.Answer + q.Options.Count); q = new Q { Options = { "a" }, Answer = 1, S = x ?? "z", D = new DateTime(2024, 1, 1).AddDays(1) }; L("" + q.Answer + q.S + q.D.Day); q = new Q { Options = { "a" }, S = i > 1 ? "k" : "m" }; L(q.S);
+        """)]
+    [InlineData("after nested braces 2", """
+        var i = 2; string? x = null; var q = new Q { Options = { "a" }, Answer = i * 2, S = (x ?? "z") + i.ToString("D3") + "ab".Length, D = DateTime.Now.Date.AddDays(1) }; L(q.Answer + q.S + (q.D > DateTime.Now)); q = new Q { Options = { "b" }, S = i > 1 ? "k" : "m", Answer = -i }; L(q.S + q.Answer);
+        """)]
+    [InlineData("comparison kept", """
+        L("" + "Abc".Has("B") + "Abc".Has("B", StringComparison.Ordinal) + ((string?)null).Has("a")); var c = StringComparison.OrdinalIgnoreCase; L("" + "Abc".Contains("B", c) + "Abc".StartsWith("a", c) + "Abc".EndsWith("C", c) + "Abc".Equals("aBC", c) + string.Equals("a", "A", c) + "abA".LastIndexOf("a", c) + "abc".IndexOf('B', c) + "abc".Contains('B', c) + string.Compare("a", "B", c));
+        """)]
+    [InlineData("comparisons all", """
+        var bad = (StringComparison)9; try { L("" + "a".Contains("b", bad)); } catch (Exception e) { L(e.Message); } foreach (var k in new[] { StringComparison.CurrentCulture, StringComparison.CurrentCultureIgnoreCase, StringComparison.InvariantCulture, StringComparison.InvariantCultureIgnoreCase, StringComparison.Ordinal, StringComparison.OrdinalIgnoreCase }) { L(k + ":" + "Straße abc".Contains("ABC", k) + "Straße".StartsWith("STR", k) + "a".Equals("A", k) + Math.Sign(string.Compare("a", "B", k)) + "xaA".IndexOf("A", k) + "xaA".LastIndexOf("a", k) + "xax".EndsWith("X", k) + "abab".IndexOf("AB", 1, k)); } int n = 0; string S1() { n++; return "abc"; } var kk = StringComparison.OrdinalIgnoreCase; L("" + S1().Contains(S1().ToUpper(), kk) + n);
+        """)]
+    [InlineData("tuple made with new", """
+        (int A, int B) t = new(1, 2); L("" + t.A + t); List<(string N, int Qq)> u = [new("b", 2)]; L(u[0].N + u[0].Qq); var w = new ValueTuple<int, string>(3, "c"); L("" + w.Item1 + w.Item2);
+        """)]
+    [InlineData("tuple made with new 2", """
+        (int, string) t = new(); L(t.Item1 + "|" + (t.Item2 is null)); (int A, (string B, double C) D) u = new(1, new("x", 2)); L(u.D.B + u.D.C + u); Dictionary<(int, int), string> d = new() { [new(1, 2)] = "v" }; L(d[(1, 2)]); (int?, long)? nn = new(1, 2); L("" + nn);
+        """)]
+    [InlineData("sorted lookups", """
+        var d = new SortedDictionary<string, int> { ["a"] = 1 }; L("" + d.GetValueOrDefault("a") + d.GetValueOrDefault("b", 7) + d.TryAdd("c", 1) + d.TryAdd("a", 1) + d.Count);
+        """)]
+    [InlineData("sorted lookups 2", """
+        var d = new SortedList<int, string> { [2] = "b" }; L(d.GetValueOrDefault(2) + (d.GetValueOrDefault(3) is null) + d.GetValueOrDefault(3, "z") + d.TryAdd(2, "q") + d.TryAdd(1, "a") + d.Values[0]); var e = new SortedDictionary<string, int>(); try { e.TryAdd(null!, 1); } catch (Exception x) { L(x.Message); } var c = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(); c["a"] = 1; L("" + c.GetValueOrDefault("a") + c.GetValueOrDefault("z", 4) + c.Count);
+        """)]
+    [InlineData("concurrent comparer", """
+        var d = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase); d["A"] = 1; L("" + d["a"] + d.GetValueOrDefault("a") + d.GetOrAdd("A", 5));
+        """)]
+    [InlineData("enum ignore case", """
+        var ic = true; L("" + Enum.TryParse<DayOfWeek>("monday", ic, out var c) + c + Enum.Parse<DayOfWeek>("friday", ic)); ic = false; L("" + Enum.TryParse<DayOfWeek>("monday", ic, out c) + c);
+        """)]
+    [InlineData("struct setters in a generic", """
+        { L(Gz.A(new Hx()) + " " + Gz.A(new Hy())); }
+        { L(Gz.B(new Hx()) + " " + Gz.B(new Hy())); }
+        { L(Gz.C(new Hx()) + " " + Gz.C(new Hy()) + " " + Gz.C(new Hz())); }
+        { var x = new Hx(); var y = new Hy(); var z = new Hz(); L(Gz.D(ref x) + " " + Gz.D(ref y) + " " + Gz.D(ref z) + x.X + y.X + z.X); }
+        { L(Gz.E(new Hx[1]) + " " + Gz.E(new Hy[1])); }
+        """)]
+    [InlineData("struct made in a generic", """
+        T Mk<T>() where T : IHx, new() => new T { X = 5 }; L(Mk<Hx>().X + " " + Mk<Hy>().X + " " + Mk<Hz>().X);
+        """)]
+    [InlineData("struct setters through an interface", """
+        L(Gz.F(new Hx()) + " " + Gz.F(new Hy()));
+        IHx? i = new Hx(); i!.X = 3; IHx j = i; j.X++; L(i.X + ""); (i.X, var q) = (7, 1); L(i.X + "" + q); i.X = i.X = 2; L("" + (i.X = 9) + i.X); IHx? n = null; try { n!.X = 1; } catch (NullReferenceException) { L("nre"); } n?.Go(); foreach (var k in new IHx[] { new Hx(), new Hy(), new Hz() }) { k.X -= 3; k.X = k.X * 2; L(k.X + ""); } int.TryParse("5", out var u); i.X = u; L(i.X + "");
+        """)]
+    public void Audited14b_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited14bTypes, body);
 }

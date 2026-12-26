@@ -2569,7 +2569,7 @@ public sealed class ClientOnlyTests
     public void Named_arguments_out_of_order_fail_the_build_when_order_shows(bool fails, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);
-        Assert.Equal(fails, diagnostics.Any(d => d.Id == "BAG032" && d.GetMessage().Contains("named arguments in parameter order")));
+        Assert.Equal(fails, diagnostics.Any(d => d.Id == "BAG032" && d.GetMessage().Contains("named arguments aren't in parameter order")));
         if (!fails) Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
     }
 
@@ -2788,7 +2788,7 @@ public sealed class ClientOnlyTests
 
     [Theory]
     [InlineData("from a start by the current culture", "[ClientOnly] public static partial class Ui { private static int M(string s) => s.LastIndexOf(\"a\", 2); }")]
-    [InlineData("must be a constant", "[ClientOnly] public static partial class Ui { private static bool M(string s, StringComparison c) => s.Contains(\"a\", c); }")]
+    [InlineData("must be a constant", "[ClientOnly] public static partial class Ui { private static string M(string s, StringComparison c) => s.Replace(\"a\", \"b\", c); }")]
     public void Culture_sensitive_comparisons_fail_the_build(string reason, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);

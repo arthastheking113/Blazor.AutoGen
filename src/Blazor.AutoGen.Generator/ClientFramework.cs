@@ -169,6 +169,9 @@ namespace Blazor.AutoGen.Generator
                         public bool ContainsKey(TKey key) => Find(key) >= 0;
                         public bool ContainsValue(TValue value) => _values.Contains(value);
                         public bool TryGetValue(TKey key, out TValue value) { var i = Find(key); value = i < 0 ? default! : _values[i]; return i >= 0; }
+                        public TValue? GetValueOrDefault(TKey key) => TryGetValue(key, out var value) ? value : default;
+                        public TValue GetValueOrDefault(TKey key, TValue defaultValue) => TryGetValue(key, out var value) ? value : defaultValue;
+                        public bool TryAdd(TKey key, TValue value) { if (ContainsKey(key)) return false; Add(key, value); return true; }
                         public bool Remove(TKey key) { var i = Find(key); if (i < 0) return false; _keys.RemoveAt(i); _values.RemoveAt(i); _version++; return true; }
                         public void Clear() { _keys.Clear(); _values.Clear(); _version++; }
                         public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator()
@@ -256,6 +259,9 @@ namespace Blazor.AutoGen.Generator
                         public bool ContainsKey(TKey key) => IndexOfKey(key) >= 0;
                         public bool ContainsValue(TValue value) => IndexOfValue(value) >= 0;
                         public bool TryGetValue(TKey key, out TValue value) { var i = IndexOfKey(key); value = i < 0 ? default! : _values[i]; return i >= 0; }
+                        public TValue? GetValueOrDefault(TKey key) => TryGetValue(key, out var value) ? value : default;
+                        public TValue GetValueOrDefault(TKey key, TValue defaultValue) => TryGetValue(key, out var value) ? value : defaultValue;
+                        public bool TryAdd(TKey key, TValue value) { if (ContainsKey(key)) return false; Add(key, value); return true; }
                         public bool Remove(TKey key) { var i = IndexOfKey(key); if (i < 0) return false; RemoveAt(i); return true; }
                         public void RemoveAt(int index) { Check(index); _keys.RemoveAt(index); _values.RemoveAt(index); _version++; }
                         private void Check(int index) { if (index < 0 || index >= _keys.Count) throw new ArgumentOutOfRangeException(nameof(index), index, "Index was out of range. Must be non-negative and less than the size of the collection."); }
@@ -832,7 +838,9 @@ namespace Blazor.AutoGen.Generator
                 {
                     public class ConcurrentDictionary<TKey, TValue> where TKey : notnull
                     {
-                        private readonly Dictionary<TKey, TValue> _d = new();
+                        private readonly Dictionary<TKey, TValue> _d;
+                        public ConcurrentDictionary() { _d = new(); }
+                        public ConcurrentDictionary(IEqualityComparer<TKey>? comparer) { _d = new(comparer); }
                         public int Count => _d.Count;
                         public bool IsEmpty => _d.Count == 0;
                         public TValue this[TKey key] { get => _d[key]; set => _d[key] = value; }
@@ -840,6 +848,8 @@ namespace Blazor.AutoGen.Generator
                         public void Clear() => _d.Clear();
                         public bool TryAdd(TKey key, TValue value) => _d.TryAdd(key, value);
                         public bool TryGetValue(TKey key, out TValue value) { if (_d.TryGetValue(key, out var v)) { value = v; return true; } value = default!; return false; }
+                        public TValue? GetValueOrDefault(TKey key) => TryGetValue(key, out var value) ? value : default;
+                        public TValue GetValueOrDefault(TKey key, TValue defaultValue) => TryGetValue(key, out var value) ? value : defaultValue;
                         public bool TryRemove(TKey key, out TValue value) { if (_d.TryGetValue(key, out var v)) { _d.Remove(key); value = v; return true; } value = default!; return false; }
                         public bool TryUpdate(TKey key, TValue newValue, TValue comparisonValue)
                         {

@@ -84,6 +84,8 @@ namespace Blazor.AutoGen.Generator
               return $coll(how).compare(text(x), text(y));
             };
             const $collate = (a, b, how = 0) => a == null || b == null ? (b == null) - (a == null) : a === b ? 0 : Math.sign($cmp(a, b, how));
+            // A StringComparison known only when it runs.
+            const $oneOf = c => { if (c >= 0 && c < 6) return c; throw $ex("ArgumentException", new Error("The string comparison type passed in is currently not supported. (Parameter 'comparisonType')")); };
             // IndexOf (0), LastIndexOf (1), StartsWith (2) and EndsWith (3): a match is a slice the culture finds equal; it neither starts nor
             // ends before an accent of the letter before, and starts after what it ignores (a soft hyphen).
             const $cfind = (s, v, way, how, from) => {

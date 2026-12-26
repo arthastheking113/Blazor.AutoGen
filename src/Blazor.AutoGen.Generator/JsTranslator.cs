@@ -41,7 +41,7 @@ namespace Blazor.AutoGen.Generator
         private readonly HashSet<ILocalSymbol> _hoisted = new(SymbolEqualityComparer.Default); // a switch's locals, declared before it
         private readonly Stack<string> _catches = new(); // the catch variable of each enclosing catch, for "throw;"
         private int _temp;
-        private bool _invariantNext;            // the next interpolated string formats its holes in the invariant culture
+        private string? _cultureNext;           // the culture the next interpolated string formats its holes in: "true" for the invariant one, or code that gives it
         private string? _self;                  // in a data type's constructor (or getter): the object, which 'this' and its own properties name
         private readonly HashSet<IMethodSymbol> _constructing = new(SymbolEqualityComparer.Default); // constructors being translated
         private INamedTypeSymbol? _concrete;    // the type of the object a constructor being translated makes
@@ -1656,14 +1656,17 @@ namespace Blazor.AutoGen.Generator
             "System.Threading.Tasks.Task.WhenEach" => "write a loop with Task.WhenAny, taking each finished task out of a list",
             "System.Linq.Enumerable.TryGetNonEnumeratedCount" => "write Count()",
             "System.ObjectDisposedException.ThrowIf" => "write if (disposed) throw new ObjectDisposedException(name)",
-            "System.BitConverter.ToString" => "write Convert.ToHexString(bytes)",
+            "System.BitConverter.ToString" => "write BitConverter.ToString(bytes[start..end])",
+            "System.Convert.ToHexString" or "System.Convert.ToHexStringLower" or "System.Convert.ToBase64String" => "give it the bytes themselves: bytes[start..end]",
+            "System.Collections.Generic.CollectionExtensions.AsReadOnly" => "write new ReadOnlyDictionary<TKey, TValue>(dictionary), or give it as an IReadOnlyDictionary<TKey, TValue>",
+            "object.GetType" or "System.Exception.GetType" => "of a type, x.GetType().Name works, and 'is' tests which it is",
             "System.Text.Json.JsonDocument.Parse" or "System.Text.Json.Nodes.JsonNode.Parse" => "write a class with the properties you read, and JsonSerializer.Deserialize<T>(text)",
             "System.Collections.Generic.HashSet<T>.TryGetValue" or "System.Collections.Generic.HashSet<T>.SymmetricExceptWith" => "a SortedSet<T> has it",
             "string.GetHashCode" => "write StringComparer.OrdinalIgnoreCase.GetHashCode(text), or text.GetHashCode()",
             "System.HashCode.Add" or "System.HashCode.ToHashCode" => OneHash,
             "System.Array.GetValue" => "with one index it works; for more, keep the array as its own type",
             _ when m.ContainingType.ToDisplayString() is "System.Net.Http.HttpClient" or "System.Net.Http.Json.HttpClientJsonExtensions" => OwnHttp,
-            _ when m.ContainingType.ToDisplayString() is "Microsoft.JSInterop.IJSRuntime" or "Microsoft.JSInterop.JSRuntimeExtensions" => "this method is JavaScript already: call the browser's functions with JsObject, Window and Document",
+            _ when m.ContainingType.ToDisplayString() is "Microsoft.JSInterop.IJSRuntime" or "Microsoft.JSInterop.JSRuntimeExtensions" => "this method is JavaScript already: call the browser's functions with Window, Dom and JsObject",
             "Microsoft.AspNetCore.Components.NavigationManager.NavigateTo" => "write Window.Location = url",
             "System.Threading.Thread.Sleep" => "it would stop the page; await Task.Delay(...)",
             "System.Exception.ToString" => "it has .NET's stack trace; write its Message (and GetType().Name)",
@@ -2685,22 +2688,30 @@ namespace Blazor.AutoGen.Generator
             {
                 var comparison = operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == symbol.Parameters.Length - 1);
                 var ignoreCase = comparison?.Value.ConstantValue is { HasValue: true, Value: int c } ? c switch { 4 => false, 5 => true, _ => (bool?)null } : null;
-                args.RemoveAt(args.Count - 1);
+                string? ByCulture(string text) => (symbol.Name, args.Count - 1) switch
+                {
+                    ("Compare", 2) => "$collate({0}, {1}, " + text + ")",
+                    ("Equals", 2) => "($collate({0}, {1}, " + text + ") === 0)",
+                    ("Equals", 1) => "($collate($self({this}), {0}, " + text + ") === 0)",
+                    ("Contains", 1) => "($cfind({this}, {0}, 0, " + text + ") >= 0)",
+                    ("IndexOf", 2) => "$cfind({this}, {0}, 0, " + text + ", {1})",
+                    (var name, 1) when CultureFinds.TryGetValue(name, out var way) => "$cfind({this}, {0}, " + way + ", " + text + ")",
+                    _ => null,
+                };
                 if (ignoreCase is null)
                 {
-                    if (comparison?.Value.ConstantValue is not { HasValue: true, Value: int culture and >= 0 and <= 3 }) return Error(comparison?.Syntax ?? inv, "the StringComparison must be a constant");
-                    var text = culture.ToString(CultureInfo.InvariantCulture);
-                    return (symbol.Name, args.Count) switch
+                    if (comparison?.Value.ConstantValue is { HasValue: true, Value: int culture and >= 0 and <= 3 })
                     {
-                        ("Compare", 2) => CallTemplate("$collate({0}, {1}, " + text + ")", self, args, inv),
-                        ("Equals", 2) => CallTemplate("($collate({0}, {1}, " + text + ") === 0)", self, args, inv),
-                        ("Equals", 1) => CallTemplate("($collate($self({this}), {0}, " + text + ") === 0)", self, args, inv),
-                        ("Contains", 1) => CallTemplate("($cfind({this}, {0}, 0, " + text + ") >= 0)", self, args, inv),
-                        ("IndexOf", 2) => CallTemplate("$cfind({this}, {0}, 0, " + text + ", {1})", self, args, inv),
-                        (var name, 1) when CultureFinds.TryGetValue(name, out var way) => CallTemplate("$cfind({this}, {0}, " + way + ", " + text + ")", self, args, inv),
-                        _ => Error(inv, "this overload isn't supported by a culture's rules; pass StringComparison.Ordinal or OrdinalIgnoreCase"),
-                    };
+                        if (ByCulture(culture.ToString(CultureInfo.InvariantCulture)) is not { } way0) return Error(inv, "this overload isn't supported by a culture's rules; pass StringComparison.Ordinal or OrdinalIgnoreCase");
+                        args.RemoveAt(args.Count - 1);
+                        return CallTemplate(way0, self, args, inv);
+                    }
+                    // (Known when it runs.)
+                    var kind = "{" + (args.Count - 1).ToString(CultureInfo.InvariantCulture) + "}";
+                    if (comparison?.Value.ConstantValue.HasValue != false || ByCulture(kind) is not { } byRules) return Error(comparison?.Syntax ?? inv, "the StringComparison of this overload must be a constant");
+                    return CallTemplate("($oneOf(" + kind + ") === 4 ? " + forms.Ordinal + " : " + kind + " === 5 ? " + forms.IgnoreCase + " : " + byRules + ")", self, args, inv);
                 }
+                args.RemoveAt(args.Count - 1);
                 return CallTemplate(ignoreCase.Value ? forms.IgnoreCase : forms.Ordinal, self, args, inv);
             }
 
@@ -3267,7 +3278,7 @@ namespace Blazor.AutoGen.Generator
             string Formatted(int ordinal)
             {
                 if (Argument(ordinal) is not InterpolatedStringExpressionSyntax text) return Error(inv, "give it an interpolated string, $\"...\"");
-                _invariantNext = Invariant(ordinal - 1) == "true";
+                _cultureNext = Invariant(ordinal - 1);
                 return Expr(text);
             }
             switch (key)
@@ -3307,7 +3318,7 @@ namespace Blazor.AutoGen.Generator
                 }
                 case "System.FormattableString.Invariant(System.FormattableString)":
                     if (Argument(0) is not InterpolatedStringExpressionSyntax text) return Error(inv, "give it an interpolated string, $\"...\"");
-                    _invariantNext = true;
+                    _cultureNext = "true";
                     return Expr(text);
                 case "string.Create(System.IFormatProvider, System.Runtime.CompilerServices.DefaultInterpolatedStringHandler)":
                     return Formatted(1);
@@ -3355,7 +3366,7 @@ namespace Blazor.AutoGen.Generator
             OwnCall(formats, "$v", new List<string> { spec, inv == "false" ? "null" : inv }, node) is { } call ? "(($v) => $v == null ? \"\" : " + call + " ?? \"\")(" + code + ")" : Error(node, NotInBrowser(formats));
 
         // A value between { and } with no format of its own.
-        private string Shown(ExpressionSyntax e, bool invariant) => Formats(TypeOf(e)) is { } formats ? Formatted(formats, Expr(e), "null", invariant ? "true" : "false", e) : Text(e, invariant);
+        private string Shown(ExpressionSyntax e, string inv) => Formats(TypeOf(e)) is { } formats ? Formatted(formats, Expr(e), "null", inv, e) : Text(e, inv);
 
         // (value null: what's written is in held, of type of.)
         private string FormatNumber(ExpressionSyntax? value, string spec, string inv, SyntaxNode node, string? held = null, ITypeSymbol? of = null)
@@ -3430,10 +3441,27 @@ namespace Blazor.AutoGen.Generator
             };
             var place = target is null ? null : UnwrapParens(target);
             if (place is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or IdentifierNameSyntax } && _model.GetSymbolInfo(place, _ct).Symbol is var held && (IsOwnField(held) || held is IFieldSymbol { ContainingType.IsTupleType: true })) return ", $v => " + Target(place) + " = $v";
+            // (values[i], order.Total.Net)
+            if (place is ElementAccessExpressionSyntax or MemberAccessExpressionSyntax) return ", $v => (" + RefArgument(place, node) + ").v = $v";
             if (variable is not (ILocalSymbol or IParameterSymbol)) return Error(target ?? node, "give the out argument a variable: out var n");
             if (target is DeclarationExpressionSyntax && !_outs.Contains((ILocalSymbol)variable)) return Error(target, "an out variable can't be declared here; declare it in a statement");
             return ", $v => " + (variable is ILocalSymbol set ? LocalName(set) : Target(target!)) + " = $v"; // (an out parameter's own holder)
         }
+
+        private bool Kept(ExpressionSyntax e) => UnwrapParens(e) switch
+        {
+            BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } other => Kept(other.Left) && Kept(other.Right),
+            ConditionalExpressionSyntax either => IsPure(either.Condition) && Kept(either.WhenTrue) && Kept(either.WhenFalse),
+            LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression } => true,
+            var one => _model.GetSymbolInfo(one, _ct).Symbol switch
+            {
+                ILocalSymbol or IParameterSymbol => true,
+                IFieldSymbol f => IsAppCode(f.ContainingType),
+                IPropertySymbol p => IsAppCode(p.ContainingType) ? IsAuto(p) : p.ContainingType.ToDisplayString() + "." + p.Name is "System.Globalization.CultureInfo.InvariantCulture" or "System.Globalization.CultureInfo.CurrentCulture"
+                    or "System.Globalization.CultureInfo.CurrentUICulture" or "System.Globalization.NumberFormatInfo.InvariantInfo" or "System.Globalization.NumberFormatInfo.CurrentInfo",
+                _ => false,
+            },
+        };
 
         // "true" for the invariant culture, "false" for the current one (the browser's language).
         private string Provider(ExpressionSyntax e)
@@ -3446,6 +3474,8 @@ namespace Blazor.AutoGen.Generator
                 "System.Globalization.CultureInfo.CurrentCulture" or "System.Globalization.CultureInfo.CurrentUICulture" or "System.Globalization.NumberFormatInfo.CurrentInfo" => "false",
                 // Held in a variable or a parameter: true for the invariant culture (see Builtins).
                 null when _model.GetSymbolInfo(e, _ct).Symbol is ILocalSymbol or IParameterSymbol => Expr(e),
+                // A field of the app's, p ?? CultureInfo.InvariantCulture, dots ? inv : cur: read wherever it's asked for, which nobody can tell.
+                _ when Kept(UnwrapParens(e)) => "(" + Expr(e) + ")",
                 _ => Error(e, "only CultureInfo.InvariantCulture and CultureInfo.CurrentCulture (the browser's language) can be used here"),
             };
         }
@@ -3463,7 +3493,7 @@ namespace Blazor.AutoGen.Generator
             for (var k = 1; k < explicitOnes.Count; k++)
                 if (explicitOnes[k].SpanStart < explicitOnes[k - 1].SpanStart && !explicitOnes.All(IsPure))
                 {
-                    Error(explicitOnes[k], "write the named arguments in parameter order: JavaScript would run them in that order, not as written");
+                    Error(explicitOnes[k], "the named arguments aren't in parameter order, in which JavaScript would run them: put the values in locals first, in the order written here, and pass those");
                     break;
                 }
             var result = new List<string>();
@@ -3537,8 +3567,21 @@ namespace Blazor.AutoGen.Generator
             InterpolatedStringExpressionSyntax s => s.Contents.All(x => x is not InterpolationSyntax h || IsPure(h.Expression) && _model.GetTypeInfo(h.Expression, _ct).Type is { } t && (IsString(t) || IsNumeric(t) || IsChar(t) || IsBool(t))),
             BaseObjectCreationExpressionSyntax o => _model.GetTypeInfo(o, _ct).Type is INamedTypeSymbol made && !IsAppCode(made)
                 && (o.ArgumentList?.Arguments.All(x => _model.GetConstantValue(x.Expression, _ct).HasValue) ?? true) && (o.Initializer?.Expressions.All(x => x is not AssignmentExpressionSyntax && Unseen(x)) ?? true),
+            // (Computed from such values alone, by .NET's own operators: i + 1, name ?? "none", big ? 1 : 0, name.Length, i.ToString().)
+            BinaryExpressionSyntax b => !IsOwnOperator(OperatorOf(b)) && Fixed(b) && Unseen(b.Left) && (b.Right is TypeSyntax || Unseen(b.Right)),
+            PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression or (int)SyntaxKind.UnaryMinusExpression } u => !IsOwnOperator(OperatorOf(u)) && Unseen(u.Operand),
+            ConditionalExpressionSyntax c => Unseen(c.Condition) && Unseen(c.WhenTrue) && Unseen(c.WhenFalse),
+            MemberAccessExpressionSyntax m when _model.GetSymbolInfo(m, _ct).Symbol is IPropertySymbol p => p.IsStatic ? p.ContainingType.ToDisplayString() + "." + p.Name is "System.DateTime.Now" or "System.DateTime.UtcNow" or "System.DateTime.Today" or "string.Empty"
+                : Unchanging(p.ContainingType) && Unseen(m.Expression),
+            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax on } call when _model.GetSymbolInfo(call, _ct).Symbol is IMethodSymbol { IsStatic: false } its =>
+                Unchanging(its.ContainingType) && Unseen(on.Expression) && call.ArgumentList.Arguments.All(x => x.RefKindKeyword.RawKind == 0 && Unseen(x.Expression)),
             _ => false,
         };
+
+        private bool Fixed(ExpressionSyntax e) => _model.GetTypeInfo(e, _ct).Type is { } t && Unchanging(t);
+
+        // A number, a text, a date...: a value nobody can change, whose methods do nothing but give another.
+        private static bool Unchanging(ITypeSymbol t) => IsString(t) || Underlying(t) is { } u && (IsNumeric(u) || IsWide(u) || IsBool(u) || IsChar(u) || IsTime(u) || u.ToDisplayString() == "System.Guid");
 
         private string Arguments(SeparatedSyntaxList<ArgumentSyntax> arguments) => string.Join(", ", arguments.Select(a => Expr(a.Expression)));
 
@@ -3905,8 +3948,8 @@ namespace Blazor.AutoGen.Generator
             if (IsChar(type))
             {
                 // A char is a one-letter string: the letter of the next code.
-                if (IsNullable(type)) return Error(node, "++ and -- on a char? aren't supported; write c = (char)(c + 1)");
-                string Next(string x) => "String.fromCharCode(" + x + ".charCodeAt(0) " + (increment ? "+" : "-") + " 1 & 65535)";
+                string Next(string x) => IsNullable(type) ? "(($c) => $c == null ? null : " + Letter("$c") + ")(" + x + ")" : Letter(x);
+                string Letter(string x) => "String.fromCharCode(" + x + ".charCodeAt(0) " + (increment ? "+" : "-") + " 1 & 65535)";
                 return ReadWrite(operand, target, null, node, (t, read) => postfix ? "(($o) => (" + t + " = " + Next("$o") + ", $o))(" + read + ")" : "(" + t + " = " + Next(read) + ")")
                        ?? Error(node, "assign it to a local first: ++ and -- read it twice");
             }
@@ -3989,11 +4032,20 @@ namespace Blazor.AutoGen.Generator
         {
             var type = op.ContainingType;
             if (given is not null && type.IsValueType && StructMayBeReplaced(target, given)) return Error(node, "assign it to a local first: the value may replace the struct it's added to");
-            if (OwnMethod(op, node) is not { } own) return "undefined";
-            var self = type.IsValueType ? Expr(target) : "$self(" + Expr(target) + ")";
+            // (Of a T : IAdd that's a struct here: the struct's own.)
+            if (type.TypeKind == TypeKind.Interface && _model.GetTypeInfo(target, _ct).Type is ITypeParameterSymbol its && Closed(its) is INamedTypeSymbol { IsValueType: true } stands && stands.FindImplementationForInterfaceMember(AsClosed(op)) is IMethodSymbol { ContainingType.IsValueType: true } there)
+                (op, type) = (there, there.ContainingType);
             var value = given is null ? "" : ", " + Converted(Value(given), _model.GetTypeInfo(given, _ct).ConvertedType, op.Parameters[0].Type);
+            if (!type.IsValueType) // (the one the object's own type has)
+            {
+                string Of(string self, params string[] with) => OwnCall(op, self, with.ToList(), node) ?? Error(node, NotInBrowser(op));
+                if (node.Parent is ExpressionStatementSyntax) return given is null ? Of(Expr(target)) : Of(Expr(target), value.Substring(2));
+                return given is null ? "(($o) => (" + Of("$o") + ", $o))(" + Expr(target) + ")" : "(($o, $x) => (" + Of("$o", "$x") + ", $o))(" + Expr(target) + value + ")";
+            }
+            if (OwnMethod(op, node) is not { } own) return "undefined";
+            var self = Expr(target);
             if (node.Parent is ExpressionStatementSyntax) return own + "(" + self + value + ")";
-            return "(($o" + (given is null ? "" : ", $x") + ") => (" + own + "($o" + (given is null ? "" : ", $x") + "), " + (type.IsValueType ? Copy(type, "$o") : "$o") + "))(" + self + value + ")";
+            return "(($o" + (given is null ? "" : ", $x") + ") => (" + own + "($o" + (given is null ? "" : ", $x") + "), " + Copy(type, "$o") + "))(" + self + value + ")";
         }
 
         private string Assignment(AssignmentExpressionSyntax a)
@@ -4720,8 +4772,8 @@ namespace Blazor.AutoGen.Generator
         // (only: one part of it.)
         private string Interpolated(InterpolatedStringExpressionSyntax s, InterpolatedStringContentSyntax? only = null)
         {
-            var invariant = _invariantNext; // only this string's own holes: a nested $"..." uses the current culture, as in .NET
-            _invariantNext = false;
+            var culture = _cultureNext ?? "false"; // only this string's own holes: a nested $"..." uses the current culture, as in .NET
+            _cultureNext = null;
             var sb = new StringBuilder("`");
             // In $"..." and $@"...", {{ and }} are one brace; the token's text keeps both (raw strings have none).
             var raw = s.StringStartToken.IsKind(SyntaxKind.InterpolatedSingleLineRawStringStartToken) || s.StringStartToken.IsKind(SyntaxKind.InterpolatedMultiLineRawStringStartToken);
@@ -4733,8 +4785,8 @@ namespace Blazor.AutoGen.Generator
                 else if (part is InterpolationSyntax hole)
                 {
                     var shown = hole.FormatClause is { } format
-                        ? FormatNumber(hole.Expression, format.FormatStringToken.ValueText, invariant ? "true" : "false", format)
-                        : Shown(hole.Expression, invariant);
+                        ? FormatNumber(hole.Expression, format.FormatStringToken.ValueText, culture, format)
+                        : Shown(hole.Expression, culture);
                     if (hole.AlignmentClause is { } align)
                         shown = _model.GetConstantValue(align.Value, _ct) is { HasValue: true, Value: int width }
                             ? "$align(" + shown + ", " + width.ToString(CultureInfo.InvariantCulture) + ")"
@@ -4746,7 +4798,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         // A value as .NET would turn it into text: null is "", bools are "True" and "False".
-        private string Text(ExpressionSyntax e, bool invariant = false)
+        private string Text(ExpressionSyntax e, string inv = "false")
         {
             var type = TypeOf(e) is { } written ? Closed(written) : null;
             if (IsNullLiteral(e)) return "\"\"";
@@ -4759,7 +4811,7 @@ namespace Blazor.AutoGen.Generator
                 while (inner is ParenthesizedExpressionSyntax parens) inner = parens.Expression;
                 return inner switch
                 {
-                    ConditionalExpressionSyntax c => Wrap(Condition(c.Condition)) + " ? " + Wrap(Text(c.WhenTrue, invariant)) + " : " + Wrap(Text(c.WhenFalse, invariant)),
+                    ConditionalExpressionSyntax c => Wrap(Condition(c.Condition)) + " ? " + Wrap(Text(c.WhenTrue, inv)) + " : " + Wrap(Text(c.WhenFalse, inv)),
                     ThrowExpressionSyntax => Expr(inner),
                     _ => Error(e, "assign it to a local of its type first: its branches have none in common"),
                 };
@@ -4771,11 +4823,11 @@ namespace Blazor.AutoGen.Generator
                     ? Str(named[0].Name)
                     : TextOf(type) is { Write: { } writeEnum } ? writeEnum + "(" + Expr(e) + ")" : Error(e, TextOf(type).Why!);
             var code = Expr(e);
-            var number = NumberText(type) + "(" + code + (invariant ? ", true" : "") + ")"; // the culture's decimal separator and minus sign
+            var number = NumberText(type) + "(" + code + (inv == "false" ? "" : ", " + inv) + ")"; // the culture's decimal separator and minus sign
             if (_model.GetConstantValue(e, _ct) is { HasValue: true, Value: not null and not bool } constant)
                 return (IsNumeric(type) || IsWide(Underlying(type))) && !(IsIntegral(type) && Convert.ToDouble(constant.Value, CultureInfo.InvariantCulture) >= 0) ? number : code;
             if (IsNumeric(type) || IsWide(Underlying(type))) return number;
-            if (IsTime(type)) return TimeText(TimeOf(type), code, "\"\"", invariant ? "true" : "false");
+            if (IsTime(type)) return TimeText(TimeOf(type), code, "\"\"", inv);
             if (IsBool(type)) return IsNullable(type) ? "$text(" + code + ")" : Wrap(code) + " ? \"True\" : \"False\""; // a null bool? is ""
             if (IsString(type) || IsChar(type) || IsNumeric(type)) return MayBeNull(e) ? Wrap(code) + " ?? \"\"" : code;
             return TextOf(type) is { Write: { } write } ? write + "(" + code + ")" : Error(e, TextOf(type).Why!);
@@ -4871,6 +4923,10 @@ namespace Blazor.AutoGen.Generator
                     return With(error, own);
                 }
             }
+            if (IsTuple(type) && !IsNullable(type) && oc.Initializer is null && Elements(type).Count() is var items0 && items0 < 8 && (args.Count == items0 || args.Count == 0)) // new(1, 2)
+                return args.Count == 0 ? Default(type, oc) : "{ " + string.Join(", ", args.Select((x, i) => "Item" + (i + 1).ToString(CultureInfo.InvariantCulture) + ": " + Wrap(x))) + " }";
+            // (What reads a culture here knows the invariant one and the browser's: this would be taken for one of them.)
+            if (IsAppCode(type) && type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IFormatProvider")) return Error(oc, $"'{type.Name}' is an IFormatProvider of its own, whose formats aren't asked for in the browser; write the text in a method");
             if (type.SpecialType == SpecialType.System_Object && args.Count == 0) return "{ }"; // (to lock, or to be told from another)
             if (NewString(type, ctor, args, oc) is { } text) return text;
             if (type.ToDisplayString() == "System.Random" && !WrittenAgain(type)) return args.Count == 0 ? "Math" : Error(oc, "a Random with a seed gives .NET's own numbers, which the browser can't; use new Random() or Random.Shared");
@@ -4928,7 +4984,9 @@ namespace Blazor.AutoGen.Generator
                 if ((Members(type).Any(Coded) || oc.Initializer.Expressions.Any(x => x is AssignmentExpressionSyntax { Left: ImplicitElementAccessSyntax })) && oc.Initializer.Expressions.All(x => !IsNested(x)) && !oc.Initializer.DescendantNodes().Any(n => n is AwaitExpressionSyntax))
                 {
                     foreach (var x in oc.Initializer.Expressions)
-                        if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax own } one && _model.GetSymbolInfo(own, _ct).Symbol is { } member && (member is IPropertySymbol || IsOwnField(member)))
+                        if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax own } one
+                            // (new T { X = 5 }: the X of what T stands for.)
+                            && (_model.GetSymbolInfo(own, _ct).Symbol is IPropertySymbol { ContainingType.TypeKind: TypeKind.Interface } asked ? Members(type).FirstOrDefault(p => p.Name == asked.Name) : _model.GetSymbolInfo(own, _ct).Symbol) is { } member && (member is IPropertySymbol || IsOwnField(member)))
                             sets.Add((member is IPropertySymbol to ? Coded(to) && type.IsValueType ? OwnAccessors(to, "$o", x) : "$o" + Access(to) : "$o" + SlotAccess(member)) + " = " + DataValue(member is IPropertySymbol typed ? typed.Type : ((IFieldSymbol)member).Type, one.Right) + ";");
                         else if (x is AssignmentExpressionSyntax { Left: ImplicitElementAccessSyntax at, Right: var put } && _model.GetSymbolInfo(at, _ct).Symbol is IPropertySymbol { SetMethod: { } puts } && at.ArgumentList.Arguments.Count == puts.Parameters.Length - 1)
                             sets.Add(OwnCall(puts, "$o", at.ArgumentList.Arguments.Select((a, i) => DataValue(puts.Parameters[i].Type, a.Expression)).Concat(new[] { DataValue(puts.Parameters[puts.Parameters.Length - 1].Type, put) }).ToList(), x) is { } call
@@ -5814,7 +5872,7 @@ namespace Blazor.AutoGen.Generator
 
         private string With(WithExpressionSyntax we)
         {
-            var type = _model.GetTypeInfo(we, _ct).Type;
+            var type = _model.GetTypeInfo(we, _ct).Type is var made && made is ITypeParameterSymbol ? Closed(made) : made;
             // (Its copy has the getters too, which read the object they're called on: see DefineGetters.)
             var computed = type is INamedTypeSymbol withType && (Getters(withType).Count > 0 || Below(withType, d => Getters(d).Count > 0));
             if (computed && (type is INamedTypeSymbol t0 && Getters(t0).Concat(_derived.TryGetValue(t0, out var below) ? below.SelectMany(Getters) : Enumerable.Empty<IPropertySymbol>()).FirstOrDefault(g => Source(g).Length == 0) is { } far))

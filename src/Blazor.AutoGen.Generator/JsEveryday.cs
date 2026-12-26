@@ -30,6 +30,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Convert.ToHexStringLower(System.ReadOnlySpan<byte>)"] = "({0} ?? []).map($b => $b.toString(16).padStart(2, \"0\")).join(\"\")",
             ["System.Convert.ToHexString(byte[])"] = "$notNull({0}, \"inArray\").map($b => $b.toString(16).padStart(2, \"0\")).join(\"\").toUpperCase()",
             ["System.Convert.ToHexString(System.ReadOnlySpan<byte>)"] = "({0} ?? []).map($b => $b.toString(16).padStart(2, \"0\")).join(\"\").toUpperCase()",
+            ["System.BitConverter.ToString(byte[])"] = "$notNull({0}, \"value\").map($b => $b.toString(16).padStart(2, \"0\")).join(\"-\").toUpperCase()",
             ["System.Convert.FromHexString(string)"] = "$fromHex({0})",
             ["System.Math.CopySign(double, double)"] = "(($x, $y) => ($signed($y) ? -1 : 1) * Math.abs($x))({0}, {1})",
             ["System.Math.ILogB(double)"] = "$ilogb({0})",
@@ -365,7 +366,8 @@ namespace Blazor.AutoGen.Generator
                     how = "false";
                     if (at >= d.Parameters.Length || ArgumentSyntaxFor(operation, at) is not { } x) return true;
                     if (_model.GetConstantValue(x, _ct) is { HasValue: true, Value: bool constant }) { how = constant ? "true" : "false"; return true; }
-                    return false;
+                    how = Expr(x);
+                    return true;
                 }
                 string Table() => EnumTable(e);
             }
@@ -442,18 +444,21 @@ namespace Blazor.AutoGen.Generator
             return "$tryParse(" + parse + ", " + text + ", " + provider + set + ")";
         }
 
+        private const string Unnamed = "an anonymous type's name is one the compiler makes up; use a class or a record";
+
         // x.GetType().Name, typeof(T).Name: the name of the type an object says it is, or of the only one it can be. Null for another member.
         private string? TypeName(IPropertySymbol p, ExpressionSyntax? receiver, SyntaxNode node)
         {
             if (p.Name != "Name" || p.ContainingType.ToDisplayString() is not ("System.Reflection.MemberInfo" or "System.Type") || receiver is null) return null;
             receiver = UnwrapParens(receiver);
-            if (receiver is TypeOfExpressionSyntax of && _model.GetTypeInfo(of.Type, _ct).Type is { } written) return Closed(written) is INamedTypeSymbol n ? Str(n.MetadataName) : Error(node, "only a class's, a struct's or an enum's name can be asked for");
+            if (receiver is TypeOfExpressionSyntax of && _model.GetTypeInfo(of.Type, _ct).Type is { } written) return Closed(written) is INamedTypeSymbol n ? n.IsAnonymousType ? Error(node, Unnamed) : Str(n.MetadataName) : Error(node, "only a class's, a struct's or an enum's name can be asked for");
             if (receiver is not InvocationExpressionSyntax asked || _model.GetSymbolInfo(asked, _ct).Symbol is not IMethodSymbol { Name: "GetType", Parameters.Length: 0, IsStatic: false } get || !(get.ContainingType.SpecialType == SpecialType.System_Object || IsException(get.ContainingType))) return null;
             var value = (asked.Expression as MemberAccessExpressionSyntax)?.Expression; // (null: this object's own)
             var bound = asked.Expression is MemberBindingExpressionSyntax; // x?.GetType()
             if (bound ? _binding is null || _bindingType is null : value is null && asked.Expression is not SimpleNameSyntax) return null;
             if ((bound ? _bindingType : value is null ? asked.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } here ? _model.GetDeclaredSymbol(here, _ct) : null : _model.GetTypeInfo(value, _ct).Type) is not ITypeSymbol given || IsNullable(given) || !bound && value is null && _self is null) return null;
             var type = Closed(given).WithNullableAnnotation(NullableAnnotation.None);
+            if (type.IsAnonymousType) return Error(node, Unnamed);
             string Object() => bound ? _binding! : value is null ? _self! : Expr(value);
             if (IsObject(type)) return "$oname(" + Object() + ")";
             if (IsException(type)) return "$xt($self(" + Object() + ")).split(/[.+]/).pop()";

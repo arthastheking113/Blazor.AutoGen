@@ -50,6 +50,31 @@ public record struct Clean(int A)
     public int Twice { get; init => field = value * 2; }
 }
 
+public class Meter
+{
+    public int V;
+    public virtual void operator +=(int n) => V += n;
+    public virtual void operator ++() => V++;
+}
+
+public class DoubleMeter : Meter
+{
+    public override void operator +=(int n) => V += n * 2;
+    public override void operator ++() => V += 10;
+}
+
+public interface ICounts
+{
+    int V { get; }
+    void operator +=(int n);
+}
+
+public struct Counts : ICounts
+{
+    public int V { get; private set; }
+    public void operator +=(int n) => V += n;
+}
+
 public class Hamper
 {
     public int[] Items = [3, 4];
@@ -66,6 +91,8 @@ public static class HamperExtensions
 [ClientOnly]
 public static partial class NewMembers
 {
+    private static T Add3<T>(T counts) where T : struct, ICounts { counts += 3; return counts; }
+
     public static string Run()
     {
         var log = new List<string> { new Made(3, "x").Text, new Made().Text, new MadeToo().Text };
@@ -106,6 +133,14 @@ public static partial class NewMembers
         log.Add(changed.Name + changed.Twice + changed.A + clean.Twice);
 
         foreach (var item in new Hamper()) log.Add("" + item);
+
+        // The operator of the object's own type runs, whatever it's held as.
+        Meter meter = new DoubleMeter();
+        meter += 2;
+        meter++;
+        ICounts counts = new Counts();
+        counts += 4;
+        log.Add(meter.V + " " + (meter += 1).V + " " + counts.V + " " + Add3(new Counts()).V);
         return string.Join("|", log);
     }
 }

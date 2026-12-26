@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,822 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,859 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1610,10 +1610,8 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
 * **Constructors.** `new Order(5)` runs the constructor: its initializers, the base constructor
   (`: base(...)`) or the one it calls (`: this(...)`), then its body, as .NET orders them.
   A body that does anything JavaScript can't is a build error at that line. An overridden
-  auto-property has the override's initializer. Three things one JavaScript property per name can't
-  hold are build errors: a property that hides another (`new`), a virtual property with a setter of
-  code, and `base.V` of an auto-property the type overrides (.NET keeps the base's value apart).
-  Code over an abstract, computed or auto-property is fine, and `base.Kind` of a computed one calls it.
+  auto-property has the override's initializer, and `base.V` is the base's own value, as in .NET.
+  A property that hides another (`new`) is a build error: a JavaScript object has one property of a name.
 * **JSON.** What `Http.GetJson<T>`, `Http.PostJson<T>` and `Response.Json<T>` read is `T` as
   System.Text.Json (web defaults) makes it:
   * The object is made with the constructor .NET uses (`[JsonConstructor]`, else a public
@@ -1721,7 +1719,8 @@ Blazor WebAssembly. A German browser writes `1.5` as `"1,5"` and reads `"1.234,5
 For text a machine reads, such as CSS values, data attributes or URLs, ask for the invariant
 culture: `FormattableString.Invariant($"{width}px")`, `string.Create(CultureInfo.InvariantCulture, $"...")`,
 `x.ToString(CultureInfo.InvariantCulture)`, `double.Parse(s, CultureInfo.InvariantCulture)`.
-`CultureInfo.CurrentCulture` works too; other cultures don't.
+`CultureInfo.CurrentCulture` works too; other cultures don't, nor does an `IFormatProvider` of your own. Either of the two may be kept in a
+variable, a parameter or a field.
 
 The browser comes through the types in `Blazor.AutoGen.Browser`:
 
@@ -1844,7 +1843,8 @@ compiles runs:
   server), or a service without a `[Remote]` interface. A script that anyone can read is no place for a database's connection.
 * **What needs .NET itself:** `HttpClient` (use `Http` or a `[Remote]` interface), `IJSRuntime`, the server's files, reflection, and framework types not listed above.
 * **`==` between two values held as `object`**, which in .NET asks whether they are the same box: use `Equals`. Nor are `GetHashCode` of one,
-  collections that look one up (`List<object>.Contains`), a format of one (`string.Format` with an array), or JSON *read* as `object`.
+  collections that look one up (`List<object>.Contains`), a format of one (`string.Format` with an array), JSON *read* as `object`, or an order by one (`OrderBy` with a `Func<Order, object>`: keep a
+  function for each column that orders the rows, `rows => rows.OrderBy(o => o.Date)`).
 * **`==` between delegates**, whose answer in .NET depends on what the compiler made of a lambda.
 * **Waiting for a task without `await`:** `Wait()`, or `Result` of one that hasn't finished, throws a `PlatformNotSupportedException`, as in .NET in the browser:
   its one thread would never get to finish the task.
@@ -1857,7 +1857,7 @@ compiles runs:
   folders, as .NET has it in the browser and on Linux: `C:\a\b.txt` is one name.
 * **Which empty array it is:** `==` on arrays, or on records that hold one, takes every empty array for the same, as .NET does for `[]`,
   `Array.Empty<T>()` and an empty query's `ToArray()`; in .NET a `new T[0]` or an empty `List<T>`'s `ToArray()` is another.
-* **Statements and types:** a `goto` to a label within a `switch` section, generic methods called with an anonymous type, an array used as an array of its base
+* **Statements and types:** a `goto` to a label within a `switch` section, the name of an anonymous type, an array used as an array of its base
   type or as an `Array`.
 * **Going through a frozen collection:** `FrozenDictionary` and `FrozenSet` look up, count and compare; the order .NET keeps their items in is its own.
 * **Data types** whose property hides another (`new`), or that have two properties of one JSON

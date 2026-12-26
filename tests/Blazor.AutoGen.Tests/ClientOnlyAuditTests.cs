@@ -41,13 +41,14 @@ public sealed class ClientOnlyAuditTests
     [InlineData("an arm awaits", "private static async Task<int> F() { await Task.Delay(1); return 1; } public static async Task<int> M(int n) => (n % 2) switch { 0 => await F(), _ => 2 };")]
     [InlineData("pass a comparison", "public class K { } public static void M(List<K> l) => l.Sort();")]
     [InlineData("a lambda keeps an out variable", "public static void M(string s, List<Func<int>> l) { while (int.TryParse(s, out var n)) l.Add(() => n); }")]
-    [InlineData("give the out argument a variable", "public static void M(string s, int[] a) => int.TryParse(s, out a[0]);")]
+    [InlineData("is an IFormatProvider of its own", "public class Fp : IFormatProvider { public object? GetFormat(Type? t) => null; } public static string M(double d) { IFormatProvider p = new Fp(); return d.ToString(p); }")]
+    [InlineData("one the compiler makes up", "public static string M() => new { A = 1 }.GetType().Name;")]
     [InlineData("add a '_ =>' arm", "public static string M(Action k) => k switch { null => \"n\" };")]
     [InlineData("runs the type's operators true, false and &", "public class Tri { public static bool operator true(Tri t) => true; public static bool operator false(Tri t) => false; public static Tri operator &(Tri a, Tri b) => b; } private static int One() => 1; public static string M(Tri a, Tri b) { if (a && b) return \"x\"; return \"y\"; }")]
     [InlineData("which has its own Select", "public class Op<T>(T v) { public T V = v; public Op<U> Select<U>(Func<T, U> f) => new(f(V)); } private static int One() => 1; public static int M() => (from x in new Op<int>(1) select x + 1).V;")]
     [InlineData("Js is for markup", "public static void Del(int id) { } public static string M(List<int> l) => string.Concat(l.Select(i => $\"<button onclick='{Js.Del(i)}'>x</button>\"));")]
     [InlineData("write a lambda: (strA, strB) => string.Compare(strA, strB)", "public static void M(List<string> l) => l.Sort(string.Compare);")]
-    [InlineData("with these parameters (another form of it does)", "public static bool M() => Convert.ToHexString([1, 255], 1, 1) == \"FF\";")]
+    [InlineData("with these parameters (another form of it does)", "public static int M() => System.Text.Encoding.UTF8.GetBytes(\"abc\", 0, 1).Length;")]
     [InlineData("holds more than", "public class Rc<T> { public T? V { get; set; } public Rc<Rc<T>>? X { get; set; } } public static async Task M() { await Http.GetJson<Rc<int>>(\"u\"); }")]
     [InlineData("[JsonRequired] and no setter", "public class Rq { [JsonConstructor] public Rq(string a) { A = a; } [JsonRequired] public string A { get; } } public static async Task M() { await Http.GetJson<Rq>(\"u\"); }")]
     [InlineData("test what an object is with 'is'", "public class Tq; public static bool M(Tq a, Tq b) => a.GetType() == b.GetType();")]
@@ -1230,6 +1231,19 @@ public sealed class ClientOnlyAuditTests
         Assert.Equal(Driver().RunGenerators(compilation).GetRunResult().GeneratedTrees.Select(t => t.ToString()), made);
     }
 
+    // The reason is the code that can't be translated, not that a library's extension method is there twice (compiled, and as code).
+    [Fact]
+    public void A_librarys_extension_methods_arent_called_ambiguous()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile("using System; using System.Collections.Generic; using System.Linq; namespace L; public static class Tx { public static IEnumerable<T> WhereIf<T>(this IEnumerable<T> s, bool b, Func<T, bool> f) => b ? s.Where(f) : s; public static double Sines<T>(this IEnumerable<T> s) => Math.SinCos(s.Count()).Sin; }", ProjectKind.Contracts, name: "Lib"), out var library, out _);
+        using var dll = new MemoryStream();
+        Assert.True(library.Emit(dll).Success);
+        var app = Compile(Usings + "using System.Collections.Generic; using Blazor.AutoGen; using L; [ClientOnly] public static partial class Ui { public static double M(List<int> l) => l.WhereIf(true, x => x > 1).Sines(); }", ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(dll.ToArray())]);
+        var said = Driver().RunGenerators(app).GetRunResult().Diagnostics.Where(d => d.Id == "BAG032").Select(d => d.GetMessage()).ToList();
+        Assert.Contains(said, m => m.Contains("'System.Math.SinCos' has no JavaScript equivalent"));
+        Assert.DoesNotContain(said, m => m.Contains("ambiguous"));
+    }
+
     // The editor keeps one driver for as long as it's open: it lets go of the files that were edited since.
     [Fact]
     public void Edited_files_are_let_go()
@@ -1295,6 +1309,9 @@ public sealed class ClientOnlyAuditTests
     [InlineData("await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);", "ForceYielding isn't supported; write await Task.Yield()")]
     [InlineData("await Task.CompletedTask; var s = System.Net.WebUtility.HtmlDecode(\"&lt;\");", "decode it on the server")]
     [InlineData("await Task.CompletedTask; Action a = () => { }; var c = (Action)Delegate.Combine(a, a)!;", "write a += b")]
+    [InlineData("await Task.CompletedTask; var s = Convert.ToHexString(new byte[] { 1, 255 }, 1, 1);", "give it the bytes themselves: bytes[start..end]")]
+    [InlineData("await Task.CompletedTask; var n = new InvalidOperationException().GetType().FullName;", "x.GetType().Name works")]
+    [InlineData("await Task.CompletedTask; var d = new System.Collections.Generic.Dictionary<string, int>(); var r = System.Collections.Generic.CollectionExtensions.AsReadOnly(d);", "write new ReadOnlyDictionary<TKey, TValue>(dictionary)")]
     [InlineData("await Task.CompletedTask; var v = new[] { \"a\", \"b\" }; var s = string.Format(\"{0}{1}\", v);", "with an array of values isn't supported")]
     public void Refusals_say_what_to_write(string body, string expected)
     {

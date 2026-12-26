@@ -594,14 +594,21 @@ namespace Blazor.AutoGen.Generator
                         public System.Threading.Tasks.Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
                         {
                             Check();
-                            if (timeout.TotalMilliseconds < -1 || timeout.TotalMilliseconds > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The timeout must represent a value between -1 and Int32.MaxValue, inclusive.");
-                            return WaitAsync((int)timeout.TotalMilliseconds, cancellationToken);
+                            return WaitAsync(Whole(timeout), cancellationToken);
                         }
                         public System.Threading.Tasks.Task<bool> WaitAsync(int millisecondsTimeout, CancellationToken cancellationToken)
                         {
                             Check();
                             if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout), millisecondsTimeout, "The timeout must represent a value between -1 and Int32.MaxValue, inclusive.");
                             return Waits(millisecondsTimeout, cancellationToken);
+                        }
+                        // (Longer than a timer here can be, weeks: until it's let in.)
+                        private static int Whole(TimeSpan timeout) => timeout.TotalMilliseconds <= -2 ? throw new ArgumentOutOfRangeException(nameof(timeout), timeout.ToString(), "The value needs to translate in milliseconds to -1 (signifying an infinite timeout), or be non-negative.")
+                            : timeout.TotalMilliseconds > int.MaxValue ? -1 : (int)timeout.TotalMilliseconds;
+                        public bool Wait(TimeSpan timeout)
+                        {
+                            Check();
+                            return Wait(Whole(timeout));
                         }
                         public bool Wait(int millisecondsTimeout) { Check(); if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout), millisecondsTimeout, "The timeout must represent a value between -1 and Int32.MaxValue, inclusive."); if (_count > 0) { _count--; return true; } if (millisecondsTimeout == 0) return false; throw new PlatformNotSupportedException("Cannot wait on monitors on this runtime."); }
                         private async System.Threading.Tasks.Task<bool> Waits(int wait, CancellationToken cancellationToken)
@@ -1114,8 +1121,25 @@ namespace Blazor.AutoGen.Generator
                         public bool TryGetValue(TKey key, out TValue value) { if (_of.TryGetValue(key, out var found)) { value = found; return true; } value = default!; return false; }
                         public TValue? GetValueOrDefault(TKey key) => TryGetValue(key, out var value) ? value : default;
                         public TValue GetValueOrDefault(TKey key, TValue defaultValue) => TryGetValue(key, out var value) ? value : defaultValue;
-                        public IEnumerable<TKey> Keys { get { foreach (var p in _of) yield return p.Key; } }
-                        public IEnumerable<TValue> Values { get { foreach (var p in _of) yield return p.Value; } }
+                        public KeyCollection Keys => new KeyCollection(_of.Keys);
+                        public ValueCollection Values => new ValueCollection(_of.Values);
+                        public sealed class KeyCollection : IEnumerable<TKey>
+                        {
+                            private readonly ICollection<TKey> _keys;
+                            internal KeyCollection(ICollection<TKey> keys) { _keys = keys; }
+                            public int Count => _keys.Count;
+                            public bool Contains(TKey item) => _keys.Contains(item);
+                            public IEnumerator<TKey> GetEnumerator() { foreach (var k in _keys) yield return k; }
+                            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+                        }
+                        public sealed class ValueCollection : IEnumerable<TValue>
+                        {
+                            private readonly ICollection<TValue> _values;
+                            internal ValueCollection(ICollection<TValue> values) { _values = values; }
+                            public int Count => _values.Count;
+                            public IEnumerator<TValue> GetEnumerator() { foreach (var v in _values) yield return v; }
+                            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+                        }
                         public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() { foreach (var p in _of) yield return p; }
                         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
                     }

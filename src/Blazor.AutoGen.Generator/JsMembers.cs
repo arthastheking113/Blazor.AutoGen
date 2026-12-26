@@ -407,6 +407,19 @@ namespace Blazor.AutoGen.Generator
             if (types.Count == 0) return Error(node, $"no type here implements '{p.ContainingType.Name}'");
             if (self[0] == Binding) { _guard = true; self = self.Substring(1); }
             var reads = new List<(string Tag, string Read)>();
+            // (A struct has no setter of JavaScript's: its own is called, the others' values are set.)
+            if (write && types.Any(t => t.IsValueType && Implementation(t, p) is IPropertySymbol { SetMethod: not null } put && Coded(put)))
+            {
+                var ways = new List<string>();
+                foreach (var t in types)
+                {
+                    if (Implementation(t, p) is not IPropertySymbol { SetMethod: { } sets } put || put.ContainingType.TypeKind == TypeKind.Interface || put.IsVirtual || put.IsOverride || !(IsData(put) || Coded(put))) return Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set through the interface here; set it on the object's own type");
+                    var way = t.IsValueType && Coded(put) ? OwnMethod(sets, node) : "($o, $v) => { $o" + Access(put) + " = $v; }";
+                    if (way is null) return "undefined";
+                    ways.Add(Str(Tag(t)) + ": " + way);
+                }
+                return "$indexed(" + (p.GetMethod is null ? "null" : "$o => " + Through(p, "$o", false, node)) + ", ($o, $v) => $virtual({ " + string.Join(", ", ways) + " }, $o, $v), " + self + ").v";
+            }
             foreach (var t in types)
             {
                 if (Implementation(t, p) is not IPropertySymbol own) return Error(node, $"'{t.Name}' has '{p.Name}' from code that can't be translated");
@@ -504,7 +517,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         private bool IsOwnOperator(ISymbol? symbol) => IsOfNumber(symbol) ||
-            symbol is IMethodSymbol m && (m.MethodKind is MethodKind.UserDefinedOperator or MethodKind.Conversion || IsExplicitOperator(m)) && IsAppCode(m.ContainingType) && (IsDto(m.ContainingType) || m is { IsAbstract: false, ContainingType.TypeKind: TypeKind.Interface });
+            symbol is IMethodSymbol m && (m.MethodKind is MethodKind.UserDefinedOperator or MethodKind.Conversion || IsExplicitOperator(m)) && IsAppCode(m.ContainingType) && (IsDto(m.ContainingType) || m is { ContainingType.TypeKind: TypeKind.Interface } && (!m.IsAbstract || !m.IsStatic));
 
         // static Money IAdditionOperators<Money, Money, Money>.operator +(Money a, Money b)
         private static bool IsExplicitOperator(IMethodSymbol m) => m is { IsStatic: true, MethodKind: MethodKind.ExplicitInterfaceImplementation } && LastName(m).StartsWith("op_", StringComparison.Ordinal);

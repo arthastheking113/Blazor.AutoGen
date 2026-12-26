@@ -82,7 +82,6 @@ namespace Blazor.AutoGen.Generator
                 else if (a.ArgumentKind != ArgumentKind.DefaultValue) values.AddRange(inv.ArgumentList.Arguments.Skip(p.Ordinal).Select(x => x.Expression));
             }
             if (format is null || _model.GetConstantValue(format, _ct) is not { HasValue: true, Value: string text }) return Error(inv, "string.Format needs a constant format here; write $\"...\"");
-            if (invariant is not ("true" or "false")) return Error(inv, "string.Format takes CultureInfo.InvariantCulture or CultureInfo.CurrentCulture here");
             var used = new List<int>();
             var sb = new StringBuilder("`");
             for (var i = 0; i < text.Length;)
@@ -94,7 +93,7 @@ namespace Blazor.AutoGen.Generator
                     if (!hole.Success || int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture) is var at && at >= values.Count) return Error(format, "the format has a hole .NET would throw a FormatException for");
                     at = int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture);
                     used.Add(at);
-                    var shown = hole.Groups[3].Success ? FormatNumber(values[at], hole.Groups[3].Value, invariant, values[at]) : Shown(values[at], invariant == "true");
+                    var shown = hole.Groups[3].Success ? FormatNumber(values[at], hole.Groups[3].Value, invariant, values[at]) : Shown(values[at], invariant);
                     if (hole.Groups[2].Success) shown = "$align(" + shown + ", " + hole.Groups[2].Value + ")";
                     sb.Append("${").Append(shown).Append('}');
                     i += hole.Length;
@@ -120,14 +119,21 @@ namespace Blazor.AutoGen.Generator
         private string? Interpolated(IMethodSymbol m, IInvocationOperation? operation, InvocationExpressionSyntax inv)
         {
             if (!IsBuilder(m.ContainingType) || m.Parameters.Length == 0 || m.Parameters[m.Parameters.Length - 1].Type.Name != "AppendInterpolatedStringHandler" || inv.Expression is not MemberAccessExpressionSyntax ma) return null;
-            if (m.Parameters.Length != 1 || inv.ArgumentList.Arguments.Count != 1) return Error(inv, "append the text with its culture: sb.Append(string.Create(CultureInfo.InvariantCulture, $\"...\"))");
-            var given = inv.ArgumentList.Arguments[0].Expression;
+            var each = inv.ArgumentList.Arguments;
+            var given = each.Last().Expression;
+            string? culture = null;
+            if (m.Parameters.Length != 1 || each.Count != 1)
+            {
+                if (m.Parameters.Length != 2 || each.Count != 2 || each.Any(x => x.NameColon is not null) || UnwrapParens(given) is not InterpolatedStringExpressionSyntax) return Error(inv, $"append the text with its culture: sb.{m.Name}(string.Create(CultureInfo.InvariantCulture, $\"...\"))");
+                culture = Provider(each[0].Expression);
+            }
+            string By(Func<string> write) { _cultureNext = culture; return write(); }
             var line = m.Name == "AppendLine" ? " + \"\\n\"" : "";
             // Piece by piece, as .NET's handler appends them: what's before a hole that throws, or reads the builder, is in it.
             if (UnwrapParens(given) is InterpolatedStringExpressionSyntax text && text.Contents.OfType<InterpolationSyntax>().Any(h => h.Expression is not (IdentifierNameSyntax or LiteralExpressionSyntax))
                 && !text.DescendantNodes().Any(n => n is AwaitExpressionSyntax)) // (with an await in it, C# makes the whole text first)
-                return Wrap(Expr(ma.Expression)) + string.Concat(text.Contents.Select(c => ".add(" + Interpolated(text, c) + ")")) + (line.Length > 0 ? ".add(\"\\n\")" : "");
-            return Wrap(Expr(ma.Expression)) + ".add(" + Expr(given) + line + ")";
+                return Wrap(Expr(ma.Expression)) + string.Concat(text.Contents.Select(c => ".add(" + By(() => Interpolated(text, c)) + ")")) + (line.Length > 0 ? ".add(\"\\n\")" : "");
+            return Wrap(Expr(ma.Expression)) + ".add(" + By(() => Expr(given)) + line + ")";
         }
 
         // A StringBuilder's methods: what's appended is written as .NET writes it, by its type. Null for another type's.
