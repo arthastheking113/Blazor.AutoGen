@@ -306,6 +306,13 @@ namespace Blazor.AutoGen.Generator
                 case "System.Collections.Generic.Dictionary<TKey, TValue>.Remove(TKey, TValue)" when !bound:
                     return "(($m, $k) => { const $ok = $m.tryGet($k" + (OutTarget(ArgumentSyntaxFor(operation, 1), inv) is { Length: > 0 } outTo
                         ? outTo + ", " + Default(((INamedTypeSymbol)m.ContainingType).TypeArguments[1], inv) : "") + "); $m.del($k); return $ok; })(" + Receiver() + ", " + Arg(0) + ")";
+                case "System.Text.StringBuilder.AppendJoin(string, object[])" or "System.Text.StringBuilder.AppendJoin(char, object[])"
+                    or "System.Text.StringBuilder.AppendJoin(string, System.ReadOnlySpan<object>)" or "System.Text.StringBuilder.AppendJoin(char, System.ReadOnlySpan<object>)" when !bound:
+                {
+                    // (Each as its own type writes itself; the items of an array of objects don't say theirs.)
+                    if (operation?.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 1) is not { ArgumentKind: not (ArgumentKind.Explicit or ArgumentKind.DefaultValue) } || inv.ArgumentList.Arguments.Any(x => x.NameColon is not null)) return null;
+                    return Receiver() + ".add([" + string.Join(", ", inv.ArgumentList.Arguments.Skip(1).Select(x => Text(x.Expression))) + "].join(" + Wrap(Arg(0)) + " ?? \"\"))";
+                }
                 case "System.Text.StringBuilder.AppendJoin(string, string[])": case "System.Text.StringBuilder.AppendJoin(char, string[])":
                 case "System.Text.StringBuilder.AppendJoin(string, System.ReadOnlySpan<string>)": case "System.Text.StringBuilder.AppendJoin(char, System.ReadOnlySpan<string>)":
                 case "System.Text.StringBuilder.AppendJoin(string, System.Collections.Generic.IEnumerable<T>)": case "System.Text.StringBuilder.AppendJoin(char, System.Collections.Generic.IEnumerable<T>)":

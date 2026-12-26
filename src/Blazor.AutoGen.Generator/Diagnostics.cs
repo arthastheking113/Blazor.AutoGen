@@ -137,7 +137,7 @@ namespace Blazor.AutoGen.Generator
 
         public static readonly DiagnosticDescriptor NoClientOnlyHelper = Warning("BAG033",
             "[ClientOnly] method gets no Js helper",
-            "'{0}' gets no {1}.Js helper: parameter '{2}' can't be written in an HTML attribute (strings, chars, bools, numbers but decimal, enums and arrays of them can, and Element and Event take this and event). Other [ClientOnly] methods can still call it.");
+            "'{0}' gets no {1}.Js helper: parameter '{2}' can't be written in an HTML attribute (strings, chars, bools, numbers but decimal, enums and arrays of them can, and Element and Event take this and event). Other [ClientOnly] methods can still call it: make it private if only this class does.");
 
         public static readonly DiagnosticDescriptor ClientScriptNotServed = Warning("BAG034",
             "[ClientOnly] script isn't served",

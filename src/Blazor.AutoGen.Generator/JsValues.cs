@@ -489,7 +489,8 @@ namespace Blazor.AutoGen.Generator
             // Your own Deconstruct: what it gives, as a tuple's items (see PartsCopied).
             if (OwnDeconstruct(t, count) is { } mine) return mine.Parameters.Select((p, i) => (p.Type, "Item" + (i + 1).ToString(CultureInfo.InvariantCulture))).ToList();
             if (!t.IsRecord) return null;
-            var deconstruct = t.GetMembers("Deconstruct").OfType<IMethodSymbol>().Where(m => m.Parameters.Length == count).ToList();
+            // (Its own, or the nearest base's.)
+            var deconstruct = Bases(t).Select(b => b.GetMembers("Deconstruct").OfType<IMethodSymbol>().Where(m => m.Parameters.Length == count).ToList()).FirstOrDefault(x => x.Count > 0) ?? new List<IMethodSymbol>();
             if (deconstruct.Count != 1 || deconstruct[0].DeclaringSyntaxReferences.Any(r => r.GetSyntax(_ct) is MethodDeclarationSyntax)) return null;
             var parts = new List<(ITypeSymbol, string)>();
             foreach (var p in deconstruct[0].Parameters)

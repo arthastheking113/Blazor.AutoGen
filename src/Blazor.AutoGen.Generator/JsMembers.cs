@@ -31,26 +31,30 @@ namespace Blazor.AutoGen.Generator
             return "$C." + name;
         }
 
-        // What's translated here and all it asks for, now; nothing of it stays when something can't be, and it's null.
-        private string? Tried(Func<string> translate, Action<string?>? because = null)
+        // What's translated here and all it asks for, now. Null when something can't be: then the class is translated again without it
+        // (see Translate), as a name, a static or an object it asked for may be written already. Not when it lacks a type of .NET's
+        // whose code can still be added: that error has it added (see ClientOnly).
+        private string? Tried(string what, Func<string> translate, Action<string?>? because = null)
         {
-            var (own, pending, errors, reported) = (_own.ToList(), _ownPending.ToArray(), _diagnostics.Count, _reported.ToList());
+            if (_cant.TryGetValue(what, out var known)) { because?.Invoke(known); return null; }
+            var (pending, errors) = (_ownPending.ToArray(), _diagnostics.Count);
             _ownPending.Clear();
             var body = new StringBuilder();
             var made = translate();
             while (_ownPending.Count > 0 && _diagnostics.Count == errors) { var next = _ownPending.Dequeue(); Apart<object?>(null, () => { next(body); return null; }); }
-            var failed = _diagnostics.Count > errors;
-            if (failed) because?.Invoke(_diagnostics[errors].Arguments.ElementAtOrDefault(1));
             _ownPending.Clear();
             foreach (var p in pending) _ownPending.Enqueue(p);
-            if (!failed) { _ownReady.Append(body); return made; }
+            if (_diagnostics.Count == errors) { _ownReady.Append(body); return made; }
+            if (ClientFramework.Named(_diagnostics.Skip(errors).SelectMany(d => d.Arguments)).Any(t => !ClientSources.HasFramework(_compilation, t))) return made;
+            _cant[what] = known = _diagnostics[errors].Arguments.ElementAtOrDefault(1);
+            _again = true;
             _diagnostics.RemoveRange(errors, _diagnostics.Count - errors);
-            _own.Clear();
-            foreach (var x in own) _own[x.Key] = x.Value;
-            _reported.Clear();
-            _reported.UnionWith(reported);
+            because?.Invoke(known);
             return null;
         }
+
+        private Dictionary<string, string?> _cant = new(StringComparer.Ordinal); // what Tried couldn't translate, and why
+        private bool _again;
 
         private readonly StringBuilder _ownReady = new();
 
@@ -361,7 +365,7 @@ namespace Blazor.AutoGen.Generator
             if (e is ElementAccessExpressionSyntax ea && _model.GetTypeInfo(ea.Expression, _ct).Type is var many && (many is IArrayTypeSymbol || IsSpan(many) && many!.Name == "Span")) return true;
             return _model.GetSymbolInfo(e, _ct).Symbol switch
             {
-                ILocalSymbol { IsUsing: false, RefKind: RefKind.None or RefKind.Ref } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
+                ILocalSymbol { RefKind: RefKind.None or RefKind.Ref } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
                 IFieldSymbol { IsReadOnly: true } fixedField when !(e.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is { } made && SymbolEqualityComparer.Default.Equals(_model.GetDeclaredSymbol(made, _ct)?.ContainingType, fixedField.ContainingType)) => false,
                 IFieldSymbol f => e is not MemberAccessExpressionSyntax ma || f.ContainingType.IsReferenceType || IsPlace(ma.Expression),
                 _ => false,
@@ -478,7 +482,7 @@ namespace Blazor.AutoGen.Generator
         {
             if (Source(dispose).FirstOrDefault()?.SyntaxTree is not { } tree || ClientSources.ProjectOf(tree) is null) return OwnMethod(dispose, node);
             string? why = null;
-            return Tried(() => OwnMethod(dispose, node) ?? "", reason => why = reason) ?? "(() => { throw " + Typed("System.NotSupportedException", "new Error(" + Str($"'{type.Name}.{what}' can't run in the browser: {why}") + ")") + "; })";
+            return Tried(dispose.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), () => OwnMethod(dispose, node) ?? "", reason => why = reason) ?? "(() => { throw " + Typed("System.NotSupportedException", "new Error(" + Str($"'{type.Name}.{what}' can't run in the browser: {why}") + ")") + "; })";
         }
 
         // Whether a type's code is in the project it comes from, and not here yet: an error gets it (see ClientOnly's merging).

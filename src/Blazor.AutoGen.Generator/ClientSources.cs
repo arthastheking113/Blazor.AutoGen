@@ -209,6 +209,9 @@ namespace Blazor.AutoGen.Generator
             return Parsed.GetValue(reference, _ => parsed);
         }
 
+        /// <summary>Whether a compilation has the code of a type of .NET's, written again.</summary>
+        public static bool HasFramework(Compilation compilation, string type) => compilation.SyntaxTrees.Any(t => t.FilePath == PathPrefix + ClientFramework.Project + "/" + type);
+
         /// <summary>Whether another project recorded the code of a type of its own (not a nested one).</summary>
         public static bool Has(Compilation compilation, IAssemblySymbol assembly, string type, CancellationToken ct) =>
             compilation.GetMetadataReference(assembly) is { } reference && ParsedOf(reference, assembly, compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions, ct).Item2.Any(t => t.Name == type);

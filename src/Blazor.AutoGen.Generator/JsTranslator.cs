@@ -91,13 +91,13 @@ namespace Blazor.AutoGen.Generator
                 var known = wanted.Count;
                 foreach (var w in t._wanted) wanted[w.Key] = w.Value;
                 // (Generic types' objects seen as something else: again, now that it's known of which types there are any.)
-                var more = t._askedMade && t._made.Count > madeBefore || t._askedHeld && t._boxed.Count > heldBefore || t._varied.Count > variedBefore;
+                var more = t._askedMade && t._made.Count > madeBefore || t._askedHeld && t._boxed.Count > heldBefore || t._varied.Count > variedBefore || t._again;
                 if (wanted.Count == known && !more) break;
                 (madeBefore, heldBefore, variedBefore) = (t._made.Count, t._boxed.Count, t._varied.Count);
                 if (wanted.Count > known) (written, instances) = Instantiate(bodies, wanted.Values, compilation, ct);
                 all = bodies.Select(b => ModelIn(written, b.SyntaxTree).GetDeclaredSymbol(b, ct)).OfType<IMethodSymbol>()
                     .Where(m => m.PartialImplementationPart is null).ToList();
-                t = new JsTranslator(written, ct) { _class = all.FirstOrDefault()?.ContainingType ?? type, _instances = instances,
+                t = new JsTranslator(written, ct) { _class = all.FirstOrDefault()?.ContainingType ?? type, _instances = instances, _cant = t._cant,
                     _made = t._made.ToDictionary(x => x.Key, x => (INamedTypeSymbol)In(written, x.Value), StringComparer.Ordinal),
                     _boxed = t._boxed.ToDictionary(x => x.Key, x => In(written, x.Value), StringComparer.Ordinal), _varied = t._varied.ToDictionary(x => x.Key, x => In(written, x.Value), StringComparer.Ordinal) };
                 body.Clear();
@@ -1659,6 +1659,9 @@ namespace Blazor.AutoGen.Generator
             "System.IComparable.CompareTo" => "it doesn't say in JavaScript which type it is; compare values of their own types (for a choice of columns: a function for each, that orders the items)",
             "System.Delegate.Combine" or "System.Delegate.Remove" => "write a += b, or a -= b",
             "System.IO.Path.Combine" => "write folder + \"/\" + file",
+            "System.Web.HttpUtility.HtmlEncode" or "System.Web.HttpUtility.HtmlAttributeEncode" => "write System.Net.WebUtility.HtmlEncode(text)",
+            "System.Web.HttpUtility.UrlEncode" => "write Uri.EscapeDataString(text), or System.Net.WebUtility.UrlEncode(text)",
+            "System.Net.WebUtility.UrlDecode" or "System.Web.HttpUtility.UrlDecode" => "write Uri.UnescapeDataString(text.Replace('+', ' '))",
             "System.Net.WebUtility.HtmlDecode" => "decode it on the server, before it's sent",
             "System.Collections.Generic.CollectionExtensions.GetValueOrDefault" => "write d.TryGetValue(key, out var value) ? value : other",
             "System.ComponentModel.DataAnnotations.Validator.TryValidateObject" or "System.ComponentModel.DataAnnotations.Validator.ValidateObject" => "attributes are read by reflection, which isn't in the browser; write the checks in a method",
@@ -2647,6 +2650,8 @@ namespace Blazor.AutoGen.Generator
 
             if (symbol is { Name: "ReferenceEquals", ContainingType.SpecialType: SpecialType.System_Object } && ArgumentSyntaxFor(operation, 0) is { } one && ArgumentSyntaxFor(operation, 1) is { } two)
             {
+                // ReferenceEquals(null, obj): whether there's an object.
+                if ((IsNullLiteral(one) ? two : IsNullLiteral(two) ? one : null) is { } asked && _model.GetTypeInfo(asked, _ct).Type is { IsReferenceType: true }) return "(" + Wrap(Expr(asked)) + " == null)";
                 // (An object that may be a boxed value is never the one a class of yours has.)
                 var sides = new[] { one, two }.Where(x => !IsNullLiteral(x)).Select(x => _model.GetTypeInfo(x, _ct).Type).OfType<ITypeSymbol>().ToList();
                 var known = sides.OfType<INamedTypeSymbol>().Any(t => t.TypeKind == TypeKind.Class && !IsString(t) && t.SpecialType != SpecialType.System_Object && IsDto(t));
@@ -4027,6 +4032,7 @@ namespace Blazor.AutoGen.Generator
             while (left is ParenthesizedExpressionSyntax p) left = p.Expression;
             // A data type's own property by its bare name (Count++ in its constructor): its object is a name already.
             if (left is IdentifierNameSyntax && _self is not null && IsMemberValue(_model.GetSymbolInfo(left, _ct).Symbol)) return build(target, ReadOf(left, target));
+            if (left is MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } && _model.GetSymbolInfo(left, _ct).Symbol is IPropertySymbol { IsStatic: false }) return build(target, ReadOf(left, target));
             var held = "$h" + _temp++;
             string holder, heldTarget, heldRead;
             if (left is MemberAccessExpressionSyntax ma && ma.Expression is not BaseExpressionSyntax

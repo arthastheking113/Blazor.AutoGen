@@ -54,6 +54,7 @@ All notable changes to this project are documented here. The format follows
 - **Changed: a project's DLL carries its data types' C#**, without comments, in every project with data types but the server app
   (`Blazor.AutoGen.Generated.ClientSources`): `[ClientOnly]` methods elsewhere can then use their methods, operators, indexers and static
   fields. The same setting turns it off.
+- **Fixed: a server project with `<LangVersion>10</LangVersion>` built with an error** in the generated code, whatever it used.
 - **Fixed: `List<double>.Sort()` and `List<float>.Sort()` ordered `0` and `-0` differently from .NET**, which moves
   the NaNs to the front before sorting the rest.
 

@@ -206,7 +206,7 @@ namespace Blazor.AutoGen.Generator
                     // names, whose constructor can't run here, is still that exception, with the message the server sent.
                     var named = NamedHere(t);
                     string Made() => Apart(null, () => MakeException(t, ctor, "$x", node, named));
-                    var made = named ? Made() : Tried(Made) ?? Typed(MetadataName(t), "new Error($x)");
+                    var made = named ? Made() : Tried(t.ToDisplayString(), Made) ?? Typed(MetadataName(t), "new Error($x)");
                     sb.Append("    ").Append(Str(t.ToDisplayString())).Append(": $x => ").Append(made).Append(",\n");
                 }
                 sb.Append("  },\n");

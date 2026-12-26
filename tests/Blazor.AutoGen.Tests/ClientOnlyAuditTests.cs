@@ -1067,6 +1067,14 @@ public sealed class ClientOnlyAuditTests
         Gives("1'Un.Dispose' can't", With("", "var u = new Un(); object o = u; var log = \"\" + u.N; try { (o as IDisposable)?.Dispose(); } catch (NotSupportedException e) { log += e.Message.Substring(0, 18); } return log;",
             Dll("Xa", "public class Un : IDisposable { public int N { get; set; } = 1; public void Dispose() { System.IO.File.Delete(\"x\"); } }")));
 
+    // Nothing of what was tried stays: a static it counts in, another object it ends.
+    [Theory]
+    [InlineData("static int _closed; public int A = 1; public void Dispose() { _closed++; System.IO.File.Delete(\"x\"); }")]
+    [InlineData("public int A = 1; public void Dispose() { using (IDisposable x = new In1()) { } System.IO.File.Delete(\"x\"); }")]
+    public void A_dispose_that_cant_run_here_leaves_the_rest_as_it_is(string members) =>
+        Gives("23", With("", "var c = new Conn(); return c.M1() + \"\" + c.M2();",
+            Dll("Xa", "public class In1 : IDisposable { public void Dispose() { } } public class Conn : IDisposable { " + members + " public int M1() => A + 1; public int M2() => A + 2; }")));
+
     [Fact]
     public void Another_projects_code_is_refused_at_its_call() =>
         Assert.Contains(With("", "var name = \"n\"; return U.Get(17, name);", Dll("Xa", "public static class U { public static string Get(int a, string b) => System.IO.File.ReadAllText(b + a); }")).Refused, r => r.StartsWith("'U.Get(17, name)' can't run in the browser"));

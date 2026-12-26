@@ -5417,4 +5417,54 @@ public sealed partial class ClientOnlySameTests
         var u = new U { N = "v" }; IScope a = u; IDisposable b = u; u.N = "w"; a.Dispose(); b.Dispose(); u.Dispose(); object ob = u; (ob as IDisposable)!.Dispose(); IScope k = a; k.Dispose(); L(Lg.S);
         """)]
     public void Ends18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Ends18Types, body);
+
+    // StringBuilder.AppendJoin of values of any types.
+    private const string Joined18Types = """
+        public record Rj(int A); public enum Ej { X, Y } public struct Sj { public int N; public override string ToString() => "s" + N; }
+        """;
+
+    [Theory]
+    [InlineData("a1", """
+        var sb = new StringBuilder(); sb.AppendJoin(',', 1, "x", 2.5m, true, 'c', null, new Rj(1), Ej.Y, new Sj { N = 3 }, 1.10m, 2.0).Append('|').AppendJoin((string?)null, 1, "k"); L(sb.ToString());
+        """)]
+    [InlineData("a2", """
+        L(string.Join(',', 1, "x", true, new Rj(2), Ej.X)); L(Uri.UnescapeDataString("a+b%20c%C3%A9".Replace('+', ' ')));
+        """)]
+    public void Joined18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Joined18Types, body);
+
+    // A struct in a using is changed in place; ReferenceEquals(null, x); base.V += 1; a base record's Deconstruct.
+    private const string Using18Types = """
+        public struct Tm : IDisposable { public int N; public static string Log = ""; public void Add(int x) { N += x; } public void Dispose() { Log += "end" + N; } } public class Hold { public readonly Tm F = new Tm { N = 1 }; }
+        public class Pq { public int A; public override bool Equals(object? obj) { if (ReferenceEquals(null, obj)) return false; if (ReferenceEquals(this, obj)) return true; if (obj.GetType() != this.GetType()) return false; return A == ((Pq)obj).A; } public override int GetHashCode() => A; }
+        public class Av { public virtual int V { get; set; } = 1; public virtual string S { get; set; } = "a"; } public class Bv : Av { public override int V { get => base.V; set => base.V = value * 2; } public override string S { get => base.S + "!"; set => base.S = value; } public string Up() { base.V += 5; base.V++; base.S += "x"; base.S ??= "q"; return V + S; } }
+        public record Pnt(int X, int Y); public record Pt3(int X, int Y, int Z) : Pnt(X, Y);
+        """;
+
+    [Theory]
+    [InlineData("u1", """
+        using var t = new Tm(); t.Add(2); t.Add(3); L(t.N + ""); using (var u = new Tm()) { u.Add(2); u.Add(3); L(u.N + ""); } L(Tm.Log); using (Tm a = new Tm(), b = new Tm { N = 5 }) { a.Add(1); b.Add(1); L(a.N + "" + b.N); } L(Tm.Log); foreach (var f in new[] { new Tm { N = 1 } }) { f.Add(5); L(f.N + ""); } var h = new Hold(); h.F.Add(5); L(h.F.N + "");
+        """)]
+    [InlineData("u2", """
+        L(new Pq { A = 1 }.Equals(new Pq { A = 1 }) + "" + new Pq().Equals(null) + new Pq().Equals("x")); object? n = null; string s = "a"; L(ReferenceEquals(n, null) + "" + ReferenceEquals(null, s)); L(new Bv().Up());
+        """)]
+    [InlineData("u3", """
+        var (x, y) = new Pt3(1, 2, 3); L(x + "" + y); var (p, q, r) = new Pt3(1, 2, 3); L(p + "" + q + r); int k; (k, _) = new Pt3(7, 8, 9); L(k + "");
+        """)]
+    public void Using18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Using18Types, body);
+
+    // A Dispose with a type of .NET's whose code is added.
+    private const string Closed18Types = """
+        public interface IRepo : IDisposable { int Get(); } public class Repo : IRepo { int _d; public int Get() => 5; public void Dispose() { if (Interlocked.Exchange(ref _d, 1) == 1) return; } }
+        public class Sub : IDisposable { int _d; readonly Action _a; public Sub(Action a) => _a = a; public void Dispose() { if (Interlocked.Exchange(ref _d, 1) == 0) _a(); } } public class Bus { public int N { get; private set; } public IDisposable On() { N++; return new Sub(() => N--); } }
+        public class Conn : IDisposable { static int _closed; int _d; public int A = 1; public void Dispose() { _closed++; Interlocked.Exchange(ref _d, 1); } public int M1() => A + 1; public int M2() => A + 2; public static int Closed => _closed; }
+        """;
+
+    [Theory]
+    [InlineData("d1", """
+        using (IRepo r = new Repo()) L(r.Get() + ""); var b = new Bus(); var s = b.On(); s.Dispose(); s.Dispose(); L(b.N + ""); using (b.On()) L(b.N + ""); L(b.N + "");
+        """)]
+    [InlineData("d2", """
+        var c = new Conn(); L(c.M1() + "" + c.M2() + Conn.Closed); var l = new List<IDisposable> { c, new Repo() }; foreach (var x in l) x.Dispose(); L(Conn.Closed + "");
+        """)]
+    public void Closed18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Closed18Types, body);
 }
