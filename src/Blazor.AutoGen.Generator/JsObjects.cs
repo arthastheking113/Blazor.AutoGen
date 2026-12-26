@@ -56,13 +56,22 @@ namespace Blazor.AutoGen.Generator
             {
                 NoteMade(own);
                 NoteHeld(own);
-                return "$seen(" + Str(own.IsAnonymousType ? HeldAs(own) : Tag(own)) + ", " + (own.IsValueType ? Copy(own, code) : code) + ", " + (text ?? "undefined") + ", " + key + ")";
+                return "$seen(" + Str(own.IsAnonymousType ? HeldAs(own) : Tag(own)) + ", " + (own.IsValueType ? Ending(own, Copy(own, code)) : code) + ", " + (text ?? "undefined") + ", " + key + ")";
             }
             NoteHeld(from);
             // (A library gets a DateOnly, a TimeOnly or a TimeSpan as its JSON's text, see TicksText.)
             var sent = IsTime(from) && TimeOf(from) is not (Time.DateTime or Time.Offset) ? JsonWrite(from, _model.SyntaxTree.GetRoot(_ct)) : null;
             return "$box(" + Str(ClrTypeName(from)) + ", " + (IsTuple(from) ? Copy(from, code) : code) + ", " + (text ?? "undefined") + ", " + key
                 + (from is INamedTypeSymbol { EnumUnderlyingType: { } under } ? ", " + Str(ClrTypeName(under)) : sent is not null ? ", undefined, " + sent : "") + ")";
+        }
+
+        // (A struct has no methods on it: as object, its Dispose goes with it.)
+        private string Ending(INamedTypeSymbol own, string code)
+        {
+            foreach (var (of, what, end) in new[] { ("System.IDisposable", "Dispose", "$end"), ("System.IAsyncDisposable", "DisposeAsync", "$endAsync") })
+                if (own.AllInterfaces.FirstOrDefault(i => i.ToDisplayString() == of) is { } through && own.FindImplementationForInterfaceMember(through.GetMembers(what)[0]) is IMethodSymbol found && OwnMethod(found, _model.SyntaxTree.GetRoot(_ct)) is { } ends)
+                    code = "Object.defineProperty(" + code + ", \"" + end + "\", { value() { return " + ends + "(this); } })";
+            return code;
         }
 
         // How a type's values are written and compared where they're held as object.
@@ -149,16 +158,16 @@ namespace Blazor.AutoGen.Generator
         // are held say it, or else as ClientMembers writes it for .NET's. Null for another call.
         private string? ThroughFramework(IMethodSymbol m, InvocationExpressionSyntax inv)
         {
-            if (!CanOwn || m.ContainingType.ToDisplayString() is not ("System.IFormattable" or "System.IComparable") || inv.Expression is not MemberAccessExpressionSyntax { Expression: var of } || _model.GetTypeInfo(of, _ct).Type is not { TypeKind: TypeKind.Interface }
+            if (!CanOwn || m.ContainingType.ToDisplayString() is not ("System.IFormattable" or "System.IComparable") || (inv.Expression as MemberAccessExpressionSyntax)?.Expression is var of && of is null && !(inv.Expression is MemberBindingExpressionSyntax && _binding is not null)
+                || (of is null ? _bindingType : _model.GetTypeInfo(of, _ct).Type) is not { TypeKind: TypeKind.Interface or TypeKind.TypeParameter } by
                 || StandIn(m) is not { } theirs || _model.GetOperation(inv, _ct) is not IInvocationOperation call) return null;
-            AskHeld();
             var given = m.Parameters.Select((_, i) => "$x[" + i + "]").ToList();
             var ways = new List<string>();
-            foreach (var held in _boxed.Values.OfType<INamedTypeSymbol>().Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && IsAppCode(t) && IsDto(t)).OrderBy(t => Tag(t), StringComparer.Ordinal).ToList())
-                if (held.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, m.ContainingType)) && held.FindImplementationForInterfaceMember(m) is IMethodSymbol its && OwnCall(its, "$o", given, inv) is { } made)
+            foreach (var held in Fitting(m.ContainingType).Values.OfType<INamedTypeSymbol>().Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && IsAppCode(t) && IsDto(t)).GroupBy(Tag).Select(g => g.First()).OrderBy(t => Tag(t), StringComparer.Ordinal).ToList())
+                if (held.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, m.ContainingType)) && held.FindImplementationForInterfaceMember(m) is IMethodSymbol its && OwnCall(Override(held, its) ?? its, "$o", given, inv) is { } made)
                     ways.Add("$isa($o, [" + Str(Tag(held)) + "]) ? " + made + " : ");
             var theirsCall = StandInCall(theirs, "$o", given, inv);
-            return "(($o, ...$x) => " + string.Concat(ways) + theirsCall + ")(" + string.Join(", ", new[] { "$self(" + Expr(of) + ")" }.Concat(Arguments(call.Arguments, inv.ArgumentList))) + ")";
+            return "(($o, ...$x) => " + string.Concat(ways) + theirsCall + ")(" + string.Join(", ", new[] { "$self(" + (of is null ? _binding : Held(by, _compilation.ObjectType) ? Box(Expr(of), by) : Expr(of)) + ")" }.Concat(Arguments(call.Arguments, inv.ArgumentList))) + ")";
         }
 
         private string Unboxed(string code, ITypeSymbol to, bool copy = true) => Underlying(to) is not { IsValueType: true } value ? code

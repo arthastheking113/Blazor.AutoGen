@@ -411,6 +411,10 @@ namespace Blazor.AutoGen.Generator
             ["Math"] = (new[] { "'System.Math", "'int.", "'uint.", "'long.", "'ulong.", "'byte.", "'float.", "'double." }, """
                 public static class System_Math
                 {
+                    public static (long Quotient, long Remainder) DivRem(long left, long right) => (left / right, left % right);
+                    public static (ulong Quotient, ulong Remainder) DivRem(ulong left, ulong right) => (left / right, left % right);
+                    public static (uint Quotient, uint Remainder) DivRem(uint left, uint right) => (left / right, left % right);
+                    public static long DivRem(long a, long b, out long result) { result = a % b; return a / b; }
                     public static (double Sin, double Cos) SinCos(double x) => (Math.Sin(x), Math.Cos(x));
                     public static double MaxMagnitude(double x, double y) { double a = Math.Abs(x), b = Math.Abs(y); return a > b || double.IsNaN(a) ? x : a == b ? double.IsNegative(x) ? y : x : y; }
                     public static double MinMagnitude(double x, double y) { double a = Math.Abs(x), b = Math.Abs(y); return a < b || double.IsNaN(a) ? x : a == b ? double.IsNegative(x) ? x : y : y; }
@@ -828,8 +832,18 @@ namespace Blazor.AutoGen.Generator
                     public static byte[] GetBytes(uint value) => Made(value, 4);
                     public static byte[] GetBytes(long value) => Made(unchecked((ulong)value), 8);
                     public static byte[] GetBytes(ulong value) => Made(value, 8);
-                    [JsTemplate("[...new Uint8Array(new Float32Array([{0}]).buffer)]")] public static byte[] GetBytes(float value) => throw null!;
-                    [JsTemplate("[...new Uint8Array(new Float64Array([{0}]).buffer)]")] public static byte[] GetBytes(double value) => throw null!;
+                    [JsTemplate("[...new Uint8Array(new Float32Array([{0}]).buffer)]")] private static byte[] Bytes(float value) => throw null!;
+                    [JsTemplate("[...new Uint8Array(new Float64Array([{0}]).buffer)]")] private static byte[] Bytes(double value) => throw null!;
+                    public static byte[] GetBytes(float value) => float.IsNaN(value) ? new byte[] { 0, 0, 192, 255 } : Bytes(value);
+                    public static byte[] GetBytes(double value) => double.IsNaN(value) ? new byte[] { 0, 0, 0, 0, 0, 0, 248, 255 } : Bytes(value);
+                    public static long DoubleToInt64Bits(double value) => unchecked((long)Read(GetBytes(value)));
+                    public static ulong DoubleToUInt64Bits(double value) => Read(GetBytes(value));
+                    public static int SingleToInt32Bits(float value) => unchecked((int)Read(GetBytes(value)));
+                    public static uint SingleToUInt32Bits(float value) => (uint)Read(GetBytes(value));
+                    public static double Int64BitsToDouble(long value) => Double(GetBytes(value));
+                    public static double UInt64BitsToDouble(ulong value) => Double(GetBytes(value));
+                    public static float Int32BitsToSingle(int value) => Single(GetBytes(value));
+                    public static float UInt32BitsToSingle(uint value) => Single(GetBytes(value));
                     [JsTemplate("new Float32Array(new Uint8Array({0}).buffer)[0]")] private static float Single(byte[] value) => throw null!;
                     [JsTemplate("new Float64Array(new Uint8Array({0}).buffer)[0]")] private static double Double(byte[] value) => throw null!;
                     private static byte[] Part(byte[] value, int startIndex, int size)

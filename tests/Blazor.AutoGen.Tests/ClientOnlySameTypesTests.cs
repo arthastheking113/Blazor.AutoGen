@@ -5229,4 +5229,138 @@ public sealed partial class ClientOnlySameTests
         object b1 = 5L; if (b1 is IFormattable and not int) L("a"); if (b1 is IFormattable { } g) L(g + "!"); if (b1 is not IFormattable) L("no"); L(b1 is IComparable or string ? "yes" : "no"); object de = 2.50m; L(((IFormattable)de).ToString(null, System.Globalization.CultureInfo.InvariantCulture) + ((IFormattable)de).ToString("0.0", null)); try { var bad = (IFormattable)(object)"x"; L("?"); } catch (InvalidCastException) { L("cast"); } IFormattable? nf = null; L((nf?.ToString("N1", null) ?? "null")); try { nf!.ToString("N1", null); } catch (NullReferenceException) { L("nre"); }
         """)]
     public void Mixed17_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Mixed17Types, body);
+
+    // One of .NET's interfaces asked of a value seen as its base class or as another interface; refs from an enumerator, a base and an indexer.
+    private const string Held18Types = """
+        public interface ISvc { string N { get; } } public class SvA : ISvc, IDisposable { public static int D; public string N => "a"; public void Dispose() => D++; } public class SvB : ISvc { public string N => "b"; }
+        public abstract class Shp { public int S; } public class Sq : Shp, IFormattable, IComparable { public string ToString(string? f, IFormatProvider? p) => "sq" + f; public int CompareTo(object? o) => S.CompareTo((o as Shp)?.S ?? 0); } public class Ci : Shp { }
+        public class Bad : Exception, IDisposable { public void Dispose() { } } public struct Sd : IDisposable { public int V; public static int D; public void Dispose() { D += V; } }
+        public class En { readonly int[] _d = { 1, 2 }; public E2 GetEnumerator() => new E2(_d); } public class E2 { int[] _d; int _i = -1; public E2(int[] d) => _d = d; public bool MoveNext() => ++_i < _d.Length; public ref int Current => ref _d[_i]; }
+        public class Fb { int _b = 1; public virtual ref int R => ref _b; public int G => _b; public virtual ref int this[int i] => ref _b; } public class Fd : Fb { int _k = 2; public override ref int R => ref _k; public int B => base.R; public void Set() { base.R = 9; base.R++; } public int K => _k; }
+        public class Bn : IEnumerable<int> { public IEnumerator<int> GetEnumerator() { yield return 1; yield return 2; } System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        public struct Pr { public int X; public void Move(int d) => X += d; } public class Zp { public int Zip { get; set; } } public class Od { public Zp A { get; } = new(); public int Code { get; set; } }
+        public static class Gm { public static T Max<T>(T a, T b) where T : IComparable => a.CompareTo(b) > 0 ? a : b; public static List<T> Sorted<T>(IEnumerable<T> s) where T : IComparable { var l = s.ToList(); l.Sort((a, b) => a.CompareTo(b)); return l; } public static string Fm<T>(T t) where T : IFormattable => t.ToString("N1", System.Globalization.CultureInfo.InvariantCulture); public static ISvc Make(int i) => i == 0 ? new SvA() : new SvB(); public static object Mk() => Make(0); public static void Kill(object? x) { if (x is IDisposable d) d.Dispose(); } }
+        public class Mny : IComparable { public int V; public int CompareTo(object? o) => o is Mny m ? V - m.V : 1; public override string ToString() => "m" + V; } public enum Lv { Lo, Hi }
+        """;
+
+    [Theory]
+    [InlineData("a1", """
+        ISvc s = new SvA(); (s as IDisposable)?.Dispose(); ISvc t = new SvB(); (t as IDisposable)?.Dispose(); foreach (var x in new List<ISvc> { new SvA(), new SvB() }) if (x is IDisposable d) d.Dispose(); L(SvA.D + ""); L(new List<ISvc> { new SvA(), new SvB(), Gm.Make(0) }.OfType<IDisposable>().Count() + "" + (Gm.Mk() is IDisposable));
+        """)]
+    [InlineData("a2", """
+        Shp s = new Sq { S = 2 }; Shp c = new Ci(); L((s is IFormattable) + "" + (c is IFormattable) + (s is IDisposable)); L(s switch { IComparable x => "cmp" + x.CompareTo(new Sq { S = 1 }), _ => "no" }); if (s is IFormattable f) L(f.ToString("q", null)); IFormattable g = (IFormattable)s; L(g.ToString("z", null));
+        """)]
+    [InlineData("a3", """
+        try { throw new Bad(); } catch (Exception e) { L((e is IDisposable) + ""); } try { throw new InvalidOperationException(); } catch (Exception e) { L((e is IDisposable) + ""); } object v = new Version(1, 2); L((v is IComparable) + "" + (v is IFormattable) + (v is IDisposable)); object u = new Uri("https://a.b/"); L((u is IFormattable) + "" + (u is IComparable)); object tp = Tuple.Create(1); L((tp is IComparable) + "");
+        """)]
+    [InlineData("a4", """
+        Stream s = new MemoryStream(); object x = s; (x as IDisposable)?.Dispose(); L(s.CanRead + ""); TextWriter w = new StringWriter(); object y = w; L((y is IDisposable) + ""); var c = new CancellationTokenSource(); Gm.Kill(c); try { c.Cancel(); L("no"); } catch (ObjectDisposedException) { L("gone"); } object n = new object(); L((n is IDisposable) + "" + (n is IComparable) + (n is IFormattable)); object sb = new StringBuilder(); L((sb is IDisposable) + "" + (sb is IComparable)); object fn = (Action)(() => { }); L((fn is IComparable) + "" + (fn is IDisposable));
+        """)]
+    [InlineData("a5", """
+        var s = 0; foreach (var v in new En()) s += v; L(s + ""); var e = new En(); foreach (var v in e) L(v + ""); Fb? g = new Fb(); int? n = g?[2]; L((n == 1) + "" + (n + 1) + g?[0]); g = null; L((g?[1] == null) + ""); var d = new Fd(); L(d.B + "" + d.R); d.Set(); L(d.G + "" + d.K + d.B);
+        """)]
+    [InlineData("a6", """
+        object x = new Sd { V = 2 }; if (x is IDisposable d) d.Dispose(); (x as IDisposable)?.Dispose(); ((IDisposable)x).Dispose(); L(Sd.D + ""); foreach (var q in (System.Collections.IEnumerable)(object)new Bn()) L(q + ""); object im = System.Collections.Immutable.ImmutableArray.Create(1, 2); foreach (var q in (System.Collections.IEnumerable)im) L(q + "");
+        """)]
+    [InlineData("a7", """
+        L(Gm.Max(3, 9) + "" + Gm.Max("a", "b") + Gm.Max(1.5, 0.5) + Gm.Max(2m, 3m) + Gm.Max(5L, 4L) + Gm.Max(true, false) + Gm.Max(Lv.Lo, Lv.Hi) + Gm.Max(new Mny { V = 1 }, new Mny { V = 4 })); L(string.Join(",", Gm.Sorted(new[] { 3, 1, 2 })) + string.Join(",", Gm.Sorted(new[] { new Mny { V = 3 }, new Mny { V = 1 } }))); L(Gm.Max(new DateOnly(2024, 1, 1), new DateOnly(2025, 1, 1)).ToString("yyyy") + Gm.Fm(2.25) + Gm.Fm(3));
+        """)]
+    [InlineData("a8", """
+        var ps = new Pr[2]; ref readonly Pr r = ref ps[0]; r.Move(3); L(ps[0].X + ""); ref Pr w = ref ps[1]; w.Move(3); L(ps[1].X + ""); var od = new Od { A = { Zip = int.TryParse("6", out var z) ? z : 0 }, Code = z }; L(od.Code + "" + od.A.Zip); var l = new List<int>(); Action grow = () => l.EnsureCapacity(10); grow(); try { new Dictionary<int, int>().EnsureCapacity(-1); } catch (ArgumentOutOfRangeException e) { L(e.Message); }
+        """)]
+    [InlineData("a9", """
+        L(BitConverter.DoubleToInt64Bits(1.5) + "" + BitConverter.Int64BitsToDouble(4609434218613702656) + BitConverter.SingleToInt32Bits(1.5f) + BitConverter.Int32BitsToSingle(1069547520) + string.Join(",", BitConverter.GetBytes(double.NaN)) + BitConverter.SingleToInt32Bits(float.NaN));
+        """)]
+    public void Held18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Held18Types, body);
+
+    // What's inherited, asked through IFormattable and IComparable.
+    private const string Through18Types = """
+        public abstract class Ab : IFormattable, IComparable { public abstract string ToString(string? f, IFormatProvider? p); public virtual int CompareTo(object? o) => 1; } public class Ac : Ab { public override string ToString(string? f, IFormatProvider? p) => "Ac" + f; public override int CompareTo(object? o) => 7; } public class Ad : Ac { }
+        public enum Col { A, B } public struct Mu : IFormattable { public string ToString(string? f, IFormatProvider? p) => "mu" + f; } public static class U { public static string Ty<T>(T v) => v switch { int i => "i" + i, IFormattable f and not IComparable => "f", IComparable c => "c", IDisposable => "d", _ => "?" }; }
+        """;
+
+    [Theory]
+    [InlineData("b1", """
+        IFormattable f = new Ad(); L(f.ToString("Q", null)); IComparable c = new Ad(); L(c.CompareTo(1) + ""); Ab ab = new Ac(); L(((IFormattable)ab).ToString("a", null) + ((IComparable)ab).CompareTo(2)); object ob = new Ad(); L((ob is IFormattable) + "" + (ob as IFormattable)?.ToString("w", null)); L(new List<Ab> { new Ad() }.OfType<IFormattable>().FirstOrDefault()?.ToString("0", null)); IComparable? n = null; L((n?.CompareTo(1) == null) + "");
+        """)]
+    [InlineData("b2", """
+        L(U.Ty((int?)3) + U.Ty(new Mu()) + U.Ty(Col.A) + U.Ty(true) + U.Ty(2.5) + U.Ty(new Ad()) + U.Ty(new Version(1, 0)));
+        """)]
+    [InlineData("b3", """
+        var q = new PriorityQueue<string, int>(); q.Enqueue("a", 1); q.Enqueue("b", 2); foreach (var (e, p) in q.UnorderedItems) L(e + p); try { foreach (var x in q.UnorderedItems) q.Enqueue("c", 0); } catch (InvalidOperationException e) { L(e.Message); }
+        """)]
+    public void Through18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Through18Types, body);
+
+    // A base constructor whose parameters can all be left out; two objects' types compared; and rarer methods.
+    private const string Implied18Types = """
+        public abstract class Sh { protected Sh() { Name = GetType().Name; } public string Name { get; } }
+        public class Ca : Sh { public int R { get; set; } }
+        public class Cb() : Sh() { public int R { get; set; } }
+        public class Cc : Sh { public Cc() : base() { } }
+        public abstract class Tn { protected Tn(int k) { Name = GetType().Name + k; V = Kind(); Is = this is Td; } public string Name { get; } public string V { get; } public bool Is { get; } protected virtual string Kind() => "base"; }
+        public class Td() : Tn(3) { protected override string Kind() => "td"; }
+        public class Te : Tn { public Te() : base(4) { } protected override string Kind() => "te"; }
+        public abstract record Rb { protected Rb() { Name = GetType().Name; } public string Name { get; } }
+        public record Rc(int A) : Rb;
+        public class BaseEx(string? m = null, int code = 7) : Exception(m ?? "dflt") { public int Code { get; } = code; }
+        public class DerEx : BaseEx { }
+        public class DerEx2() : BaseEx { }
+        public record Ro { public Ro(int a = 5) { A = a; } public int A { get; } }
+        public record Rp(int B) : Ro;
+        public class Go<T> { public Go(T? d = default, int n = 3) { N = n; } public int N { get; } }
+        public class Gp : Go<string> { }
+        public abstract class Od { public string Log = ""; protected Od(string tag = "od") { Log += tag; } }
+        public class Oe : Od { int _x = 4; public Oe(int y) { Log += _x + y; } }
+        public abstract class Page(int size = 20) { public int Size => size; } public class Grid2 : Page { } public class W(string id = "w") { public string Id { get; } = id; } public class Sw : W { } public class S3 { public int N; public S3(params int[] a) { N = a.Length + 1; } } public class S4 : S3 { }
+        public record Rx(int A = 5); public record Ry : Rx; public class Pv { private Pv() { V = 1; } public Pv(int v = 7) { V = v; } public int V; } public class Pw : Pv { }
+        public class Pt { public int X; public Pt(int x) => X = x; public override bool Equals(object? obj) { if (obj is null || GetType() != obj.GetType()) return false; return X == ((Pt)obj).X; } public override int GetHashCode() => X; } public class Pu : Pt { public Pu(int x) : base(x) { } }
+        """;
+
+    [Theory]
+    [InlineData("k1", """
+        L(new Grid2().Size + new Sw().Id + new S4().N + new Ry().A + new Pw().V + JsonSerializer.Deserialize<Sw>("{}")!.Id); L(new Ry() + "");
+        """)]
+    [InlineData("k2", """
+        L(new Pt(1).Equals(new Pt(1)) + "" + new Pt(1).Equals(new Pu(1)) + new Pu(1).Equals(new Pu(1)) + new Pt(1).Equals("a") + new Pt(1).Equals(null)); Pt p = new Pu(2); L((p.GetType() == typeof(Pu)) + "" + (p.GetType() == typeof(Pt)) + (p?.GetType() != typeof(Pu))); object x = 1; L((x.GetType() == typeof(int)) + "" + (x.GetType() == typeof(long)) + ("a".GetType() == typeof(string))); p = null; L((p?.GetType() == typeof(Pt)) + ""); Exception e = new InvalidOperationException(); L((e.GetType() == typeof(InvalidOperationException)) + "" + (e.GetType() == typeof(Exception))); object l = new List<int>(); L((l.GetType() == typeof(List<int>)) + "" + (l.GetType() == typeof(List<string>)));
+        """)]
+    [InlineData("k4", """
+        var h = new HashSet<int> { 1, 2, 3 }; h.SymmetricExceptWith(new[] { 3, 4, 4, 1, 5 }); h.Add(9); L(string.Join(",", h)); h.SymmetricExceptWith(new HashSet<int> { 9, 7, 2 }); L(string.Join(",", h)); h.SymmetricExceptWith(h); L(h.Count + ""); h.SymmetricExceptWith(new[] { 2, 2 }); L(string.Join(",", h)); var s = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "a", "b" }; s.SymmetricExceptWith(new HashSet<string> { "A", "c" }); L(string.Join(",", s));
+        """)]
+    [InlineData("k5", """
+        L(Math.DivRem(10000000000L, 3L) + "" + Math.DivRem(7u, 2u) + Math.DivRem(ulong.MaxValue, 10ul)); L(Math.DivRem(-7L, 2L, out var r) + "" + r); L(Guid.TryParse("nope", null, out var g) + "" + g + Guid.Parse("11111111-1111-1111-1111-111111111111", null));
+        """)]
+    [InlineData("a", """
+        L(new Ca().Name);
+        """)]
+    [InlineData("b", """
+        L(new Cb().Name);
+        """)]
+    [InlineData("c", """
+        L(new Cc().Name);
+        """)]
+    [InlineData("d", """
+        L(new Td().Name); L(new Td().V); L(new Td().Is + "");
+        """)]
+    [InlineData("e", """
+        L(new Te().Name); L(new Te().V);
+        """)]
+    [InlineData("f", """
+        L(new Rc(1).ToString());
+        """)]
+    [InlineData("g", """
+        L(new DerEx().Message + new DerEx().Code);
+        """)]
+    [InlineData("g2", """
+        L(new DerEx2().Message + new DerEx2().Code);
+        """)]
+    [InlineData("h", """
+        L(new Rp(1).ToString());
+        """)]
+    [InlineData("i", """
+        L(new Gp().N + "");
+        """)]
+    [InlineData("j", """
+        L(new Oe(2).Log);
+        """)]
+    public void Implied18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Implied18Types, body);
 }

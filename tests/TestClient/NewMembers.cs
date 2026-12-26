@@ -88,6 +88,20 @@ public static class HamperExtensions
     }
 }
 
+/// <summary>Setters that hand 'field' on by reference.</summary>
+public class Aged
+{
+    public string Log = "";
+    public int Age { get; set => Set(ref field, value, "Age"); }
+    public int Read { get => field; set { int.TryParse("4", out field); Interlocked.Increment(ref field); ref var place = ref field; place += value; } }
+    private void Set<T>(ref T field, T value, string name)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        Log += name + value;
+    }
+}
+
 [ClientOnly]
 public static partial class NewMembers
 {
@@ -131,6 +145,12 @@ public static partial class NewMembers
         var clean = new Clean(1) { Name = "x", Twice = 3 };
         var changed = clean with { Name = null!, Twice = 5, A = 9 };
         log.Add(changed.Name + changed.Twice + changed.A + clean.Twice);
+
+        var person = new Aged { Age = 5 };
+        person.Age = 5;
+        person.Age = 6;
+        person.Read = 10;
+        log.Add(person.Log + person.Age + person.Read);
 
         foreach (var item in new Hamper()) log.Add("" + item);
 

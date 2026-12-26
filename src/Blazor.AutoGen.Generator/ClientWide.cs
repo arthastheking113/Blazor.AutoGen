@@ -49,7 +49,7 @@ namespace Blazor.AutoGen.Generator
             const $unbox = (o, type, under, named) => { if (o == null) throw new Error("Object reference not set to an instance of an object."); if ($bv in Object(o) ? (under ? o.u === under : o[$ty] === type) : o[$ty] === type) return $bv in o ? o[$bv] : o; throw $ex("InvalidCastException", new Error("Unable to cast object of type '" + $inmost($clr(o) ?? o.constructor.name) + "' to type '" + $inmost(named ?? type) + "'.")); };
             const $oeq = (a, b) => { if (a === b || a == null || b == null) return a === b || a == null && b == null; if (typeof a === "string" || typeof b === "string") return false; if (Array.isArray(a) || Array.isArray(b)) return false; const x = $clr(a), y = $clr(b); const key = $says(a, $ek, 1); if (!x || !y || key === undefined) throw $untold("how it's compared"); if (key.eq) return key.eq($bv in a ? a[$bv] : a, b); if (x !== y || key === 0) return false; const p = key($bv in a ? a[$bv] : a), q = key($bv in b ? b[$bv] : b); return p === q || p !== p && q !== q; };
             const $oname = o => { const t = $clr($self(o)); if (!t || t[0] === "\u0001" || t.startsWith("<>f")) throw $untold("its type"); return t.split("[")[0].split(/[.+]/).pop() + (/(\[\])+$/.exec(t)?.[0] ?? ""); };
-            const $isc = (o, types, other, text, sure) => { if (o == null) return false; if (typeof o === "string") return text; const t = $clr(o); if (types.includes(t)) return true; if (sure && t) return false; if (!t || t[0] === "\u0001" || other.includes(t)) throw $untold("its type"); return false; };
+            const $isc = (o, types, other, text, sure) => { if (o == null) return false; if (typeof o === "string") return text; const t = $clr(o); if (types.includes(t)) return true; if (sure > 1 || sure && (t ? t[0] !== "\u0001" : !(o instanceof Promise || o[Symbol.iterator]))) return false; if (!t || t[0] === "\u0001" || other.includes(t)) throw $untold("its type"); return false; };
             const $isa = (o, types) => o != null && types.includes(o[$ty]);
             // (One that doesn't say its type comes from a project where nothing derives from it: it's the type it's seen as, the first.)
             const $virtual = (methods, o, ...a) => methods[o[$ty] ?? Object.keys(methods)[0]](o, ...a);
@@ -650,6 +650,7 @@ namespace Blazor.AutoGen.Generator
               after(ms) { if (ms < -1) throw $ex("ArgumentOutOfRangeException", new Error("Specified argument was out of the range of valid values. (Parameter 'millisecondsDelay')")); clearTimeout(this.live().t); if (ms >= 0 && !this.on) this.t = setTimeout(() => this.cancel(), ms); }
               live() { if (this.gone) throw $ex("ObjectDisposedException", new Error("The CancellationTokenSource has been disposed.")); return this; }
               stop() { clearTimeout(this.t); this.gone = true; }
+              $end() { this.stop(); }
               check() { if (this.on) throw $ex("OperationCanceledException", new Error("The operation was canceled.")); }
             };
             const $noToken = new $Cts();

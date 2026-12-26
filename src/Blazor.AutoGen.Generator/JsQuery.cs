@@ -137,6 +137,8 @@ namespace Blazor.AutoGen.Generator
             x is AssignmentExpressionSyntax { Right: InitializerExpressionSyntax { RawKind: (int)SyntaxKind.ObjectInitializerExpression or (int)SyntaxKind.CollectionInitializerExpression } };
 
         // Whether the nested braces may change a variable the value reads, or run something before a division by zero.
+        private static string NotSet(ExpressionSyntax x) => x is AssignmentExpressionSyntax { Left: ImplicitElementAccessSyntax } ? "an element can't be set in this initializer; set it after making the object" : "only 'Property = value' is supported in an object initializer";
+
         private bool Touched(ExpressionSyntax later, InitializerExpressionSyntax initializer)
         {
             var braces = initializer.Expressions.Where(IsBraces).ToList();
@@ -144,6 +146,7 @@ namespace Blazor.AutoGen.Generator
                 || n is PostfixUnaryExpressionSyntax { RawKind: not (int)SyntaxKind.SuppressNullableWarningExpression } || n.IsKind(SyntaxKind.PreIncrementExpression) || n.IsKind(SyntaxKind.PreDecrementExpression);
             if (!braces.Any(b => b.DescendantNodes().Any(Changes))) return false;
             if (later.DescendantNodesAndSelf().OfType<BinaryExpressionSyntax>().Any(b => b.Kind() is SyntaxKind.DivideExpression or SyntaxKind.ModuloExpression && !_model.GetConstantValue(b.Right, _ct).HasValue)) return true;
+            if (braces.SelectMany(b => b.DescendantNodes().OfType<SingleVariableDesignationSyntax>()).Any(d => later.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(n => n.Identifier.ValueText == d.Identifier.ValueText))) return true;
             var read = later.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Select(n => _model.GetSymbolInfo(n, _ct).Symbol).Where(s => s is ILocalSymbol or IParameterSymbol).Select(s => s!).ToList();
             if (read.Count == 0) return false;
             // (Written in the braces, or by a function they may call.)
@@ -185,7 +188,7 @@ namespace Blazor.AutoGen.Generator
                 foreach (var x in braces.Expressions)
                     if (IsBraces(x)) Fill(target, (AssignmentExpressionSyntax)x, steps);
                     else if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax } a) Put(target, a, steps);
-                    else Error(x, "only 'Property = value' is supported in an object initializer");
+                    else Error(x, NotSet(x));
                 return;
             }
             foreach (var x in braces.Expressions)

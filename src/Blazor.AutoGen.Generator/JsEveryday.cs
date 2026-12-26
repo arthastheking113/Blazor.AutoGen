@@ -94,6 +94,7 @@ namespace Blazor.AutoGen.Generator
             ["string.Normalize(System.Text.NormalizationForm)"] = "$self({this}).normalize({ 1: \"NFC\", 2: \"NFD\", 5: \"NFKC\", 6: \"NFKD\" }[{0}])",
             ["string.IsNormalized()"] = "(($s) => $s.normalize() === $s)($self({this}))",
             ["System.Guid.Parse(string)"] = "$guidParse({0})",
+            ["System.Guid.Parse(string, System.IFormatProvider)"] = "$guidParse({0})",
             ["System.Guid.ToString(string)"] = "$guidText({this}, {0})",
             ["System.Guid.CompareTo(System.Guid)"] = "Math.sign($ordinal({this}, {0}))",
             ["string.Insert(int, string)"] = "$strInsert({this}, {0}, {1})",
@@ -275,8 +276,8 @@ namespace Blazor.AutoGen.Generator
                 case "System.Array.Clear(System.Array)": case "System.Array.Clear(System.Array, int, int)":
                     return ArgumentSyntaxFor(operation, 0) is { } cleared && _model.GetTypeInfo(cleared, _ct).Type is IArrayTypeSymbol { Rank: 1 } emptied
                         ? "$clearArray(" + Expr(cleared) + ", () => (" + Default(emptied.ElementType, inv) + ")" + (d.Parameters.Length == 3 ? ", " + Arg(1) + ", " + Arg(2) : "") + ")" : null;
-                case "System.Guid.TryParse(string, System.Guid)":
-                    return "(($g) => { " + (OutTarget(ArgumentSyntaxFor(operation, 1), inv) is { Length: > 0 } guid ? "(" + guid.Substring(2) + ")($g ?? \"00000000-0000-0000-0000-000000000000\"); " : "") + "return $g != null; })($guidRead(" + Arg(0) + "))";
+                case "System.Guid.TryParse(string, System.Guid)": case "System.Guid.TryParse(string, System.IFormatProvider, System.Guid)":
+                    return "(($g) => { " + (OutTarget(ArgumentSyntaxFor(operation, d.Parameters.Length - 1), inv) is { Length: > 0 } guid ? "(" + guid.Substring(2) + ")($g ?? \"00000000-0000-0000-0000-000000000000\"); " : "") + "return $g != null; })($guidRead(" + Arg(0) + "))";
                 case "System.Text.StringBuilder.AppendFormat(string, object)": case "System.Text.StringBuilder.AppendFormat(string, object, object)": case "System.Text.StringBuilder.AppendFormat(string, object, object, object)":
                 case "System.Text.StringBuilder.AppendFormat(string, object[])": case "System.Text.StringBuilder.AppendFormat(string, System.ReadOnlySpan<object>)":
                 case "System.Text.StringBuilder.AppendFormat(System.IFormatProvider, string, object)": case "System.Text.StringBuilder.AppendFormat(System.IFormatProvider, string, object, object)":
@@ -465,6 +466,8 @@ namespace Blazor.AutoGen.Generator
             if (type is INamedTypeSymbol app && IsAppCode(app) && (IsDto(app) || app.TypeKind == TypeKind.Interface))
             {
                 var types = Tagged(app).Where(t => !t.IsAbstract).ToList();
+                // (Other projects derive from it too: the object says.)
+                if (_recording && app is { TypeKind: TypeKind.Class, IsSealed: false }) return "(($o) => $o[$ty] ? $oname($o) : " + Str(app.MetadataName) + ")($self(" + Object() + "))";
                 if (app.TypeKind != TypeKind.Interface && !IsTagged(app)) NoteKinds(app, types);
                 if (app.TypeKind != TypeKind.Interface && !IsTagged(app)) return "($self(" + Object() + "), " + Str(app.MetadataName) + ")";
                 NoteKinds(app, types);
@@ -472,6 +475,37 @@ namespace Blazor.AutoGen.Generator
             }
             else if (type is INamedTypeSymbol { IsValueType: true, IsTupleType: false } v) return "(" + Object() + ", " + Str(v.MetadataName) + ")";
             return Error(node, $"a JavaScript value doesn't say which .NET type it is, and '{type.ToDisplayString()}' can be of several");
+        }
+
+        // a.GetType() == b.GetType(), x?.GetType() != typeof(Money): by the names their objects say. Null when one isn't known by name.
+        private string? SameType(BinaryExpressionSyntax b)
+        {
+            if (b.Kind() is not (SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression) || TypeKey(UnwrapParens(b.Left)) is not { } left || TypeKey(UnwrapParens(b.Right)) is not { } right || left.Thrown != right.Thrown) return null;
+            return "(" + left.Code() + (b.IsKind(SyntaxKind.EqualsExpression) ? " === " : " !== ") + right.Code() + ")";
+        }
+
+        // (Thrown: an exception, which says its name in its own way; null for a type's own name.)
+        private (Func<string> Code, bool Thrown)? TypeKey(ExpressionSyntax e)
+        {
+            if (e is TypeOfExpressionSyntax of) return _model.GetTypeInfo(of.Type, _ct).Type is { } written && Closed(written) is INamedTypeSymbol { IsAnonymousType: false, IsUnboundGenericType: false } n && !Open(n) && !(IsException(n) && n.IsGenericType) ? (() => Str(IsException(n) ? ShortName(MetadataName(n)) : HeldAs(n)), IsException(n)) : null;
+            var perhaps = e as ConditionalAccessExpressionSyntax;
+            if ((perhaps?.WhenNotNull ?? e) is not InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } asked || _model.GetSymbolInfo(asked, _ct).Symbol is not IMethodSymbol { Name: "GetType", IsStatic: false } get || !(get.ContainingType.SpecialType == SpecialType.System_Object || IsException(get.ContainingType))) return null;
+            var value = perhaps is not null ? asked.Expression is MemberBindingExpressionSyntax ? perhaps.Expression : null : (asked.Expression as MemberAccessExpressionSyntax)?.Expression;
+            if (value is null && (perhaps is not null || asked.Expression is not SimpleNameSyntax || _self is null)) return null;
+            if ((value is null ? asked.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } here ? _model.GetDeclaredSymbol(here, _ct) : null : _model.GetTypeInfo(value, _ct).Type) is not { } given || IsNullable(given)) return null;
+            var type = Closed(given).WithNullableAnnotation(NullableAnnotation.None);
+            string? key = null;
+            if (IsObject(type)) key = "(($t) => { if (!$t || $t[0] === \"\\u0001\" || $t.startsWith(\"<>f\")) throw $untold(\"its type\"); return $t; })($clr($o))";
+            else if (IsException(type)) key = type is INamedTypeSymbol { IsGenericType: true } ? null : "$xt($o)";
+            else if (type is INamedTypeSymbol { IsAnonymousType: false } app && IsAppCode(app) && (IsDto(app) || app.TypeKind == TypeKind.Interface))
+            {
+                var types = Tagged(app).Where(t => !t.IsAbstract).ToList();
+                NoteKinds(app, types);
+                if (app.TypeKind != TypeKind.Interface && !IsTagged(app) && !_recording) key = Str(Tag(app));
+                else if (types.All(IsTagged) || _recording) key = "($o[$ty] ?? " + (app.TypeKind == TypeKind.Interface ? "$throw($untold(\"its type\"))" : Str(Tag(app))) + ")";
+            }
+            else if (type is INamedTypeSymbol { IsValueType: true } or { SpecialType: SpecialType.System_String }) key = Str(HeldAs(type));
+            return key is null ? null : (() => "(($o) => " + (perhaps is null ? "" : "$o == null ? null : ") + key + ")(" + (value is null ? _self : perhaps is null ? "$self(" + Expr(value) + ")" : Expr(value)) + ")", IsException(type));
         }
 
         // The order a type of the app's gives itself (IComparable<T>), as .NET's default comparer asks for it; null when it has none.

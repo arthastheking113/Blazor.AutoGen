@@ -25,7 +25,7 @@ namespace Blazor.AutoGen.Generator
 
         private bool NoteKinds(INamedTypeSymbol family, IEnumerable<INamedTypeSymbol> known, string member = "")
         {
-            if (family.IsSealed || family.IsValueType || family.TypeKind is not (TypeKind.Class or TypeKind.Interface) || !IsAppCode(family) && !IsException(family)) return true;
+            if (family.IsSealed || family.IsValueType || family.TypeKind is not (TypeKind.Class or TypeKind.Interface) || !IsAppCode(family) && !IsException(family) && !OfFramework(family)) return true;
             _kinds.Add(Tag((INamedTypeSymbol)Closed(family)) + "\t" + member + "\t" + string.Join("\t", known.Where(t => !t.IsAbstract).Select(Tag).Distinct().OrderBy(t => t, StringComparer.Ordinal)));
             return true;
         }

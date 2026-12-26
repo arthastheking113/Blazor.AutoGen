@@ -1063,6 +1063,12 @@ namespace Blazor.AutoGen.Generator
             "  $notNull(o, \"other\");\n" +
             "  if (how === 0) { for (const x of $chars(o)) d.put(x, undefined, 2); return; }\n" +
             "  if (how === 1) { if (o === d) d.clear(); else for (const x of $chars(o)) d.del(x); return; }\n" +
+            "  if (how === 3) {\n" +
+            "    if (o === d) return d.clear();\n" +
+            "    if (o instanceof $Hash && o.ci === d.ci) { for (const x of $chars(o)) d.del(x) || d.put(x, undefined, 2); return; }\n" +
+            "    const add = new Set(), end = new Set(); for (const x of $chars(o)) { const i = d.at(x); if (i !== undefined) add.has(i) || end.add(i); else { d.put(x, undefined, 2); add.add(d.at(x)); } }\n" +
+            "    for (const i of [...end].sort((a, b) => a - b)) d.del(d.k[i]); return;\n" +
+            "  }\n" +
             "  if (!d.length || o === d) return;\n" +
             "  if ((Array.isArray(o) || o instanceof $Hash) && !o.length) { d.clear(); return; }\n" +
             "  const keep = new Set(); for (const x of $chars(o)) { const i = d.at(x); if (i !== undefined) keep.add(i); }\n" +

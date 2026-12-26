@@ -20,7 +20,7 @@ All notable changes to this project are documented here. The format follows
   - **Records, structs, tuples and anonymous types** compared by value, as keys and as text; deconstruction; enums' names.
   - **Your data types' own code**: fields, private ones too, primary constructors' parameters, computed properties, methods, indexers, generic types'
     and generic methods too, operators, overrides, `ToString`, `Deconstruct`, `IComparable<T>`; type tests and casts between classes that
-    derive from one another, `OfType<T>`, `GetType().Name`.
+    derive from one another, `OfType<T>`, `GetType().Name`, `GetType()` compared.
   - **All of this for other projects' data types too**, and structs and tuples as the `T` of your generic types.
   - **`static readonly` fields** and `static T X { get; } = ...`, static computed properties and nested types in a `[ClientOnly]` class.
   - **Your own exceptions**, with what they add (`catch (OrderException e) when (e.Code == 5)`).

@@ -32,6 +32,7 @@ namespace Blazor.AutoGen.Generator
             if (e is ElementAccessExpressionSyntax element && ElementAccess(element, write: true, byRef: true) is { } written && written.EndsWith(").v", StringComparison.Ordinal))
                 // (.NET takes an array element's address, and so checks the index, before the call.)
                 return written.StartsWith("$ref(", StringComparison.Ordinal) ? "($r => ($r.v, $r))(" + written.Substring(0, written.Length - 2) + ")" : written.Substring(0, written.Length - 2);
+            if (e is { RawKind: FieldExpression } && FieldKeyword(e) is var backing) return _self is { } mine && backing.StartsWith(mine, StringComparison.Ordinal) ? "(($h) => (" + Accessors("$h" + backing.Substring(mine.Length)) + "))(" + mine + ")" : backing;
             var symbol = e switch
             {
                 DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax declared } => _model.GetDeclaredSymbol(declared, _ct),

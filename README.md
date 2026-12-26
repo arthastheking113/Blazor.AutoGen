@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,956 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,987 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1692,7 +1692,7 @@ Where that can't reach:
   throws keeps its own message); one that reaches
   `BlazorAutoGen.onError` or the console is the browser's own `TypeError`.
 * **The arguments of a call on null, or of a write outside an array.** `order!.Add(Next())` on a null `order` throws before `Next()` runs,
-  and .NET after it. `(a[9], b) = (F(), G())` runs `F` and `G` before it throws, and .NET throws first. The exception is the same.
+  and .NET after it. `(a[9], b) = (F(), G())` runs `F` and `G` before it throws, and .NET throws first; `(a[0], a[9]) = (1, 2)` sets `a[0]` before it throws. The exception is the same.
 * **An exception filter (`when`) around an inner `finally`.** .NET runs the filter first; here the `finally` has run by then.
 * **A number or date changed by its own call's argument, through a lambda or a method.** `n.CompareTo(next())`, where `next` changes `n`, compares
   the old `n`; .NET the new one. (`n.CompareTo(n++)` is a build error.)
@@ -1785,7 +1785,7 @@ Of .NET's own members, these work:
 * **`Uri` and `UriBuilder`**, for the web's addresses and files' (`C:\a.txt`, as on Windows); not `GetComponents`, `Compare` or `IsWellFormedUriString`.
 * **Streams in memory:** `MemoryStream`, `StreamReader` and `StreamWriter` (UTF-8), `StringReader` and `StringWriter`.
 * **Values held as `object`:** `o is int n`, `o is IFormattable f` (`IComparable`, `IDisposable`, `IEnumerable` and .NET's other interfaces, `f.ToString("N2", culture)`,
-  `c.CompareTo(other)`), `switch` on types, unboxing, `o.Equals(5)`, `ToString`, `GetType().Name`, `OfType<int>()`. A boxed `5`, `5L`
+  `c.CompareTo(other)`), `switch` on types, unboxing, `o.Equals(5)`, `ToString`, `GetType().Name`, `o.GetType() == typeof(int)`, `OfType<int>()`. A boxed `5`, `5L`
   and `5.0` are different values, as in .NET. A `List`, an array, a `HashSet`, a `Dictionary` or an anonymous object held as `object` says what it is too
   (a payload of `Dictionary<string, object>`, `o is List<object>`); one that became `object` as an interface (`IEnumerable<int>`) can be sent, but its text,
   its type's name or a type test of it throws.
@@ -1808,7 +1808,7 @@ Of .NET's own members, these work:
 and never in its JSON), computed properties (`Total => Qty * Price`), methods, indexers, operators and conversions, virtual and interface calls
 (properties and default methods too), `ToString`, `Deconstruct`, and the order of an `IComparable<T>`. Generic ones (`Cache<T>`,
 `Result<T>.Map<U>(...)`) are written out for each set of types they're used with, structs and tuples too. An object of a class that derives from another, or that another derives from, knows its
-type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfType<Circle>()`, `shape.GetType().Name` and overrides work, and a `List<IShape>` or `HashSet<IShape>` finds each by its own `Equals`. Types of another
+type here, so `shape is Circle c`, `(Circle)shape`, `case Circle:`, `shapes.OfType<Circle>()`, `shape.GetType().Name`, `a.GetType() == b.GetType()` and overrides work, and a `List<IShape>` or `HashSet<IShape>` finds each by its own `Equals`. Types of another
 project work the same, its internal and private members included: that project's DLL carries its data types' code for this (see below), unless
 integers there throw when they overflow (`<CheckForOverflowUnderflow>`). Build that project with the same version of Blazor.AutoGen:
 what an older one recorded is used where it still means the same, and is a build error where it doesn't. Its code is read with your
@@ -1859,7 +1859,7 @@ compiles runs:
   folders, as .NET has it in the browser and on Linux: `C:\a\b.txt` is one name.
 * **Which empty array it is:** `==` on arrays, or on records that hold one, takes every empty array for the same, as .NET does for `[]`,
   `Array.Empty<T>()` and an empty query's `ToArray()`; in .NET a `new T[0]` or an empty `List<T>`'s `ToArray()` is another.
-* **Statements and types:** a `goto` to a label within a `switch` section, the name of an anonymous type, an array used as an array of its base
+* **Statements and types:** a class that derives from .NET's `List<T>`, `Dictionary<TKey, TValue>` or another collection (keep one in a field), a `goto` to a label within a `switch` section, the name of an anonymous type, an array used as an array of its base
   type or as an `Array`.
 * **Data types** whose property hides another (`new`), or that have two properties of one JSON
   name ignoring case (`URL` and `Url`); and in JSON: a `JsonConverterFactory`, `[JsonExtensionData]`, `[JsonNumberHandling]` and the like, and

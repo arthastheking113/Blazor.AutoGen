@@ -58,7 +58,7 @@ public sealed class ClientOnlyAuditTests
     [InlineData("with these parameters (another form of it does)", "public static int M() => System.Text.Encoding.UTF8.GetBytes(\"abc\", 0, 1).Length;")]
     [InlineData("holds more than", "public class Rc<T> { public T? V { get; set; } public Rc<Rc<T>>? X { get; set; } } public static async Task M() { await Http.GetJson<Rc<int>>(\"u\"); }")]
     [InlineData("[JsonRequired] and no setter", "public class Rq { [JsonConstructor] public Rq(string a) { A = a; } [JsonRequired] public string A { get; } } public static async Task M() { await Http.GetJson<Rq>(\"u\"); }")]
-    [InlineData("test what an object is with 'is'", "public class Tq; public static bool M(Tq a, Tq b) => a.GetType() == b.GetType();")]
+    [InlineData("test what an object is with 'is'", "public static bool M(Type a, Type b) => a == b;")]
     [InlineData("different dimensions", "public static void M(int[,] a, int[] b) { Array.Copy(a, b, 1); }")]
     public void Refused(string reason, string members)
     {
@@ -901,6 +901,10 @@ public sealed class ClientOnlyAuditTests
     [InlineData("public static string X(double d) => d.ToString(\"D\");", "is for integers")]
     [InlineData("public static string X(int d) => d.ToString(\"C\");", "doesn't say its currency")]
     [InlineData("public static bool X(string s) => double.TryParse(s, System.Globalization.NumberStyles.AllowExponent, System.Globalization.CultureInfo.InvariantCulture, out var d);", "reads the style its own TryParse")]
+    [InlineData("private class Cart : List<int> { } public static int X() => new Cart().Count;", "'Cart' derives from .NET's 'List<int>', which isn't supported; keep one in a field instead")]
+    [InlineData("private class H { public int[] C { get; } = new int[3]; } public static int X() => new H { C = { [1] = 5 } }.C[1];", "set it after making the object")]
+    [InlineData("public static bool X() { Type t = typeof(int); return true; }", "compare it (x.GetType() == typeof(T)) or use its name: typeof(T).Name")]
+    [InlineData("private class En { int _i = -1; readonly int[] _d = { 1 }; public En GetEnumerator() => this; public bool MoveNext() => ++_i < 1; public ref int Current => ref _d[_i]; } public static void X() { foreach (ref var v in new En()) v++; }", "goes through a span here")]
     public void An_unsupported_member_is_one_clear_error(string code, string message)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "[ClientOnly] public static partial class Ui { " + code + " }", ProjectKind.BlazorWasm), out _, out var diagnostics);

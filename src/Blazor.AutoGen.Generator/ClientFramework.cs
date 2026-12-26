@@ -91,7 +91,15 @@ namespace Blazor.AutoGen.Generator
                             private readonly List<(TElement Element, TPriority Priority)> _of;
                             internal UnorderedItemsCollection(List<(TElement Element, TPriority Priority)> of) { _of = of; }
                             public int Count => _of.Count;
-                            public IEnumerator<(TElement Element, TPriority Priority)> GetEnumerator() { foreach (var x in _of) yield return x; }
+                            public IEnumerator<(TElement Element, TPriority Priority)> GetEnumerator()
+                            {
+                                using var of = _of.GetEnumerator();
+                                while (true)
+                                {
+                                    try { if (!of.MoveNext()) yield break; } catch (InvalidOperationException) { throw new InvalidOperationException("Collection was modified after the enumerator was instantiated."); }
+                                    yield return of.Current;
+                                }
+                            }
                             IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
                         }
                         public void EnqueueRange(IEnumerable<(TElement Element, TPriority Priority)> items)

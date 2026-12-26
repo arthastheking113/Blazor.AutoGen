@@ -245,7 +245,7 @@ namespace Blazor.AutoGen.Generator
                 return OwnMethod(m, node) is { } there ? "(($e, ...$x) => " + there + "($e(), ...$x))(" + string.Join(", ", new[] { Place(place) }.Concat(args)) + ")" : "undefined";
             var all = new[] { target }.Concat(args);
             // base.M() is the base's own, whatever the object is.
-            var atBase = node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } };
+            var atBase = node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } } or MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } or ElementAccessExpressionSyntax { Expression: BaseExpressionSyntax };
             // (A converter of JSON is just the one its attribute names, see JsonConverting: not another one of the same T.)
             if (m.IsAbstract && ClientSources.ProjectOf(node.SyntaxTree) == ClientFramework.Project && node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: var by } }
                 && _model.GetTypeInfo(by, _ct).Type is ITypeParameterSymbol { ConstraintTypes.Length: > 0 } just && Closed(just) is INamedTypeSymbol exact && Override(exact, Closed(m).ConstructedFrom) is { } known)
@@ -360,7 +360,7 @@ namespace Blazor.AutoGen.Generator
             if (e is ElementAccessExpressionSyntax ea && _model.GetTypeInfo(ea.Expression, _ct).Type is var many && (many is IArrayTypeSymbol || IsSpan(many) && many!.Name == "Span")) return true;
             return _model.GetSymbolInfo(e, _ct).Symbol switch
             {
-                ILocalSymbol { IsUsing: false } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
+                ILocalSymbol { IsUsing: false, RefKind: RefKind.None or RefKind.Ref } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
                 IFieldSymbol { IsReadOnly: true } fixedField when !(e.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is { } made && SymbolEqualityComparer.Default.Equals(_model.GetDeclaredSymbol(made, _ct)?.ContainingType, fixedField.ContainingType)) => false,
                 IFieldSymbol f => e is not MemberAccessExpressionSyntax ma || f.ContainingType.IsReferenceType || IsPlace(ma.Expression),
                 _ => false,
@@ -449,7 +449,14 @@ namespace Blazor.AutoGen.Generator
         // is an IEnumerator<T> has the methods $En has. False, reported, when one can't be translated.
         private bool DefineEnumeration(INamedTypeSymbol type, Writer w, SyntaxNode node)
         {
-            if (!CanOwn || type.IsValueType || Source(type).Length == 0) return true;
+            if (!CanOwn || type.IsValueType) return true;
+            if (Source(type).Length == 0)
+            {
+                // (Its project's code says how it ends and what it goes through.)
+                if (!IsAppCode(type) || _recording || SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, _compilation.Assembly) || !type.AllInterfaces.Any(i => i.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable" or "System.Collections.IEnumerable" or "System.Collections.IEnumerator")) return true;
+                Error(node, $"'{type.ToDisplayString()}' " + Elsewhere + ", which didn't record its code for the browser");
+                return false;
+            }
             if (Enumerates(type) is { } get)
             {
                 if (Iterated(get, "this", node) is not { } iterated) return false;
@@ -502,7 +509,7 @@ namespace Blazor.AutoGen.Generator
             if (move is null || current is null) { Error(node, $"'{type.Name}' needs a public MoveNext and Current to be enumerated here"); return null; }
             if (OwnMethod(move, node) is not { } moves) return null;
             var read = IsData(current) || Getter(current) ? "$e => $e" + Access(current) : Computed(current, node);
-            return read is null ? null : (moves, "(" + read + ")");
+            return read is null ? null : (moves, ByReference(current) ? "($e => (" + read + ")($e).v)" : "(" + read + ")");
         }
 
         // The GetEnumerator a foreach over a class of the app's runs; null when it has none.
@@ -770,7 +777,7 @@ namespace Blazor.AutoGen.Generator
         // Whether an object of this type says which it is: a class (or record) that derives from another, that another derives
         // from, or that implements an interface of the app's. Others are only ever what their static type says.
         private bool IsTagged(INamedTypeSymbol t) => (t.TypeKind == TypeKind.Class || t.TypeKind == TypeKind.Struct && !IsTuple(t)) && !t.IsAnonymousType && IsDto(t)
-            && (_varied.ContainsKey(Tag(t)) || t.IsValueType ? _varied.ContainsKey(Tag(t)) || TestedFor(t) || t.AllInterfaces.Any(IsAppCode) : TestedFor(t) || DtoBase(t) is not null || t.AllInterfaces.Any(IsAppCode) || Below(t, _ => true));
+            && (_varied.ContainsKey(Tag(t)) || t.IsValueType ? _varied.ContainsKey(Tag(t)) || TestedFor(t) || t.AllInterfaces.Any(IsAppCode) : TestedFor(t) || t.AllInterfaces.Any(i => i.Arity == 0 && OfFramework(i)) || DtoBase(t) is not null || t.AllInterfaces.Any(IsAppCode) || Below(t, _ => true));
 
         private string AsTagged(INamedTypeSymbol t, string code)
         {
@@ -883,28 +890,43 @@ namespace Blazor.AutoGen.Generator
         private static bool OfFramework(ITypeSymbol t) => t is INamedTypeSymbol n && !IsAppCode(n) && !Gathers(n) && (n.SpecialType is SpecialType.System_Enum or SpecialType.System_ValueType || n.TypeKind == TypeKind.Interface
             && n.ContainingNamespace.ToDisplayString() is "System" or "System.Collections" or "System.Numerics" && n.Name is not ("IServiceProvider" or "IObservable" or "IObserver" or "IProgress" or "IAsyncResult"));
 
-        // Whether a value is one: its own type says so, or, held as object, the type it names, asked here of all those there are.
+        // Whether a value is one: its own type says so, or it's asked which of those that are it is.
         private string FrameworkTest(string code, ITypeSymbol? input, INamedTypeSymbol to)
         {
-            bool Fits(ITypeSymbol t) => _compilation.ClassifyConversion(t, to) is { IsImplicit: true, IsUserDefined: false } or { IsBoxing: true };
-            if (input is not null && !Untyped(input)) return Fits(Underlying(input)!) ? "(" + code + ") != null" : "(" + code + ", false)";
+            if (input is not null && !Untyped(input) && (Fits(Underlying(input)!, to) || input.IsValueType || input.IsSealed)) return Fits(Underlying(input)!, to) ? "(" + code + ") != null" : "(" + code + ", false)";
+            var names = BoxedTypes.Select(n => _compilation.GetTypeByMetadataName(n)).OfType<INamedTypeSymbol>().Where(t => Fits(t, to)).Select(t => t.ToDisplayString(ClrNames)).Concat(Fitting(to).Select(b => b.Key)).Distinct().ToList();
+            if (input is not null && !IsObject(input) && input.TypeKind != TypeKind.Interface) names.RemoveAll(BoxedTypes.Contains); // (a Shape is no int)
+            var enums = _compilation.GetSpecialType(SpecialType.System_Enum) is var all && (Fits(all, to) || SymbolEqualityComparer.Default.Equals(all, to));
+            var tuples = to.TypeArguments.Length == 0 && _compilation.GetTypeByMetadataName("System.ValueTuple`2") is { } two && Fits(two, to);
+            var ends = to.ToDisplayString() switch { "System.IDisposable" => "$end", "System.IAsyncDisposable" => "$endAsync", _ => null };
+            return "(($o) => $o != null && (" + (enums ? "($bv in Object($o) && $o.u !== $o[$ty]) || " : "") + (tuples ? "$clr($o)?.startsWith(\"System.ValueTuple`\") || " : "") + (ends is null ? "" : "$o." + ends + " !== void 0 || ")
+                + "$isc($o, [" + string.Join(", ", names.Select(Str)) + "], [], " + (Fits(_compilation.GetSpecialType(SpecialType.System_String), to) ? "true" : "false") + ", " + (ends is not null || to.SpecialType == SpecialType.System_Collections_IEnumerable ? "1" : "2") + ")))(" + code + ")";
+        }
+
+        private bool Fits(ITypeSymbol t, INamedTypeSymbol to) => _compilation.ClassifyConversion(Genuine(t), to) is { IsImplicit: true, IsUserDefined: false } or { IsBoxing: true };
+
+        // .NET's own type for one that's written again here, which may not say all that .NET's is.
+        private ITypeSymbol Genuine(ITypeSymbol t) => t is INamedTypeSymbol { IsTupleType: false } again && WrittenAgain(again) && _compilation.SourceModule.ReferencedAssemblySymbols.Select(a => a.GetTypeByMetadataName(FullMetadataName(again.OriginalDefinition))).FirstOrDefault(x => x is not null) is { } real
+            ? real.Arity == 0 ? real : real.Construct(again.TypeArguments.ToArray()) : t;
+
+        // The types that are one of .NET's interfaces, by the names their objects say: the app's, whatever they're seen as, and what's held as object.
+        private Dictionary<string, ITypeSymbol> Fitting(INamedTypeSymbol to)
+        {
             AskHeld();
-            var own = _boxed.Where(b => b.Value is not INamedTypeSymbol { TypeKind: TypeKind.Enum }).ToList();
-            var names = BoxedTypes.Select(n => _compilation.GetTypeByMetadataName(n)).OfType<INamedTypeSymbol>().Where(Fits).Select(t => t.ToDisplayString(ClrNames)).Concat(own.Where(b => Fits(b.Value)).Select(b => b.Key)).Distinct();
-            var enums = _compilation.GetSpecialType(SpecialType.System_Enum) is var all && (Fits(all) || SymbolEqualityComparer.Default.Equals(all, to));
-            var tuples = to.TypeArguments.Length == 0 && _compilation.GetTypeByMetadataName("System.ValueTuple`2") is { } two && Fits(two);
-            var others = own.Where(b => Gathers(b.Value) && !Fits(b.Value)).Select(b => b.Key);
-            return "(($o) => $o != null && (" + (enums ? "($bv in Object($o) && $o.u !== $o[$ty]) || " : "") + (tuples ? "$clr($o)?.startsWith(\"System.ValueTuple`\") || " : "")
-                + "$isc($o, [" + string.Join(", ", names.Select(Str)) + "], [], " + (Fits(_compilation.GetSpecialType(SpecialType.System_String)) ? "true" : "false") + (to.Name is "IEnumerable" or "IFormattable" or "IComparable" or "IConvertible" or "IDisposable" or "Enum" or "ValueType" or "IEquatable" ? ", true" : "") + ")))(" + code + ")";
+            var found = _boxed.Where(b => b.Value is not INamedTypeSymbol { TypeKind: TypeKind.Enum } && Fits(b.Value, to)).ToDictionary(b => b.Key, b => b.Value, StringComparer.Ordinal);
+            if (to.TypeKind != TypeKind.Interface) return found;
+            var types = Tagged(to).Concat(AppTypes().Where(t => WrittenAgain(t) && !Open(t) && Fits(t, to))).Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && !t.IsAbstract && !Open(t)).ToList();
+            NoteKinds(to, types);
+            foreach (var t in types) { found[Tag(t)] = t; if (IsException(t)) found[ShortName(MetadataName(t))] = t; }
+            return found;
         }
 
         // A value known only as an object, seen as a plain IEnumerable: each of its items as object, by the collection's own type.
         private string PlainOf(string code, ITypeSymbol to)
         {
             if (to.SpecialType != SpecialType.System_Collections_IEnumerable) return code;
-            AskHeld();
             var node = _model.SyntaxTree.GetRoot(_ct);
-            var ways = _boxed.Where(b => Gathers(b.Value) && b.Value is not INamedTypeSymbol { IsAnonymousType: true }).OrderBy(b => b.Key, StringComparer.Ordinal).ToList()
+            var ways = Fitting((INamedTypeSymbol)to).Where(b => ItemsOf(b.Value) is not null).OrderBy(b => b.Key, StringComparer.Ordinal).ToList()
                 .Select(b => (b.Key, Item: Closed(ItemsOf(b.Value)!), b.Value)).Where(b => Held(b.Item, _compilation.ObjectType))
                 .Select(b => Str(b.Key) + ": $c => $qSelect(" + Sequenced(b.Value, "$c", node) + ", $v => " + Box("$v", b.Item) + ")").ToList();
             return "(($o) => typeof $o === \"string\" ? $qSelect($chars($o), $v => " + Box("$v", _compilation.GetSpecialType(SpecialType.System_Char)) + ")" + (ways.Count == 0 ? "" : " : $o != null && Object.hasOwn($o, $ty) ? ({ " + string.Join(", ", ways) + " }[$o[$ty]] ?? ($c => $c))($o)") + " : $o)(" + code + ")";

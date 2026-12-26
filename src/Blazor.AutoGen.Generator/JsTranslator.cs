@@ -328,7 +328,7 @@ namespace Blazor.AutoGen.Generator
                 return;
             }
             var of = g.Ancestors().OfType<SwitchStatementSyntax>().First();
-            if (_patterned.Contains(of)) { Error(g, "'goto case' in a switch with patterns isn't supported; call a local function from both cases"); return; }
+            if (_patterned.Contains(of)) { Error(g, (g.Expression is null ? "'goto default'" : "'goto case'") + " in a switch with patterns isn't supported; call a local function from both cases"); return; }
             w.Line("{ " + LabelOf(of) + "v = " + (g.Expression is { } to ? Expr(to) : "{}") + "; continue " + LabelOf(of) + "s; }");
         }
 
@@ -480,6 +480,7 @@ namespace Blazor.AutoGen.Generator
                         w.Line("}");
                         break;
                     }
+                    if (local is { RefKind: RefKind.Ref }) { Error(fe, "'foreach (ref ...)' goes through a span here; go through an enumerator of your own with while (e.MoveNext()) and ref var x = ref e.Current"); break; }
                     if (local is { RefKind: not RefKind.None }) _plainRefs.Add(local); // (read only: the item itself)
                     // foreach (Derived d in bases) casts each item, checking its type.
                     var info = _model.GetForEachStatementInfo(fe);
@@ -1244,7 +1245,7 @@ namespace Blazor.AutoGen.Generator
                     {
                         _guard = true;
                         var given = Arguments(asked.Arguments, eb.ArgumentList);
-                        if (OwnCall(reads, mine, given, eb) is { } read) return read;
+                        if (OwnCall(reads, mine, given, eb) is { } read) return ByReference(indexed) ? "(" + read + ")?.v" : read;
                         return OwnMethod(reads, eb) is { } get ? get + "(" + string.Join(", ", new[] { mine }.Concat(given)) + ")" : "undefined";
                     }
                     if (eb.ArgumentList.Arguments.Count != 1 || _bindingType is null || !IsListLike(_bindingType))
@@ -1323,7 +1324,7 @@ namespace Blazor.AutoGen.Generator
                 case AnonymousMethodExpressionSyntax method:
                     return Lambda(method);
                 case TypeOfExpressionSyntax:
-                    return Error(e, "'typeof' needs .NET types, which don't exist in JavaScript");
+                    return Error(e, "a Type is no value in the browser; compare it (x.GetType() == typeof(T)) or use its name: typeof(T).Name");
                 case DeclarationExpressionSyntax:
                     return Error(e, "out variables are supported in int.TryParse and double.TryParse only");
                 case RangeExpressionSyntax span:
@@ -1670,7 +1671,7 @@ namespace Blazor.AutoGen.Generator
             "System.Collections.Generic.CollectionExtensions.AsReadOnly" => "write new ReadOnlyDictionary<TKey, TValue>(dictionary), or give it as an IReadOnlyDictionary<TKey, TValue>",
             "object.GetType" or "System.Exception.GetType" => "of a type, x.GetType().Name works, and 'is' tests which it is",
             "System.Text.Json.JsonDocument.Parse" or "System.Text.Json.Nodes.JsonNode.Parse" => "write a class with the properties you read, and JsonSerializer.Deserialize<T>(text)",
-            "System.Collections.Generic.HashSet<T>.TryGetValue" or "System.Collections.Generic.HashSet<T>.SymmetricExceptWith" => "a SortedSet<T> has it",
+            "System.Collections.Generic.HashSet<T>.TryGetValue" => "a SortedSet<T> has it",
             "string.GetHashCode" => "write StringComparer.OrdinalIgnoreCase.GetHashCode(text), or text.GetHashCode()",
             "System.HashCode.Add" or "System.HashCode.ToHashCode" => OneHash,
             "System.Array.GetValue" => "with one index it works; for more, keep the array as its own type",
@@ -2618,8 +2619,8 @@ namespace Blazor.AutoGen.Generator
             if (ThroughFramework(symbol, inv) is { } through) return through;
             // (Room for items: a JavaScript array makes its own. What .NET says it has then isn't known here.)
             if (symbol.Name is "EnsureCapacity" or "TrimExcess" && !symbol.IsStatic && !IsAppCode(symbol.ContainingType) && (IsList(symbol.ContainingType) || IsDictionary(symbol.ContainingType) || IsHash(symbol.ContainingType)) && inv.Expression is MemberAccessExpressionSyntax { Expression: var roomy })
-                return inv.Parent is not ExpressionStatementSyntax ? Error(inv, "how many items a collection has room for isn't known in a browser; call it by itself")
-                    : inv.ArgumentList.Arguments.Count == 0 ? "$self(" + Expr(roomy) + ")" : "(($c, $n) => { $self($c); if ($n < 0) throw $ex(\"ArgumentOutOfRangeException\", new Error(\"Non-negative number required. (Parameter 'capacity')\")); })(" + Expr(roomy) + ", " + Expr(inv.ArgumentList.Arguments[0].Expression) + ")";
+                return inv.Parent is not ExpressionStatementSyntax && !(inv.Parent is LambdaExpressionSyntax does && _model.GetTypeInfo(does, _ct).ConvertedType is INamedTypeSymbol { DelegateInvokeMethod.ReturnsVoid: true }) ? Error(inv, "how many items a collection has room for isn't known in a browser; call it by itself")
+                    : inv.ArgumentList.Arguments.Count == 0 ? "$self(" + Expr(roomy) + ")" : "(($c, $n) => { $self($c); if ($n < 0) throw $ex(\"ArgumentOutOfRangeException\", new Error(\"" + (IsList(symbol.ContainingType) ? "Non-negative number required." : "Specified argument was out of the range of valid values.") + " (Parameter 'capacity')\")); })(" + Expr(roomy) + ", " + Expr(inv.ArgumentList.Arguments[0].Expression) + ")";
             symbol = OfText(symbol, operation, inv);
             if (TextOfSpans(symbol, operation, inv) is { } spanned) return spanned;
 
@@ -3464,7 +3465,7 @@ namespace Blazor.AutoGen.Generator
             var place = target is null ? null : UnwrapParens(target);
             if (place is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or IdentifierNameSyntax } && _model.GetSymbolInfo(place, _ct).Symbol is var held && (IsOwnField(held) || held is IFieldSymbol { ContainingType.IsTupleType: true })) return ", $v => " + Target(place) + " = $v";
             // (values[i], order.Total.Net)
-            if (place is ElementAccessExpressionSyntax or MemberAccessExpressionSyntax || place is not null && Refers(place)) return ", $v => (" + RefArgument(place, node) + ").v = $v";
+            if (place is ElementAccessExpressionSyntax or MemberAccessExpressionSyntax or { RawKind: FieldExpression } || place is not null && Refers(place)) return ", $v => (" + RefArgument(place, node) + ").v = $v";
             if (variable is not (ILocalSymbol or IParameterSymbol)) return Error(target ?? node, "give the out argument a variable: out var n");
             if (target is DeclarationExpressionSyntax && !_outs.Contains((ILocalSymbol)variable)) return Error(target, "an out variable can't be declared here; declare it in a statement");
             return ", $v => " + (variable is ILocalSymbol set ? LocalName(set) : Target(target!)) + " = $v"; // (an out parameter's own holder)
@@ -3789,6 +3790,7 @@ namespace Blazor.AutoGen.Generator
             if (kind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression && UnwrapParens(b.Left) is TypeOfExpressionSyntax one && UnwrapParens(b.Right) is TypeOfExpressionSyntax two
                 && _model.GetTypeInfo(one.Type, _ct).Type is { } first && _model.GetTypeInfo(two.Type, _ct).Type is { } second && !Open(first = Closed(first)) && !Open(second = Closed(second)))
                 return SymbolEqualityComparer.Default.Equals(first, second) == (kind == SyntaxKind.EqualsExpression) ? "true" : "false";
+            if (SameType(b) is { } alike) return alike;
             if (kind == SyntaxKind.AsExpression && EnumValues(b.Left, _model.GetTypeInfo(b.Right, _ct).Type) is { } values) return values;
             if (kind == SyntaxKind.AsExpression && AsPlainItems(b.Left, _model.GetTypeInfo(b.Left, _ct).Type, _model.GetTypeInfo(b.Right, _ct).Type, () => Expr(b.Left)) is { } plain) return plain;
             if (kind == SyntaxKind.AsExpression)
@@ -4280,6 +4282,7 @@ namespace Blazor.AutoGen.Generator
             MemberBindingExpressionSyntax mb => Member(mb, null, write: true), // a?.X = v
             ElementBindingExpressionSyntax => Error(left, "an element can't be assigned through ?.; test the list for null first"),
             InvocationExpressionSyntax or ConditionalExpressionSyntax when Refers(left) => Expr(left),
+            ImplicitElementAccessSyntax => Error(left, "an element can't be set in this initializer; set it after making the object"),
             _ => Error(left, "this can't be assigned to"),
         };
 
@@ -4776,7 +4779,11 @@ namespace Blazor.AutoGen.Generator
                 _ => _model.GetTypeInfo(at, _ct).Type,
             };
             if (narrowed is null) return subject + " != null";
-            if (TypeTest(subject, op?.InputType ?? InputOf(pattern), narrowed, out var why) is { } test) return test;
+            var input = op?.InputType ?? InputOf(pattern);
+            // (IFormattable and not IComparable: the value itself is what's asked, which no box says the type of.)
+            for (SyntaxNode at1 = pattern; input is INamedTypeSymbol { TypeKind: TypeKind.Interface } && at1.Parent is PatternSyntax outer; at1 = outer)
+                if (outer is BinaryPatternSyntax { RawKind: (int)SyntaxKind.AndPattern } both && both.Right == at1 && (_model.GetOperation(both, _ct) as IPatternOperation)?.InputType is { } whole) input = whole;
+            if (TypeTest(subject, input, narrowed, out var why) is { } test) return test;
             Error(at, why!);
             return null;
         }
@@ -5061,7 +5068,7 @@ namespace Blazor.AutoGen.Generator
                         else if (x is AssignmentExpressionSyntax { Left: ImplicitElementAccessSyntax at, Right: var put } && _model.GetSymbolInfo(at, _ct).Symbol is IPropertySymbol { SetMethod: { } puts } && at.ArgumentList.Arguments.Count == puts.Parameters.Length - 1)
                             sets.Add(OwnCall(puts, "$o", at.ArgumentList.Arguments.Select((a, i) => DataValue(puts.Parameters[i].Type, a.Expression)).Concat(new[] { DataValue(puts.Parameters[puts.Parameters.Length - 1].Type, put) }).ToList(), x) is { } call
                                 ? call + ";" : Error(x, "this indexer can't be translated"));
-                        else Error(x, "only 'Property = value' is supported in an object initializer");
+                        else Error(x, NotSet(x));
                     return "(($o) => { " + string.Join(" ", sets) + " return $o; })(" + made + ")";
                 }
                 if (type.IsValueType && Members(type).Any(Coded)) return Error(oc, "set the property whose setter runs code after making the struct, not in { ... }");
@@ -5071,7 +5078,7 @@ namespace Blazor.AutoGen.Generator
                         sets.Add(PropertyKey(prop) + ": " + DataValue(prop.Type, a.Right));
                     else if (x is AssignmentExpressionSyntax { Left: IdentifierNameSyntax fieldName } fa && !IsNested(x) && _model.GetSymbolInfo(fieldName, _ct).Symbol is IFieldSymbol set && IsOwnField(set))
                         sets.Add(SlotAccess(set) + ": " + DataValue(set.Type, fa.Right));
-                    else if (!IsNested(x)) Error(x, "only 'Property = value' is supported in an object initializer");
+                    else if (!IsNested(x)) Error(x, NotSet(x));
                 return Nested("Object.assign(" + made + ", { " + string.Join(", ", sets) + " })", oc.Initializer);
             }
             return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript" + (type.ToDisplayString() switch
@@ -5147,8 +5154,8 @@ namespace Blazor.AutoGen.Generator
             // The app's: its constructor must hand its parameters (or constants) to another, and do nothing else.
             if (ctor.IsImplicitlyDeclared && !_messageOnly) InitializeException(type, ctor, args);
             if (ctor.IsImplicitlyDeclared)
-                return type.BaseType?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0) is { } implicitBase
-                    ? ExceptionMessage(created, implicitBase, new List<string>(), new List<ITypeSymbol?>(), node, depth + 1)
+                return type.BaseType is { } above && Implied(above, type) is { } implicitBase
+                    ? ExceptionMessage(created, implicitBase, ImpliedArguments(implicitBase, node), implicitBase.Parameters.Select(p => (ITypeSymbol?)p.Type).ToList(), node, depth + 1)
                     : Error(node, $"'{type.Name}' has no parameterless base constructor");
             var syntax = Source(ctor).Select(r => r.GetSyntax(_ct)).FirstOrDefault();
             var declaration = syntax as ConstructorDeclarationSyntax;
@@ -5190,8 +5197,10 @@ namespace Blazor.AutoGen.Generator
             }
             else
             {
-                next = type.BaseType?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
+                next = type.BaseType is { } above ? Implied(above, type) : null;
                 if (next is null) return Error(node, $"'{type.Name}' has no parameterless base constructor");
+                passed = ImpliedArguments(next, node);
+                passedValues = next.Parameters.Select(p => (ITypeSymbol?)p.Type).ToList();
             }
             var text = ExceptionMessage(created, next, passed, passedValues, node, depth + 1);
             foreach (var (p, value) in body) SetExceptionValue(p, ctor, args, value);
@@ -5306,7 +5315,7 @@ namespace Blazor.AutoGen.Generator
                         values[name.Identifier.ValueText] = properties.FirstOrDefault(x => x.Name == name.Identifier.ValueText) is { } given ? DataValue(given.Type, a.Right) : Value(a.Right);
                         evaluated.Add((name.Identifier.ValueText, values[name.Identifier.ValueText]));
                     }
-                    else if (!IsNested(x)) Error(x, "only 'Property = value' is supported in an object initializer"); // (see Nested)
+                    else if (!IsNested(x)) Error(x, NotSet(x)); // (see Nested)
                 }
 
             // The literal lists the properties in their declared order (as JSON does), which is the order JavaScript
@@ -5362,7 +5371,7 @@ namespace Blazor.AutoGen.Generator
                     if (t.GetMembers().OfType<IPropertySymbol>().Any(p => !p.IsStatic && Initializer(p) is { } init && InitializerRunsCode(init.Value)))
                         return false;
             var baseType = DtoBase(type);
-            bool BasePlain() => baseType is null || Plain(baseType, Parameterless(baseType), depth + 1);
+            bool BasePlain() => baseType is null || Implied(baseType, type) is var root && root is not { Parameters.Length: > 0 } && Plain(baseType, root, depth + 1);
             switch (Source(ctor).Select(r => r.GetSyntax(_ct)).FirstOrDefault())
             {
                 case null: // implicit, or compiled elsewhere without a body anyone recorded (a record's parameters are its properties)
@@ -5410,6 +5419,13 @@ namespace Blazor.AutoGen.Generator
 
         private static IMethodSymbol? Parameterless(INamedTypeSymbol type) => type.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
 
+        // The base's constructor that one without ': base(...)' calls: the parameterless one, or one whose parameters can all be left out.
+        private IMethodSymbol? Implied(INamedTypeSymbol type, INamedTypeSymbol derived) =>
+            type.InstanceConstructors.Where(c => c.Parameters.All(p => p.IsOptional || p.IsParams)).OrderBy(c => _compilation.IsSymbolAccessibleWithin(c, derived) ? 0 : 1)
+                .ThenBy(c => c.Parameters.Length == 0 ? 0 : c.Parameters.Any(p => p.IsParams) ? 2 : 1).ThenBy(c => c.Parameters.Length).FirstOrDefault();
+
+        private List<string> ImpliedArguments(IMethodSymbol? ctor, SyntaxNode? node) => ctor?.Parameters.Select(p => p.IsParams ? "[]" : DefaultArgument(p, node)).ToList() ?? new List<string>();
+
         // A data object with every property its type's default (a struct's: zeros), for a constructor to fill in.
         private string Zeros(INamedTypeSymbol type, SyntaxNode? node) =>
             "{ " + string.Join(", ", Members(type).Where(IsData).Select(p => PropertyKey(p) + ": " + Default(p.Type, node))
@@ -5422,6 +5438,8 @@ namespace Blazor.AutoGen.Generator
         {
             if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return AsTagged(type, Zeros(type, node));
             if (Plain(type, ctor)) return ObjectLiteral(type, ctor, args.ToList(), null, node);
+            if (Bases(type).Skip(1).FirstOrDefault(b => !IsAppCode(b) && b.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerable)) is { } gathers)
+                return Error(node, $"'{type.Name}' derives from .NET's '{gathers.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}', which isn't supported; keep one in a field instead");
             // (Written out where they're made: types that each make two of the next would double at every level.)
             if (_constructing.Count == 0) _constructed = 0;
             if (++_constructed > 500) return Error(node, $"making '{type.ToDisplayString()}' runs more than 500 constructors");
@@ -5582,8 +5600,8 @@ namespace Blazor.AutoGen.Generator
                     var overridden = Bases(made).Any(b => IsAppCode(b) && b.GetMembers("Message").OfType<IPropertySymbol>().Any(p => p.IsOverride));
                     w.Line("((" + string.Join(", ", names) + ") => Object.assign($this, { " + string.Join(", ", new[] { (overridden ? "$m: " : "message: ") + message }.Concat(sets)) + " }))(" + string.Join(", ", nextArgs ?? new List<string>()) + ");");
                 }
-                if (DtoBase(type) is { } baseType && (next ?? Parameterless(baseType)) is { } baseCtor
-                    && !Nested(baseType, baseCtor, nextArgs ?? new List<string>(), w, node)) return false;
+                if (DtoBase(type) is { } baseType && (next ?? Implied(baseType, type)) is { } baseCtor
+                    && !Nested(baseType, baseCtor, nextArgs ?? ImpliedArguments(baseCtor, node), w, node)) return false;
             }
 
             // Its body.
@@ -6682,6 +6700,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Collections.Generic.HashSet<T>.UnionWith(System.Collections.Generic.IEnumerable<T>)"] = "$setWith({this}, {0}, 0)",
             ["System.Collections.Generic.HashSet<T>.ExceptWith(System.Collections.Generic.IEnumerable<T>)"] = "$setWith({this}, {0}, 1)",
             ["System.Collections.Generic.HashSet<T>.IntersectWith(System.Collections.Generic.IEnumerable<T>)"] = "$setWith({this}, {0}, 2)",
+            ["System.Collections.Generic.HashSet<T>.SymmetricExceptWith(System.Collections.Generic.IEnumerable<T>)"] = "$setWith({this}, {0}, 3)",
             ["System.Collections.Generic.HashSet<T>.Overlaps(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 0)",
             ["System.Collections.Generic.HashSet<T>.SetEquals(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 1)",
             ["System.Collections.Generic.HashSet<T>.IsSubsetOf(System.Collections.Generic.IEnumerable<T>)"] = "$setIs({this}, {0}, 2)",
@@ -7302,7 +7321,7 @@ namespace Blazor.AutoGen.Generator
         internal static bool HasUnseenBase(INamedTypeSymbol type)
         {
             for (var b = type.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
-                if (Parameterless(b) is { DeclaredAccessibility: Accessibility.Internal or Accessibility.ProtectedAndInternal }) return true;
+                if ((Parameterless(b) ?? b.InstanceConstructors.FirstOrDefault(c => c.Parameters.All(p => p.IsOptional || p.IsParams))) is { DeclaredAccessibility: Accessibility.Internal or Accessibility.ProtectedAndInternal }) return true;
             return false;
         }
 
