@@ -69,7 +69,7 @@ namespace Blazor.AutoGen.Generator
         private string Ending(INamedTypeSymbol own, string code)
         {
             foreach (var (of, what, end) in new[] { ("System.IDisposable", "Dispose", "$end"), ("System.IAsyncDisposable", "DisposeAsync", "$endAsync") })
-                if (own.AllInterfaces.FirstOrDefault(i => i.ToDisplayString() == of) is { } through && own.FindImplementationForInterfaceMember(through.GetMembers(what)[0]) is IMethodSymbol found && OwnMethod(found, _model.SyntaxTree.GetRoot(_ct)) is { } ends)
+                if (own.AllInterfaces.FirstOrDefault(i => i.ToDisplayString() == of) is { } through && own.FindImplementationForInterfaceMember(through.GetMembers(what)[0]) is IMethodSymbol found && (Source(own).Length > 0 || Fetchable(own)) && Ends(own, found, what, _model.SyntaxTree.GetRoot(_ct)) is { } ends)
                     code = "Object.defineProperty(" + code + ", \"" + end + "\", { value() { return " + ends + "(this); } })";
             return code;
         }

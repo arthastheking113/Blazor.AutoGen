@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,987 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,999 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1573,7 +1573,7 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   (`1.10m` is `1.10`), rounding and overflow, in arithmetic, casts, `Math`, text, LINQ and JSON.
 * **Dates and times.** `DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly` and `TimeOnly` count .NET's ticks: arithmetic,
   comparisons, `AddMonths`, `Kind`, `ToLocalTime` and `ToUniversalTime` in the browser's time zone, every standard and custom
-  format, `ParseExact` and `TryParseExact`, and JSON. `DateTime.Now` is precise to the millisecond. The calendar is always the
+  format, `ParseExact` and `TryParseExact` (a `TimeSpan` has only `Parse` and `TryParse`), and JSON. `DateTime.Now` is precise to the millisecond. The calendar is always the
   Gregorian one: where a language has another (Thai, Arabic of Saudi Arabia, Persian), .NET writes the year `2568` and the script `2025`.
 * **Values compared by value.** Records, structs, tuples and anonymous types are equal, and are keys and found in lists, by their
   members (two records only when they are of one type, `Circle` and `Square` told apart), and write themselves as .NET writes them (`Point { X = 1, Y = 2 }`, `(1, a)`), enums by their names.
@@ -1766,6 +1766,7 @@ Of .NET's own members, these work:
   next one added. A change during a `foreach` throws where .NET throws.
 * **More collections:** `SortedDictionary`, `SortedList`, `SortedSet`, `LinkedList`, `PriorityQueue`, `ObservableCollection` (its event says
   what happened and where, not the items), and `ConcurrentDictionary` (gone through in the order its items were added: .NET promises none).
+  Each is its own type or an `IEnumerable<T>`: as an `IReadOnlyList<T>`, an `ICollection<T>` or an `IReadOnlyDictionary<TKey, TValue>` it is a build error.
 * **Regular expressions:** `Regex`, with a pattern and options that are constants: `IsMatch`, `Match`, `Matches`, `Replace`, `Split`, groups by number and
   name, `[GeneratedRegex]`. The pattern is made into the browser's when the app is built, with .NET's `\d`, `\w`, `$` and `\b`; what the browser's
   engine does another way is a build error: atomic groups, conditionals, options within the pattern, `RightToLeft`, and a repeated group in which another group

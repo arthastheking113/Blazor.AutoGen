@@ -677,7 +677,7 @@ namespace Blazor.AutoGen.Generator
         {
             var (of, what, end) = awaits ? ("System.IAsyncDisposable", "DisposeAsync", "$endAsync") : ("System.IDisposable", "Dispose", "$end");
             string? call = null;
-            if (Underlying(type) is INamedTypeSymbol t)
+            if ((type is null ? null : Underlying(Closed(type))) is INamedTypeSymbol t)
             {
                 if (t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::System.Threading.CancellationTokenSource") call = name + ".stop()";
                 else if (t.ToDisplayString() == "System.Threading.CancellationTokenRegistration") call = name + "()";
@@ -950,8 +950,10 @@ namespace Blazor.AutoGen.Generator
             // (Its Dispose is asked for by the interface's name, which an object made without its code hasn't got.)
             if (CanOwn && info.Type is INamedTypeSymbol { TypeKind: TypeKind.Class } ends && info.ConvertedType?.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable" && IsAppCode(ends) && Source(ends).Length == 0)
                 return Error(e, $"'{ends.Name}' {NotRecordedThere}");
-            if (info.Type is { IsValueType: true } && info.ConvertedType?.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable") return Error(e, "a struct as an IDisposable isn't supported; keep it as its own type");
-            if (info.Type is { IsValueType: true } && info.ConvertedType is { TypeKind: TypeKind.Interface } && !IsObject(info.ConvertedType)) return Converted(code, info.Type, info.ConvertedType);
+            if (info.Type is { IsValueType: true } or ITypeParameterSymbol && Closed(info.Type) is { IsValueType: true } && info.ConvertedType?.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable")
+                return Closed(info.Type) is INamedTypeSymbol { IsTupleType: false } disposed && !IsNullable(disposed) && IsAppCode(disposed) && IsDto(disposed) ? Ending(disposed, Copy(disposed, code)) : Error(e, "a struct as an IDisposable isn't supported; keep it as its own type");
+            if (info.Type is { IsValueType: true } or ITypeParameterSymbol && Closed(info.Type) is { IsValueType: true } && info.ConvertedType is INamedTypeSymbol { TypeKind: TypeKind.Interface } seen && !IsObject(info.ConvertedType))
+                return Converted(code, info.Type, info.ConvertedType) is var given && IsAppCode(seen) && Closed(info.Type) is INamedTypeSymbol { IsTupleType: false } ending && !IsNullable(ending) && IsAppCode(ending) && Keeps(ending) ? Ending(ending, given) : given;
             // (A tuple written out has its elements converted already.)
             if (IsTuple(info.Type) && IsTuple(info.ConvertedType) && UnwrapParens(e) is not TupleExpressionSyntax) return Converted(code, info.Type, info.ConvertedType);
             // An int, say, used as a float is rounded to one (16777217 is 16777216f), as .NET converts it; null stays null.
@@ -1387,7 +1389,7 @@ namespace Blazor.AutoGen.Generator
             if (JsonBody(e)) return code;
             if (type is not null && ToBrowser(e) && (MayHoldQuery(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default)) || !JsonBody(e) && HoldsOwn(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default)))) return "$qJs(" + code + ")";
             // (What the app's conversion gave is a value of its own; a tuple converted element by element is of the new type.)
-            if (OwnConverted(e) is not null || code.StartsWith("(($s) => $qLazy(", StringComparison.Ordinal)) return code;
+            if (OwnConverted(e) is not null || code.StartsWith("(($s) => $qLazy(", StringComparison.Ordinal) || code.Contains(", \"$end") && info.ConvertedType is { IsReferenceType: true } && Closed(info.Type ?? info.ConvertedType) is INamedTypeSymbol { TypeKind: TypeKind.Struct } ends && Keeps(ends)) return code; // (a copy already: see Ending)
             if (IsTuple(info.ConvertedType)) type = info.ConvertedType;
             return IsStructDto(type) && !Fresh(e) ? Copy(type!, code) : code;
         }
@@ -2604,7 +2606,11 @@ namespace Blazor.AutoGen.Generator
                     ? $"two projects here have a '{either[0].Name}' this could be ('{either[0].ContainingType.Name}' and '{either[1].ContainingType.Name}'), and the script can't tell which: rename one, or call it by its class" : Unresolved);
             // (t.Dispose(), of a T: see the conversion to IDisposable in Expr.)
             if (CanOwn && symbol.ContainingType.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable" && _model.GetOperation(inv, _ct) is IInvocationOperation { Instance.Type: ITypeParameterSymbol ended }
-                && Closed(ended) is INamedTypeSymbol { TypeKind: TypeKind.Class } ends && IsAppCode(ends) && Source(ends).Length == 0) return Error(inv, $"'{ends.Name}' {NotRecordedThere}");
+                && Closed(ended) is INamedTypeSymbol ends && IsAppCode(ends))
+                if (ends.TypeKind == TypeKind.Class && Source(ends).Length == 0) return Error(inv, $"'{ends.Name}' {NotRecordedThere}");
+                // (A struct has no methods on it.)
+                else if (ends.TypeKind == TypeKind.Struct && ends.FindImplementationForInterfaceMember(symbol) is IMethodSymbol ending && (inv.Expression is MemberAccessExpressionSyntax { Expression: var of } ? Expr(of) : _binding) is { } on)
+                    return OwnCall(ending, on, new List<string>(), inv) ?? "undefined";
             if (NotSeen(symbol, inv) is { } unseen) return Error(inv, unseen);
             // (Debug.WriteLine(F()) in a Release build: C# leaves the call out, with its arguments.)
             if (LeftOut(symbol, inv)) return "void 0";
@@ -3098,6 +3104,7 @@ namespace Blazor.AutoGen.Generator
                     case "Contains" when ps.Length == 2 && given is not null && IsHash(given) && source is INamedTypeSymbol held && IsPair(held) && PairFound("$d", "$p", held) is { } found:
                         return "(($d, $p) => " + found + ")($notNull(" + Arg(0) + ", \"source\"), " + Arg(1) + ")";
                     case "Distinct": case "Contains": case "SequenceEqual":
+                        if (name == "SequenceEqual" && equality is null && comparer is null && source is not null && IsObject(source)) return Call("$q" + name, Arg(0), Arg(1), "$uniq(() => 0, $oeq)");
                         if (Equality() is { } byValue) return Error(inv, byValue);
                         return name == "Distinct" ? Call("$qDistinct", Arg(0), Key()) : name == "Contains" && comparer is null && !span ? Call("$qContains", Arg(0), Arg(1), Key(), "1") : Call("$q" + name, Arg(0), Arg(1), Key());
                     case "OrderBy": case "OrderByDescending": case "ThenBy": case "ThenByDescending": case "Order": case "OrderDescending":
@@ -5439,7 +5446,7 @@ namespace Blazor.AutoGen.Generator
             if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return AsTagged(type, Zeros(type, node));
             if (Plain(type, ctor)) return ObjectLiteral(type, ctor, args.ToList(), null, node);
             if (Bases(type).Skip(1).FirstOrDefault(b => !IsAppCode(b) && b.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerable)) is { } gathers)
-                return Error(node, $"'{type.Name}' derives from .NET's '{gathers.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}', which isn't supported; keep one in a field instead");
+                return Error(node, $"'{type.Name}' derives from .NET's '{gathers.ToDisplayString()}', which isn't supported; keep one in a field instead");
             // (Written out where they're made: types that each make two of the next would double at every level.)
             if (_constructing.Count == 0) _constructed = 0;
             if (++_constructed > 500) return Error(node, $"making '{type.ToDisplayString()}' runs more than 500 constructors");
@@ -5972,6 +5979,7 @@ namespace Blazor.AutoGen.Generator
             var computed = type is INamedTypeSymbol withType && (Getters(withType).Count > 0 || Below(withType, d => Getters(d).Count > 0));
             if (computed && (type is INamedTypeSymbol t0 && Getters(t0).Concat(_derived.TryGetValue(t0, out var below) ? below.SelectMany(Getters) : Enumerable.Empty<IPropertySymbol>()).FirstOrDefault(g => Source(g).Length == 0) is { } far))
                 return Error(we, $"'with' on '{type.Name}', whose '{far.Name}' {Elsewhere} and computed by a virtual getter, isn't supported; make the object with 'new'");
+            computed |= type is INamedTypeSymbol { IsValueType: false } kept0 && (Keeps(kept0) || Below(kept0, d => Keeps(d)));
             // The structs it holds are copied too, as .NET copies their fields.
             var source = Expr(we.Expression);
             if (Underlying(type) is INamedTypeSymbol copied && (Members(copied).Any(p => IsData(p) && IsStructDto(p.Type)) || Slots(copied).Any(s => IsStructDto(s.Type)))) source = Copy(copied, source, computed);
@@ -7321,7 +7329,7 @@ namespace Blazor.AutoGen.Generator
         internal static bool HasUnseenBase(INamedTypeSymbol type)
         {
             for (var b = type.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
-                if ((Parameterless(b) ?? b.InstanceConstructors.FirstOrDefault(c => c.Parameters.All(p => p.IsOptional || p.IsParams))) is { DeclaredAccessibility: Accessibility.Internal or Accessibility.ProtectedAndInternal }) return true;
+                if ((Parameterless(b) ?? b.InstanceConstructors.FirstOrDefault(c => c.Parameters.All(p => p.IsOptional || p.IsParams))) is { DeclaredAccessibility: Accessibility.Internal or Accessibility.ProtectedAndInternal or Accessibility.Private }) return true;
             return false;
         }
 

@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows
   - **Your other static classes**, extension methods included, without `[ClientOnly]`, in other projects too.
   - **LINQ**, lazy as in .NET, with grouping, joins and lookups, and query syntax.
   - **`long`, `ulong` and `decimal`**, exact, in arithmetic, text and JSON.
-  - **`DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly`**, with their formats, `ParseExact`, the browser's time
+  - **`DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly`**, with their formats, `ParseExact` (but for `TimeSpan`), the browser's time
     zone, and JSON.
   - **`Dictionary`, `HashSet`, `Queue`, `Stack`, `StringBuilder`**, in .NET's order; dictionaries also in JSON, read and sent.
   - **Text by the culture's rules**: `OrderBy(x => x.Name)`, `Sort`, `CompareTo`, `StartsWith(string)`, in the browser's language.

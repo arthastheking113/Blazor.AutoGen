@@ -18,6 +18,7 @@ namespace Blazor.AutoGen.Generator
             ["System.Delegate.GetInvocationList()"] = "$calls({this}).slice()",
             ["System.MulticastDelegate.GetInvocationList()"] = "$calls({this}).slice()",
             ["System.Exception.GetBaseException()"] = "$baseError({this})",
+            ["System.AggregateException.GetBaseException()"] = "$baseError({this})",
             ["System.Collections.Generic.List<T>.AsReadOnly()"] = "$roOf({this})",
             ["System.Math.DivRem(int, int)"] = "(($a, $b) => ({ Item1: $div($a, $b), Item2: $mod($a, $b) }))({0}, {1})",
             ["System.Math.BigMul(int, int)"] = "(BigInt({0}) * BigInt({1}))",
@@ -241,6 +242,16 @@ namespace Blazor.AutoGen.Generator
                 return "$throwIf(" + how + ", " + string.Join(", ", Arguments(operation, inv)) + ")";
             }
 
+            // ObjectDisposedException.ThrowIf(_disposed, this), or of a typeof.
+            if (d.ContainingType.ToDisplayString() == "System.ObjectDisposedException" && d.Name == "ThrowIf" && ArgumentSyntaxFor(operation, 1) is { } gone)
+            {
+                gone = UnwrapParens(gone);
+                var typed = gone is TypeOfExpressionSyntax said ? _model.GetTypeInfo(said.Type, _ct).Type is { } whole && Closed(whole) is INamedTypeSymbol { IsGenericType: false } plain ? Str(ClrTypeName(plain)) : null
+                    : _model.GetTypeInfo(gone, _ct).Type is { } its && Closed(its) is INamedTypeSymbol { IsGenericType: false } seen && !IsException(seen) ? KeyOfType(seen) : null;
+                if (typed is null) return Error(inv, "the object's type isn't known by name here; write if (disposed) throw new ObjectDisposedException(name)");
+                return "(($if, $o) => { if ($if) throw " + Typed("System.ObjectDisposedException", "new Error(\"Cannot access a disposed object.\\nObject name: '\" + " + Wrap(typed) + " + \"'.\")") + "; })(" + Arg(0) + ", " + (gone is TypeOfExpressionSyntax ? "null" : Expr(gone)) + ")";
+            }
+
             if (d.ContainingType.SpecialType == SpecialType.System_Enum && (d.IsStatic && !(d.Name == "GetName" && d.IsGenericMethod) || d.Name == "HasFlag")) return EnumCall(m, d, operation, inv);
 
             if (d.Name is "Parse" or "TryParse" && d.Parameters.Length >= 2 && d.Parameters[1].Type.ToDisplayString() == "System.Globalization.NumberStyles") return ParseStyled(m, operation, inv);
@@ -458,7 +469,7 @@ namespace Blazor.AutoGen.Generator
             var bound = asked.Expression is MemberBindingExpressionSyntax; // x?.GetType()
             if (bound ? _binding is null || _bindingType is null : value is null && asked.Expression is not SimpleNameSyntax) return null;
             if ((bound ? _bindingType : value is null ? asked.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } here ? _model.GetDeclaredSymbol(here, _ct) : null : _model.GetTypeInfo(value, _ct).Type) is not ITypeSymbol given || IsNullable(given) || !bound && value is null && _self is null) return null;
-            var type = Closed(given).WithNullableAnnotation(NullableAnnotation.None);
+            var type = (Underlying(Closed(given)) ?? Closed(given)).WithNullableAnnotation(NullableAnnotation.None);
             if (type.IsAnonymousType) return Error(node, Unnamed);
             string Object() => bound ? _binding! : value is null ? _self! : Expr(value);
             if (IsObject(type)) return "$oname(" + Object() + ")";
@@ -473,7 +484,7 @@ namespace Blazor.AutoGen.Generator
                 NoteKinds(app, types);
                 if (types.Count > 0 && types.All(IsTagged)) return "({ " + string.Join(", ", types.Select(t => Str(Tag(t)) + ": " + Str(t.MetadataName))) + " })[$self(" + Object() + ")[$ty]" + (app.IsAbstract ? "" : " ?? " + Str(Tag(app))) + "]";
             }
-            else if (type is INamedTypeSymbol { IsValueType: true, IsTupleType: false } v) return "(" + Object() + ", " + Str(v.MetadataName) + ")";
+            else if (type is INamedTypeSymbol { IsValueType: true, IsTupleType: false } or { SpecialType: SpecialType.System_String } && type is INamedTypeSymbol v) return "(" + (v.IsReferenceType || IsNullable(Closed(given)) ? "$self(" + Object() + ")" : Object()) + ", " + Str(v.MetadataName) + ")";
             return Error(node, $"a JavaScript value doesn't say which .NET type it is, and '{type.ToDisplayString()}' can be of several");
         }
 
@@ -492,8 +503,14 @@ namespace Blazor.AutoGen.Generator
             if ((perhaps?.WhenNotNull ?? e) is not InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } asked || _model.GetSymbolInfo(asked, _ct).Symbol is not IMethodSymbol { Name: "GetType", IsStatic: false } get || !(get.ContainingType.SpecialType == SpecialType.System_Object || IsException(get.ContainingType))) return null;
             var value = perhaps is not null ? asked.Expression is MemberBindingExpressionSyntax ? perhaps.Expression : null : (asked.Expression as MemberAccessExpressionSyntax)?.Expression;
             if (value is null && (perhaps is not null || asked.Expression is not SimpleNameSyntax || _self is null)) return null;
-            if ((value is null ? asked.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } here ? _model.GetDeclaredSymbol(here, _ct) : null : _model.GetTypeInfo(value, _ct).Type) is not { } given || IsNullable(given)) return null;
-            var type = Closed(given).WithNullableAnnotation(NullableAnnotation.None);
+            if ((value is null ? asked.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } here ? _model.GetDeclaredSymbol(here, _ct) : null : _model.GetTypeInfo(value, _ct).Type) is not { } given) return null;
+            var type = (Underlying(Closed(given)) ?? Closed(given)).WithNullableAnnotation(NullableAnnotation.None);
+            return KeyOfType(type) is not { } key ? null : (() => "(($o) => " + (perhaps is null ? "" : "$o == null ? null : ") + key + ")(" + (value is null ? _self : perhaps is null ? "$self(" + Expr(value) + ")" : Expr(value)) + ")", IsException(type));
+        }
+
+        // The name of the type an object ($o) says it is, seen as this type; null when it isn't known.
+        private string? KeyOfType(ITypeSymbol type)
+        {
             string? key = null;
             if (IsObject(type)) key = "(($t) => { if (!$t || $t[0] === \"\\u0001\" || $t.startsWith(\"<>f\")) throw $untold(\"its type\"); return $t; })($clr($o))";
             else if (IsException(type)) key = type is INamedTypeSymbol { IsGenericType: true } ? null : "$xt($o)";
@@ -505,7 +522,7 @@ namespace Blazor.AutoGen.Generator
                 else if (types.All(IsTagged) || _recording) key = "($o[$ty] ?? " + (app.TypeKind == TypeKind.Interface ? "$throw($untold(\"its type\"))" : Str(Tag(app))) + ")";
             }
             else if (type is INamedTypeSymbol { IsValueType: true } or { SpecialType: SpecialType.System_String }) key = Str(HeldAs(type));
-            return key is null ? null : (() => "(($o) => " + (perhaps is null ? "" : "$o == null ? null : ") + key + ")(" + (value is null ? _self : perhaps is null ? "$self(" + Expr(value) + ")" : Expr(value)) + ")", IsException(type));
+            return key;
         }
 
         // The order a type of the app's gives itself (IComparable<T>), as .NET's default comparer asks for it; null when it has none.

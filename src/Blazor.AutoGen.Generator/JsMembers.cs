@@ -32,7 +32,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         // What's translated here and all it asks for, now; nothing of it stays when something can't be, and it's null.
-        private string? Tried(Func<string> translate)
+        private string? Tried(Func<string> translate, Action<string?>? because = null)
         {
             var (own, pending, errors, reported) = (_own.ToList(), _ownPending.ToArray(), _diagnostics.Count, _reported.ToList());
             _ownPending.Clear();
@@ -40,6 +40,7 @@ namespace Blazor.AutoGen.Generator
             var made = translate();
             while (_ownPending.Count > 0 && _diagnostics.Count == errors) { var next = _ownPending.Dequeue(); Apart<object?>(null, () => { next(body); return null; }); }
             var failed = _diagnostics.Count > errors;
+            if (failed) because?.Invoke(_diagnostics[errors].Arguments.ElementAtOrDefault(1));
             _ownPending.Clear();
             foreach (var p in pending) _ownPending.Enqueue(p);
             if (!failed) { _ownReady.Append(body); return made; }
@@ -450,13 +451,7 @@ namespace Blazor.AutoGen.Generator
         private bool DefineEnumeration(INamedTypeSymbol type, Writer w, SyntaxNode node)
         {
             if (!CanOwn || type.IsValueType) return true;
-            if (Source(type).Length == 0)
-            {
-                // (Its project's code says how it ends and what it goes through.)
-                if (!IsAppCode(type) || _recording || SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, _compilation.Assembly) || !type.AllInterfaces.Any(i => i.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable" or "System.Collections.IEnumerable" or "System.Collections.IEnumerator")) return true;
-                Error(node, $"'{type.ToDisplayString()}' " + Elsewhere + ", which didn't record its code for the browser");
-                return false;
-            }
+            if (Source(type).Length == 0) return true;
             if (Enumerates(type) is { } get)
             {
                 if (Iterated(get, "this", node) is not { } iterated) return false;
@@ -471,12 +466,31 @@ namespace Blazor.AutoGen.Generator
             foreach (var (of, what, end) in new[] { ("System.IDisposable", "Dispose", "$end"), ("System.IAsyncDisposable", "DisposeAsync", "$endAsync") })
                 if (type.AllInterfaces.FirstOrDefault(i => i.ToDisplayString() == of) is { } through && type.FindImplementationForInterfaceMember(through.GetMembers(what)[0]) is IMethodSymbol found)
                 {
-                    if (OwnMethod(Override(type, found) ?? found, node) is not { } own) return false;
+                    if (Ends(type, Override(type, found) ?? found, what, node) is not { } own) return false;
                     defined.Add(end + ": { value() { return " + own + "(this); } }");
                 }
             if (defined.Count > 0) w.Line("Object.defineProperties($this, { " + string.Join(", ", defined) + " });");
             return true;
         }
+
+        // The function a Dispose is. (One of another project's that can't be: who makes such an object may never dispose it. It throws.)
+        private string? Ends(INamedTypeSymbol type, IMethodSymbol dispose, string what, SyntaxNode node)
+        {
+            if (Source(dispose).FirstOrDefault()?.SyntaxTree is not { } tree || ClientSources.ProjectOf(tree) is null) return OwnMethod(dispose, node);
+            string? why = null;
+            return Tried(() => OwnMethod(dispose, node) ?? "", reason => why = reason) ?? "(() => { throw " + Typed("System.NotSupportedException", "new Error(" + Str($"'{type.Name}.{what}' can't run in the browser: {why}") + ")") + "; })";
+        }
+
+        // Whether a type's code is in the project it comes from, and not here yet: an error gets it (see ClientOnly's merging).
+        private bool Fetchable(INamedTypeSymbol t)
+        {
+            if (!CanOwn || !IsAppCode(t) || Source(t).Length > 0 || t.ContainingAssembly is not { } there || SymbolEqualityComparer.Default.Equals(there, _compilation.Assembly)) return false;
+            while (t.ContainingType is { } outer) t = outer;
+            return ClientSources.Has(_compilation, there, MetadataName(t.OriginalDefinition), _ct);
+        }
+
+        // Whether a type's objects have what isn't a property of theirs: how they end, and what they go through.
+        private static bool Keeps(INamedTypeSymbol t) => t.AllInterfaces.Any(i => i.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable" or "System.Collections.IEnumerable" or "System.Collections.IEnumerator");
 
         // What a GetEnumerator of the app's gives, as an iterator of JavaScript's; null, reported, when it can't be translated.
         private string? Iterated(IMethodSymbol get, string self, SyntaxNode node)
@@ -831,7 +845,7 @@ namespace Blazor.AutoGen.Generator
         // The types that derive from another or implement an interface, in this compilation and what it references (but .NET). A
         // compiled assembly's are looked up once: its symbol is the same for every keystroke.
         private List<INamedTypeSymbol> AppTypes() => _appTypes ??= new[] { _compilation.Assembly }.Concat(_compilation.SourceModule.ReferencedAssemblySymbols.Where(IsAppAssembly))
-            .SelectMany((a, i) => AssemblyTypes.GetValue(a, x => AllTypes(x.GlobalNamespace).Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && (t.Interfaces.Length > 0 || t.BaseType is { SpecialType: SpecialType.None })).ToList())
+            .SelectMany((a, i) => AssemblyTypes.GetValue(a, x => AllTypes(x.GlobalNamespace).Where(t => t.CanBeReferencedByName && t.TypeKind is TypeKind.Class or TypeKind.Struct && (t.Interfaces.Length > 0 || t.BaseType is { SpecialType: SpecialType.None })).ToList())
                 // (One whose code is here too is that one: see ClientSources.)
                 .Where(t => i == 0 || _compilation.Assembly.GetTypeByMetadataName(MetadataName(t)) is not { } here || ClientSources.ProjectOf(here.DeclaringSyntaxReferences[0].SyntaxTree) is null))
             // (Of those whose code is here, what the browser's code names: an interface may have a class of the server's too. An exception may come from there.)
@@ -899,8 +913,9 @@ namespace Blazor.AutoGen.Generator
             var enums = _compilation.GetSpecialType(SpecialType.System_Enum) is var all && (Fits(all, to) || SymbolEqualityComparer.Default.Equals(all, to));
             var tuples = to.TypeArguments.Length == 0 && _compilation.GetTypeByMetadataName("System.ValueTuple`2") is { } two && Fits(two, to);
             var ends = to.ToDisplayString() switch { "System.IDisposable" => "$end", "System.IAsyncDisposable" => "$endAsync", _ => null };
+            if (ends is not null && Fitting(to).Values.OfType<INamedTypeSymbol>().FirstOrDefault(Fetchable) is { } far) return Error(_model.SyntaxTree.GetRoot(_ct), $"'{far.Name}' {NotRecordedThere}");
             return "(($o) => $o != null && (" + (enums ? "($bv in Object($o) && $o.u !== $o[$ty]) || " : "") + (tuples ? "$clr($o)?.startsWith(\"System.ValueTuple`\") || " : "") + (ends is null ? "" : "$o." + ends + " !== void 0 || ")
-                + "$isc($o, [" + string.Join(", ", names.Select(Str)) + "], [], " + (Fits(_compilation.GetSpecialType(SpecialType.System_String), to) ? "true" : "false") + ", " + (ends is not null || to.SpecialType == SpecialType.System_Collections_IEnumerable ? "1" : "2") + ")))(" + code + ")";
+                + "$isc($o, [" + string.Join(", ", names.Select(Str)) + "], [], " + (Fits(_compilation.GetSpecialType(SpecialType.System_String), to) ? "true" : "false") + ", " + (ends is not null || to.SpecialType == SpecialType.System_Collections_IEnumerable ? "1" : to.ContainingNamespace?.ToDisplayString() == "System.Collections" ? "0" : "2") + ")))(" + code + ")";
         }
 
         private bool Fits(ITypeSymbol t, INamedTypeSymbol to) => _compilation.ClassifyConversion(Genuine(t), to) is { IsImplicit: true, IsUserDefined: false } or { IsBoxing: true };

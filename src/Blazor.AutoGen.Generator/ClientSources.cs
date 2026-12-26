@@ -201,6 +201,18 @@ namespace Blazor.AutoGen.Generator
 
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Type, CSharpParseOptions? Options), SyntaxTree> Written = new();
 
+        private static Tuple<ParseOptions?, List<(string Name, string Code, SyntaxTree Tree)>> ParsedOf(MetadataReference reference, IAssemblySymbol assembly, CSharpParseOptions? options, CancellationToken ct)
+        {
+            if (Parsed.TryGetValue(reference, out var parsed) && Equals(parsed.Item1, options)) return parsed;
+            parsed = Tuple.Create((ParseOptions?)options, Parse(assembly, options, ct));
+            Parsed.Remove(reference);
+            return Parsed.GetValue(reference, _ => parsed);
+        }
+
+        /// <summary>Whether another project recorded the code of a type of its own (not a nested one).</summary>
+        public static bool Has(Compilation compilation, IAssemblySymbol assembly, string type, CancellationToken ct) =>
+            compilation.GetMetadataReference(assembly) is { } reference && ParsedOf(reference, assembly, compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions, ct).Item2.Any(t => t.Name == type);
+
         private static List<Compilation> Merge(Compilation compilation, IReadOnlyCollection<string> framework, CancellationToken ct)
         {
             var options = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
@@ -212,12 +224,7 @@ namespace Blazor.AutoGen.Generator
             {
                 ct.ThrowIfCancellationRequested();
                 if (compilation.GetAssemblyOrModuleSymbol(reference) is not IAssemblySymbol assembly) continue;
-                if (!Parsed.TryGetValue(reference, out var parsed) || !Equals(parsed.Item1, options))
-                {
-                    parsed = Tuple.Create((ParseOptions?)options, Parse(assembly, options, ct));
-                    Parsed.Remove(reference);
-                    Parsed.GetValue(reference, _ => parsed);
-                }
+                var parsed = ParsedOf(reference, assembly, options, ct);
                 // A type two projects have, or this one too, internal in each: one compilation holds the first's. A file both compile
                 // is the same; where they differ, the code of this project that names it can't be translated here (see Clash).
                 var mine = new List<SyntaxTree>();

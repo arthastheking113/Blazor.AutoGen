@@ -61,7 +61,7 @@ namespace Blazor.AutoGen.Generator
             var hash = Bases(t).SelectMany(b => b.GetMembers("GetHashCode")).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsOverride && m.Parameters.Length == 0 && Handwritten(m));
             if (equals is null || !Handwritten(equals) && !t.IsRecord) return (null, $"a type deriving from '{t.Name}' defines Equals, by which .NET finds it by value; define it in '{t.Name}' too");
             if (hash is null) return (null, $"'{t.Name}' defines Equals and not GetHashCode: .NET finds it by value in some collections and not in others; define both");
-            var at = Source(hash)[0].GetSyntax(_ct);
+            var at = Source(hash).FirstOrDefault()?.GetSyntax(_ct) ?? _model.SyntaxTree.GetRoot(_ct);
             if (OwnCall(hash, "$v", new List<string>(), at) is not { } hashed || OwnCall(equals, "$a", new List<string> { t.IsValueType ? Copy(t, "$b") : "$b" }, at) is not { } same) return null;
             return ("$uniq($v => " + hashed + ", ($a, $b) => " + same + ")", null);
         }

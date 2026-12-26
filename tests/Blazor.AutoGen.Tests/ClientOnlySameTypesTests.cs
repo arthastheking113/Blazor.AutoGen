@@ -3107,7 +3107,7 @@ public sealed partial class ClientOnlySameTests
         async Task Cancelled() { await Task.Delay(1); throw new OperationCanceledException(); } async Task Fails() { await Task.Delay(50); throw new InvalidOperationException("save failed"); } var all = Task.WhenAll(Cancelled(), Fails()); try { await all; } catch (OperationCanceledException) { L("cancelled"); } catch (Exception e) { L(e.Message); } L(all.IsFaulted + "" + all.IsCanceled + all.Exception!.InnerExceptions.Count); var again = Task.WhenAll(all, Task.FromException(new OperationCanceledException("fe"))); try { await again; } catch (Exception e) { L(e.Message); } L("" + again.IsCanceled + again.Exception?.InnerExceptions.Count); async Task<int> Ci() { await Task.Delay(1); throw new OperationCanceledException(); } async Task<int> Fi(string s, int ms) { await Task.Delay(ms); throw new Exception(s); } var t = Task.WhenAll(Ci(), Fi("a", 80), Fi("b", 5)); try { await t; } catch (Exception e) { L(e.Message); } L("" + t.IsFaulted + string.Join(",", t.Exception!.InnerExceptions.Select(e => e.Message))); var c = Task.WhenAll(Ci(), Ci()); try { await c; } catch (Exception e) { L(e.GetType().Name); } L("" + c.IsCanceled + (c.Exception == null)); async Task<int> Now(bool f) { if (f) throw new Exception("now"); throw new OperationCanceledException(); } var n = Task.WhenAll(Now(false), Now(true)); try { await n; } catch (Exception e) { L(e.Message); } L("" + n.IsFaulted); var fe = Task.WhenAll(Task.FromException(new OperationCanceledException("fx"))); try { await fe; } catch (Exception e) { L(e.Message); } L("" + fe.IsFaulted + fe.IsCanceled);
         """)]
     [InlineData("order", """
-        async Task F(string s, int ms) { await Task.Delay(ms); throw new Exception(s); } var all = Task.WhenAll(F("a", 200), F("b", 100), F("c", 1)); try { await all; } catch (Exception e) { L(e.Message); } L(string.Join(",", all.Exception!.InnerExceptions.Select(e => e.Message)));
+        async Task F(string s, int ms) { await Task.Delay(ms); throw new Exception(s); } var all = Task.WhenAll(F("a", 1500), F("b", 500), F("c", 1)); try { await all; } catch (Exception e) { L(e.Message); } L(string.Join(",", all.Exception!.InnerExceptions.Select(e => e.Message)));
         """)]
     [InlineData("base", """
         Exception e = new AggregateException("multi", new Exception("a"), new Exception("b")); L(e.GetBaseException().Message); e = new Exception("o", new AggregateException("one", new Exception("a", new Exception("in")))); L(e.GetBaseException().Message);
@@ -5363,4 +5363,58 @@ public sealed partial class ClientOnlySameTests
         L(new Oe(2).Log);
         """)]
     public void Implied18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Implied18Types, body);
+
+    // A base's Equals, a record's copy that ends and is gone through, structs as interfaces, private base constructors, GetType of a T.
+    private const string Whose18Types = """
+        public abstract class Ent { public int Id { get; set; } public override bool Equals(object? x) => x is Ent e && e.GetType() == GetType() && e.Id == Id; public override int GetHashCode() => Id; } public class Aa : Ent { } public class Ab : Ent { }
+        public abstract class Vo { protected abstract IEnumerable<object?> Parts(); public bool Same(Vo o) => o.GetType() == GetType() && Parts().SequenceEqual(o.Parts()); } public class Mny : Vo { public decimal A { get; set; } public string C { get; set; } = "x"; protected override IEnumerable<object?> Parts() { yield return A; yield return C; yield return null; } }
+        public record Rd(int A) : IDisposable { public static int D; public void Dispose() { D += A; } } public record Bag(string N) : IEnumerable<int> { public IEnumerator<int> GetEnumerator() { yield return 1; yield return 2; } System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+        public interface IH { } public struct S1 : IH, IDisposable { public int V; public static int D; public void Dispose() { D += V; } }
+        public abstract class P1 { public string W = "f"; private P1(int a = 1) { W += a; } public sealed class In : P1 { } } public abstract class P0 { public string W = "f"; private P0() { W += "c"; } public class In2 : P0 { public In2(int a) { W += a; } } }
+        public static class Un { public static bool Is<T>(T a) => a!.GetType() == typeof(int); public static string Nm<T>(T a) => a!.GetType().Name; public static void Us<T>(T d) where T : IDisposable { using (d) { } using var x = d; } }
+        """;
+
+    [Theory]
+    [InlineData("a1", """
+        var a = new Aa { Id = 1 }; L(a.Equals(new Aa { Id = 1 }) + "" + a.Equals(new Ab { Id = 1 }) + new List<Aa> { a }.Contains(new Aa { Id = 1 }) + new HashSet<Aa> { a, new Aa { Id = 1 }, new Aa { Id = 2 } }.Count + new[] { a, new Aa { Id = 1 } }.Distinct().Count()); object ob = a; L(ob.Equals(new Aa { Id = 1 }) + "");
+        """)]
+    [InlineData("a2", """
+        L(new Mny { A = 1.0m }.Same(new Mny { A = 1.00m }) + "" + new Mny { A = 1 }.Same(new Mny { A = 2 }) + new Mny().Same(new Mny { C = "y" })); L(new object?[] { 1, "a", null }.SequenceEqual(new object?[] { 1, "a", null }) + "" + new object?[] { 1 }.SequenceEqual(new object?[] { 1L }) + new object?[] { 1 }.SequenceEqual(new object?[] { 1, 2 }));
+        """)]
+    [InlineData("a3", """
+        IDisposable r = new Rd(1) with { A = 5 }; r.Dispose(); object ob = new Rd(1) with { A = 7 }; if (ob is IDisposable d) d.Dispose(); L(Rd.D + ""); var b = new Bag("n") with { N = "z" }; L(b.Sum() + b.N); foreach (var x in b) L(x + "");
+        """)]
+    [InlineData("a4", """
+        IH h = new S1 { V = 1 }; if (h is IDisposable d) d.Dispose(); (h as IDisposable)?.Dispose(); foreach (var q in new List<IH> { new S1 { V = 4 } }.OfType<IDisposable>()) q.Dispose(); IDisposable x = new S1 { V = 10 }; x.Dispose(); using (IDisposable y = new S1 { V = 100 }) { } L(S1.D + "");
+        """)]
+    [InlineData("a5", """
+        L(new P1.In().W + new P0.In2(3).W);
+        """)]
+    [InlineData("a6", """
+        L(Un.Is((int?)1) + "" + Un.Is(1L) + Un.Nm((int?)1) + Un.Nm("a") + "a".GetType().Name); int? n = 4; L((n.GetType() == typeof(int)) + ""); var c = new Rd(1000); Un.Us(c); Un.Us(new S1 { V = 1000 }); L(Rd.D + " " + S1.D);
+        """)]
+    public void Whose18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Whose18Types, body);
+
+    // What ends a struct: through an interface of yours, a T and an IDisposable; and ObjectDisposedException.ThrowIf.
+    private const string Ends18Types = """
+        public interface IScope : IDisposable { } public static class Lg { public static string S = ""; } public struct U : IScope { public string N; public void Dispose() => Lg.S += "u" + N; } public class Cu : IScope { public void Dispose() => Lg.S += "c"; }
+        public class Track { readonly List<IDisposable> _l = new(); public T Add<T>(T d) where T : IDisposable { _l.Add(d); return d; } public void End() { foreach (var d in _l) d.Dispose(); } }
+        public static class Gz { public static void End<T>(T x) where T : IDisposable => x.Dispose(); public static void End2<T>(T? x) where T : IDisposable => x?.Dispose(); public static IDisposable Up<T>(T x) where T : IDisposable => x; public static R Use<T, R>(T x, Func<T, R> f) where T : IDisposable { using (x) return f(x); } public static IScope Open(string n) => new U { N = n }; }
+        public class Conn : IDisposable { bool _d; public string Q() { ObjectDisposedException.ThrowIf(_d, this); return "q"; } public void Dispose() => _d = true; } public class Conn2 : Conn { }
+        """;
+
+    [Theory]
+    [InlineData("s1", """
+        IScope u = new U { N = "1" }; u.Dispose(); Gz.End(new U { N = "2" }); Gz.End2(new U { N = "3" }); Gz.Up(new U { N = "4" }).Dispose(); using (var s = Gz.Open("5")) { } foreach (var x in new IScope[] { new U { N = "6" }, new Cu() }) using (x) { } L(Lg.S);
+        """)]
+    [InlineData("s2", """
+        var t = new Track(); t.Add(new U { N = "a" }); t.Add(new Cu()); L(t.Add(new U { N = "b" }).N); t.End(); L(Gz.Use(new U { N = "z" }, q => q.N) + Gz.Use(new MemoryStream(), m => m.Length) + Gz.Use(new Cu(), c => 1)); L(Lg.S);
+        """)]
+    [InlineData("s3", """
+        Conn c = new Conn2(); L(c.Q()); c.Dispose(); try { c.Q(); } catch (ObjectDisposedException e) { L(e.Message); } try { ObjectDisposedException.ThrowIf(true, typeof(Conn)); } catch (InvalidOperationException e) { L(e.Message); } var g = new AggregateException(new Exception("in")); L(g.GetBaseException().Message);
+        """)]
+    [InlineData("s4", """
+        var u = new U { N = "v" }; IScope a = u; IDisposable b = u; u.N = "w"; a.Dispose(); b.Dispose(); u.Dispose(); object ob = u; (ob as IDisposable)!.Dispose(); IScope k = a; k.Dispose(); L(Lg.S);
+        """)]
+    public void Ends18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Ends18Types, body);
 }

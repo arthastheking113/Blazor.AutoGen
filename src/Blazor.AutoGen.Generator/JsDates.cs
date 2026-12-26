@@ -232,7 +232,7 @@ namespace Blazor.AutoGen.Generator
             if (m.Name is "Parse" or "TryParse")
                 return Error(inv, $"{name}.{m.Name} takes a text in many forms, which JavaScript can't read as .NET does; say its format: {name}.{m.Name}Exact(s, \"{(t == Time.Clock ? "HH:mm" : t == Time.Offset ? "yyyy-MM-ddTHH:mm:sszzz" : "yyyy-MM-dd")}\", CultureInfo.InvariantCulture{(m.Name == "TryParse" ? ", DateTimeStyles.None, out var d" : "")})");
             if (m.Name is not ("ParseExact" or "TryParseExact")) return null;
-            if (t == Time.Span) return Error(inv, "TimeSpan.ParseExact isn't supported; read its numbers, and make it with new TimeSpan(...)");
+            if (t == Time.Span) return Error(inv, "a TimeSpan isn't read by a format; TimeSpan.Parse and TryParse read \"1.02:03:04\" and the like, or read its numbers, and make it with new TimeSpan(...)");
             if ((Argument("style") ?? Argument("styles")) is { } style && _model.GetConstantValue(style, _ct) is not { HasValue: true, Value: 0 }) return Error(style, "only DateTimeStyles.None is supported here");
             var input = t == Time.Offset ? "input" : "s";
             var several = Argument("formats") is not null;

@@ -901,7 +901,7 @@ public sealed class ClientOnlyAuditTests
     [InlineData("public static string X(double d) => d.ToString(\"D\");", "is for integers")]
     [InlineData("public static string X(int d) => d.ToString(\"C\");", "doesn't say its currency")]
     [InlineData("public static bool X(string s) => double.TryParse(s, System.Globalization.NumberStyles.AllowExponent, System.Globalization.CultureInfo.InvariantCulture, out var d);", "reads the style its own TryParse")]
-    [InlineData("private class Cart : List<int> { } public static int X() => new Cart().Count;", "'Cart' derives from .NET's 'List<int>', which isn't supported; keep one in a field instead")]
+    [InlineData("private class Cart : List<int> { } public static int X() => new Cart().Count;", "'Cart' derives from .NET's 'System.Collections.Generic.List<int>', which isn't supported; keep one in a field instead")]
     [InlineData("private class H { public int[] C { get; } = new int[3]; } public static int X() => new H { C = { [1] = 5 } }.C[1];", "set it after making the object")]
     [InlineData("public static bool X() { Type t = typeof(int); return true; }", "compare it (x.GetType() == typeof(T)) or use its name: typeof(T).Name")]
     [InlineData("private class En { int _i = -1; readonly int[] _d = { 1 }; public En GetEnumerator() => this; public bool MoveNext() => ++_i < 1; public ref int Current => ref _d[_i]; } public static void X() { foreach (ref var v in new En()) v++; }", "goes through a span here")]
@@ -1056,6 +1056,17 @@ public sealed class ClientOnlyAuditTests
     }
 
     // An error in another project's code is at the call that asks for it, not at an argument of it.
+    [Fact]
+    public void A_class_here_is_equal_as_its_base_in_another_project_says() =>
+        Gives("True1", With("public class Aa : Ent { } ", "return new Aa { Id = 1 }.Equals(new Aa { Id = 1 }) + \"\" + new HashSet<Aa> { new Aa { Id = 1 }, new Aa { Id = 1 } }.Count;",
+            Dll("Xa", "public abstract class Ent { public int Id { get; set; } public override bool Equals(object? x) => x is Ent e && e.Id == Id; public override int GetHashCode() => Id; }")));
+
+    // What can't run in the browser of another project's class is no reason to refuse the rest: only its use throws.
+    [Fact]
+    public void A_dispose_that_cant_run_here_is_no_reason_to_refuse_the_object() =>
+        Gives("1'Un.Dispose' can't", With("", "var u = new Un(); object o = u; var log = \"\" + u.N; try { (o as IDisposable)?.Dispose(); } catch (NotSupportedException e) { log += e.Message.Substring(0, 18); } return log;",
+            Dll("Xa", "public class Un : IDisposable { public int N { get; set; } = 1; public void Dispose() { System.IO.File.Delete(\"x\"); } }")));
+
     [Fact]
     public void Another_projects_code_is_refused_at_its_call() =>
         Assert.Contains(With("", "var name = \"n\"; return U.Get(17, name);", Dll("Xa", "public static class U { public static string Get(int a, string b) => System.IO.File.ReadAllText(b + a); }")).Refused, r => r.StartsWith("'U.Get(17, name)' can't run in the browser"));
