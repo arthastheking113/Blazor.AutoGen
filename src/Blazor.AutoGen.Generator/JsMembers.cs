@@ -405,6 +405,10 @@ namespace Blazor.AutoGen.Generator
             p = (IPropertySymbol)AsClosed(p);
             if (types.Count == 0 && ForOthers(p.ContainingType)) return "$virtual({ }, " + self + ")";
             if (types.Count == 0) return Error(node, $"no type here implements '{p.ContainingType.Name}'");
+            // (By its own name on the object, where an override's setter is too.)
+            bool Settable(INamedTypeSymbol t, IPropertySymbol own) => own.ContainingType.TypeKind != TypeKind.Interface && own.ExplicitInterfaceImplementations.IsEmpty && Access(own) == Access(p) && (IsData(own) || Coded(own) || Dispatched(own) && !own.IsAbstract && IsDto(t));
+            string Unsettable(INamedTypeSymbol t, IPropertySymbol? own) => $"'{p.ContainingType.Name}.{p.Name}' can't be set through the interface here: " + (own is null || own.ContainingType.TypeKind == TypeKind.Interface ? "its setter is the interface's own"
+                : own.ExplicitInterfaceImplementations.Length > 0 ? $"'{t.Name}' implements it explicitly" : $"of the one in '{t.Name}'") + "; set it with a method of the interface";
             if (self[0] == Binding) { _guard = true; self = self.Substring(1); }
             var reads = new List<(string Tag, string Read)>();
             // (A struct has no setter of JavaScript's: its own is called, the others' values are set.)
@@ -413,7 +417,7 @@ namespace Blazor.AutoGen.Generator
                 var ways = new List<string>();
                 foreach (var t in types)
                 {
-                    if (Implementation(t, p) is not IPropertySymbol { SetMethod: { } sets } put || put.ContainingType.TypeKind == TypeKind.Interface || put.IsVirtual || put.IsOverride || !(IsData(put) || Coded(put))) return Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set through the interface here; set it on the object's own type");
+                    if (Implementation(t, p) is not IPropertySymbol { SetMethod: { } sets } put || !(Settable(t, put) || t.IsValueType && Coded(put))) return Error(node, Unsettable(t, Implementation(t, p) as IPropertySymbol));
                     var way = t.IsValueType && Coded(put) ? OwnMethod(sets, node) : "($o, $v) => { $o" + Access(put) + " = $v; }";
                     if (way is null) return "undefined";
                     ways.Add(Str(Tag(t)) + ": " + way);
@@ -426,7 +430,7 @@ namespace Blazor.AutoGen.Generator
                 if (write)
                 {
                     // (Its own property, by its name: JavaScript's setter where it's code.)
-                    if (own.ContainingType.TypeKind == TypeKind.Interface || !(IsData(own) || Coded(own)) || own.IsVirtual || own.IsOverride || Access(own) != Access(p)) return Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set through the interface here; set it on the object's own type");
+                    if (!Settable(t, own)) return Error(node, Unsettable(t, own));
                     continue;
                 }
                 if (own.IsVirtual || own.IsAbstract || own.IsOverride)
@@ -868,6 +872,7 @@ namespace Blazor.AutoGen.Generator
             // (A T that stands for a type that's never the other: x is int, where T is string.)
             if (input is not null && !Untyped(input) && input is not ITypeParameterSymbol && !_compilation.ClassifyConversion(input, to).Exists) return "(" + code + ", false)";
             why = to is INamedTypeSymbol { TypeKind: TypeKind.Interface } unmade && IsAppCode(unmade) ? $"nothing that the browser's code makes implements '{unmade.Name}', so an object can't say whether it does; make one here, or ask for a property of your base class"
+                : to is INamedTypeSymbol { TypeKind: TypeKind.Interface } theirs && !IsAppCode(theirs) && !Gathers(to) ? $"a value here says which type it is, not that it's an '{to.Name}': ask for the types themselves, value is int or double or DateTime"
                 : "type tests work between your classes and records that derive from one another (or implement an interface of yours), and on exceptions: another JavaScript value doesn't carry its .NET type";
             return null;
         }

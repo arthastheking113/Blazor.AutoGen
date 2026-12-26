@@ -132,6 +132,29 @@ namespace Blazor.AutoGen.Generator
         private static bool IsNested(ExpressionSyntax x) =>
             x is AssignmentExpressionSyntax { Right: InitializerExpressionSyntax { RawKind: (int)SyntaxKind.ObjectInitializerExpression or (int)SyntaxKind.CollectionInitializerExpression } };
 
+        // Whether the nested braces may change a variable the value reads, or run something before a division by zero.
+        private bool Touched(ExpressionSyntax later, InitializerExpressionSyntax initializer)
+        {
+            var braces = initializer.Expressions.Where(IsNested).ToList();
+            bool Changes(SyntaxNode n) => n is InvocationExpressionSyntax or AssignmentExpressionSyntax { Left: not IdentifierNameSyntax { Parent.Parent: InitializerExpressionSyntax } } or BaseObjectCreationExpressionSyntax or DeclarationExpressionSyntax
+                || n is PostfixUnaryExpressionSyntax { RawKind: not (int)SyntaxKind.SuppressNullableWarningExpression } || n.IsKind(SyntaxKind.PreIncrementExpression) || n.IsKind(SyntaxKind.PreDecrementExpression);
+            if (!braces.Any(b => b.DescendantNodes().Any(Changes))) return false;
+            if (later.DescendantNodesAndSelf().OfType<BinaryExpressionSyntax>().Any(b => b.Kind() is SyntaxKind.DivideExpression or SyntaxKind.ModuloExpression && !_model.GetConstantValue(b.Right, _ct).HasValue)) return true;
+            var read = later.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Select(n => _model.GetSymbolInfo(n, _ct).Symbol).Where(s => s is ILocalSymbol or IParameterSymbol).Select(s => s!).ToList();
+            if (read.Count == 0) return false;
+            // (Written in the braces, or by a function they may call.)
+            var body = initializer.Ancestors().LastOrDefault(a => a is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or PropertyDeclarationSyntax or GlobalStatementSyntax) ?? initializer;
+            return body.DescendantNodes().Any(n => (n switch
+                {
+                    AssignmentExpressionSyntax a => a.Left.DescendantNodesAndSelf(),
+                    PostfixUnaryExpressionSyntax u => u.Operand.DescendantNodesAndSelf(),
+                    PrefixUnaryExpressionSyntax u when u.IsKind(SyntaxKind.PreIncrementExpression) || u.IsKind(SyntaxKind.PreDecrementExpression) => u.Operand.DescendantNodesAndSelf(),
+                    ArgumentSyntax { RefKindKeyword.RawKind: not 0 } g => g.Expression.DescendantNodesAndSelf(),
+                    _ => Enumerable.Empty<SyntaxNode>(),
+                }).OfType<IdentifierNameSyntax>().Any(i => read.Contains(_model.GetSymbolInfo(i, _ct).Symbol, SymbolEqualityComparer.Default))
+                && n.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax || braces.Contains(a)));
+        }
+
         private string Nested(string made, InitializerExpressionSyntax? initializer)
         {
             if (initializer is null || !initializer.Expressions.Any(IsNested)) return made;
@@ -139,7 +162,7 @@ namespace Blazor.AutoGen.Generator
             foreach (var x in initializer.Expressions)
             {
                 if (IsNested(x)) after = true;
-                else if (after && x is AssignmentExpressionSyntax { Right: var later } && !Unseen(later)) return Error(x, "write it before the nested { ... }: it would run before them here");
+                else if (after && x is AssignmentExpressionSyntax { Right: var later } && (!Unseen(later) || Touched(later, initializer))) return Error(x, "write it before the nested { ... }: it would run before them here");
             }
             var o = "$o" + _temp++;
             var steps = new List<string>();

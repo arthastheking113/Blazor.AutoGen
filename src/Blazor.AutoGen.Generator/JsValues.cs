@@ -372,7 +372,7 @@ namespace Blazor.AutoGen.Generator
                 return "0";
             }
             if (IsNumeric(t) || IsWide(t)) return NumberText(t);
-            if (IsTime(t)) return "($v => " + TimeText(TimeOf(t), "$v", "\"\"", "false") + ")";
+            if (IsTime(t)) return TimeOf(t) == Time.Span ? "($v => " + TimeText(Time.Span, "$v", "\"\"", "false") + ")" : "(($v, $i) => " + TimeText(TimeOf(t), "$v", "\"\"", "$i === true") + ")";
             if (t.ToDisplayString() == "System.Guid") return "$text";
             if (t is INamedTypeSymbol { IsGenericType: true } pair && pair.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>")
             {

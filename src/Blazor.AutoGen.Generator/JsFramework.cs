@@ -82,30 +82,35 @@ namespace Blazor.AutoGen.Generator
                 else if (a.ArgumentKind != ArgumentKind.DefaultValue) values.AddRange(inv.ArgumentList.Arguments.Skip(p.Ordinal).Select(x => x.Expression));
             }
             if (format is null || _model.GetConstantValue(format, _ct) is not { HasValue: true, Value: string text }) return Error(inv, "string.Format needs a constant format here; write $\"...\"");
-            var used = new List<int>();
-            var sb = new StringBuilder("`");
-            for (var i = 0; i < text.Length;)
+            return InCulture(invariant, inv, Filled);
+
+            string Filled(string invariant)
             {
-                if (text[i] is '{' or '}' && i + 1 < text.Length && text[i + 1] == text[i]) { sb.Append(Plainly(text[i].ToString())); i += 2; continue; }
-                if (text[i] == '{')
+                var used = new List<int>();
+                var sb = new StringBuilder("`");
+                for (var i = 0; i < text.Length;)
                 {
-                    var hole = Regex.Match(text.Substring(i), @"^\{\s*(\d+)\s*(?:,\s*(-?\d+)\s*)?(?::((?:[^{}])*))?\}");
-                    if (!hole.Success || int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture) is var at && at >= values.Count) return Error(format, "the format has a hole .NET would throw a FormatException for");
-                    at = int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture);
-                    used.Add(at);
-                    var shown = hole.Groups[3].Success ? FormatNumber(values[at], hole.Groups[3].Value, invariant, values[at]) : Shown(values[at], invariant);
-                    if (hole.Groups[2].Success) shown = "$align(" + shown + ", " + hole.Groups[2].Value + ")";
-                    sb.Append("${").Append(shown).Append('}');
-                    i += hole.Length;
-                    continue;
+                    if (text[i] is '{' or '}' && i + 1 < text.Length && text[i + 1] == text[i]) { sb.Append(Plainly(text[i].ToString())); i += 2; continue; }
+                    if (text[i] == '{')
+                    {
+                        var hole = Regex.Match(text.Substring(i), @"^\{\s*(\d+)\s*(?:,\s*(-?\d+)\s*)?(?::((?:[^{}])*))?\}");
+                        if (!hole.Success || int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture) is var at && at >= values.Count) return Error(format, "the format has a hole .NET would throw a FormatException for");
+                        at = int.Parse(hole.Groups[1].Value, CultureInfo.InvariantCulture);
+                        used.Add(at);
+                        var shown = hole.Groups[3].Success ? FormatNumber(values[at], hole.Groups[3].Value, invariant, values[at]) : Shown(values[at], invariant);
+                        if (hole.Groups[2].Success) shown = "$align(" + shown + ", " + hole.Groups[2].Value + ")";
+                        sb.Append("${").Append(shown).Append('}');
+                        i += hole.Length;
+                        continue;
+                    }
+                    if (text[i] == '}') return Error(format, "the format has a } .NET would throw a FormatException for");
+                    sb.Append(Plainly(text[i].ToString()));
+                    i++;
                 }
-                if (text[i] == '}') return Error(format, "the format has a } .NET would throw a FormatException for");
-                sb.Append(Plainly(text[i].ToString()));
-                i++;
+                // (Each value is evaluated once, in order: one used twice, or not at all, or out of order must not be able to tell.)
+                if (!used.SequenceEqual(Enumerable.Range(0, values.Count)) && !values.All(IsPure)) return Error(inv, "assign the values to locals first: they aren't used once each, in order");
+                return sb.Append('`').ToString();
             }
-            // (Each value is evaluated once, in order: one used twice, or not at all, or out of order must not be able to tell.)
-            if (!used.SequenceEqual(Enumerable.Range(0, values.Count)) && !values.All(IsPure)) return Error(inv, "assign the values to locals first: they aren't used once each, in order");
-            return sb.Append('`').ToString();
         }
 
         private static string Plainly(string text) =>
@@ -127,13 +132,25 @@ namespace Blazor.AutoGen.Generator
                 if (m.Parameters.Length != 2 || each.Count != 2 || each.Any(x => x.NameColon is not null) || UnwrapParens(given) is not InterpolatedStringExpressionSyntax) return Error(inv, $"append the text with its culture: sb.{m.Name}(string.Create(CultureInfo.InvariantCulture, $\"...\"))");
                 culture = Provider(each[0].Expression);
             }
-            string By(Func<string> write) { _cultureNext = culture; return write(); }
-            var line = m.Name == "AppendLine" ? " + \"\\n\"" : "";
-            // Piece by piece, as .NET's handler appends them: what's before a hole that throws, or reads the builder, is in it.
-            if (UnwrapParens(given) is InterpolatedStringExpressionSyntax text && text.Contents.OfType<InterpolationSyntax>().Any(h => h.Expression is not (IdentifierNameSyntax or LiteralExpressionSyntax))
-                && !text.DescendantNodes().Any(n => n is AwaitExpressionSyntax)) // (with an await in it, C# makes the whole text first)
-                return Wrap(Expr(ma.Expression)) + string.Concat(text.Contents.Select(c => ".add(" + By(() => Interpolated(text, c)) + ")")) + (line.Length > 0 ? ".add(\"\\n\")" : "");
-            return Wrap(Expr(ma.Expression)) + ".add(" + By(() => Expr(given)) + line + ")";
+            var builder = Wrap(Expr(ma.Expression));
+            if (culture is null) return Whole(null);
+            var code = InCulture(culture, given, Whole);
+            // (The builder first: what's before the dot may change what holds the culture.)
+            if (!code.StartsWith("(($in) =>", StringComparison.Ordinal)) return code;
+            var receiver = builder;
+            builder = "$sb";
+            return "(($sb, $in) => " + Whole("$in") + ")(" + receiver + ", " + culture + ")";
+
+            string Whole(string? culture)
+            {
+                string By(Func<string> write) { _cultureNext = culture; return write(); }
+                var line = m.Name == "AppendLine" ? " + \"\\n\"" : "";
+                // Piece by piece, as .NET's handler appends them: what's before a hole that throws, or reads the builder, is in it.
+                if (UnwrapParens(given) is InterpolatedStringExpressionSyntax text && text.Contents.OfType<InterpolationSyntax>().Any(h => h.Expression is not (IdentifierNameSyntax or LiteralExpressionSyntax))
+                    && !text.DescendantNodes().Any(n => n is AwaitExpressionSyntax)) // (with an await in it, C# makes the whole text first)
+                    return builder + string.Concat(text.Contents.Select(c => ".add(" + By(() => Interpolated(text, c)) + ")")) + (line.Length > 0 ? ".add(\"\\n\")" : "");
+                return builder + ".add(" + By(() => Expr(given)) + line + ")";
+            }
         }
 
         // A StringBuilder's methods: what's appended is written as .NET writes it, by its type. Null for another type's.

@@ -260,7 +260,7 @@ namespace Blazor.AutoGen.Generator
         {
             ["System.DateTime.MinValue"] = "new $Dt(0n, 0)", ["System.DateTime.MaxValue"] = "new $Dt($dtMax, 0)", ["System.DateTime.UnixEpoch"] = "new $Dt($dtUnix, 1)",
             ["System.DateTimeOffset.MinValue"] = "new $Do(0n, 0)", ["System.DateTimeOffset.MaxValue"] = "new $Do($dtMax, 0)", ["System.DateTimeOffset.UnixEpoch"] = "new $Do($dtUnix, 0)",
-            ["System.TimeSpan.Zero"] = "0n", ["System.TimeSpan.MinValue"] = "-9223372036854775808n", ["System.TimeSpan.MaxValue"] = "9223372036854775807n",
+            ["System.TimeSpan.Zero"] = "0n", ["System.Threading.Timeout.InfiniteTimeSpan"] = "-10000n", ["System.TimeSpan.MinValue"] = "-9223372036854775808n", ["System.TimeSpan.MaxValue"] = "9223372036854775807n",
             ["System.TimeSpan.TicksPerDay"] = "864000000000n", ["System.TimeSpan.TicksPerSecond"] = "10000000n",
             ["System.EventArgs.Empty"] = "$noArgs",
             ["System.Guid.Empty"] = "\"00000000-0000-0000-0000-000000000000\"",

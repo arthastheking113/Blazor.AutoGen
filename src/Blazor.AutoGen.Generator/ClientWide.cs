@@ -40,15 +40,15 @@ namespace Blazor.AutoGen.Generator
             const $seen = (type, o, text, key) => { if (o != null) { o[$ty] ??= type; o[$tx] ??= text; o[$ek] ??= key; } return o; };
             const $clr = o => typeof o === "string" ? "System.String" : o[$ty] ?? (o instanceof Error ? $xt(o) : null);
             const $untold = what => $ex("NotSupportedException", new Error("In the browser a list, an array, a delegate or an object seen only as object doesn't say " + what + "; use it as its own type."));
-            const $str = o => { $self(o); if (typeof o === "string") return o; const text = $says(o, $tx, 0); if (text) return text($bv in o ? o[$bv] : o); throw $untold("how it's written"); };
+            const $str = (o, inv) => { $self(o); if (typeof o === "string") return o; const text = $says(o, $tx, 0); if (text) return text($bv in o ? o[$bv] : o, inv === true); throw $untold("how it's written"); };
             const $wheld = by => o => { if (o == null || typeof o === "string") return o; const w = by[o[$ty]], held = $bv in Object(o); if (w) return w(held ? o[$bv] : o); if (!held || o[$ty].startsWith("System.ValueTuple")) throw $untold("how it's sent"); return o[$bv]; };
             const $bare = o => o != null && typeof o === "object" && $bv in o ? o.j ? o.j(o[$bv]) : o[$bv] : o;
-            const $strs = o => o == null ? "" : $str(o);
+            const $strs = (o, inv) => o == null ? "" : $str(o, inv);
             // (A cast's message names a nested type without the one it's in.)
             const $inmost = t => t.includes("[") ? t : t.split("+").pop();
             const $unbox = (o, type, under, named) => { if (o == null) throw new Error("Object reference not set to an instance of an object."); if ($bv in Object(o) ? (under ? o.u === under : o[$ty] === type) : o[$ty] === type) return $bv in o ? o[$bv] : o; throw $ex("InvalidCastException", new Error("Unable to cast object of type '" + $inmost($clr(o) ?? o.constructor.name) + "' to type '" + $inmost(named ?? type) + "'.")); };
             const $oeq = (a, b) => { if (a === b || a == null || b == null) return a === b || a == null && b == null; if (typeof a === "string" || typeof b === "string") return false; if (Array.isArray(a) || Array.isArray(b)) return false; const x = $clr(a), y = $clr(b); const key = $says(a, $ek, 1); if (!x || !y || key === undefined) throw $untold("how it's compared"); if (key.eq) return key.eq($bv in a ? a[$bv] : a, b); if (x !== y || key === 0) return false; const p = key($bv in a ? a[$bv] : a), q = key($bv in b ? b[$bv] : b); return p === q || p !== p && q !== q; };
-            const $oname = o => { const t = $clr($self(o)); if (!t || t[0] === "\u0001") throw $untold("its type"); return t.split("[")[0].split(/[.+]/).pop() + (/(\[\])+$/.exec(t)?.[0] ?? ""); };
+            const $oname = o => { const t = $clr($self(o)); if (!t || t[0] === "\u0001" || t.startsWith("<>f")) throw $untold("its type"); return t.split("[")[0].split(/[.+]/).pop() + (/(\[\])+$/.exec(t)?.[0] ?? ""); };
             const $isc = (o, types, other, text) => { if (o == null) return false; if (typeof o === "string") return text; const t = $clr(o); if (types.includes(t)) return true; if (!t || t[0] === "\u0001" || other.includes(t)) throw $untold("its type"); return false; };
             const $isa = (o, types) => o != null && types.includes(o[$ty]);
             // (One that doesn't say its type comes from a project where nothing derives from it: it's the type it's seen as, the first.)

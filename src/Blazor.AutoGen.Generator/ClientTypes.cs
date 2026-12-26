@@ -611,6 +611,10 @@ namespace Blazor.AutoGen.Generator
                             return Wait(Whole(timeout));
                         }
                         public bool Wait(int millisecondsTimeout) { Check(); if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout), millisecondsTimeout, "The timeout must represent a value between -1 and Int32.MaxValue, inclusive."); if (_count > 0) { _count--; return true; } if (millisecondsTimeout == 0) return false; throw new PlatformNotSupportedException("Cannot wait on monitors on this runtime."); }
+                        public void Wait() => Wait(-1);
+                        public void Wait(CancellationToken cancellationToken) => Wait(-1, cancellationToken);
+                        public bool Wait(TimeSpan timeout, CancellationToken cancellationToken) { Check(); return Wait(Whole(timeout), cancellationToken); }
+                        public bool Wait(int millisecondsTimeout, CancellationToken cancellationToken) { Check(); cancellationToken.ThrowIfCancellationRequested(); return Wait(millisecondsTimeout); }
                         private async System.Threading.Tasks.Task<bool> Waits(int wait, CancellationToken cancellationToken)
                         {
                             if (cancellationToken.IsCancellationRequested) throw new System.Threading.Tasks.TaskCanceledException();

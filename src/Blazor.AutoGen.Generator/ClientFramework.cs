@@ -841,6 +841,13 @@ namespace Blazor.AutoGen.Generator
                         private readonly Dictionary<TKey, TValue> _d;
                         public ConcurrentDictionary() { _d = new(); }
                         public ConcurrentDictionary(IEqualityComparer<TKey>? comparer) { _d = new(comparer); }
+                        public ConcurrentDictionary(IEnumerable<KeyValuePair<TKey, TValue>> collection) : this(collection, null) { }
+                        public ConcurrentDictionary(IEnumerable<KeyValuePair<TKey, TValue>> collection, IEqualityComparer<TKey>? comparer)
+                        {
+                            if (collection == null) throw new ArgumentNullException(nameof(collection));
+                            _d = new(comparer);
+                            foreach (var p in collection) if (!_d.TryAdd(p.Key, p.Value)) throw new ArgumentException("The source argument contains duplicate keys.");
+                        }
                         public int Count => _d.Count;
                         public bool IsEmpty => _d.Count == 0;
                         public TValue this[TKey key] { get => _d[key]; set => _d[key] = value; }

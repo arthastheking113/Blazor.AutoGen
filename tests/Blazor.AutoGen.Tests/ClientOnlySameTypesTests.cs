@@ -4825,4 +4825,97 @@ public sealed partial class ClientOnlySameTests
         IHx? i = new Hx(); i!.X = 3; IHx j = i; j.X++; L(i.X + ""); (i.X, var q) = (7, 1); L(i.X + "" + q); i.X = i.X = 2; L("" + (i.X = 9) + i.X); IHx? n = null; try { n!.X = 1; } catch (NullReferenceException) { L("nre"); } n?.Go(); foreach (var k in new IHx[] { new Hx(), new Hy(), new Hz() }) { k.X -= 3; k.X = k.X * 2; L(k.X + ""); } int.TryParse("5", out var u); i.X = u; L(i.X + "");
         """)]
     public void Audited14b_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited14bTypes, body);
+
+    // Properties set and changed through an interface, cultures for values held as object, initial values an override replaces.
+    private const string Audited15Types = """
+        public interface IY { int X { get; set; } string? S { get; set; } }
+        public class Cp : IY { public int X { get; set; } public string? S { get; set; } }
+        public class Cv : IY { public virtual int X { get; set; } = 1; public string? S { get; set; } }
+        public class Cw : Cv { int _z; public override int X { get => _z; set => _z = value * 2; } }
+        public class Cx : Cv { public override int X { get => base.X + 100; } }
+        public abstract class Ca : IY { public abstract int X { get; set; } public string? S { get; set; } }
+        public class Cb : Ca { public override int X { get; set; } = 7; }
+        public record Pd(double V, DateTime D, object O);
+        public class Uin { public int V { get; set; } }
+        public class Uh { public Uin In { get; set; } = new(); public List<int> L2 { get; } = new(); public int A { get; set; } public string? B { get; set; } }
+        public class Cc { public CultureInfo? C { get; set; } }
+        public class Pv { public virtual int X { get; set; } = 1; public int R() => X; }
+        public class Pw : Pv { int _z; public override int X { get => _z; set => _z = value * 2; } }
+        public class Cu : Pv { public override int X { get; set; } = 5; }
+        public class Cy : Pv { int _z = 3; public override int X { get => _z + base.X; set { _z = value; base.X = value * 2; } } }
+        public abstract class Cq { protected Cq() { X = 4; } public virtual int X { get; set; } = 1; }
+        public class Cr : Cq { int _z; public override int X { get => _z; set => _z = value * 2; } }
+        public class Bi { public virtual string Name { get; set; } = "base"; }
+        public class Ci : Bi { public event Action<string>? Changed; public int N; string _n = "mine"; public override string Name { get => _n; set { _n = value; N++; Changed?.Invoke(value); } } }
+        public class Cg : Pv { public override int X { get => 42; } }
+        public class Cj : Pv { int _z; public Cj(int z) { X += z; } public override int X { get => _z; set => _z = value * 2; } }
+        """;
+
+    [Theory]
+    [InlineData("set through an interface", """
+        foreach (var y in new IY[] { new Cp(), new Cv(), new Cw(), new Cx(), new Cb() }) { y.X = 5; L(y.X + ""); y.X++; L(y.X + ""); y.X += 3; L(y.X-- + " " + y.X); y.S += "a"; y.S ??= "b"; y.S += y.X; L(y.S!); }
+        """)]
+    [InlineData("changed through an interface", """
+        void Inc<T>(T t) where T : IY { t.X++; t.X *= 3; t.S += "q"; } var a = new Cp(); Inc(a); var b = new Cw(); Inc(b); IY c = new Cb(); Inc(c); L(a.X + a.S + b.X + b.S + c.X + c.S); IY? n = null; try { n!.X++; } catch (NullReferenceException) { L("nre"); } var q = 0; IY G() { q++; return a; } G().X++; G().X += q; L(a.X + " " + q); var old = a.X; L("" + (c.X++ + ++c.X) + old);
+        """)]
+    [InlineData("a culture for values held as object", """
+        var inv = CultureInfo.InvariantCulture; string T<T0>(T0 t) => string.Create(inv, $"{t}|{t,8}"); L(T<object>(1.5)); L(T(1.5)); L(T<object?>(null)); L(T<object>(new DateTime(2024, 3, 4))); L(T<object>(new DateOnly(2024, 3, 4))); L(T<object>(new TimeOnly(5, 6))); L(T<object>(TimeSpan.FromHours(1.5))); L(T<object>("s") + T<object>('c') + T<object>(true) + T<object>(DayOfWeek.Friday) + T<object>(-5) + T<object>(1.5f) + T<object>(2.50m) + T<object>(5L));
+        """)]
+    [InlineData("a culture for objects that write themselves", """
+        { var inv = CultureInfo.InvariantCulture; object p = new Pd(1.5, new DateTime(2024, 3, 4), 2.5); L(string.Create(inv, $"{p}")); object t = (1.5, 2); L(string.Create(inv, $"{t}")); object a = new { V = 1.5 }; L(string.Create(inv, $"{a}")); object g = Guid.Empty; L(string.Create(inv, $"{g}")); double? d = 1.5; object od = d; L(string.Create(inv, $"{od}{d}")); }
+        { var ds = new[] { new DateTime(2024, 3, 4), new DateTime(2024, 3, 5) }; L(string.Join(";", ds)); L(string.Join(";", ds.Select(x => (object)x))); L(string.Join(";", new object[] { 1.5, 2.5, ds[0] })); L(string.Concat(new object[] { 1.5, 2.5 })); L((ds[0], 1.5).ToString()); L(new List<object> { 1.5, ds[1] }.Select(x => x.ToString()).Aggregate("", (x, y) => x + y)); L(new List<object> { 1.5, ds[1] }.Select(x => $"{x}").Aggregate("", (x, y) => x + y)); }
+        """)]
+    [InlineData("a culture is read once", """
+        var c = new Cc { C = CultureInfo.InvariantCulture }; var l = c.C; string Sw() { l = CultureInfo.CurrentCulture; c.C = null; return "s"; } L(string.Create(l, $"{1.5}{Sw()}{2.5}")); c.C = CultureInfo.InvariantCulture; L(string.Create(c.C, $"{1.5}{Sw()}{2.5}")); c.C = CultureInfo.InvariantCulture; L(string.Format(c.C, "{0} {1}", 1.5, 2.5)); var sb = new StringBuilder(); sb.Append(c.C, $"{1.5}{Sw()}{2.5}").Append('x').AppendLine(c.C, $"{1.5}").AppendFormat(l, "{0}", 1.5); L(sb.ToString());
+        """)]
+    [InlineData("a concurrent dictionary of another", """
+        var src = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 }; var d = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(src, StringComparer.OrdinalIgnoreCase); L(d["A"] + "" + d.Count); try { new System.Collections.Concurrent.ConcurrentDictionary<string, int>(new[] { KeyValuePair.Create("a", 1), KeyValuePair.Create("a", 2) }); } catch (ArgumentException e) { L(e.Message); } var e2 = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal); e2["x"] = 1; L(e2.Count + ""); var e3 = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(src.Where(p => p.Value > 1)); L(e3["b"] + "");
+        """)]
+    [InlineData("waiting in a semaphore", """
+        var g = new SemaphoreSlim(2); g.Wait(); g.Wait(CancellationToken.None); L(g.CurrentCount + "" + g.Wait(0, default) + g.Wait(TimeSpan.Zero, default)); var cts = new CancellationTokenSource(); cts.Cancel(); try { g.Wait(cts.Token); } catch (OperationCanceledException) { L("c"); } try { g.Wait(5, cts.Token); } catch (OperationCanceledException) { L("c"); } var c3 = new CancellationTokenSource(Timeout.InfiniteTimeSpan); L(c3.IsCancellationRequested + ""); L(Timeout.InfiniteTimeSpan.ToString());
+        """)]
+    [InlineData("after nested braces that change nothing", """
+        var i = 2; var q = new List<int>(); var u = new Uh { In = { V = Math.Max(1, 2) }, A = i * 10 + 1, L2 = { 1, 2 }, B = $"{i}" }; L(u.A + u.B + u.In.V);
+        """)]
+    [InlineData("initial values an override never sees", """
+        { L(new Pw().X + " " + new Pw().R()); }
+        { L(new Cu().X + " " + new Cu().R()); }
+        { var y = new Cy(); L(y.X + ""); y.X = 10; L(y.X + ""); }
+        { L(new Cr().X + ""); }
+        { L(new Pw { X = 4 }.X + ""); }
+        { var n = new List<string>(); var i = new Ci { Name = "x" }; i.Changed += s => n.Add(s); i.Name = "y"; L(i.Name + string.Join(",", n) + i.N); L(new Cg().X + ""); L(new Cj(3).X + ""); }
+        """)]
+    public void Audited15_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited15Types, body);
+
+    // Arrays of structs that are a query's items, disposables of another project.
+    private const string Audited15bTypes = """
+        public record struct Pt(int X, int Y);
+        public class Set1 { public List<string> Recent { get; } = new(); public object? W { get; set; } }
+        public class Dz : IDisposable { public void Dispose() { GC.SuppressFinalize(this); } }
+        public class Dn : IDisposable { public bool Gone { get; set; } public void Dispose() { Gone = true; } }
+        public class Am : IAsyncDisposable { public bool Gone { get; set; } public ValueTask DisposeAsync() { Gone = true; return ValueTask.CompletedTask; } }
+        """;
+
+    [Theory]
+    [InlineData("arrays of structs that are items themselves", """
+        { var win = new[] { (0, 0), (0, 1) }; var all = new[] { win }; L("" + all.Contains(win)); IEnumerable<(int, int)[]> e = all; L("" + e.Contains(win) + e.ToList().IndexOf(win)); }
+        { var x = new[] { new[] { (1, 2) } }.Append(new[] { (3, 4) }).ToArray(); L("" + x[1].Length + x[1][0].Item1); foreach (var l in x.Prepend(new[] { (5, 5), (6, 6) })) L($"{l.Length} {l[0]}"); L("" + Enumerable.Repeat(new[] { new Pt(1, 2) }, 2).Sum(p => p[0].Y) + new Pt[0][].DefaultIfEmpty(new[] { new Pt(3, 4) }).First()![0].X); L("" + new Pt[0][].FirstOrDefault([new Pt(7, 8)])![0].X); }
+        { L(string.Concat("aabbb".Aggregate(new (char C, int N)[0], (a, c) => a.Length > 0 && a[^1].C == c ? [.. a[..^1], (c, a[^1].N + 1)] : [.. a, (c, 1)]).Select(p => $"{p.N}{p.C}"))); }
+        { var rows = new[] { new { C = new[] { ("a", 1) } } }; L(rows.Select(r => r.C).Where(c => c.Length > 1).FirstOrDefault([("none", 0)])![0].Item1); L(rows.Select(r => r.C).SelectMany(c => c).Count() + ""); }
+        """)]
+    [InlineData("arrays of structs in queries", """
+        { var a = new[] { new Pt(1, 1) }; var q = a.Concat(a).ToList(); var r = q[0]; r.X = 5; q[1] = q[1] with { X = 9 }; L(q[0] + "" + q[1] + a[0]); var z = a.Zip(a, (u, v) => u.X + v.Y); L(z.First() + ""); var un = a.Union(new[] { new Pt(1, 1), new Pt(2, 2) }).ToArray(); un[0].X = 77; L(a[0].X + "" + un.Length); }
+        { var board = new int[9]; var lines = new[] { new[] { (0, 0), (1, 1) }, new[] { (2, 2) } }; var best = lines.MaxBy(l => l.Length)!; L(best.Length + ""); L(lines.OrderBy(l => l.Length).First()[0].Item1 + ""); L(lines.Distinct().Count() + "" + lines.Except(new[] { best }).Count() + lines.Zip(lines, (a, b) => ReferenceEquals(a, b)).All(x => x) + lines.ToDictionary(l => l.Length)[2].Length + lines.SequenceEqual(lines.ToList()) + lines.GroupBy(l => l).Count() + lines.Last().Append((9, 9)).Count() + lines.ElementAtOrDefault(5)?.Length + lines.Chunk(1).First()[0].Length); var agg = lines.Aggregate(new List<(int, int)>(), (a, l) => { a.AddRange(l); return a; }); L(agg.Count + ""); L(lines.Aggregate((a, b) => a.Length > b.Length ? a : b).Length + ""); L("" + ((IEnumerable<(int, int)[]>)lines).Contains(lines[1]) + lines.Append(null!).Last()); }
+        """)]
+    [InlineData("disposed through the interface", """
+        { IDisposable x = new Dz(); x.Dispose(); }
+        { IDisposable x = new Dn(); x.Dispose(); L(((Dn)x).Gone + ""); }
+        { var d = new Dn(); var l = new List<IDisposable> { d }; foreach (var y in l) y.Dispose(); L(d.Gone + ""); }
+        { var d = new Dn(); void Done(IDisposable? z) => z?.Dispose(); Done(d); L(d.Gone + ""); }
+        { var d = new Dn(); using (d) L("in"); L(d.Gone + ""); }
+        { var a = new Am(); await using (a) { } L(a.Gone + ""); var b = new Am(); IAsyncDisposable i = b; await i.DisposeAsync(); L(b.Gone + ""); }
+        { var d = new Dn(); void All<T>(T t) where T : IDisposable => t.Dispose(); All(d); L(d.Gone + ""); }
+        { var d = new Dn(); void All<T>(T? t) where T : class, IDisposable => t?.Dispose(); All(d); L(d.Gone + ""); }
+        """)]
+    public void Audited15b_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Audited15bTypes, body);
 }

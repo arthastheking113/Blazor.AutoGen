@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,859 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 2,877 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1564,7 +1564,7 @@ when your browser code names them: keep secrets out of exceptions, as out of eve
 **What you can write.** Ordinary C#: locals, `if`, `switch`, loops, `foreach` (with `var (key, value)` too), `try` with several
 `catch`es by type, `when` filters and `finally`, `throw`, `lock`, `async`/`await`, iterators (`yield return`), lambdas, local
 functions, `using`, `checked`, `goto`, `await foreach`, overloads, generic and extension methods, `out` and `ref` parameters, tuples and deconstruction, every pattern
-(type, property, positional, relational, list with `.. var rest`, `and`/`or`/`not`, `var`, `when`), switch expressions, query syntax
+(type, property, positional of records and tuples, relational, list with `.. var rest`, `and`/`or`/`not`, `var`, `when`), switch expressions, query syntax
 (`from x in xs where ... select ...`), string interpolation with formats and alignment, ranges and `^`, object and collection
 initializers (nested ones too), records and `with`, constants, enums, and calls between `[ClientOnly]` methods, also across
 classes. It behaves as .NET 10 does, and where JavaScript would differ the generated code does what .NET does:
