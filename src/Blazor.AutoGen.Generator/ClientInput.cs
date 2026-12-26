@@ -33,6 +33,9 @@ namespace Blazor.AutoGen.Generator
         /// <summary>Scripts of other projects' classes are made too: what this one references matters even when it has none.</summary>
         public bool Whole { get; }
 
+        /// <summary>Whether a referenced project has scripts that may be made again here: then the types the browser's code names matter.</summary>
+        public bool Carries { get; set; } = true;
+
         /// <summary>One for each class.</summary>
         public static IEnumerable<ClientInput> Each(ImmutableArray<SyntaxNode> classes, Compilation compilation)
         {
@@ -112,7 +115,7 @@ namespace Blazor.AutoGen.Generator
             private static bool Same(ClientInput x, ClientInput y)
             {
                 if (!x.Classes.SequenceEqual(y.Classes)) return false;
-                if (x.Classes.IsEmpty) return !x.Whole || x.Of.References.SequenceEqual(y.Of.References, ByReference.Instance);
+                if (x.Classes.IsEmpty) return !x.Whole || x.Of.References.SequenceEqual(y.Of.References, ByReference.Instance) && (!x.Carries || x.Of.InBrowser.SetEquals(y.Of.InBrowser));
                 if (y.Of.Since(x.Of) is not { } changed) return false;
                 if (changed.Count == 0) return true;
                 var reach = x.Reached;

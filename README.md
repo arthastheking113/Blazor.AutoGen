@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 3,011 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 3,036 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1825,7 +1825,7 @@ classes that enumerate themselves, `[a, .. b]` for one with an `Add`, list patte
 **Static state** works, in the `[ClientOnly]` class and in your data types: fields, properties, static constructors, made in the order .NET makes them.
 It is the page's own: it starts anew when the page is loaded, and the server's (or WebAssembly's) static fields of the same name are others, with their own
 values. So code that only .NET runs can't hand something to a client-only method through one, and a field that nothing in the
-browser sets is a build error. Only what your methods read is made: a field that nothing reads and that would throw in .NET doesn't.
+browser sets is a build error. Only what your methods read is made: a field that nothing reads is left out when its initializer can't run in the browser, and doesn't throw where .NET's would.
 Classes, records, structs and enums nested in the class work too. A method of .NET's can be passed as it is where
 it's simple enough (`words.Where(string.IsNullOrEmpty)`, `texts.Select(int.Parse)`, `items.ForEach(list.Add)`); else write the lambda. A method of your data types can too (`orders.Where(filter.Matches)`).
 

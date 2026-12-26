@@ -240,7 +240,7 @@ namespace Blazor.AutoGen.Generator
             var provider = t == Time.Offset ? "formatProvider" : "provider";
             var parse = t switch { Time.DateTime => "$dtExact", Time.Offset => "$doExact", Time.Day => "(($s, $f, $i) => $exact($s, $f, $i, \"DateOnly\").days)", _ => "(($s, $f, $i) => $exact($s, $f, $i, \"TimeOnly\").time)" };
             if (!several && _model.GetConstantValue(format, _ct) is { HasValue: true, Value: string known } && FixedRead(t, known, Inv(provider)) is { } reads) parse = "($s => " + reads + ")";
-            if (several) parse = "(($s, $fs, $i) => $anyExact($fs, $f => " + parse + "($s, $f, $i)" + (t is Time.Day or Time.Clock ? ", \"String '\" + $s + \"' was not recognized as a valid " + name + ".\"" : "") + "))";
+            if (several) parse = "(($s, $fs, $i) => $anyExact($fs, $f => " + parse + "($s, $f, $i)" + (t is Time.Day or Time.Clock ? ", \"String '\" + $s + \"' was not recognized as a valid " + name + ".\"" : ", undefined, $s") + "))";
             var call = parse + "(" + (m.Name == "ParseExact" ? Expr(text) + ", " + Expr(format) + ", " + Inv(provider) : "$s, $f, $i") + ")";
             if (m.Name == "ParseExact") return call;
             var result = m.Parameters[m.Parameters.Length - 1];

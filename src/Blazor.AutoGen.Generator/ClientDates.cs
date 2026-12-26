@@ -206,18 +206,19 @@ namespace Blazor.AutoGen.Generator
                   case "H": h = set(h ?? h12, num(Math.min(n, 2), 2), l); break;
                   case "m": m = set(m, num(Math.min(n, 2), 2), l); break;
                   case "s": sec = set(sec, num(Math.min(n, 2), 2), l); break;
-                  case "f": case "F": { const from = at; let k = 0; while (k < n && /\d/.test(s[at + k] ?? "")) k++; if (l === "f" && k < n) throw no(); at += k; frac = Number(s.slice(from, at).padEnd(7, "0").slice(0, 7)); if (l === "F" && !k && f[i - 1] === "." && s[at - 1] !== ".") { } break; }
+                  case "f": case "F": { const from = at; let k = 0; while (k < n && /\d/.test(s[at + k] ?? "")) k++; if (l === "f" && k < n) throw no(); at += k; frac = Number(s.slice(from, at).padEnd(7, "0").slice(0, 7)); break; }
                   case "t": { if (n === 1) { const a = [c.am[0], c.pm[0]].indexOf(s[at]); if (a < 0) throw no(); at++; pm = set(pm, a, l); break; } pm = set(pm, word([c.am, c.pm]), l); break; }
+                  case "Z": { n = 1; const u = /^(?:GMT|Z)(?!\p{L})/iu.exec(s.slice(at)); if (!u) throw no(); at += u[0].length; off = set(off, 0, l); break; }
                   case "z": case "K": {
-                    if (l === "K") { n = 1; if (s[at] === "Z") { at++; z = true; off = 0; break; } if (!/[+-]/.test(s[at] ?? "")) break; }
-                    const g = s[at++]; if (g !== "+" && g !== "-") throw no(); const hh = num(l === "K" || n > 1 ? 2 : 1, 2); let mm = 0; if (l === "K" || n > 2) { lit(":"); mm = num(2, 2); } if (hh > 14 || mm > 59) throw no(); off = (hh * 60 + mm) * (g === "-" ? -1 : 1); break;
+                    if (l === "K") { n = 1; if (s[at] === "Z") { at++; z = true; off = set(off, 0, l); break; } if (!/[+-]/.test(s[at] ?? "")) break; }
+                    const g = s[at++]; if (g !== "+" && g !== "-") throw no(); const all = l === "K" || n > 2, hh = num(all || n < 2 ? 1 : 2, 2); let mm = 0; if (all) { if (s[at] === ":") at++; mm = num(2, 2); } if (hh > 14 || mm > 59) throw no(); off = set(off, (hh * 60 + mm) * (g === "-" ? -1 : 1) + 0, l); break;
                   }
                   case ":": n = 1; lit(s.startsWith(c.ts, at) ? c.ts : ":"); break;
                   case "/": n = 1; lit(s.startsWith(c.ds, at) ? c.ds : "/"); break;
                   case "'": case "\"": { const e = f.indexOf(l, i + 1); if (e < 0) throw $quote(l); lit(f.slice(i + 1, e)); n = e - i + 1; break; }
                   case "%": n = 1; break;
                   case "\\": lit(f[i + 1]); n = 2; break;
-                  case ".": n = 1; if (f[i + 1] === "F" && s[at] !== ".") break; lit("."); break;
+                  case ".": n = 1; if (s[at] !== "." && f.startsWith("FF", i + 1)) { while (f[i + n] === "F") n++; break; } lit("."); break;
                   default: n = 1; lit(l);
                 }
                 i += n;
@@ -247,7 +248,7 @@ namespace Blazor.AutoGen.Generator
             // A text with an offset is made local; "Z" too, but for the O format, which keeps each kind.
             const $dtExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"); if (r.off === undefined) return new $Dt(r.t, 0); const u = new $Dt(r.t - BigInt(r.off) * $tk.m, 1); return $toLocal(u); };
             const $doExact = (s, f, inv) => { if (f === "U" && s != null) throw new Error("Format specifier 'U' was invalid."); const r = $exact(s, f, inv, "DateTime"), o = r.off ?? (r.u ? 0 : $zoneOf(r.t)), u = r.t - BigInt(o) * $tk.m; if (u < 0 || u > $dtMax) throw new Error("The UTC representation of the date '" + s + "' falls outside the year range 1-9999."); return new $Do(u, o); };
-            const $anyExact = (fs, read, type) => { if (fs == null) throw $ex("ArgumentNullException", new Error("String reference not set to an instance of a String. (Parameter 'formats')")); let last; for (const f of fs) { if (!f) throw $ex("FormatException", new Error("Format specifier '' was invalid.")); try { return read(f); } catch (e) { last = e; } } throw last ?? $ex("FormatException", new Error(type ?? "No format specifiers were provided.")); };
+            const $anyExact = (fs, read, type, s) => { if (fs == null) throw $ex("ArgumentNullException", new Error("String reference not set to an instance of a String. (Parameter 'formats')")); let last; for (const f of fs) { if (!f) throw $ex("FormatException", new Error("Format specifier '' was invalid.")); try { return read(f); } catch (e) { last = e; } } throw last && s != null && /^(?:The DateTime rep|String .* because )/s.test(last.message) ? new Error("String '" + s + "' was not recognized as a valid DateTime.") : last ?? $ex("FormatException", new Error(type ?? "No format specifiers were provided.")); };
             const $tryExact = (parse, zero, set) => { let v = zero, ok = true; try { v = parse(); } catch (e) { ok = false; } if (set) set(v); return ok; };
             // ---- DateTimeOffset
             const $doMin = o => { if (o % $tk.m || $babs(o) > BigInt(14) * $tk.h) throw new Error(o % $tk.m ? "Offset must be specified in whole minutes. (Parameter 'offset')" : "Offset must be within plus or minus 14 hours. (Parameter 'offset')"); return Number(o / $tk.m); };

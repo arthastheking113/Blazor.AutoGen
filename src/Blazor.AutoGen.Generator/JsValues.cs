@@ -170,6 +170,10 @@ namespace Blazor.AutoGen.Generator
         private bool Collected(ITypeSymbol? t) => t is INamedTypeSymbol i && (Gathered(i) || i.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.ISet<T>" or "System.Collections.Generic.IReadOnlySet<T>") && !i.TypeArguments.Any(IsChar)
             && !AppTypes().Any(x => x.AllInterfaces.Any(b => b.SpecialType == SpecialType.System_Collections_IEnumerable) && HasOwnEquals(x));
 
+        // Whether a constructor of the type names the field, so may give it another object.
+        private bool UsedByConstructor(INamedTypeSymbol t, IFieldSymbol f) =>
+            Source(t).SelectMany(r => r.GetSyntax(_ct).DescendantNodes()).OfType<ConstructorDeclarationSyntax>().Any(c => c.DescendantNodes().OfType<IdentifierNameSyntax>().Any(n => n.Identifier.ValueText == f.Name));
+
         private string? Unkeyed(ITypeSymbol item)
         {
             if (IsDelegate(item)) return DelegateEquality;
@@ -240,23 +244,28 @@ namespace Blazor.AutoGen.Generator
             }
             var name = making.Start(id, "$k");
             List<(ITypeSymbol Type, string Access)> members;
+            var locks = new HashSet<string>(StringComparer.Ordinal); // readonly object _lock = new(): a plain object, equal to itself only
             if (IsTuple(type)) members = Elements(type).Select(f => (f.Type, "." + ItemName(f))).ToList();
             else if (IsPair(type)) members = new() { (((INamedTypeSymbol)type).TypeArguments[0], ".key"), (((INamedTypeSymbol)type).TypeArguments[1], ".value") };
             else
             {
                 var t = (INamedTypeSymbol)Underlying(type)!;
                 members = Members(t).Where(IsData).Select(p => (p.Type, Access(p))).Concat(Slots(t).Select(s => (s.Type, s.Access))).ToList();
+                foreach (var f in t.GetMembers().OfType<IFieldSymbol>())
+                    if (f is { IsReadOnly: true, IsStatic: false, Type.SpecialType: SpecialType.System_Object } && FieldInitializer(f)?.Value is ImplicitObjectCreationExpressionSyntax or ObjectCreationExpressionSyntax { Type: PredefinedTypeSyntax }
+                        && !UsedByConstructor(t, f)) locks.Add(SlotAccess(f));
             }
             var parts = new List<string>();
             foreach (var (memberType, access) in members)
             {
+                if (locks.Contains(access)) { parts.Add("$id($v" + access + ")"); continue; }
                 if (OwnEquality(memberType) is { } mine)
                 {
                     if (mine.Why is { } unlike) { why = unlike; return "0"; }
                     parts.Add(mine.Key + "($v" + access + ")");
                     continue;
                 }
-                if (Unkeyed(memberType) is { } inner) { why = $"'{type.ToDisplayString()}' has '{access.TrimStart('.')}': {inner}"; return "0"; }
+                if (Unkeyed(memberType) is { } inner) { why = $"'{type.ToDisplayString()}' has '{System.Text.RegularExpressions.Regex.Replace(access.TrimStart('.'), @"^\[Symbol\.for\(""(?:.*\.)?(\w+)""\)\]$", "$1")}': {inner}"; return "0"; }
                 if (ByMembers(memberType) || Faced(memberType))
                 {
                     parts.Add(KeyCode(memberType, making, out why) + "($v" + access + ")");

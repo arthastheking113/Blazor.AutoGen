@@ -669,6 +669,21 @@ namespace Blazor.AutoGen.Generator
                         public static int And(ref int location1, int value) { var old = location1; location1 = old & value; return old; }
                         public static long And(ref long location1, long value) { var old = location1; location1 = old & value; return old; }
                         public static long CompareExchange(ref long location1, long value, long comparand) { var old = location1; if (old == comparand) location1 = value; return old; }
+                        public static uint Increment(ref uint location) => unchecked(++location);
+                        public static uint Decrement(ref uint location) => unchecked(--location);
+                        public static uint Add(ref uint location1, uint value) => location1 = unchecked(location1 + value);
+                        public static uint Or(ref uint location1, uint value) { var old = location1; location1 = old | value; return old; }
+                        public static uint And(ref uint location1, uint value) { var old = location1; location1 = old & value; return old; }
+                        public static ulong Increment(ref ulong location) => unchecked(++location);
+                        public static ulong Decrement(ref ulong location) => unchecked(--location);
+                        public static ulong Add(ref ulong location1, ulong value) => location1 = unchecked(location1 + value);
+                        public static ulong Or(ref ulong location1, ulong value) { var old = location1; location1 = old | value; return old; }
+                        public static ulong And(ref ulong location1, ulong value) { var old = location1; location1 = old & value; return old; }
+                        public static ulong Read(ref readonly ulong location) => location;
+                        // (Of an object, whether it's the very same; of a number, its bits.)
+                        [JsTemplate("Object.is({0} ?? null, {1} ?? null)")] private static bool Same<T>(T a, T b) => throw null!;
+                        public static T Exchange<T>(ref T location1, T value) { var old = location1; location1 = value; return old; }
+                        public static T CompareExchange<T>(ref T location1, T value, T comparand) { var old = location1; if (Same(old, comparand)) location1 = value; return old; }
                     }
                 }
                 """),
@@ -859,6 +874,12 @@ namespace Blazor.AutoGen.Generator
                         public override bool Equals(object? obj) => obj is Version v && CompareTo(v) == 0;
                         public override int GetHashCode() => HashCode.Combine(Major, Minor, Build, Revision);
                         public override string ToString() => Build == -1 ? $"{Major}.{Minor}" : Revision == -1 ? $"{Major}.{Minor}.{Build}" : $"{Major}.{Minor}.{Build}.{Revision}";
+                        public string ToString(int fieldCount)
+                        {
+                            var n = Build == -1 ? 2 : Revision == -1 ? 3 : 4;
+                            if (fieldCount < 0 || fieldCount > n) throw new ArgumentException($"Argument must be between 0 and {(fieldCount is < 0 or > 4 ? 4 : n)}.", nameof(fieldCount));
+                            return string.Join(".", new[] { Major, Minor, Build, Revision }.Take(fieldCount));
+                        }
                         public static bool operator ==(Version? v1, Version? v2) => v1 is null ? v2 is null : v1.CompareTo(v2) == 0;
                         public static bool operator !=(Version? v1, Version? v2) => !(v1 == v2);
                         public static bool operator <(Version? v1, Version? v2) => v1 is null ? v2 is not null : v1.CompareTo(v2) < 0;

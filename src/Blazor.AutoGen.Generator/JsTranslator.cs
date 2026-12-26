@@ -950,10 +950,12 @@ namespace Blazor.AutoGen.Generator
             // (Its Dispose is asked for by the interface's name, which an object made without its code hasn't got.)
             if (CanOwn && info.Type is INamedTypeSymbol { TypeKind: TypeKind.Class } ends && info.ConvertedType?.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable" && IsAppCode(ends) && Source(ends).Length == 0)
                 return Error(e, $"'{ends.Name}' {NotRecordedThere}");
-            if (info.Type is { IsValueType: true } or ITypeParameterSymbol && Closed(info.Type) is { IsValueType: true } && info.ConvertedType?.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable")
+            // (A U as the T it is: what T stands for.)
+            var into = info.ConvertedType is ITypeParameterSymbol bound && info.Type is ITypeParameterSymbol ? Closed(bound) : info.ConvertedType;
+            if (info.Type is { IsValueType: true } or ITypeParameterSymbol && Closed(info.Type) is { IsValueType: true } && into?.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable")
                 return Closed(info.Type) is INamedTypeSymbol { IsTupleType: false } disposed && !IsNullable(disposed) && IsAppCode(disposed) && IsDto(disposed) ? Ending(disposed, Copy(disposed, code)) : Error(e, "a struct as an IDisposable isn't supported; keep it as its own type");
-            if (info.Type is { IsValueType: true } or ITypeParameterSymbol && Closed(info.Type) is { IsValueType: true } && info.ConvertedType is INamedTypeSymbol { TypeKind: TypeKind.Interface } seen && !IsObject(info.ConvertedType))
-                return Converted(code, info.Type, info.ConvertedType) is var given && IsAppCode(seen) && Closed(info.Type) is INamedTypeSymbol { IsTupleType: false } ending && !IsNullable(ending) && IsAppCode(ending) && Keeps(ending) ? Ending(ending, given) : given;
+            if (info.Type is { IsValueType: true } or ITypeParameterSymbol && Closed(info.Type) is { IsValueType: true } && into is INamedTypeSymbol { TypeKind: TypeKind.Interface } seen && !IsObject(into))
+                return Converted(code, info.Type, into) is var given && IsAppCode(seen) && Closed(info.Type) is INamedTypeSymbol { IsTupleType: false } ending && !IsNullable(ending) && IsAppCode(ending) && Keeps(ending) ? Ending(ending, given) : given;
             // (A tuple written out has its elements converted already.)
             if (IsTuple(info.Type) && IsTuple(info.ConvertedType) && UnwrapParens(e) is not TupleExpressionSyntax) return Converted(code, info.Type, info.ConvertedType);
             // An int, say, used as a float is rounded to one (16777217 is 16777216f), as .NET converts it; null stays null.
@@ -985,6 +987,7 @@ namespace Blazor.AutoGen.Generator
                 var said = error.GetMessage(CultureInfo.InvariantCulture);
                 // (A member it doesn't have there. What C# says next, that a using may be missing, isn't so.)
                 return NotTheirs + (error.Id is "CS1061" or "CS0117" && said.Split('\'') is { Length: > 3 } parts ? $"there, '{parts[1]}' has no '{parts[3]}'"
+                    : error.Id is "CS1501" && said.Split('\'') is { Length: > 1 } named ? $"there, '{named[1]}' has no form with this many arguments"
                     : error.Id is "CS0029" or "CS0266" or "CS1503" && said.Split('\'') is { Length: > 3 } types ? $"there, a '{types[1]}' isn't a '{types[3]}'; keep it as its own type"
                     : error.Id is "CS0315" or "CS0311" && said.Contains("System.Numerics.I") && said.Split('\'') is { Length: > 1 } number ? $"generic math works on the whole number types up to 64 bits, float, double, decimal and number types of yours, not on '{number[1]}'" : said)
                     // (.NET keeps them in the order of hashes of its own.)
@@ -1302,7 +1305,7 @@ namespace Blazor.AutoGen.Generator
                 case StackAllocArrayCreationExpressionSyntax { Initializer: { } filled }:
                     return "[" + string.Join(", ", filled.Expressions.Select(x => Value(x))) + "]";
                 case StackAllocArrayCreationExpressionSyntax { Type: ArrayTypeSyntax stack }:
-                    return "$newArray(" + Expr(stack.RankSpecifiers[0].Sizes[0]) + ", () => (" + Default(_model.GetTypeInfo(stack.ElementType, _ct).Type, e) + "))";
+                    return "$newArray(" + Size(stack.RankSpecifiers[0].Sizes[0]) + ", () => (" + Default(_model.GetTypeInfo(stack.ElementType, _ct).Type, e) + "))";
                 case InitializerExpressionSyntax init when init.IsKind(SyntaxKind.ArrayInitializerExpression) && init.Parent is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax grids } } && _model.GetTypeInfo(grids.Type, _ct).Type is IArrayTypeSymbol { Rank: > 1 } grid:
                     return Grid(init, grid);
                 case InitializerExpressionSyntax init when init.IsKind(SyntaxKind.ArrayInitializerExpression):
@@ -1389,7 +1392,7 @@ namespace Blazor.AutoGen.Generator
             if (JsonBody(e)) return code;
             if (type is not null && ToBrowser(e) && (MayHoldQuery(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default)) || !JsonBody(e) && HoldsOwn(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default)))) return "$qJs(" + code + ")";
             // (What the app's conversion gave is a value of its own; a tuple converted element by element is of the new type.)
-            if (OwnConverted(e) is not null || code.StartsWith("(($s) => $qLazy(", StringComparison.Ordinal) || code.Contains(", \"$end") && info.ConvertedType is { IsReferenceType: true } && Closed(info.Type ?? info.ConvertedType) is INamedTypeSymbol { TypeKind: TypeKind.Struct } ends && Keeps(ends)) return code; // (a copy already: see Ending)
+            if (OwnConverted(e) is not null || code.StartsWith("(($s) => $qLazy(", StringComparison.Ordinal) || code.Contains(", \"$end") && info.ConvertedType is { } seen && Closed(seen).IsReferenceType && Closed(info.Type ?? info.ConvertedType) is INamedTypeSymbol { TypeKind: TypeKind.Struct } ends && Keeps(ends)) return code; // (a copy already: see Ending)
             if (IsTuple(info.ConvertedType)) type = info.ConvertedType;
             return IsStructDto(type) && !Fresh(e) ? Copy(type!, code) : code;
         }
@@ -1847,7 +1850,14 @@ namespace Blazor.AutoGen.Generator
                         return Ordered(Closed(ordering.TypeArguments[0]), false) is { } unordered
                             // (new SortedSet<T>(comparer) falls back on it: only for a null one, with which .NET throws.)
                             ? ClientSources.ProjectOf(node.SyntaxTree) == ClientFramework.Project && node.Parent is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } && !Closed(ordering.TypeArguments[0]).AllInterfaces.Any(i => i.Name == "IComparable")
-                                ? "(($a, $b) => { if ($a === $b) return 0; throw $ex(\"ArgumentException\", new Error(\"At least one object must implement IComparable.\")); })" : Error(node, unordered) : DefaultOf(Closed(ordering.TypeArguments[0]), false);
+                                ? "(($a, $b) => { if ($a === $b) return 0; throw $ex(\"ArgumentException\", new Error(\"At least one object must implement IComparable.\")); })" : Error(node, unordered)
+                            // (Of two chars or small integers, .NET gives how far apart they are.)
+                            : Closed(ordering.TypeArguments[0]).SpecialType switch
+                            {
+                                SpecialType.System_Char => "(($a, $b) => $a.charCodeAt(0) - $b.charCodeAt(0))",
+                                SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_UInt16 => "(($a, $b) => $a - $b)",
+                                _ => DefaultOf(Closed(ordering.TypeArguments[0]), false),
+                            };
                     if (p is { IsStatic: true, Name: "Default", ContainingType: { Name: "EqualityComparer", TypeArguments.Length: 1 } equal } && !IsAppCode(equal))
                         return ByValue(Closed(equal.TypeArguments[0])) is { } unlike ? Error(node, unlike) : DefaultOf(Closed(equal.TypeArguments[0]), true);
                     if (p.IsStatic && IsAppCode(p.ContainingType) && CanOwn && IsStaticValue(p)) return StaticValue(p, node);
@@ -3649,7 +3659,7 @@ namespace Blazor.AutoGen.Generator
                 return ByReference(mine) ? OwnIndexer(mine, ea, false) + ".v" : OwnIndexer(mine, ea, write);
             if (type is IArrayTypeSymbol { Rank: > 1 })
             {
-                var at = Expr(ea.Expression) + ", " + string.Join(", ", ea.ArgumentList.Arguments.Select(a => Expr(a.Expression)));
+                var at = Expr(ea.Expression) + ", " + string.Join(", ", ea.ArgumentList.Arguments.Select(a => Size(a.Expression)));
                 return write ? "$gridRef(" + at + ").v" : "$gridAt(" + at + ")";
             }
             if (ea.ArgumentList.Arguments.Count != 1) return Error(ea, "only one index is supported");
@@ -3714,7 +3724,7 @@ namespace Blazor.AutoGen.Generator
             var range = (RangeExpressionSyntax)index;
             if (IsSpan(type)) return "$viewCut(" + receiver + ", " + Bound(range.LeftOperand, true) + ", " + Bound(range.RightOperand, false) + ")";
             var copies = IsStructDto(ElementType(type)) ? ".map($v => " + Copy(ElementType(type)!, "$v") + ")" : "";
-            return "$slice(" + receiver + ", " + Bound(range.LeftOperand, true) + ", " + Bound(range.RightOperand, false) + ", " + (IsString(type) ? "0" : IsList(type) ? "2" : "1") + ")" + copies;
+            return "$slice(" + receiver + ", " + Bound(range.LeftOperand, true, type is not IArrayTypeSymbol) + ", " + Bound(range.RightOperand, false, type is not IArrayTypeSymbol) + ", " + (IsString(type) ? "0" : IsList(type) ? "2" : "1") + ")" + copies;
         }
 
         // An Index is a number here: its value, or ~value from the end. A Range is its two.
@@ -3724,9 +3734,11 @@ namespace Blazor.AutoGen.Generator
         private string Place(ExpressionSyntax? e, string all) => e is null ? all : IsIndex(_model.GetTypeInfo(e, _ct).Type) ? ExprCore(e, false) : "$index(" + ExprCore(e, false) + ")";
 
         // An end of a range: its number, and whether it's from the end.
-        private string Bound(ExpressionSyntax? e, bool start) => e is null ? (start ? "0, false" : "0, true")
-                : UnwrapParens(e) is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } fromEnd ? Expr(fromEnd.Operand) + ", true"
-                : _model.GetTypeInfo(e, _ct).Type?.SpecialType == SpecialType.System_Int32 ? Expr(e) + ", false"
+        // (An int one of an array's is made an Index first, which checks it; a string's, a list's and a span's isn't.)
+        private string Bound(ExpressionSyntax? e, bool start, bool unchecked_ = true) => e is null ? (start ? "0, false" : "0, true")
+                : UnwrapParens(e) is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression } fromEnd
+                    ? unchecked_ || _model.GetConstantValue(fromEnd.Operand, _ct) is { HasValue: true, Value: >= 0 } ? Expr(fromEnd.Operand) + ", true" : "...$ends($index(" + Expr(fromEnd.Operand) + ", true))"
+                : _model.GetTypeInfo(e, _ct).Type?.SpecialType == SpecialType.System_Int32 ? (unchecked_ ? ExprCore(e, false) : Expr(e)) + ", false"
                 : "...$ends(" + Expr(e) + ")";
 
         private static ExpressionSyntax? ArgumentSyntaxFor(IInvocationOperation? operation, int ordinal) =>
@@ -6035,10 +6047,13 @@ namespace Blazor.AutoGen.Generator
             return "new $Grid([" + string.Join(", ", sizes) + "], [" + string.Join(", ", Items(init, type.Rank).Select(x => Value(x))) + "])";
         }
 
+        // An array's size, or an index of a T[,]: a number, also when it's a long (stream.Length), which is a BigInt here.
+        private string Size(ExpressionSyntax e) => IsWide(_model.GetTypeInfo(e, _ct).Type) ? "Number(" + Expr(e) + ")" : Expr(e);
+
         private string NewArray(ArrayCreationExpressionSyntax ac)
         {
             if (_model.GetTypeInfo(ac, _ct).Type is IArrayTypeSymbol { Rank: > 1 } grid)
-                return ac.Initializer is { } rows ? Grid(rows, grid) : "$newGrid(() => (" + Default(grid.ElementType, ac) + "), " + string.Join(", ", ac.Type.RankSpecifiers[0].Sizes.Select(x => Expr(x))) + ")";
+                return ac.Initializer is { } rows ? Grid(rows, grid) : "$newGrid(() => (" + Default(grid.ElementType, ac) + "), " + string.Join(", ", ac.Type.RankSpecifiers[0].Sizes.Select(Size)) + ")";
             if (ac.Initializer is not null) return "[" + string.Join(", ", ac.Initializer.Expressions.Select(x => Value(x))) + "]";
             var ranks = ac.Type.RankSpecifiers;
             // (new int[n][]: n arrays, null until they're set.)
@@ -6047,7 +6062,7 @@ namespace Blazor.AutoGen.Generator
             var value = Default(element, ac);
             // A function, so a struct's default (an object) is made for each element, as each .NET element is its own copy.
             // A negative size throws, as new T[-1] does.
-            return "$newArray(" + Expr(ranks[0].Sizes[0]) + ", () => (" + value + "))";
+            return "$newArray(" + Size(ranks[0].Sizes[0]) + ", () => (" + value + "))";
         }
 
         // The method a type says makes it of its items ([CollectionBuilder]): given them as an array, as a span is here. said: whether it says one.
@@ -7267,7 +7282,8 @@ namespace Blazor.AutoGen.Generator
         {
             var (count, reported) = (_diagnostics.Count, new HashSet<(string, Microsoft.CodeAnalysis.Text.TextSpan, string)>(_reported));
             var code = translate();
-            if (_diagnostics.Count == count) return code;
+            // (Nor what a type of .NET's that isn't here yet solves: the error has it added, see ClientOnly.)
+            if (_diagnostics.Count == count || CanOwn && Addable(count)) return code;
             var reason = _diagnostics[count].Arguments.ElementAtOrDefault(1);
             _diagnostics.RemoveRange(count, _diagnostics.Count - count);
             _reported.Clear();

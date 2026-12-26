@@ -160,7 +160,8 @@ namespace Blazor.AutoGen.Generator
               return new $Dec(neg ? -a : a, s, neg);
             };
             const $dneg = d => d == null ? d : new $Dec(-d.m, d.s, !d.m && !d.n);
-            const $dadd = (a, b) => { const s = Math.max(a.s, b.s); return $dfit(a.m * $p10(s - a.s) + b.m * $p10(s - b.s), s); };
+            // (A zero's sign, which a double made of it shows: the first one's, turned when they cancel out and that one has more decimals, or is 0 with fewer.)
+            const $dadd = (a, b) => { const s = Math.max(a.s, b.s), x = a.m < 0 || !!a.n, y = b.m < 0 || !!b.n; return $dfit(a.m * $p10(s - a.s) + b.m * $p10(s - b.s), s, x !== (x !== y && (a.m ? a.s > b.s : a.s < b.s))); };
             const $dsub = (a, b) => $dadd(a, $dneg(b));
             const $dmul = (a, b) => {
               // .NET has a short way for two of 32 bits, whose zero keeps its scale (and sign); the long one's is a plain 0.
@@ -231,7 +232,7 @@ namespace Blazor.AutoGen.Generator
             const $parseDec = (s, inv) => {
               if (s == null) throw new Error("Value cannot be null. (Parameter 's')");
               const c = $culture(inv); let t = $sign(String(s).replace(/\0+$/, "").replace($ws, ""), c);
-              if (/[\d.]\s*[+-]$/.test(t) && !/^[+-]/.test(t)) t = t.slice(-1) + t.slice(0, -1).replace($ws, "");
+              if (/[+-]$/.test(t) && !/^[+-]/.test(t) && [".", c.d, c.g].concat([..."0123456789"]).some(x => t.slice(0, -1).trimEnd().endsWith(x))) t = t.slice(-1) + t.slice(0, -1).replace($ws, "");
               const k = t.indexOf(c.d); let i = k < 0 ? t : t.slice(0, k); const f = k < 0 ? "" : t.slice(k + c.d.length);
               if (c.d !== "." && c.g !== "." && t.includes(".") || i.replace(/^[+-]/, "").startsWith(c.g)) throw $bad(s);
               i = i.split(c.g).join(""); if (c.g === "\u00a0") i = i.replace(/(\d) /g, "$1");
@@ -595,8 +596,8 @@ namespace Blazor.AutoGen.Generator
             // A Guid's text in its forms N, D, B and P and X; null when it isn't one.
             const $guidRead = s => {
               if (s == null) return null;
-              const x = /^\{0x([\da-f]{1,8}),0x([\da-f]{1,4}),0x([\da-f]{1,4}),\{((?:0x[\da-f]{1,2},){7}0x[\da-f]{1,2})\}\}$/i.exec(s.replace(/\s/g, ""));
-              if (x) { const b = x[4].split(",").map(y => y.slice(2).padStart(2, "0")).join(""); return (x[1].padStart(8, "0") + "-" + x[2].padStart(4, "0") + "-" + x[3].padStart(4, "0") + "-" + b.slice(0, 4) + "-" + b.slice(4)).toLowerCase(); }
+              const x = /^\{0x0*([\da-f]{1,8}),0x0*([\da-f]{1,8}),0x0*([\da-f]{1,8}),\{((?:0x0*[\da-f]{1,2},){7}0x0*[\da-f]{1,2})\}\}$/i.exec(s.replace(/\s/g, ""));
+              if (x) { const b = x[4].split(",").map(y => y.slice(2).padStart(2, "0").slice(-2)).join(""); return (x[1].padStart(8, "0") + "-" + x[2].padStart(4, "0").slice(-4) + "-" + x[3].padStart(4, "0").slice(-4) + "-" + b.slice(0, 4) + "-" + b.slice(4)).toLowerCase(); }
               const t = s.replace($ws, ""), m = /^(?:([\da-f]{32})|([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})|\{([\da-f-]{36})\}|\(([\da-f-]{36})\))$/i.exec(t), h = m && (m[1] ?? m[2] ?? m[3] ?? m[4]).toLowerCase();
               if (!h || !m[1] && !/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/.test(h)) return null;
               return m[1] ? h.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5") : h;

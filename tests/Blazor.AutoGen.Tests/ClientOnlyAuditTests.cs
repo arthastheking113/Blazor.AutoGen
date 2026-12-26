@@ -1075,6 +1075,23 @@ public sealed class ClientOnlyAuditTests
         Gives("23", With("", "var c = new Conn(); return c.M1() + \"\" + c.M2();",
             Dll("Xa", "public class In1 : IDisposable { public void Dispose() { } } public class Conn : IDisposable { " + members + " public int M1() => A + 1; public int M2() => A + 2; }")));
 
+    // A field nothing reads is made all the same, with .NET's types its class needs; and what it asked for is there for others.
+    [Theory]
+    [InlineData("p1", "var p = new Page(); using (var t = new Timer1()) { } return p.Name + Timer1.Ended;")]
+    [InlineData("p1", "var p = new Page(); IDisposable t = new Timer1(); t.Dispose(); return p.Name + Timer1.Ended;")]
+    [InlineData("p1", "var p = new Page(); return p.Name + Timer1.Made;")]
+    [InlineData("2", "new Twice(); new Twice(); return \"\" + Hits.N;")]
+    [InlineData("12n", "var a = new Panel(); var b = new Leaf(); IDisposable d = b; d.Dispose(); return b.V + Node.S;")] // (Panel makes a Node, whose Dispose asks for Leaf's, which makes a Panel)
+    public void An_unread_field_is_made_with_what_its_class_needs(string expected, string body) => Gives(expected, With("", body, Dll("Xa", """
+        public class Timer1 : IDisposable { public static int Made, Ended; int _d; public Timer1() { Made++; } public void Dispose() { if (System.Threading.Interlocked.Exchange(ref _d, 1) == 0) Ended++; } }
+        public class Page { readonly Timer1 _t = new(); public string Name = "p"; }
+        public class Hits { public static int N; public Hits() { System.Threading.Interlocked.Increment(ref N); } }
+        public class Twice { readonly Hits _h = new(); }
+        public class Node : IDisposable { public static string S = ""; protected virtual void End() { S += "n"; } public void Dispose() => End(); }
+        public class Panel { public readonly Node N = new Node(); public int W = 2; }
+        public class Leaf : Node { public int V = 1; readonly Panel _p = new Panel(); protected override void End() { S += _p.W; base.End(); } }
+        """)));
+
     [Fact]
     public void Another_projects_code_is_refused_at_its_call() =>
         Assert.Contains(With("", "var name = \"n\"; return U.Get(17, name);", Dll("Xa", "public static class U { public static string Get(int a, string b) => System.IO.File.ReadAllText(b + a); }")).Refused, r => r.StartsWith("'U.Get(17, name)' can't run in the browser"));
@@ -1242,22 +1259,24 @@ public sealed class ClientOnlyAuditTests
     }
 
     // A library's script tells apart the types the app's scripts name: an edit that names one more writes it again.
-    [Fact]
-    public void An_edit_that_names_a_type_writes_a_librarys_script_again()
+    [Theory]
+    [InlineData("Cat", "return L.LibUi.Count(new Cat());")]
+    [InlineData("Dog", "return L.LibUi.Count(new L.Dog());")] // (and with no type of its own that derives from another)
+    public void An_edit_that_names_a_type_writes_a_librarys_script_again(string type, string call)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "namespace L; public abstract class Animal { public abstract int Legs(); } public class Dog : Animal { public override int Legs() => 4; } [ClientOnly] public static partial class LibUi { public static int Count(Animal a) => a.Legs(); }", ProjectKind.BlazorWasm), out var library, out _);
         using var dll = new MemoryStream();
         Assert.True(library.Emit(dll).Success);
         static string Ui(string body) => Usings + "using System; using Blazor.AutoGen; [ClientOnly] public static partial class Ui { public static int M() { " + body + " } }";
-        var compilation = Compile("public class Cat : L.Animal { public override int Legs() => 3; }", ProjectKind.Server, extra: [MetadataReference.CreateFromImage(dll.ToArray())]);
+        var compilation = Compile(type == "Cat" ? "public class Cat : L.Animal { public override int Legs() => 3; }" : "", ProjectKind.Server, extra: [MetadataReference.CreateFromImage(dll.ToArray())]);
         SyntaxTree Tree(string body) => CSharpSyntaxTree.ParseText(Ui(body), (CSharpParseOptions)compilation.SyntaxTrees[0].Options, "Ui.cs");
         var before = Tree("return 0;");
         compilation = compilation.AddSyntaxTrees(before);
         var driver = Driver().RunGenerators(compilation);
-        compilation = compilation.ReplaceSyntaxTree(before, Tree("return L.LibUi.Count(new Cat());"));
+        compilation = compilation.ReplaceSyntaxTree(before, Tree(call));
         driver = driver.RunGenerators(compilation);
         var made = driver.GetRunResult().GeneratedTrees.Select(t => t.ToString()).ToList();
-        Assert.Contains(made, t => t.Contains("Cat") && t.Contains("LibUi"));
+        Assert.Contains(made, t => t.Contains(type) && t.Contains("LibUi"));
         Assert.Equal(Driver().RunGenerators(compilation).GetRunResult().GeneratedTrees.Select(t => t.ToString()), made);
     }
 

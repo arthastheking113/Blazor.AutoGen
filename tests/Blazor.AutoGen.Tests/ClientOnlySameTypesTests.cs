@@ -5467,4 +5467,80 @@ public sealed partial class ClientOnlySameTests
         var c = new Conn(); L(c.M1() + "" + c.M2() + Conn.Closed); var l = new List<IDisposable> { c, new Repo() }; foreach (var x in l) x.Dispose(); L(Conn.Closed + "");
         """)]
     public void Closed18_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Closed18Types, body);
+
+    // What the nineteenth audit found: formats with a Z or a zone without a colon, sizes that are longs, ends below 0 of a range, a decimal zero's sign
+    private const string Read19Types = """
+
+        """;
+
+    [Theory]
+    [InlineData("z", """
+        var c = CultureInfo.InvariantCulture; foreach (var (s, f) in new[] { ("2024-03-05T10:00:00Z", "yyyy-MM-ddTHH:mm:ssZ"), ("2024-03-05T10:00:00z", "yyyy-MM-ddTHH:mm:ssZ"), ("2024-03-05 10:00 GMT", "yyyy-MM-dd HH:mm Z"), ("2024-03-05 10:00 gmt", "yyyy-MM-dd HH:mm Z"), ("20240305T100000Z", "yyyyMMddTHHmmssZ"), ("2024-03-05 10:00 ZZ", "yyyy-MM-dd HH:mm ZZ"), ("2024-03-05 10:00 Z", "yyyy-MM-dd HH:mm ZZ"), ("2024-03-05 10:00 Zx", "yyyy-MM-dd HH:mm Zx"), ("2024-03-05 10:00Z+01:00", "yyyy-MM-dd HH:mmZzzz"), ("2024-03-05 10:00+01:00Z", "yyyy-MM-dd HH:mmzzzZ"), ("2024-03-05 10:00ZZ", "yyyy-MM-dd HH:mmKZ"), ("2024-03-05 10:00ZZ", "yyyy-MM-dd HH:mmZK"), ("2024-03-05 10:00Z", "yyyy-MM-dd HH:mmZK"), ("2024-03-05 10:00", "yyyy-MM-dd HH:mmZ"), ("2024-03-05 10:00 UTC", "yyyy-MM-dd HH:mm Z"), ("2024-03-05 10:00z", "yyyy-MM-dd HH:mmK"), ("10:00Z", "HH:mmZ") }) { var ok = DateTime.TryParseExact(s, f, c, DateTimeStyles.None, out var d); L($"{s}|{f} {ok} {(f == "HH:mmZ" ? d.ToString("HH:mm") : d.ToString("s", c))} {d.Kind}"); ok = DateTimeOffset.TryParseExact(s, f, c, DateTimeStyles.None, out var q); L($"{ok} {(f == "HH:mmZ" ? q.ToString("HH:mm") : q.ToString("s", c))} {q.Offset}"); try { L(DateOnly.ParseExact(s, f, c).ToString("O")); } catch (Exception e) { L(e.Message); } try { L(TimeOnly.ParseExact(s, f, c).ToString("O")); } catch (Exception e) { L(e.Message); } }
+        """)]
+    [InlineData("off", """
+        var c = CultureInfo.InvariantCulture; foreach (var f in new[] { "HH:mm:sszzz", "HH:mm:ssK", "HH:mm:sszz", "HH:mm:ssz", "HH:mm:sszzzz" }) foreach (var s in new[] { "+0000", "+0200", "+1:00", "+100", "+10", "+1", "+01:0", "-05:30", "-0530", "-530", "+14:00", "+1500", "+01:60", "0100", "+:30", "+", "", "Z", "+01:00:00", "+01 00", "+12345" }) { var ok = DateTimeOffset.TryParseExact("2024-01-05 10:00:00" + s, "yyyy-MM-dd " + f, c, DateTimeStyles.None, out var q); L($"{f} {s} {ok} {q.ToString("s", c)} {q.Offset}"); }
+        """)]
+    [InlineData("frac", """
+        var c = CultureInfo.InvariantCulture; foreach (var f in new[] { "ss.F", "ss.FF", "ss.FFF", "ss.FK", "ss.F 'x'", "ss.FF 'x'", "ss.f", "ss.FFFFFFF", "ssF", "ssFF", "ss.FFFF" }) foreach (var s in new[] { "00", "00.", "00.1", "00.12", "001", "0012", "00 x", "00.1 x", "00.1234567", "00Z", "00.5Z" }) { var ok = DateTime.TryParseExact("2024-01-05 10:00:" + s, "yyyy-MM-dd HH:mm:" + f, c, DateTimeStyles.None, out var q); L($"{f} {s} {ok} {q.ToString("s", c)} {q.Ticks % 10000000}"); }
+        """)]
+    [InlineData("many", """
+        var c = CultureInfo.InvariantCulture; foreach (var (s, f) in new[] { ("24:00", new[] { "yyyy", "HH:mm" }), ("Mon 2024-01-05", new[] { "ddd yyyy-MM-dd" }), ("2024-02-30", new[] { "yyyy-MM-dd", "yyyy/MM/dd" }), ("x", new[] { "yyyy" }), ("2024", new string[0]), ("10:00:60", new[] { "HH:mm:ss" }) }) { try { L(DateTime.ParseExact(s, f, c, DateTimeStyles.None).ToString("s", c)); } catch (Exception e) { L(e.GetType().Name + e.Message); } try { L(DateTimeOffset.ParseExact(s, f, c, DateTimeStyles.None).ToString("s", c)); } catch (Exception e) { L(e.GetType().Name + e.Message); } try { L(DateOnly.ParseExact(s, f, c).ToString("O")); } catch (Exception e) { L(e.GetType().Name + e.Message); } }
+        """)]
+    [InlineData("size", """
+        long n = 3; ulong u = 2; var a = new int[n]; var b = new int[n][]; var g = new int[n, u]; var h = new string[3L, 2]; for (long p = 0; p < 2; p++) { g[p, p]++; g[p + 1, 0] += 5; h[p, p] = "x" + p; a[p] = 7; } L(a.Length + "," + b.Length + "," + g.Length + "," + string.Join(",", g.Cast<int>()) + h[1L, 1] + h.GetLength(0) + string.Join(",", a)); n = -1; try { L(new int[n].Length + ""); } catch (Exception e) { L(e.GetType().Name); } try { L(new int[n, 2].Length + ""); } catch (Exception e) { L(e.GetType().Name); } try { L(g[n, 0] + ""); } catch (Exception e) { L(e.GetType().Name); } ref int r = ref g[2L, 1]; r = 9; L(g[2, 1] + ""); Span<int> st = stackalloc int[2]; L(st.Length + "");
+        """)]
+    [InlineData("stream", """
+        using var ms = new MemoryStream(); ms.Write([1, 2, 3]); var buf = new byte[ms.Length]; ms.Position = 0; int r = ms.Read(buf, 0, buf.Length); L(r + ":" + string.Join(",", buf)); long N = 30; var sieve = new bool[N + 1]; for (long i = 2; i * i <= N; i++) if (!sieve[i]) for (long k = i * i; k <= N; k += i) sieve[k] = true; L(string.Join(",", Enumerable.Range(2, 29).Where(i => !sieve[i])));
+        """)]
+    [InlineData("cut", """
+        var s = "no colon"; var l = new List<int> { 1, 2, 3 }; var a = new[] { 1, 2, 3 }; foreach (var i in new[] { -1, 0, 2, 20 }) { Try(() => s[..i]); Try(() => s[i..]); Try(() => s[i..1]); Try(() => s[1..i]); Try(() => s[^i..]); Try(() => s[..^i]); Try(() => string.Join(",", a[..i])); Try(() => string.Join(",", a[i..])); Try(() => string.Join(",", a[..^i])); Try(() => string.Join(",", a[^i..])); Try(() => s.AsSpan()[i..].ToString()); Try(() => s.AsSpan()[..i].ToString()); Try(() => string.Join(",", a.AsSpan()[..i].ToArray())); Try(() => { Range r = i..3; return s[r]; }); Try(() => { Index r = i; return s[r] + ""; }); }
+        void Try(Func<string> f) { try { L(f()); } catch (Exception e) { L(e.GetType().Name + "|" + e.Message.Replace("\r\n", "\n")); } }
+        """)]
+    [InlineData("zero", """
+        var v = new decimal[] { 0m, -0m, 0.00m, -0.00m, 25.50m, 25.5m, -25.5m, -25.50m, 1m, -1m, 1.0m, 0.000m, 12345678901234567890.10m, 12345678901234567890.1m, 3m }; foreach (var a in v) foreach (var b in v) { double x = (double)(a - b), y = (double)(a + b == 0 ? a + b : 1m); L($"{a} {b} {x == 0 && double.IsNegative(x)} {double.IsNegative(y)}"); } double left = (double)(25.50m - 25.5m); L($"{left} {left:F2} {25.50m - 25.5m} {(25.50m - 25.5m):F2} {v.Take(4).Sum()}");
+        """)]
+    [InlineData("trail", """
+        foreach (var s in new[] { "9,-", "9.-", "9,00-", "9-", "9 -", ",-", "-", ".-", "9,+", "9,,-", "9, -", "1,234.-", "9--", "-9-", "9,-,", "0,-" }) L(s + decimal.TryParse(s, out var m) + m + decimal.TryParse(s, CultureInfo.InvariantCulture, out m) + m + double.TryParse(s, out var d) + d);
+        """)]
+    [InlineData("cmp", """
+        L(Comparer<char>.Default.Compare('a', 'x') + "," + Comparer<byte>.Default.Compare(1, 9) + "," + Comparer<short>.Default.Compare(10, -9) + "," + Comparer<int>.Default.Compare(1, 9) + "," + Comparer<sbyte>.Default.Compare(1, 9) + "," + Comparer<ushort>.Default.Compare(9, 1)); var x = Comparer<char>.Default; L(x.Compare('b', 'a') + ""); var l = new List<char> { 'c', 'a' }; l.Sort(Comparer<char>.Default); L(string.Join("", l));
+        """)]
+    [InlineData("guid", """
+        foreach (var s in new[] { "{0x0a0b0c0d,0x0102,0x0304,{0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08}}", "{0x0000a0b0c0d,0x00102,0x000304,{0x001,0x02,0x0003,0x4,0x05,0x06,0x07,0x010}}", "{0x1,0x2,0x3,{0x0,0x00,0x000,0x4,0x05,0x06,0x07,0x100}}", "{0x100000000,0x2,0x3,{0x0,0x00,0x000,0x4,0x05,0x06,0x07,0x10}}" }) L(Guid.TryParse(s, out var g) + " " + g);
+        """)]
+    [InlineData("ver", """
+        var v = new Version(1, 2, 3, 4); for (int i = -1; i < 6; i++) foreach (var x in new[] { v, new Version(1, 2), new Version(1, 2, 3), new Version() }) try { L(x.ToString(i)); } catch (Exception e) { L(e.GetType().Name + e.Message); }
+        """)]
+    public void Read19_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Read19Types, body);
+
+    // What an unread field makes, Interlocked of any type, a struct in a using variable, one boxed as a type parameter, a record with a lock
+    private const string Kept19Types = """
+        public class Hits { public static int N; public Hits() { Interlocked.Increment(ref N); } } public class Page { readonly Hits _h = new(); public string Name = "p"; }
+        public class Once : IDisposable { Action? _a; public Once(Action a) => _a = a; public void Dispose() => Interlocked.Exchange(ref _a, null)?.Invoke(); } public enum St { A, B } public class Nd { public int V; public override bool Equals(object? o) => true; public override int GetHashCode() => 1; }
+        public class Reg { static Dictionary<string, int>? _m; public static int Made; public static Dictionary<string, int> M { get { if (_m != null) return _m; Made++; Interlocked.CompareExchange(ref _m, new Dictionary<string, int> { ["a"] = 1 }, null); return _m; } } Func<int>? _h; public event Func<int> H { add { Func<int>? a, b = _h; do { a = b; b = Interlocked.CompareExchange(ref _h, (Func<int>?)Delegate.Combine(a, value), a); } while (b != a); } remove { } } public int Run() => _h?.Invoke() ?? -1; }
+        public struct In { public int K; public void Up() => K++; public int Next() => ++K; } public struct Tm : IDisposable { public int N; public In I; public In[] A; public In P { get; set; } public void Add() => N++; public void Dispose() { } } public class Hd : IDisposable { public In I; public void Dispose() { } }
+        public struct K9 : IDisposable { public static int N; public void Dispose() { N++; } } public class Bag<T> { readonly List<T> _s = new(); public void Own<U>(U x) where U : T => _s.Add(x); public T First => _s[0]; }
+        public record R(int A) { readonly object _lock = new(); public int Up() { lock (_lock) return A + 1; } }
+        """;
+
+    [Theory]
+    [InlineData("ctor", """
+        new Page(); new Page(); L("" + Hits.N);
+        """)]
+    [InlineData("ex", """
+        var n = 0; var o1 = new Once(() => n++); o1.Dispose(); o1.Dispose(); IDisposable d = new Once(() => n += 5); d.Dispose(); d.Dispose(); L("" + n); string s = "a"; L(Interlocked.Exchange(ref s, "b") + s + Interlocked.CompareExchange(ref s, "c", "b") + s + Interlocked.CompareExchange(ref s, "d", "zz") + s); bool b = false; L("" + Interlocked.Exchange(ref b, true) + b + Interlocked.CompareExchange(ref b, false, true) + b); var e = St.A; L("" + Interlocked.Exchange(ref e, St.B) + e + Interlocked.CompareExchange(ref e, St.A, St.B) + e); Nd? x = null, y = new Nd { V = 1 }, z = new Nd { V = 2 }; L((Interlocked.CompareExchange(ref x, y, null) == null) + "" + x!.V + (Interlocked.CompareExchange(ref x, z, z) == y) + x.V + (Interlocked.CompareExchange(ref x, z, y) == y) + x.V); uint u = 0; L("" + Interlocked.Decrement(ref u) + Interlocked.Increment(ref u) + Interlocked.Add(ref u, 7)); ulong ul = 5; L("" + Interlocked.Decrement(ref ul) + Interlocked.Read(ref ul) + Interlocked.Or(ref ul, 3) + ul); CancellationTokenSource? c = new(); var old = Interlocked.Exchange(ref c, new CancellationTokenSource()); old!.Cancel(); L("" + c!.IsCancellationRequested + old.IsCancellationRequested); double q = double.NaN; Interlocked.CompareExchange(ref q, 1, double.NaN); L("" + q); char ch = 'a'; L("" + Interlocked.Exchange(ref ch, 'b') + ch); float f = 1; L("" + Interlocked.Exchange(ref f, 2.5f) + f);
+        """)]
+    [InlineData("lazy", """
+        L("" + Reg.M["a"] + Reg.M["a"] + Reg.Made);
+        """)]
+    [InlineData("us", """
+        using (var t = new Tm { A = new In[1] }) { t.I.Up(); (t.I).Up(); L("" + t.I.K + t.I.Next() + t.I.Next()); t.A[0].Up(); L("" + t.A[0].K); t.Add(); L("" + t.N); t.P.Up(); L("" + t.P.K); } foreach (var t in new[] { new Tm() }) { t.I.Up(); L("" + t.I.K); t.Add(); L("" + t.N); } using (var h = new Hd()) { h.I.Up(); L("" + h.I.K); } foreach (var h in new[] { new Hd() }) { h.I.Up(); L("" + h.I.K); } var tt = new Tm(); tt.I.Up(); L("" + tt.I.K); for (var w = new Tm(); w.I.K < 2; w.I.Up()) L("w" + w.I.K);
+        """)]
+    [InlineData("own", """
+        var b = new Bag<IDisposable>(); b.Own(new K9()); b.First.Dispose(); L("" + K9.N);
+        """)]
+    [InlineData("rec", """
+        var a = new R(1); var b = a; L("" + (a == b) + (a == new R(1)) + a.Up());
+        """)]
+    public void Kept19_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Kept19Types, body);
 }

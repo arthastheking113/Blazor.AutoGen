@@ -41,17 +41,25 @@ namespace Blazor.AutoGen.Generator
             _ownPending.Clear();
             var body = new StringBuilder();
             var made = translate();
+            // (Not inside the constructors being written: what's pending is a function of its own, which may make the same objects.)
+            var (constructing, constructed) = (_constructing.ToList(), _constructed);
+            _constructing.Clear();
             while (_ownPending.Count > 0 && _diagnostics.Count == errors) { var next = _ownPending.Dequeue(); Apart<object?>(null, () => { next(body); return null; }); }
+            _constructing.UnionWith(constructing);
+            _constructed = constructed;
             _ownPending.Clear();
             foreach (var p in pending) _ownPending.Enqueue(p);
             if (_diagnostics.Count == errors) { _ownReady.Append(body); return made; }
-            if (ClientFramework.Named(_diagnostics.Skip(errors).SelectMany(d => d.Arguments)).Any(t => !ClientSources.HasFramework(_compilation, t))) return made;
+            if (Addable(errors)) return made;
             _cant[what] = known = _diagnostics[errors].Arguments.ElementAtOrDefault(1);
             _again = true;
             _diagnostics.RemoveRange(errors, _diagnostics.Count - errors);
             because?.Invoke(known);
             return null;
         }
+
+        // Whether an error since then names a type of .NET's whose code can still be added.
+        private bool Addable(int errors) => ClientFramework.Named(_diagnostics.Skip(errors).SelectMany(d => d.Arguments)).Any(t => !ClientSources.HasFramework(_compilation, t));
 
         private Dictionary<string, string?> _cant = new(StringComparer.Ordinal); // what Tried couldn't translate, and why
         private bool _again;
@@ -367,7 +375,9 @@ namespace Blazor.AutoGen.Generator
             {
                 ILocalSymbol { RefKind: RefKind.None or RefKind.Ref } or IParameterSymbol { RefKind: RefKind.None or RefKind.Ref or RefKind.Out } => true,
                 IFieldSymbol { IsReadOnly: true } fixedField when !(e.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is { } made && SymbolEqualityComparer.Default.Equals(_model.GetDeclaredSymbol(made, _ct)?.ContainingType, fixedField.ContainingType)) => false,
-                IFieldSymbol f => e is not MemberAccessExpressionSyntax ma || f.ContainingType.IsReferenceType || IsPlace(ma.Expression),
+                IFieldSymbol f => e is not MemberAccessExpressionSyntax ma || f.ContainingType.IsReferenceType || IsPlace(ma.Expression)
+                    // (A using's or a foreach's variable: its own methods change it, but it's read only, so its fields are copied.)
+                    && !(_model.GetSymbolInfo(UnwrapParens(ma.Expression), _ct).Symbol is ILocalSymbol local && (local.IsForEach || local.IsUsing)),
                 _ => false,
             };
         }

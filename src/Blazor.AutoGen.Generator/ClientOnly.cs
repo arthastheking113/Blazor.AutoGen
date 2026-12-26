@@ -38,10 +38,12 @@ namespace Blazor.AutoGen.Generator
         /// knows, and tells objects apart by those (<see cref="ClientScriptModel.Kinds"/>). Where a project here has others that code
         /// in the browser names, it's translated once more from its recorded C#, in a compilation that has every project's (see ClientSources).
         /// </summary>
-        public static RetoldModel Retell(Compilation compilation, CancellationToken ct)
+        public static RetoldModel Retell(ClientInput input, CancellationToken ct)
         {
+            var compilation = input.Compilation;
             var carried = compilation.SourceModule.ReferencedAssemblySymbols.Where(JsTranslator.IsAppAssembly).SelectMany(a => FromAssembly(a).Select(s => (Assembly: a, Script: s)))
                 .Where(x => x.Script.Kinds is { Length: > 0 }).ToList();
+            input.Carries = carried.Count > 0;
             if (carried.Count == 0 || !carried.Any(x => JsTranslator.Stranger(compilation, x.Script.Kinds!, ct) is not null)) return new RetoldModel(default, default);
             var scripts = new List<ClientScriptModel>();
             var problems = new List<DiagnosticInfo>();

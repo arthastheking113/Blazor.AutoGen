@@ -193,8 +193,8 @@ namespace Blazor.AutoGen.Generator
                 .WithComparer(ClientInput.Comparer.Instance)
                 .Select(static (x, ct) =>
                 {
-                    if (!IsServer(x.Compilation)) return new RetoldModel(default, default);
-                    try { return ClientOnly.Retell(x.Compilation, ct); }
+                    if (!IsServer(x.Compilation)) { x.Carries = false; return new RetoldModel(default, default); }
+                    try { return ClientOnly.Retell(x, ct); }
                     finally { ClientSources.Forget(x.Compilation); }
                 })
                 .WithTrackingName("ClientOnlyRetold");
