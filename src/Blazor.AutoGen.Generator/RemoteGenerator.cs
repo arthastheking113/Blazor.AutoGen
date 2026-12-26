@@ -172,15 +172,36 @@ namespace Blazor.AutoGen.Generator
             var clientOnly = context.SyntaxProvider
                 .ForAttributeWithMetadataName(JsTranslator.ClientOnlyAttributeName,
                     static (node, _) => node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax,
-                    static (ctx, ct) => ClientOnly.Read((INamedTypeSymbol)ctx.TargetSymbol, ctx.SemanticModel.Compilation, ct))
+                    static (ctx, _) => ctx.TargetNode)
                 .Collect()
+                .Combine(context.CompilationProvider)
+                .SelectMany(static (x, _) => ClientInput.Each(x.Left, x.Right))
+                .WithComparer(ClientInput.Comparer.Instance)
+                .Select(static (x, ct) => x.Read(ct))
+                .WithTrackingName("ClientOnlyRead")
+                .Collect()
+                .Combine(context.CompilationProvider)
+                .Select(static (x, _) => { ClientSources.Forget(x.Right); return x.Left.OfType<ClientOnlyModel>().ToList(); })
                 .Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.GroupBy(m => m.ScriptName).Select(g => g.First())
                     .OrderBy(m => m.ScriptName, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientOnlyClasses");
+            // A referenced project's class whose script tells types apart that this one, or another here, has more of: again, with all of them.
+            var retold = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => node is TypeDeclarationSyntax { BaseList: not null }, static (ctx, _) => ctx.Node)
+                .Collect()
+                .Combine(context.CompilationProvider)
+                .Select(static (x, _) => new ClientInput(x.Left, x.Right, whole: true))
+                .WithComparer(ClientInput.Comparer.Instance)
+                .Select(static (x, ct) =>
+                {
+                    if (!IsServer(x.Compilation)) return new RetoldModel(default, default);
+                    try { return ClientOnly.Retell(x.Compilation, ct); }
+                    finally { ClientSources.Forget(x.Compilation); }
+                })
+                .WithTrackingName("ClientOnlyRetold");
             var scriptSources = clientOnly.Combine(context.CompilationProvider.Select(static (c, ct) => ScriptsFromReferences(c, ct)));
-            var scripts = scriptSources
-                .Select(static (x, _) => new EquatableArray<ClientScriptModel>(x.Left.Where(m => m.Script is not null)
-                    .Select(m => new ClientScriptModel(m.ScriptName, m.Script!)).Concat(x.Right)
+            var scripts = scriptSources.Combine(retold)
+                .Select(static (x, _) => new EquatableArray<ClientScriptModel>(x.Left.Left.Where(m => m.Script is not null)
+                    .Select(m => new ClientScriptModel(m.ScriptName, m.Script!)).Concat(x.Right.Scripts).Concat(x.Left.Right)
                     .GroupBy(s => s.Name).Select(g => g.First()).OrderBy(s => s.Name, System.StringComparer.Ordinal)))
                 .WithTrackingName("ClientScripts");
             // Two [ClientOnly] classes of one name (this project's and a reference's, or two references'): the browser
@@ -203,13 +224,14 @@ namespace Blazor.AutoGen.Generator
             var servesNoPages = context.AnalyzerConfigOptionsProvider.Select(static (o, _) =>
                 o.GlobalOptions.TryGetValue("build_property.OutputType", out var type) && string.Equals(type.Trim(), "Library", System.StringComparison.OrdinalIgnoreCase)
                 || o.GlobalOptions.TryGetValue("build_property.IsTestProject", out var test) && string.Equals(test.Trim(), "true", System.StringComparison.OrdinalIgnoreCase));
-            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled).Combine(scriptClashes).Combine(servesNoPages)
+            var clientOnlyDiagnostics = clientOnly.Combine(scripts).Combine(capabilities).Combine(callsMapRemoteServices).Combine(enabled).Combine(scriptClashes).Combine(servesNoPages).Combine(retold)
                 .Select(static (x, _) =>
                 {
-                    var ((((((models, served), caps), maps), on), clashes), noPages) = x;
+                    var (((((((models, served), caps), maps), on), clashes), noPages), again) = x;
                     var found = models.SelectMany(m => m.Diagnostics).ToList();
                     if (on && caps.IsServer && caps.Supported && !caps.FromReference && served.Count > 0 && !maps && !noPages)
                         found.Add(Diag(Diagnostics.ClientScriptNotServed, null, string.Join(", ", served.Select(s => s.Name))));
+                    if (on && caps.IsServer && caps.Supported && !caps.FromReference && !noPages) found.AddRange(again.Diagnostics);
                     if (on && caps.IsServer && caps.Supported && !caps.FromReference)
                         foreach (var name in clashes)
                             found.Add(Diag(Diagnostics.InvalidClientOnly, null,
@@ -298,7 +320,7 @@ namespace Blazor.AutoGen.Generator
                         : node is ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax } or TypeDeclarationSyntax { ParameterList: not null }
                                  or ClassDeclarationSyntax { BaseList: not null } or RecordDeclarationSyntax { BaseList: not null }
                           // (Data types with nothing to record: the file then says they were looked at.)
-                          || node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax && ((TypeDeclarationSyntax)node).Members.Any(m => m is PropertyDeclarationSyntax)
+                          || node is TypeDeclarationSyntax and not InterfaceDeclarationSyntax && ((TypeDeclarationSyntax)node).Members.Any(m => m is PropertyDeclarationSyntax || m is FieldDeclarationSyntax field && !field.Modifiers.Any(x => x.Text is "static" or "const"))
                           || node is FieldDeclarationSyntax { Parent: TypeDeclarationSyntax } f && HasJsonAttribute(f.AttributeLists),
                     static (ctx, _) => (Path: ctx.Node.SyntaxTree.FilePath, ctx.Node.Span))
                 .Collect();
@@ -325,17 +347,16 @@ namespace Blazor.AutoGen.Generator
                     // Off (or the generator off here), one record says so (type "", property ""): [ClientOnly] code elsewhere
                     // that makes, reads or sends these types then fails the build instead of missing what they do.
                     if (!enabledHere || !record) return (Write: true, Records: new EquatableArray<ClientDefaultModel>(new[] { ClientOnly.NotRecorded }));
-                    var found = new List<ClientDefaultModel>();
                     var spans = nodes.ToLookup(n => n.Path, n => n.Span);
-                    foreach (var tree in compilation.SyntaxTrees)
+                    var trees = compilation.SyntaxTrees.Where(t => spans.Contains(t.FilePath)).ToList();
+                    var found = new List<ClientDefaultModel>[trees.Count];
+                    ClientInput.Each(trees.Count, i =>
                     {
-                        if (!spans.Contains(tree.FilePath)) continue;
-                        var root = tree.GetRoot(ct);
-                        var model = compilation.GetSemanticModel(tree);
-                        foreach (var span in spans[tree.FilePath])
-                            if (root.FullSpan.Contains(span)) found.AddRange(ClientOnly.ReadDefault(root.FindNode(span, getInnermostNodeForTie: true), model, ct));
-                    }
-                    return (Write: true, Records: new EquatableArray<ClientDefaultModel>(found.Distinct() // (a partial property's two parts record the same)
+                        var root = trees[i].GetRoot(ct);
+                        var model = compilation.GetSemanticModel(trees[i]);
+                        found[i] = spans[trees[i].FilePath].Where(span => root.FullSpan.Contains(span)).SelectMany(span => ClientOnly.ReadDefault(root.FindNode(span, getInnermostNodeForTie: true), model, ct)).ToList();
+                    }, ct);
+                    return (Write: true, Records: new EquatableArray<ClientDefaultModel>(found.SelectMany(f => f).Distinct() // (a partial property's two parts record the same)
                         .OrderBy(d => d.Type, System.StringComparer.Ordinal).ThenBy(d => d.Property, System.StringComparer.Ordinal)));
                 })
                 .WithTrackingName("ClientDefaults");
@@ -343,6 +364,22 @@ namespace Blazor.AutoGen.Generator
             {
                 if (defaults.Write) spc.AddSource("Blazor.AutoGen.ClientDefaults.g.cs", ClientOnly.EmitDefaults(defaults.Records.ToList()));
             });
+
+            // The code of its data types, for the methods, operators and static fields [ClientOnly] methods elsewhere use. From the
+            // syntax alone: an edit reads its own file again, and writes the group its types are in.
+            var clientSourceNodes = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => ClientSources.IsRecorded(node), static (ctx, _) => ctx.Node).Collect();
+            var globalUsings = context.SyntaxProvider.CreateSyntaxProvider(static (node, _) => node is UsingDirectiveSyntax u && u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword), static (ctx, _) => ClientSources.GlobalUsing((UsingDirectiveSyntax)ctx.Node)).Collect()
+                .Select(static (x, _) => string.Concat(x.Distinct().OrderBy(u => u, System.StringComparer.Ordinal)));
+            var compiles = context.CompilationProvider.Select(static (c, _) => (Known: c.GetTypeByMetadataName(JsTranslator.ClientDefaultAttributeName) is not null, Language: c is Microsoft.CodeAnalysis.CSharp.CSharpCompilation { LanguageVersion: var version } ? (int)version : 0, Nullable: c.Options.NullableContextOptions != NullableContextOptions.Disable, c.Options.CheckOverflow));
+            var recordsSources = compiles.Select(static (x, _) => x.Known).Combine(enabled.Combine(recordClientData)).Combine(isServerApp).Select(static (x, _) => x.Left.Left && x.Left.Right.Left && x.Left.Right.Right && !x.Right);
+            var clientSources = clientSourceNodes.Combine(recordsSources).Select(static (x, ct) => new EquatableArray<ClientSourceModel>(x.Right ? x.Left.Select(n => ClientSources.Read(n, ct)) : Enumerable.Empty<ClientSourceModel>()));
+            context.RegisterSourceOutput(clientSources.Select(static (x, _) => x.Any(s => s.HasCode)).Combine(globalUsings).Combine(compiles).Combine(recordsSources), static (spc, x) =>
+            {
+                var (((any, usings), options), records) = x;
+                if (any && records) spc.AddSource("Blazor.AutoGen.ClientSources.g.cs", ClientSources.EmitGlobals(usings, options.Nullable, options.CheckOverflow, options.Language));
+            });
+            context.RegisterSourceOutput(clientSources.Combine(recordsSources).SelectMany(static (x, _) => x.Right && x.Left.Any(s => s.HasCode) ? ClientSources.Groups(x.Left.ToList()) : Enumerable.Empty<ClientSourceGroup>()), static (spc, group) =>
+                spc.AddSource("Blazor.AutoGen.ClientSources." + group.Number.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".g.cs", ClientSources.EmitGroup(group)));
 
             context.RegisterSourceOutput(clientOnly.Select(static (x, _) => new EquatableArray<ClientOnlyModel>(x.Select(m => m with { Diagnostics = default })))
                     .Combine(capabilities.Select(static (c, _) => c.IsServer)).Combine(servesNoPages),
@@ -505,7 +542,7 @@ namespace Blazor.AutoGen.Generator
         /// type parameter count, and parameter types (without nullable annotations) with their ref kinds.
         /// </summary>
         /// <remarks>The method's own type parameters are written by position (``0), so Foo&lt;T&gt;(T) and Foo&lt;U&gt;(U) match.</remarks>
-        private static string ClientKey(IMethodSymbol method, string name)
+        internal static string ClientKey(IMethodSymbol method, string name)
         {
             var parameters = method.Parameters.Select(p => Modifier(p.RefKind) + Positional(method, p.Type));
             return $"{name}`{method.Arity}({string.Join(",", parameters)})";
@@ -687,7 +724,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         // A [RemoteException] type and what's wrong with it, if anything (BAG030).
-        private static ExceptionModel ReadException(INamedTypeSymbol type, AttributeData attribute, bool withLocation)
+        internal static ExceptionModel ReadException(INamedTypeSymbol type, AttributeData attribute, bool withLocation)
         {
             var status = 400;
             foreach (var named in attribute.NamedArguments)
@@ -781,7 +818,7 @@ namespace Blazor.AutoGen.Generator
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, Box<bool>> ServerCache = new();
 
         // Same test as Capabilities.IsServer, cached per compilation for the per-class transform.
-        private static bool IsServer(Compilation c) =>
+        internal static bool IsServer(Compilation c) =>
             ServerCache.GetValue(c, static c => new Box<bool>(
                 c.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder") is not null
                 && c.GetTypeByMetadataName("Microsoft.AspNetCore.Http.HttpRequestJsonExtensions") is not null)).Value;
@@ -840,11 +877,23 @@ namespace Blazor.AutoGen.Generator
             private static bool Same(SyntaxNode a, SyntaxNode b)
             {
                 if (a.IsEquivalentTo(b)) return true;
+                // (Which of a primary constructor's parameters are kept is said by what the bodies name.)
+                if (a is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax within } && (within.ParameterList is not null || within.Modifiers.Any(SyntaxKind.PartialKeyword)) && !Names(a).SetEquals(Names(b))) return false;
                 if (a.RawKind != b.RawKind || a is not (CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax or MethodDeclarationSyntax)) return false;
                 var (left, right) = (Parts(a), Parts(b));
                 return left.Count == right.Count && left.Zip(right, static (l, r) =>
                     l.AsNode() is { } m && r.AsNode() is { } n ? Same(m, n) : l.IsToken && r.IsToken && l.AsToken().IsEquivalentTo(r.AsToken())).All(same => same);
             }
+
+            // What the code names by itself, and (apart, after a space) what it declares, or names of something else: x.Name, { Name = 1 }, Name: 1.
+            private static HashSet<string> Names(SyntaxNode node) => new(node.DescendantTokens().Where(static t => t.IsKind(SyntaxKind.IdentifierToken)).Select(static t => t.Parent switch
+            {
+                IdentifierNameSyntax { Parent: MemberAccessExpressionSyntax of } name when of.Name == name => " ",
+                IdentifierNameSyntax { Parent: MemberBindingExpressionSyntax or NameColonSyntax or NameEqualsSyntax or AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax } } name
+                    when name.Parent is not AssignmentExpressionSyntax set || set.Left == name => " ",
+                IdentifierNameSyntax => "",
+                _ => " ",
+            } + t.ValueText));
 
             // A method's all but its body. (With a directive in it, #nullable or #if, the body reaches the code after it.)
             private static List<SyntaxNodeOrToken> Parts(SyntaxNode node) =>

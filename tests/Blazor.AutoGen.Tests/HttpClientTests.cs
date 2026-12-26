@@ -129,16 +129,19 @@ public class HttpClientConfigurationTests
     public async Task Default_headers_and_timeout_of_your_HttpClient_apply()
     {
         await using var app = await StartWithHeaderAuthAsync();
-        // Warm up the endpoint first (JIT, first request): a cold call can take longer than the short timeout below.
-        using (var warm = app.ClientServices(httpClient: _ => Clients.Over(app, new HeaderHandler("X-User", "warm-up"))))
-            await warm.GetRequiredService<ISecureService>().WhoAmIAsync();
-        var http = Clients.Over(app);
-        http.DefaultRequestHeaders.Add("X-User", "from-defaults");
-        http.Timeout = TimeSpan.FromMilliseconds(300);
-        using var services = app.ClientServices(httpClient: _ => http);
-
+        // A client each: under the short timeout, a call that must succeed could be canceled on a slow machine.
+        HttpClient Http(TimeSpan? timeout = null)
+        {
+            var http = Clients.Over(app);
+            http.DefaultRequestHeaders.Add("X-User", "from-defaults");
+            if (timeout is { } t) http.Timeout = t;
+            return http;
+        }
+        using var services = app.ClientServices(httpClient: _ => Http());
         Assert.Equal("from-defaults", await services.GetRequiredService<ISecureService>().WhoAmIAsync());
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => services.GetRequiredService<IAdvancedService>().WaitForeverAsync(default));
+
+        using var impatient = app.ClientServices(httpClient: _ => Http(TimeSpan.FromMilliseconds(300)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => impatient.GetRequiredService<IAdvancedService>().WaitForeverAsync(default));
     }
 
     [Fact]

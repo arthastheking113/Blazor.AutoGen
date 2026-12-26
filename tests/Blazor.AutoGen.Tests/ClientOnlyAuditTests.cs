@@ -37,16 +37,29 @@ public sealed class ClientOnlyAuditTests
     [Theory]
     [InlineData("parameter order", "private static string Lg(List<string> l, string s) { l.Add(s); return s; } private static string Two(string a, string b) => a + b; public static string M(List<string> l) => Two(b: Lg(l, \"b\")!, a: Lg(l, \"a\")!);")]
     [InlineData("its branches have none in common", "public class A1 { public int X { get; set; } } public class B1 { public int Y { get; set; } } public static Task M(bool b) => Http.PostJson(\"u\", b ? new A1() : new B1());")]
-    [InlineData("can't be sent", "public class A1 { public decimal X { get; set; } } public static Task M(A1? a) => Http.PostJson(\"u\", a!);")]
+    [InlineData("can't be sent", "public class A1 { public System.Text.StringBuilder? X { get; set; } } public static Task M(A1? a) => Http.PostJson(\"u\", a!);")]
     [InlineData("an arm awaits", "private static async Task<int> F() { await Task.Delay(1); return 1; } public static async Task<int> M(int n) => (n % 2) switch { 0 => await F(), _ => 2 };")]
-    [InlineData("current culture's rules", "public static void M(List<string> l) => l.Sort();")]
-    [InlineData("current culture's rules", "public static int M(string a, string b) => a.CompareTo(b);")]
     [InlineData("pass a comparison", "public class K { } public static void M(List<K> l) => l.Sort();")]
     [InlineData("a lambda keeps an out variable", "public static void M(string s, List<Func<int>> l) { while (int.TryParse(s, out var n)) l.Add(() => n); }")]
-    [InlineData("give the out argument a variable", "public static void M(string s, int[] a) => int.TryParse(s, out a[0]);")]
-    [InlineData("add a '_ =>' arm", "public class K { } public static string M(K? k) => k switch { null => \"n\" };")]
+    [InlineData("ask for its own type", "public static int M(object o) => o is System.Collections.IList l ? l.Count : 0;")]
+    [InlineData("by code of a type's own here", "public readonly struct Mw { public int V { get; init; } public static implicit operator Mw(int v) => new() { V = v }; } private static int Q() { var t = (1, 2); (Mw a, int b) = t; return a.V + b; } public static int M() => Q();")]
+    [InlineData("which a script can't change", "public static void M() => System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;")]
+    [InlineData("goes in a local first", "private static System.Globalization.CultureInfo Of(bool b) => b ? System.Globalization.CultureInfo.InvariantCulture : System.Globalization.CultureInfo.CurrentCulture; public static string M(bool b, double d) => d.ToString(Of(b));")]
+    [InlineData("take it by ref to return", "private static ref readonly int Mx(in int a, in int b) { if (a > b) return ref a; return ref b; } public static int M(int x, int y) => Mx(x, y);")]
+    [InlineData("isn't known in a browser", "public static int M(List<int> l) => l.EnsureCapacity(5);")]
+    [InlineData("'Ek' implements 'X' explicitly", "public interface IEk { int X { get; set; } } public struct Ek : IEk { int _x; int IEk.X { get => _x; set => _x = value; } } public static int M() { T Mk<T>() where T : IEk, new() => new T { X = 3 }; return ((IEk)Mk<Ek>()).X; }")]
+    [InlineData("is an IFormatProvider of its own", "public class Fp : IFormatProvider { public object? GetFormat(Type? t) => null; } public static string M(double d) { IFormatProvider p = new Fp(); return d.ToString(p); }")]
+    [InlineData("one the compiler makes up", "public static string M() => new { A = 1 }.GetType().Name;")]
+    [InlineData("add a '_ =>' arm", "public static string M(Action k) => k switch { null => \"n\" };")]
+    [InlineData("runs the type's operators true, false and &", "public class Tri { public static bool operator true(Tri t) => true; public static bool operator false(Tri t) => false; public static Tri operator &(Tri a, Tri b) => b; } private static int One() => 1; public static string M(Tri a, Tri b) { if (a && b) return \"x\"; return \"y\"; }")]
+    [InlineData("which has its own Select", "public class Op<T>(T v) { public T V = v; public Op<U> Select<U>(Func<T, U> f) => new(f(V)); } private static int One() => 1; public static int M() => (from x in new Op<int>(1) select x + 1).V;")]
+    [InlineData("Js is for markup", "public static void Del(int id) { } public static string M(List<int> l) => string.Concat(l.Select(i => $\"<button onclick='{Js.Del(i)}'>x</button>\"));")]
+    [InlineData("write a lambda: (strA, strB) => string.Compare(strA, strB)", "public static void M(List<string> l) => l.Sort(string.Compare);")]
+    [InlineData("with these parameters (another form of it does)", "public static int M() => System.Text.Encoding.UTF8.GetBytes(\"abc\", 0, 1).Length;")]
     [InlineData("holds more than", "public class Rc<T> { public T? V { get; set; } public Rc<Rc<T>>? X { get; set; } } public static async Task M() { await Http.GetJson<Rc<int>>(\"u\"); }")]
     [InlineData("[JsonRequired] and no setter", "public class Rq { [JsonConstructor] public Rq(string a) { A = a; } [JsonRequired] public string A { get; } } public static async Task M() { await Http.GetJson<Rq>(\"u\"); }")]
+    [InlineData("test what an object is with 'is'", "public static bool M(Type a, Type b) => a == b;")]
+    [InlineData("different dimensions", "public static void M(int[,] a, int[] b) { Array.Copy(a, b, 1); }")]
     public void Refused(string reason, string members)
     {
         // The types before the class, the methods in it.
@@ -193,7 +206,7 @@ public sealed class ClientOnlyAuditTests
     public void Internal_types_shown_to_the_app_are_recorded()
     {
         const string types = "internal class X1 { public string N { get; set; } = \"init\"; public X1() { K = 3; } public int K { get; set; } }";
-        foreach (var (source, count) in new[] { ("[assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"App\")]\n" + types, 2), (types, 0) })
+        foreach (var (source, count) in new[] { ("[assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"App\")]\n" + types, 3), (types, 0) }) // (its two values, and how records are written)
         {
             var compilation = Compile("", ProjectKind.PlainClient, name: "Types").AddSyntaxTrees(CSharpSyntaxTree.ParseText(source, GeneratorTests.ParseOptions, path: "T.cs"));
             Driver().RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
@@ -369,7 +382,7 @@ public sealed class ClientOnlyAuditTests
             {
                 public class Contact { public string Email { get; set; } = "none"; public bool IsValid() => Email.Length > 4; }
                 public class Cust { public string Name { get; set; } = ""; public Contact Contact { get; set; } = new(); }
-                public class Odd { public int A { get; set; } = System.Environment.TickCount; }
+                public class Odd { public int A { get; set; } = System.Environment.ProcessId; }
             }
             """;
         const string code = "[ClientOnly] public static partial class Ui { public static async Task<string> M() { var c = await Http.GetJson<T.Cust>(\"c\"); return c.Name + c.Contact.Email; } }";
@@ -382,7 +395,7 @@ public sealed class ClientOnlyAuditTests
         Assert.True(compiled.Emit(image).Success);
         var odd = Usings + "[ClientOnly] public static partial class Ui { public static async Task<int> M() => (await Http.GetJson<T.Odd>(\"c\")).A; }";
         Driver().RunGeneratorsAndUpdateCompilation(Compile(odd, ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out _, out var diagnostics);
-        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("TickCount"));
+        Assert.Contains(diagnostics, d => d.Id == "BAG032" && d.GetMessage().Contains("ProcessId"));
     }
 
     // The limit on constructors run is for one object, not for the class.
@@ -885,12 +898,13 @@ public sealed class ClientOnlyAuditTests
     // What a user tries first gives the errors it should, and no others: a static field (whose constructor the compiler
     // writes), and forms of a supported member that aren't.
     [Theory]
-    [InlineData("private static readonly string[] Names = [\"a\"]; public static void X() { }", "holds only methods and constants")]
-    [InlineData("static Ui() { } public static void X() { }", "can't have a static constructor")]
-    [InlineData("public static string X(double d) => d.ToString(\"F2\");", "'double.ToString' has no JavaScript equivalent with these parameters")]
-    [InlineData("public static string X(int d) => d.ToString(\"N0\");", "'int.ToString' has no JavaScript equivalent with these parameters")]
-    [InlineData("public static bool X(string s) => double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d);", "'double.TryParse' has no JavaScript equivalent with these parameters")]
-    [InlineData("public static bool X(string s) => long.TryParse(s, out var d);", "'long.TryParse' has no JavaScript equivalent")]
+    [InlineData("public static string X(double d) => d.ToString(\"D\");", "is for integers")]
+    [InlineData("public static string X(int d) => d.ToString(\"C\");", "doesn't say its currency")]
+    [InlineData("public static bool X(string s) => double.TryParse(s, System.Globalization.NumberStyles.AllowExponent, System.Globalization.CultureInfo.InvariantCulture, out var d);", "reads the style its own TryParse")]
+    [InlineData("private class Cart : List<int> { } public static int X() => new Cart().Count;", "'Cart' derives from .NET's 'System.Collections.Generic.List<int>', which isn't supported; keep one in a field instead")]
+    [InlineData("private class H { public int[] C { get; } = new int[3]; } public static int X() => new H { C = { [1] = 5 } }.C[1];", "set it after making the object")]
+    [InlineData("public static bool X() { Type t = typeof(int); return true; }", "compare it (x.GetType() == typeof(T)) or use its name: typeof(T).Name")]
+    [InlineData("private class En { int _i = -1; readonly int[] _d = { 1 }; public En GetEnumerator() => this; public bool MoveNext() => ++_i < 1; public ref int Current => ref _d[_i]; } public static void X() { foreach (ref var v in new En()) v++; }", "goes through a span here")]
     public void An_unsupported_member_is_one_clear_error(string code, string message)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "[ClientOnly] public static partial class Ui { " + code + " }", ProjectKind.BlazorWasm), out _, out var diagnostics);
@@ -902,11 +916,436 @@ public sealed class ClientOnlyAuditTests
     public void A_class_with_errors_doesnt_break_the_script_tag()
     {
         const string app = "public static class App { public static string Tag => BlazorAutoGenScripts.Src; } ";
-        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app + "[ClientOnly] public static partial class Ui { public static string M() => System.DateTime.Now.ToString(); }", ProjectKind.Server), out var output, out var diagnostics);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app + "[ClientOnly] public static partial class Ui { public static string M() => System.Environment.MachineName; }", ProjectKind.Server), out var output, out var diagnostics);
         Assert.Contains(diagnostics, d => d.Id == "BAG032");
         Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
         // (An app without such classes gets no such type.)
         Driver().RunGeneratorsAndUpdateCompilation(Compile("public class Other { }", ProjectKind.Server), out var none, out _);
         Assert.Null(none.GetTypeByMetadataName("BlazorAutoGenScripts"));
+    }
+
+    // An app and a library it references as a DLL, each a file (or more) of C# with its own compiler options.
+    private static (Compilation Output, List<string> Refused) TwoProjects(string[] library, string app, bool checks = false)
+    {
+        var one = (CSharpCompilation)Compile(library[0], ProjectKind.PlainClient, name: "Library");
+        one = one.AddSyntaxTrees(library.Skip(1).Select((s, i) => CSharpSyntaxTree.ParseText(s, (CSharpParseOptions)one.SyntaxTrees[0].Options, path: "More" + i + ".cs")));
+        if (checks) one = one.WithOptions(one.Options.WithOverflowChecks(true));
+        Driver().RunGeneratorsAndUpdateCompilation(one, out var compiled, out _);
+        using var image = new MemoryStream();
+        var emitted = compiled.Emit(image);
+        Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + app, ProjectKind.Server, extra: [MetadataReference.CreateFromImage(image.ToArray())]), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Id == "CS8785"); // (the generator threw)
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        return (output, diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.GetMessage()).ToList());
+    }
+
+    private static string App(string body) => "[ClientOnly] public static partial class Ui { public static string Run() { " + body + " } }";
+
+    [Theory]
+    [InlineData("checked arithmetic", "public static class A { public static int F(int a) => a + 1; public static int G(int a) => unchecked(a + 1); public static byte B(int a) => (byte)a; public static double D(double a) => a + 1; }",
+        "var s = \"\" + A.G(int.MaxValue) + A.D(1.5); try { s += A.F(int.MaxValue); } catch (OverflowException) { s += \"ovf\"; } try { s += A.B(300); } catch (OverflowException) { s += \"ovf\"; } return s;", "-21474836482.5ovfovf", true)]
+    [InlineData("usings in a namespace", "namespace N { using T = System.Text.StringBuilder; public static class A { public static string F() => new T(\"a\").Append(1).ToString(); } }", "return N.A.F();", "a1", false)]
+    [InlineData("only constants", "internal static class K { internal const int Max = 7; internal static readonly string Name = \"n\"; } public static class A { public static string F() => K.Max + K.Name; }", "return A.F();", "7n", false)]
+    [InlineData("a static of another's", "public static class A { public static string V { get; set; } = \"v\"; public static string F() => V; }", "A.V = \"w\"; return A.F();", "w", false)]
+    public void Another_projects_code_runs_as_it_was_compiled(string what, string library, string body, string expected, bool checks)
+    {
+        var (output, refused) = TwoProjects([library], App(body), checks);
+        Assert.True(refused.Count == 0, what + ": " + string.Join("\n", refused));
+        if (InNode(Bundle(output), "Ui") is { } text) Assert.Equal(expected, text);
+    }
+
+    // C# never mixes these up: each project sees its own. A script made of both would.
+    [Theory]
+    [InlineData("'Guard', and another project here has a type of that name", "internal static class Guard { internal static int Pos(this int x) => x < 0 ? 0 : x; } public static class A { public static int F(int x) => x.Pos(); }",
+        "internal static class Guard { internal static int Pos(this int x) => x < 0 ? -100 : x; } ", "return \"\" + A.F(-1) + (-1).Pos();")]
+    [InlineData("has an overload internal to 'Library'", "public static class A { public static string F(object x) => \"o\"; internal static string F(string x) => \"s\"; }", "", "return A.F(\"x\");")]
+    [InlineData("nothing in the browser sets 'A.V'", "public static class A { public static string V { get; set; } = \"v\"; public static string F() => V; }", "", "return A.F();")]
+    [InlineData("'System.IO.File.Delete' has no JavaScript equivalent", "public static class A { public static string F(string x) { System.IO.File.Delete(x); return x; } }", "", "return A.F(\"x\");")]
+    public void Another_projects_code_that_would_be_another_here_is_refused(string reason, string library, string types, string body)
+    {
+        var (_, refused) = TwoProjects([library], types + App(body));
+        Assert.Contains(refused, r => r.Contains(reason));
+    }
+
+    // A library's script tells apart the types its project knows. The app that serves it makes it again with its own; what can't be
+    // translated with those is an error, at the type that's the reason. A class only the server uses is no reason.
+    [Theory]
+    [InlineData("D.Same(new Own())", "public class Own : Solo { public override bool Equals(object? o) => o is Own; public override int GetHashCode() => 1; }", "'Library' doesn't know 'Own', which its script would take for another type, and with it the class can't be translated: 'l.Distinct()': a type deriving from 'Solo' defines Equals")]
+    [InlineData("D.Same(new Solo())", "public class Own : Solo { public override bool Equals(object? o) => o is Own; public override int GetHashCode() => 1; }", null)]
+    [InlineData("D.Tx(new Own())", "public class Own : Solo { public override string Tx() => \"own\"; } public class Files : Solo { public override string Tx() => System.IO.File.ReadAllText(\"a\"); }", null)]
+    public void A_librarys_script_is_made_again_for_the_apps_types(string call, string types, string? reason)
+    {
+        var (_, refused) = TwoProjects(["using System.Linq; " + Usings + "public class Solo { public virtual string Tx() => \"solo\"; } [ClientOnly] public static partial class D { static int _n; public static string Tx(Solo b) => b.Tx() + ++_n; public static string Same(Solo b) { var l = new List<Solo> { b, b }; return \"\" + l.Distinct().Count(); } }"],
+            types + App("return " + call + ";"));
+        if (reason is null) Assert.Empty(refused);
+        else Assert.Contains(refused, r => r.Contains(reason));
+    }
+
+    // Its declaration has no code: the attribute is all there is. (Here with one, which these compilers need.)
+    [Fact]
+    public void Generated_regular_expressions_can_be_properties()
+    {
+        const string types = "public static class Rx { [System.Text.RegularExpressions.GeneratedRegex(\"^b+$\", System.Text.RegularExpressions.RegexOptions.IgnoreCase)] public static System.Text.RegularExpressions.Regex Bs => null!; } ";
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types + App("return \"\" + Rx.Bs.IsMatch(\"bB\") + Rx.Bs.IsMatch(\"a\");"), ProjectKind.Server), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        if (InNode(Bundle(output), "Ui") is { } text) Assert.Equal("TrueFalse", text);
+    }
+
+    private static MetadataReference Dll(string name, string code)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + code, ProjectKind.PlainClient, name: name), out var compiled, out _);
+        using var image = new MemoryStream();
+        var emitted = compiled.Emit(image);
+        Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+        return MetadataReference.CreateFromImage(image.ToArray());
+    }
+
+    private static (string? Text, List<string> Refused) With(string types, string body, params MetadataReference[] libraries)
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + types + App(body), ProjectKind.Server, extra: libraries), out var output, out var diagnostics);
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        var refused = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.GetMessage()).ToList();
+        return (refused.Count == 0 ? InNode(Bundle(output), "Ui") : null, refused);
+    }
+
+    private static void Gives(string expected, (string? Text, List<string> Refused) got)
+    {
+        Assert.True(got.Refused.Count == 0, string.Join("\n", got.Refused));
+        if (got.Text is not null) Assert.Equal(expected, got.Text);
+    }
+
+    // A file linked into two projects is one code, whichever project's copy is translated.
+    [Fact]
+    public void A_file_two_projects_compile_is_both_projects()
+    {
+        const string shared = "namespace Shared { internal static class Guard { public static int Ok(int x) => x + 1; public static int Up(this int x) => x + 2; } } ";
+        Gives("7", With("", "return \"\" + (new Bm().Go(1) + new Am().Go(1));", Dll("Xa", "using Shared; " + shared + "public class Am { public int Go(int x) => Shared.Guard.Ok(x); }"), Dll("Xb", "using Shared; " + shared + "public class Bm { public int Go(int x) => Guard.Ok(x) + x.Up(); }")));
+    }
+
+    // The error goes when the app's own type gets another name, though the library is the same reference.
+    [Fact]
+    public void A_clash_is_the_compilations_not_the_librarys()
+    {
+        var library = Dll("Xb", "internal static class Guard { public static int Ok(int x) => x + 1; } public class Bm { public int Go(int x) => Guard.Ok(x); }");
+        const string body = "return \"\" + new Bm().Go(1);";
+        Assert.Contains(With("internal static class Guard { public static int Ok(int x) => x - 1; } ", body, library).Refused, r => r.Contains("rename one"));
+        Gives("2", With("internal static class Guard2 { public static int Ok(int x) => x - 1; } ", body, library));
+    }
+
+    // Another thing of a clashing type's name, or of its extension method's, is none of it.
+    [Fact]
+    public void Only_what_names_a_clashing_type_clashes()
+    {
+        var one = Dll("Xa", "internal enum Status { A } internal static class Ext { public static string Join(this IEnumerable<string> x) => \"a\"; }");
+        var two = Dll("Xb", """
+            internal enum Status { B, C } internal static class Ext { public static string Join(this IEnumerable<string> x) => "b"; public static string Add(this string x) => x; }
+            public class Bm { public int Status { get; set; } = 3; public string Go(List<string> l) { l.Add("z"); return string.Join(",", l) + Status; } }
+            """);
+        Gives("a,z3", With("", "return new Bm().Go([\"a\"]);", one, two));
+    }
+
+    // Two projects' extension methods, each internal: C# sees one in each project.
+    [Fact]
+    public void Extension_methods_the_script_cant_tell_apart_are_refused_as_such()
+    {
+        var one = Dll("Xa", "internal static class ExtA { public static string Up(this string x) => x + \"1\"; } public class Am { public string Go(string x) => x.Up(); }");
+        var two = Dll("Xb", "internal static class ExtB { public static string Up(this string x) => x + \"2\"; } public class Bm { public string Go(string x) => x.Up(); }");
+        var refused = string.Join("\n", With("", "return new Bm().Go(\"b\");", one, two).Refused);
+        Assert.True(refused.Contains("two projects here have a 'Up' this could be ('ExtA' and 'ExtB')"), refused);
+    }
+
+    // An error in another project's code is at the call that asks for it, not at an argument of it.
+    [Fact]
+    public void A_class_here_is_equal_as_its_base_in_another_project_says() =>
+        Gives("True1", With("public class Aa : Ent { } ", "return new Aa { Id = 1 }.Equals(new Aa { Id = 1 }) + \"\" + new HashSet<Aa> { new Aa { Id = 1 }, new Aa { Id = 1 } }.Count;",
+            Dll("Xa", "public abstract class Ent { public int Id { get; set; } public override bool Equals(object? x) => x is Ent e && e.Id == Id; public override int GetHashCode() => Id; }")));
+
+    // What can't run in the browser of another project's class is no reason to refuse the rest: only its use throws.
+    [Fact]
+    public void A_dispose_that_cant_run_here_is_no_reason_to_refuse_the_object() =>
+        Gives("1'Un.Dispose' can't", With("", "var u = new Un(); object o = u; var log = \"\" + u.N; try { (o as IDisposable)?.Dispose(); } catch (NotSupportedException e) { log += e.Message.Substring(0, 18); } return log;",
+            Dll("Xa", "public class Un : IDisposable { public int N { get; set; } = 1; public void Dispose() { System.IO.File.Delete(\"x\"); } }")));
+
+    // Nothing of what was tried stays: a static it counts in, another object it ends.
+    [Theory]
+    [InlineData("static int _closed; public int A = 1; public void Dispose() { _closed++; System.IO.File.Delete(\"x\"); }")]
+    [InlineData("public int A = 1; public void Dispose() { using (IDisposable x = new In1()) { } System.IO.File.Delete(\"x\"); }")]
+    public void A_dispose_that_cant_run_here_leaves_the_rest_as_it_is(string members) =>
+        Gives("23", With("", "var c = new Conn(); return c.M1() + \"\" + c.M2();",
+            Dll("Xa", "public class In1 : IDisposable { public void Dispose() { } } public class Conn : IDisposable { " + members + " public int M1() => A + 1; public int M2() => A + 2; }")));
+
+    [Fact]
+    public void Another_projects_code_is_refused_at_its_call() =>
+        Assert.Contains(With("", "var name = \"n\"; return U.Get(17, name);", Dll("Xa", "public static class U { public static string Get(int a, string b) => System.IO.File.ReadAllText(b + a); }")).Refused, r => r.StartsWith("'U.Get(17, name)' can't run in the browser"));
+
+    // What a generic factory in another [ClientOnly] class makes.
+    [Theory]
+    [InlineData("var s = \"\"; foreach (var b in new List<IBox> { new Box<string>(\"a\"), D.Five(), D.Six(), D.Five().Wrap() }) s += b.Show(); return s;", "BaB5B6B1")]
+    [InlineData("return D.Five().Show() + D.Six().Show();", "B5B6")]
+    public void Objects_generic_code_elsewhere_makes_are_known_here(string body, string expected) => Gives(expected, With("""
+        public interface IBox { string Show(); IBox Wrap(); }
+        public class Box<T>(T v) : IBox { public string Show() => "B" + v; public IBox Wrap() => new Box<int>(1); }
+        public static class Fac { public static IBox Of<T>(T x) => new Box<T>(x); }
+        [ClientOnly] public static partial class D { public static IBox Make<T>(T x) where T : notnull => new Box<T>(x); public static IBox Five() => Make(5); public static IBox Six() => Fac.Of(6m); }
+
+        """, body));
+
+    // An object nothing makes with new X<T>: JSON does, new T(), default(T).
+    [Theory]
+    [InlineData("return D.Show(Fac.Mk<Msg<int>>());", "msg of 0")]
+    [InlineData("return D.Name(default(Sx<int>)) + D.Name((new Sx<bool>[1])[0]);", "sx0sxFalse")]
+    [InlineData("return D.Name(new Pg<string>().First());", "sx")]
+    [InlineData("return \"\" + Al.Tst.Is(new Msg<int>()) + Al.Tst.Is(5);", "TrueFalse")]
+    public void Objects_no_new_makes_are_known_in_other_classes(string body, string expected) => Gives(expected, With("""
+        public abstract class Msg { public string Id { get; set; } = ""; public virtual string Tx() => "msg " + Id; }
+        public class Msg<T> : Msg { public T Body { get; set; } = default!; public override string Tx() => "msg of " + Body; }
+        public interface IB { string N(); } public class Plain : IB { public string N() => "p"; }
+        public struct Sx<T> : IB { public T V { get; set; } public string N() => "sx" + V; }
+        public class Pg<T> { public List<Sx<T>> Items { get; set; } = new(); public Sx<T> First() => System.Linq.Enumerable.FirstOrDefault(Items); }
+        public static class Fac { public static T Mk<T>() where T : new() => new T(); }
+        namespace Al { using Mg = Msg<int>; public static class Tst { public static bool Is(object o) => o is Mg; } }
+        [ClientOnly] public static partial class D { public static string Show(Msg b) => b.Tx(); public static string Name(IB b) => b.N(); }
+
+        """, body));
+
+    // Translating takes seconds with much code: an edit inside a method that no script can depend on doesn't start it, and any other
+    // gives what a build from scratch does.
+    [Fact]
+    public void An_edit_out_of_the_browsers_reach_keeps_the_scripts()
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["Ui.cs"] = "namespace App; [ClientOnly] public static partial class Ui { public static string Run(int x) => new Dto { X = x }.Text() + x.Twice() + new Shop().First().Show() + System.Text.Json.JsonSerializer.Serialize(new Dto(), Json.O) + Page.Limit + More() + All(new()); public static int All(List<Lib.Animal> l) { var n = 0; foreach (var a in l) n += a.Legs(); return n; } public static async Task<string> Ask(IApi a) { try { return await a.Get(); } catch (Gone e) { return e.Message; } } }",
+            ["Ui2.cs"] = "namespace App; public static partial class Ui { private static int More() { return 50; } }",
+            ["Dog.cs"] = "namespace App; public class Dog : Lib.Animal { public override int Legs() { return 40; } }",
+            ["Dto.cs"] = "namespace App; public class Dto { public int X { get; set; } public string Text() { return \"d\" + X; } }",
+            ["Ext.cs"] = "namespace App; public static class Ext { public static int Twice(this int x) { return x * 2; } }",
+            ["Shape.cs"] = "namespace App; public interface IShape { string Show(); } public class Shop { public IShape First() { return Make.One(); } }",
+            ["Make.cs"] = "namespace App; public static class Make { public static IShape One() { return new Box(); } }",
+            ["Box.cs"] = "namespace App; public class Box : IShape { public string Show() { return \"box\"; } }",
+            ["Json.cs"] = "namespace App; public static class Json { public static readonly System.Text.Json.JsonSerializerOptions O = new() { WriteIndented = true }; }",
+            ["Api.cs"] = "namespace App; [Remote] public interface IApi { Task<string> Get(); } [RemoteException] public class Gone(string m) : Exception(m);",
+            ["Page.cs"] = "namespace App; public static class Page { public const int Limit = 3; }",
+            ["Service.cs"] = "namespace App; public class Service : IApi { public Task<string> Get() { return Task.FromResult(\"s\"); } }",
+            ["Other.cs"] = "namespace App; public class Other { public int N() { var a = 1; return a; } public string Js() => Ui.Js.Run(1); private int _n = 1; }",
+        };
+        var compilation = Compile("", ProjectKind.Server, extra: [Compile("namespace Lib; public abstract class Animal { public abstract int Legs(); }", ProjectKind.Server).ToMetadataReference()]);
+        SyntaxTree Tree(string name, string text) => CSharpSyntaxTree.ParseText("using System; using System.IO; using System.Collections.Generic; using System.Threading.Tasks; using Blazor.AutoGen; " + text, (CSharpParseOptions)compilation.SyntaxTrees[0].Options, name);
+        compilation = compilation.AddSyntaxTrees(files.Select(f => Tree(f.Key, f.Value)).ToList());
+        var driver = Driver().RunGenerators(compilation);
+        Assert.DoesNotContain(driver.GetRunResult().Diagnostics.Concat(compilation.AddSyntaxTrees(driver.GetRunResult().GeneratedTrees).GetDiagnostics()), d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains(driver.GetRunResult().GeneratedTrees, t => t.ToString().Contains("box"));
+        foreach (var (file, from, to, kept) in new[]
+        {
+            ("Other.cs", "var a = 1;", "var a = 2; /* more */", true),
+            ("Other.cs", "Ui.Js.Run(1)", "Ui.Js.Run(2)", true),
+            ("Other.cs", "_n = 1", "_n = 2", true),
+            ("Other.cs", "/* first */", "", true),
+            ("Service.cs", "\"s\"", "\"t\"", true),
+            ("Other.cs", "private int _n", "private long _n", false),
+            ("Other.cs", "var a = 2;", "var a = 2; Json.O.WriteIndented = false;", false),
+            ("Ui.cs", "+ x.Twice()", "+ 1 + x.Twice()", false),
+            ("Dto.cs", "\"d\"", "\"e\"", false),
+            ("Ext.cs", "x * 2", "x * 3", false),
+            ("Box.cs", "\"box\"", "\"bag\"", false),
+            ("Make.cs", "new Box()", "(new Box())", false),
+            ("Page.cs", "Limit = 3", "Limit = 4", false),
+            ("Ui2.cs", "50", "51", false),
+            ("Dog.cs", "40", "File.ReadAllText(\"legs\").Length", false),
+            ("Dog.cs", "File.ReadAllText(\"legs\").Length", "41", false),
+            ("Other.cs", "var a = 2;", "var a = (object)this is Dto ? 1 : 2;", false),
+            ("Service.cs", "\"t\"", "\"u\"", true),
+        })
+        {
+            files[file] = files[file].Contains(from) ? files[file].Replace(from, to) : from + files[file];
+            compilation = compilation.ReplaceSyntaxTree(compilation.SyntaxTrees.Single(t => t.FilePath == file), Tree(file, files[file]));
+            driver = driver.RunGenerators(compilation);
+            var again = Driver().RunGenerators(compilation).GetRunResult();
+            var run = driver.GetRunResult();
+            Assert.Equal(again.GeneratedTrees.Select(t => t.ToString()), run.GeneratedTrees.Select(t => t.ToString()));
+            Assert.Equal(again.Diagnostics.Select(d => d.ToString()), run.Diagnostics.Select(d => d.ToString()));
+            Assert.True(kept == run.Results[0].TrackedSteps["ClientOnlyRead"].SelectMany(s => s.Outputs).All(o => o.Reason == IncrementalStepRunReason.Cached), $"{file}: {from} -> {to}");
+        }
+    }
+
+    // using Json = JsonSerializerOptions: what sets one can't be told by names, so every edit counts.
+    [Fact]
+    public void An_edit_counts_where_the_options_type_has_another_name()
+    {
+        const string Head = "using System.Text.Json; using JO = System.Text.Json.JsonSerializerOptions; using Blazor.AutoGen; ";
+        var compilation = Compile(Head + "public static class Opt { public static readonly JO Web = new(JsonSerializerDefaults.Web); } [ClientOnly] public static partial class Ui { public static string M(int x) => JsonSerializer.Serialize(x, Opt.Web); }", ProjectKind.Server);
+        SyntaxTree Other(string body) => CSharpSyntaxTree.ParseText("public class Other { public void N() { " + body + " } }", (CSharpParseOptions)compilation.SyntaxTrees[0].Options, "Other.cs");
+        var driver = Driver().RunGenerators(compilation.AddSyntaxTrees(Other("")));
+        Assert.DoesNotContain(driver.GetRunResult().Diagnostics, d => d.Id == "BAG032");
+        Assert.Contains(driver.RunGenerators(compilation.AddSyntaxTrees(Other("Opt.Web.WriteIndented = true;"))).GetRunResult().Diagnostics, d => d.Id == "BAG032");
+    }
+
+    // A type whose methods make more types of it (Grow<A, B> a Grow<B, List<A>>...) is written for those the calls make.
+    [Fact]
+    public void Generic_types_without_an_end_stay_small()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "public interface INode { string Show(); } public class Grow<A, B>(A a, B b) : INode { public string Show() => a + \"/\" + b; public INode Next() => new Grow<B, List<A>>(b, new List<A> { a }); public INode Swap() => new Grow<List<B>, A>(new List<B> { b }, a); public INode Two() => new Grow<A[], B>(new[] { a }, b); } [ClientOnly] public static partial class Ui { public static string M() { INode g = new Grow<int, string>(1, \"a\"); return g.Show(); } }", ProjectKind.BlazorWasm), out var output, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.InRange(output.SyntaxTrees.Last().ToString().Length, 1, 40_000); // (written for all there could be, 800 KB)
+    }
+
+    // A library whose types have nothing that runs when they're made has recorded that.
+    [Fact]
+    public void A_library_with_nothing_to_record_gives_no_warning()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "namespace L; public abstract class Msg { public virtual string Tx() => \"msg\"; }", ProjectKind.BlazorWasm), out var library, out _);
+        using var dll = new MemoryStream();
+        Assert.True(library.Emit(dll).Success);
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "public class Mine : L.Msg { public override string Tx() => \"mine\"; } [ClientOnly] public static partial class Ui { public static string M() { L.Msg m = new Mine(); return m.Tx(); } }", ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(dll.ToArray())]), out _, out var diagnostics);
+        Assert.Empty(diagnostics);
+    }
+
+    // Twenty records, each holding three of the next ones: each one's text and key are written once, not once per way to it.
+    [Theory]
+    [InlineData("return new R0().ToString();")]
+    [InlineData("return new R0() == new R0() ? \"\" : \"x\";")]
+    [InlineData("return \"\" + new Dictionary<R0, int>().Count;")]
+    public void Linked_records_are_written_once(string body)
+    {
+        int Written(int count)
+        {
+            var records = string.Concat(Enumerable.Range(0, count).Select(i =>
+                $"public record R{i} {{ public int V {{ get; set; }} {string.Concat(Enumerable.Range(i + 1, 3).Where(k => k < count).Select(k => $"public R{k}? L{k} {{ get; set; }} "))}}} "));
+            Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + records + App(body), ProjectKind.BlazorWasm), out var made, out var diagnostics);
+            Assert.Empty(diagnostics);
+            return made.SyntaxTrees.Skip(1).Sum(t => t.Length);
+        }
+
+        var (small, large) = (Written(10), Written(20));
+        Assert.True(large < small + 20_000, $"{small} characters for 10 records, {large} for 20");
+    }
+
+    // An edit translates only the class it's in, and gives what a build from scratch does.
+    [Fact]
+    public void An_edit_keeps_the_scripts_of_other_classes()
+    {
+        static string Code(string name, int n) => $"[ClientOnly] public static partial class {name} {{ public static int M(int x) => x + {n}; public static string D(int y) => new DateTime(y, 1, 1).ToString(\"d\"); }}";
+        var compilation = Compile(Code("One", 1), ProjectKind.BlazorWasm);
+        SyntaxTree Tree(string name, int n) => CSharpSyntaxTree.ParseText(Usings + "using System; using Blazor.AutoGen; " + Code(name, n), (CSharpParseOptions)compilation.SyntaxTrees[0].Options, name + ".cs");
+        var second = Tree("Two", 2);
+        compilation = compilation.AddSyntaxTrees(second);
+        var driver = Driver().RunGenerators(compilation);
+        Assert.Empty(driver.GetRunResult().Diagnostics);
+
+        compilation = compilation.ReplaceSyntaxTree(second, Tree("Two", 3));
+        driver = driver.RunGenerators(compilation);
+        var reasons = driver.GetRunResult().Results[0].TrackedSteps["ClientOnlyRead"].SelectMany(s => s.Outputs).Select(o => o.Reason).ToList();
+        Assert.Single(reasons, r => r == IncrementalStepRunReason.Modified);
+        Assert.Single(reasons, r => r is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged);
+        Assert.Equal(Driver().RunGenerators(compilation).GetRunResult().GeneratedTrees.Select(t => t.ToString()), driver.GetRunResult().GeneratedTrees.Select(t => t.ToString()));
+    }
+
+    // A library's script tells apart the types the app's scripts name: an edit that names one more writes it again.
+    [Fact]
+    public void An_edit_that_names_a_type_writes_a_librarys_script_again()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + "namespace L; public abstract class Animal { public abstract int Legs(); } public class Dog : Animal { public override int Legs() => 4; } [ClientOnly] public static partial class LibUi { public static int Count(Animal a) => a.Legs(); }", ProjectKind.BlazorWasm), out var library, out _);
+        using var dll = new MemoryStream();
+        Assert.True(library.Emit(dll).Success);
+        static string Ui(string body) => Usings + "using System; using Blazor.AutoGen; [ClientOnly] public static partial class Ui { public static int M() { " + body + " } }";
+        var compilation = Compile("public class Cat : L.Animal { public override int Legs() => 3; }", ProjectKind.Server, extra: [MetadataReference.CreateFromImage(dll.ToArray())]);
+        SyntaxTree Tree(string body) => CSharpSyntaxTree.ParseText(Ui(body), (CSharpParseOptions)compilation.SyntaxTrees[0].Options, "Ui.cs");
+        var before = Tree("return 0;");
+        compilation = compilation.AddSyntaxTrees(before);
+        var driver = Driver().RunGenerators(compilation);
+        compilation = compilation.ReplaceSyntaxTree(before, Tree("return L.LibUi.Count(new Cat());"));
+        driver = driver.RunGenerators(compilation);
+        var made = driver.GetRunResult().GeneratedTrees.Select(t => t.ToString()).ToList();
+        Assert.Contains(made, t => t.Contains("Cat") && t.Contains("LibUi"));
+        Assert.Equal(Driver().RunGenerators(compilation).GetRunResult().GeneratedTrees.Select(t => t.ToString()), made);
+    }
+
+    // The reason is the code that can't be translated, not that a library's extension method is there twice (compiled, and as code).
+    [Fact]
+    public void A_librarys_extension_methods_arent_called_ambiguous()
+    {
+        Driver().RunGeneratorsAndUpdateCompilation(Compile("using System; using System.Collections.Generic; using System.Linq; namespace L; public static class Tx { public static IEnumerable<T> WhereIf<T>(this IEnumerable<T> s, bool b, Func<T, bool> f) => b ? s.Where(f) : s; public static double Sines<T>(this IEnumerable<T> s) => Math.ReciprocalEstimate(s.Count()); }", ProjectKind.Contracts, name: "Lib"), out var library, out _);
+        using var dll = new MemoryStream();
+        Assert.True(library.Emit(dll).Success);
+        var app = Compile(Usings + "using System.Collections.Generic; using Blazor.AutoGen; using L; [ClientOnly] public static partial class Ui { public static double M(List<int> l) => l.WhereIf(true, x => x > 1).Sines(); }", ProjectKind.BlazorWasm, extra: [MetadataReference.CreateFromImage(dll.ToArray())]);
+        var said = Driver().RunGenerators(app).GetRunResult().Diagnostics.Where(d => d.Id == "BAG032").Select(d => d.GetMessage()).ToList();
+        Assert.Contains(said, m => m.Contains("'System.Math.ReciprocalEstimate' has no JavaScript equivalent"));
+        Assert.DoesNotContain(said, m => m.Contains("ambiguous"));
+    }
+
+    // The editor keeps one driver for as long as it's open: it lets go of the files that were edited since.
+    [Fact]
+    public void Edited_files_are_let_go()
+    {
+        var compilation = Compile(Usings + "[ClientOnly] public static partial class Ui { public static int M() => new Dto().A(); }", ProjectKind.BlazorWasm);
+        SyntaxTree Tree(int n) => CSharpSyntaxTree.ParseText("public class Dto { public int A() { return " + n + "; } }", (CSharpParseOptions)compilation.SyntaxTrees[0].Options, "Dto.cs");
+        var driver = Driver();
+        var old = new List<WeakReference>();
+        for (var i = 0; i < 12; i++) Edit(i);
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        Assert.True(old.Count(w => w.IsAlive) <= 4, old.Count(w => w.IsAlive) + " of 12 versions of a file are kept");
+        GC.KeepAlive(driver);
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        void Edit(int i)
+        {
+            var tree = Tree(i);
+            var last = compilation.SyntaxTrees.FirstOrDefault(t => t.FilePath == "Dto.cs");
+            compilation = last is null ? compilation.AddSyntaxTrees(tree) : compilation.ReplaceSyntaxTree(last, tree);
+            driver = driver.RunGenerators(compilation);
+            old.Add(new WeakReference(tree));
+        }
+    }
+
+    // Which of a primary constructor's parameters an object keeps is said by its methods' bodies: typing one in changes what's
+    // recorded for other projects.
+    [Fact]
+    public void An_edit_that_uses_a_primary_constructors_parameter_records_it()
+    {
+        var compilation = Compile("public class Other;", ProjectKind.BlazorWasm);
+        SyntaxTree Tree(string body) => CSharpSyntaxTree.ParseText("public class Pager(int size) { public int Page { get; set; } = 1; public int Skip() { return " + body + "; } }", (CSharpParseOptions)compilation.SyntaxTrees[0].Options, "Pager.cs");
+        var before = Tree("0");
+        compilation = compilation.AddSyntaxTrees(before);
+        var driver = Driver().RunGenerators(compilation);
+        compilation = compilation.ReplaceSyntaxTree(before, Tree("size * Page"));
+        driver = driver.RunGenerators(compilation);
+        string Made(GeneratorDriver d) => string.Join("\n", d.GetRunResult().GeneratedTrees.Select(t => t.ToString()));
+        Assert.Contains("Pager.(size", Made(driver));
+        Assert.Equal(Made(Driver().RunGenerators(compilation)), Made(driver));
+    }
+
+    // In another part of the type, or where the name was another object's member before.
+    [Theory]
+    [InlineData("public partial class Pager(int size) { public int Page { get; set; } = 1; } public partial class Pager { public int Skip() { return @; } }", "0", "size * Page")]
+    [InlineData("public class Z { public int size { get; set; } } public class Pager(int size) { public int Page { get; set; } = 1; public int Skip(Z z) => @; }", "z.size", "z.size + size")]
+    [InlineData("public class Pager(int size) { public int Page { get; set; } = 1; public int Skip(int[] a) => a.Sum(@); }", "size => size", "x => size")]
+    public void An_edit_that_uses_a_primary_constructors_parameter_elsewhere_records_it(string code, string from, string to)
+    {
+        SyntaxTree Tree(string body) => CSharpSyntaxTree.ParseText("using System.Linq; " + code.Replace("@", body), new CSharpParseOptions(LanguageVersion.CSharp12), "Pager.cs");
+        var before = Tree(from);
+        var compilation = Compile("public class Other;", ProjectKind.BlazorWasm).AddSyntaxTrees(before);
+        var driver = Driver().RunGenerators(compilation);
+        compilation = compilation.ReplaceSyntaxTree(before, Tree(to));
+        driver = driver.RunGenerators(compilation);
+        string Made(GeneratorDriver d) => string.Join("\n", d.GetRunResult().GeneratedTrees.Select(t => t.ToString()));
+        Assert.Contains("Pager.(size", Made(driver));
+        Assert.Equal(Made(Driver().RunGenerators(compilation)), Made(driver));
+    }
+
+    // Refused with a reason that's true, and advice that works.
+    [Theory]
+    [InlineData("await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);", "SuppressThrowing isn't supported; write try")]
+    [InlineData("await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);", "ForceYielding isn't supported; write await Task.Yield()")]
+    [InlineData("await Task.CompletedTask; var s = System.Net.WebUtility.HtmlDecode(\"&lt;\");", "decode it on the server")]
+    [InlineData("await Task.CompletedTask; Action a = () => { }; var c = (Action)Delegate.Combine(a, a)!;", "write a += b")]
+    [InlineData("await Task.CompletedTask; var s = Convert.ToHexString(new byte[] { 1, 255 }, 1, 1);", "give it the bytes themselves: bytes[start..end]")]
+    [InlineData("await Task.CompletedTask; var n = new InvalidOperationException().GetType().FullName;", "x.GetType().Name works")]
+    [InlineData("await Task.CompletedTask; var d = new System.Collections.Generic.Dictionary<string, int>(); var r = System.Collections.Generic.CollectionExtensions.AsReadOnly(d);", "write new ReadOnlyDictionary<TKey, TValue>(dictionary)")]
+    [InlineData("await Task.CompletedTask; var v = new[] { \"a\", \"b\" }; var s = string.Format(\"{0}{1}\", v);", "with an array of values isn't supported")]
+    public void Refusals_say_what_to_write(string body, string expected)
+    {
+        var errors = Driver().RunGenerators(Compile("using System; using System.Threading.Tasks; using Blazor.AutoGen; [ClientOnly] public static partial class C { public static async Task M() { " + body + " } }", ProjectKind.BlazorWasm)).GetRunResult().Diagnostics;
+        Assert.Contains(errors, d => d.GetMessage().Contains(expected));
     }
 }

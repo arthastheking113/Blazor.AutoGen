@@ -54,6 +54,9 @@ src/Blazor.AutoGen.Generator/    incremental source generator (netstandard2.0, R
   ClientEmitter.cs / ServerEmitter.cs    generated code
   JsTranslator.cs                        [ClientOnly] method bodies (a C# subset) to JavaScript
   ClientOnly.cs                          [ClientOnly] class checks, Js helpers, the served bundle
+  ClientSources.cs, ClientFramework.cs   other projects' C#, and framework types written again in C#, to translate
+  JsRegex.cs                             a .NET regular expression as the browser's
+  JsonText.cs                            JsonSerializer's text and options
   Model.cs                               equatable pipeline model
   Diagnostics.cs                         BAG001-BAG035
 samples/SampleApp, SampleApp.Client      stock Interactive Auto + Individual auth template using the generator
@@ -108,7 +111,7 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 | `CallsAddRemoteServices` | `CreateSyntaxProvider` over invocations named `AddRemoteServices` | whether the project makes the call (BAG009 is reported only then) | per changed tree, equatable `bool` |
 | `UnusedLibrary` | `build_property.OutputType` (made visible by the package's props) + invocations named `AddRemoteClients` | `true` for a library project that never calls `AddRemoteClients()`: the client code isn't emitted there | per changed tree, equatable `bool` |
 | diagnostics output | interfaces + classes + capabilities + `CallsAddRemoteServices` + `ClientClasses` + `UnusedLibrary`, joined with `CompilationProvider` | duplicate routes, controller conflicts, BAG009, BAG014, BAG022, BAG025 (only where the client is generated), BAG026; maps locations to real syntax trees | re-runs, but only reports |
-| `ClientOnlyClasses` | `ForAttributeWithMetadataName` on classes marked `[ClientOnly]` | `ClientOnlyModel`: the translated script (null while it has errors), the `Js` helpers' signatures, BAG031-BAG033. Translation runs here, with the semantic model, so the model holds only text | per attributed class |
+| `ClientOnlyRead`, `ClientOnlyClasses` | `ForAttributeWithMetadataName` on classes marked `[ClientOnly]` + `CompilationProvider`, compared by `ClientInput.Comparer` | `ClientOnlyModel`: the translated script (null while it has errors), the `Js` helpers' signatures, BAG031-BAG033. Translation runs here, with the semantic model, so the model holds only text. It takes seconds for hundreds of methods, so an edit inside a method keeps the scripts when they can't depend on its file: one that declares nothing the scripts' code names, directly or through what that names. Each class is an input of its own, so an edit translates the classes it can matter to, on all processors, and keeps the others' | compares the edited file; the classes it matters to are translated again. They share one semantic model per file |
 | `ClientScripts` | `ClientOnlyClasses` + `[ClientScript]` attributes (on `Blazor.AutoGen.Generated.ClientScripts`) of referenced assemblies (read in the same walk as `ReferencedInterfaces`) | the scripts the server serves, by class name | equatable; walks references once |
 | `ClientDefaults` | `CreateSyntaxProvider` over data types' members + the switches + `CompilationProvider`, compared by `DeclarationsComparer` | the `[ClientDefault]` records of the project's data types (none in a server app). Translating them needs the whole compilation, which every edit replaces, so the step compares the code instead: while it differs only in method bodies, which no record depends on, the last records (and the compilation they came from) are kept | compares the edited file; an edit outside a method body translates every data type again |
 | `EmitInput` → emit | interfaces + classes + capabilities + the usable `ClientClasses`, **with locations stripped** | `Server.g.cs` or `Client.g.cs` | cached: moving code around never regenerates |
@@ -116,7 +119,7 @@ One `IIncrementalGenerator` (`RemoteGenerator`). Each step and its tracking name
 
 The model holds only strings, value types and `EquatableArray<T>` (a hand-written wrapper with
 sequence equality), never symbols or syntax nodes, so Roslyn can cache every step (but for
-`ClientDefaults`' input, see its row). Tests assert
+`ClientOnlyRead`'s and `ClientDefaults`' input, see their rows). Tests assert
 that `EmitInput` stays cached after an unrelated edit and after a method-body edit.
 
 ### Which code a project gets
@@ -128,6 +131,7 @@ that `EmitInput` stays cached after an unrelated edit and after a method-body ed
 | neither | nothing |
 | a `[ClientOnly]` class, in any project | its `Js` helpers and a `[ClientScript]` attribute on a generated type holding its script (`ClientOnly.g.cs`); a server project also serves every script it sees |
 | a public data type with property initializers or constructors that run code, in any project | a `[ClientDefault("Ns.Type", "Property", "<JavaScript>")]` attribute per translatable initializer, and one per such constructor (`".ctor(System.Int32)"`, a function `($this, ...parameters)`, or `"!"` and why it can't be translated) (`ClientDefaults.g.cs`): compiled code doesn't keep them, so a `[ClientOnly]` method in another project makes the type, and reads it from JSON, as .NET does. `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` (or `BlazorAutoGenEnabled` false) leaves one `ClientDefault("", "", "!not recorded")` instead, and a `[ClientOnly]` method elsewhere that makes, reads or sends the types is BAG032 |
+| a data type or a static class (but those that set up the host), in any project but a server app | `[ClientDefault("*", "", "<deflated C#>")]` attributes on `ClientSources`: one for up to 100 types, else 16, by the types' names, each in a file of its own (`ClientSources.0.g.cs`...) so that an edit writes one again; `ClientSources.g.cs` has the global usings and compiler options. Read from the syntax alone. Off with the same settings |
 | the client case, in a library project (`OutputType` `Library`) that never calls `AddRemoteClients()` | nothing: the proxies are internal, so only that call could use them; the apps that reference the library generate their own |
 | any of the above, with `<BlazorAutoGenEnabled>false</BlazorAutoGenEnabled>` | nothing (diagnostics only), but a `[ClientOnly]` class's helpers and script, which the project's markup calls, and one `ClientDefault` record saying the data types aren't recorded |
 | any of the above that can see a referenced assembly's generated extension class of its own kind (`InternalsVisibleTo`) | nothing: a second copy would make every call ambiguous (CS0121). Unless it declares `[Remote]` interfaces of its own: then it generates, so they get code, and reports BAG022 at each of them |
@@ -290,7 +294,8 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 - **The script.** Each `[ClientOnly]` class becomes `$B["Ns.Class"] = { Method(a, b) { ... }, ... };`.
   The translator walks each method's syntax with the semantic model: constants become their value,
   calls resolve by symbol to a `[JsTemplate]` (the browser types), a table of BCL members
-  (`string`, `List<T>`, `Math`, `Task`...), another `[ClientOnly]` method (`$B["Ns.Other"].M(...)`)
+  (`string`, `List<T>`, `Math`, `Task`...), `System.Linq.Enumerable` (the runtime's `$q` helpers: lazy, with .NET's
+  exceptions and argument names; see `JsTranslator.Linq`), another `[ClientOnly]` method (`$B["Ns.Other"].M(...)`)
   or a camelCase member of a `[BrowserType]`; DTOs become object literals with their JSON names.
   Anything else is BAG032 at its node, and translation continues, so one build shows every problem.
   Names the translator adds start with `$`, which C# identifiers can't; a local or parameter named
@@ -319,8 +324,40 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   changes with the script, so that such an edit restarts the app instead of leaving it on the old script.
 - **What the records cost.** The step that writes them reads every data type again on each edit outside a method's body (see
   `DeclarationsComparer`; one inside costs a few ms, whatever their number): about 40 ms for 100 plain
-  DTOs, 0.3 s for 1,000, and up to four times that for classes with constructors and bases. A server app skips it (nothing
+  DTOs, 0.3 s for 1,000, and up to four times that for classes with constructors, bases and computed properties. A server app skips it (nothing
   references its types), and `BlazorAutoGenRecordClientData` turns it off elsewhere.
+- **A call on a `[Remote]` interface is the generated client's, in JavaScript** (`JsRemote.cs`). The interface is a parameter the
+  `Js` helper leaves out, and at runtime is only its interface's name, by which a call through a base interface finds the client's own
+  method: the route, HTTP method, parameters and `[RemoteException]`s are those the
+  client's own model has, so both come from one place. `ClientOnlyRemoteTests` runs the same C# with the .NET clients and as
+  JavaScript against one server, and compares every request and result. What a client is given at runtime (call filters, an
+  `HttpClient`, JSON options) isn't in the build, so it doesn't apply; the README says so.
+- **Static classes don't need `[ClientOnly]`.** A method one calls is translated where it's called, as a data type's is. The attribute
+  is for the entry points: the `Js` helpers, and the names in the served script.
+- **Other projects' methods are translated from their C#** (`ClientSources`). A class is translated as before; only when something can't
+  be, it is again in a compilation that has the recorded types as its own (then once more with the projects' compiled types out of sight, since
+  an extension method found twice is ambiguous), and the result with the fewest errors is kept. An error in recorded code is
+  reported at the code of this project that uses it. An edit reads its own file again.
+- **A library's script knows the library's types** (`JsBoundary`, `ClientOnly.Retell`). What tells objects apart (an overridden method, `is`, `catch`, a record's equality,
+  JSON of a base class) is written for the types the class's own project has, and the script says which (`ClientScript.Kinds`). The project that serves the scripts sees every type: where
+  code in the browser names one that a script doesn't know, that class is translated again there, from its recorded C#, and that script is served instead. Static state is the
+  page's (`$B.$s`), whichever script reads it. Types that only server code uses don't count. What can't be translated with the app's types is an error at the type that's the reason.
+  An object made where nothing derives from its type doesn't say which it is; it's the type it's seen as (`$virtual` takes the first).
+- **A collection held as `object`** is the collection itself, which says its .NET type (`$seen`), as an object of the app's does: its text, its JSON (`$wheld`,
+  by the types held anywhere in the browser's code: `JsBoundary.AllHeld`) and type tests (`$isc`) go by that. One given as an interface says only that much ("\u0001"
+  before the name): what it's sent as is known, where its items can't be of a derived type, and nothing else.
+- **Framework types written again in C#** (`ClientFramework`): sorted collections, `LinkedList`, `PriorityQueue`, a seeded `Random`, `Lazy`, `Tuple`,
+  `Version`, `ObservableCollection`... are classes in their .NET namespaces that the translator treats as the app's own. They join that second
+  compilation only when an error names one, so a build that uses none pays nothing, and a member that isn't written is an error as any
+  other. JSON doesn't take them: .NET has rules of its own for each.
+- **Generic math** (`ClientGeneric`) is C# too: what each number type does for `INumber<T>`, a static class each (`Number_Int32.op_Addition`), written from
+  one description of the eleven types. Generic methods are written out for each `T`, so `a + b` or `T.Zero` is that type's method there (`JsTranslator.OfNumber`).
+- **Regular expressions are read at build time** (`JsRegex`). The pattern is written again for the browser's engine, matching UTF-16 units as .NET does, with
+  classes made from Unicode categories when first used (`$rxSet`), `$` before a last line feed, and .NET's numbers for groups (the named
+  ones last). Where the engines differ in what they capture or how they back out, the pattern is refused, never approximated.
+- **Records say how they're written** (`ClientDefault("", "format", "2")`): a library may be built with another version than the app. Raise
+  `ClientOnly.Format` when a type's JavaScript value changes or a helper the records call goes. A record of another format is used only
+  where it plainly means the same (`ReadsAlike`), and is a build error otherwise.
 - **Other projects are compiled code, whatever form they come in.** A build passes the generator their DLLs, an IDE
   and `dotnet watch` the projects with their source. The translator uses their metadata and records in both cases
   (`Source`), never the source, which belongs to another compilation. The tests run every two-project case both ways.
@@ -337,8 +374,10 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   carried by the `.Client` assembly is already small, which also matters since WebAssembly
   downloads that assembly). It copies strings, template literals and regular expressions as they
   are, keeps a space only between two words or `+ +`/`- -`, and keeps a line break only where one
-  could end a statement. Names aren't shortened: Brotli removes the repetition, and a JavaScript
-  parser to rename safely wasn't worth it. The endpoint compresses the script once at startup,
+  could end a statement. `Shorten` then gives the runtime's own `$helpers` names of a letter or two, by how often each is
+  used, once the whole bundle is known. It changes only those (never a property, an object's key, a string, or a name of the app's), and
+  skips every word the script has, so it needs no parser. A key of a private field (`Symbol.for("Ns.Type.Name")`) used more than once is made once, at the start.
+  The endpoint compresses the script once at startup,
   Brotli and gzip at their smallest size, and picks one by `Accept-Encoding`, with `Vary`.
 - **Only the helpers used.** `ClientOnly.Bundle` splits the runtime into its top-level statements
   (each line that starts `const $` or `let $` begins one), notes the `$names` each declares and
@@ -346,7 +385,7 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   runtime's order. It works on the scripts' text, so it covers classes from referenced assemblies
   too. A `$name` in a string can only keep a helper nobody calls, never drop one that's needed;
   `ClientScriptSizeTests` checks that every helper brings what it needs, and keeps the sizes under
-  budgets. Integers have their own text helper (`$numI`, the culture's minus sign only), so code
+  budgets. A helper that's a class (`$Hash`, `$Sb`, `$Dfi`) brings only the members something names. Integers have their own text helper (`$numI`, the culture's minus sign only), so code
   that shows an `int` doesn't bring `$num`'s NaN, infinity and `E+` forms.
 
 ## 6. Decisions and why
@@ -490,9 +529,14 @@ project. Two projects that both generate `AddRemoteClients` would then give call
 
 19. **`[ClientOnly]` translates a C# subset instead of taking JavaScript in a string.** A raw
     JavaScript string would have needed no translator, but nothing in it would be checked: a typo
-    shows up as a console error in production. The subset is small on purpose: what it can't
-    translate faithfully (LINQ's deferred execution, `long`, `decimal`, type tests, .NET exception
-    types) is a build error, not an approximation. The browser API is ordinary annotated C#
+    shows up as a console error in production. What it can't translate faithfully (a value's type
+    behind `object`, .NET's own types that aren't listed) is a build error, not
+    an approximation. `long`, `decimal`, dates, type tests between the app's classes and exception types were on that
+    list until they were translated exactly (`BigInt`, decimals as .NET calculates them, objects that say their type), and LINQ until its deferred execution was translated as such: each
+    operator that returns a sequence is an iterable whose iterator pulls from its source when read
+    (written by hand, not as generator functions, which Jint runs only as an experimental feature),
+    so a query runs again each time it is enumerated and sees the list as it is then, as in .NET.
+    Translating it to a loop or to `Array.prototype.filter` would have run it once, when it was made. The browser API is ordinary annotated C#
     (`[JsTemplate]`), so it grows without touching the translator, and apps can add their own.
     Calling is an HTML attribute (`onclick="..."`), not `IJSRuntime`, because the point is that the
     click never reaches the circuit: an `@onclick` handler in Interactive Server is a SignalR
@@ -668,7 +712,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 1,254 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 3,011 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

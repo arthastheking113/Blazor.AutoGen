@@ -6,6 +6,58 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **`[ClientOnly]` methods take ordinary C#.** 1.2.0 translated a core of the language; most of what it refused now runs, as .NET
+  runs it, values, exceptions and their messages included:
+  - **Your services**: a method takes a `[Remote]` interface as a parameter, and a call on it is a `fetch` to its endpoint, with the
+    generated client's request, results, `[RemoteException]`s, cancellation and streamed items.
+  - **Your other static classes**, extension methods included, without `[ClientOnly]`, in other projects too.
+  - **LINQ**, lazy as in .NET, with grouping, joins and lookups, and query syntax.
+  - **`long`, `ulong` and `decimal`**, exact, in arithmetic, text and JSON.
+  - **`DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly`**, with their formats, `ParseExact` (but for `TimeSpan`), the browser's time
+    zone, and JSON.
+  - **`Dictionary`, `HashSet`, `Queue`, `Stack`, `StringBuilder`**, in .NET's order; dictionaries also in JSON, read and sent.
+  - **Text by the culture's rules**: `OrderBy(x => x.Name)`, `Sort`, `CompareTo`, `StartsWith(string)`, in the browser's language.
+  - **Records, structs, tuples and anonymous types** compared by value, as keys and as text; deconstruction; enums' names.
+  - **Your data types' own code**: fields, private ones too, primary constructors' parameters, computed properties, methods, indexers, generic types'
+    and generic methods too, operators, overrides, `ToString`, `Deconstruct`, `IComparable<T>`; type tests and casts between classes that
+    derive from one another, `OfType<T>`, `GetType().Name`, `GetType()` compared.
+  - **All of this for other projects' data types too**, and structs and tuples as the `T` of your generic types.
+  - **`static readonly` fields** and `static T X { get; } = ...`, static computed properties and nested types in a `[ClientOnly]` class.
+  - **Your own exceptions**, with what they add (`catch (OrderException e) when (e.Code == 5)`).
+  - **State**: static fields and properties that change, static constructors, events, combined delegates, setters that run code. A page's static state is its
+    own, apart from the server's.
+  - **Your own `Equals`, comparers and collections**, wherever .NET would use them.
+  - **`using`, `checked`, `goto`, `await foreach`**, `yield` where a `finally` follows, arrays of more dimensions, `Index` and `Range` values.
+  - **Regular expressions** with constant patterns, matched as .NET matches them.
+  - **`JsonSerializer.Serialize` and `Deserialize<T>`**, with .NET's own text, or its options for the web.
+  - **More of the framework**: `SortedDictionary`, `SortedList`, `SortedSet`, `LinkedList`, `PriorityQueue`, `ObservableCollection`, `Lazy`, `Tuple`, `Version`,
+    `Stopwatch`, `Random` with a seed, `TaskCompletionSource`, `CancellationTokenSource`.
+  - **Everyday members**: the `ThrowIfNull` family, `Enum.GetValues<T>()`, `TryParse<T>` and `HasFlag`, `GetValueOrDefault`, `string.Insert`,
+    `Remove` and `Concat`, `Random`, `Array.Copy` and `Resize`, `Encoding.UTF8`, base64, the number types' own functions, .NET's own methods and your data types' as delegates (`words.Where(string.IsNullOrEmpty)`).
+  - **Overloads, generic and extension methods, `out` and `ref`, iterators**, every pattern, `when`, `catch` by type and with filters.
+  - **Format strings**, standard and custom, alignment, `string.Format`; ranges and `^`; `Split` with every option; the `Find` family;
+    the `char` categories; `Uri.EscapeDataString`.
+  - **Generic math** (`T : INumber<T>`), static members of interfaces, `[a, .. b]` and list patterns for collections of your own.
+  - **`Progress<T>`, channels, `FrozenDictionary` and `FrozenSet`, `BitConverter`, `SHA256`, `HMACSHA256`, `RandomNumberGenerator`, `HashCode`**, and enums by `typeof(T)`.
+  The README lists what's left, and why.
+- **Changed: client-only scripts are smaller**: the helpers' names are short, and a helper brings only the parts used. A to-do list's script went from 8,280 to 7,005 bytes, a form's from
+    21,707 to 17,092, and one that sorts, groups and formats orders from 31,517 to 20,146 (11,360 to 7,921 with
+    Brotli); the smallest ones are about the size they were.
+- **Changed: an edit translates only the `[ClientOnly]` classes it can matter to**, and classes are translated in parallel.
+- **Changed: a `long` or a `decimal` of a data type is exact in the script**, where 1.2.0 held it as a rounded number it couldn't use. A
+  library called through `JsObject` still gets a number.
+- **Changed: libraries built with 1.2.0 need a rebuild** where a `[ClientOnly]` method elsewhere uses a data type of theirs whose
+  initial values 1.2.0 wrote another way (a `decimal`, a `long`, a date, or one it called a helper for). The build says so (BAG032).
+- **Changed: computed properties are recorded for other projects**, in every project with data types but the server app: a build, and an
+  edit outside a method's body, takes longer than with 1.2.0. With 1,000 files, the generator took 1.0 s where 1.2.0 took 0.6 s for types
+  with initial values, but 1.0 s instead of 0.15 s for types that have only computed properties, for which 1.2.0 recorded nothing. `<BlazorAutoGenRecordClientData>false</BlazorAutoGenRecordClientData>` turns it off.
+- **Changed: a project's DLL carries its data types' C#**, without comments, in every project with data types but the server app
+  (`Blazor.AutoGen.Generated.ClientSources`): `[ClientOnly]` methods elsewhere can then use their methods, operators, indexers and static
+  fields. The same setting turns it off.
+- **Fixed: a server project with `<LangVersion>10</LangVersion>` built with an error** in the generated code, whatever it used.
+- **Fixed: `List<double>.Sort()` and `List<float>.Sort()` ordered `0` and `-0` differently from .NET**, which moves
+  the NaNs to the front before sorting the rest.
+
 ## [1.2.0] - 2026-12-21
 
 - **Added: `[ClientOnly]` methods, C# that runs in the browser as JavaScript** (opt-in). Mark a

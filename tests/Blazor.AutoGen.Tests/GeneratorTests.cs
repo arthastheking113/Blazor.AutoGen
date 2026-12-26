@@ -153,6 +153,21 @@ public class GeneratorTests
         Assert.DoesNotContain(output.SyntaxTrees, t => t.FilePath.EndsWith(".g.cs"));
     }
 
+    // A project that keeps an older <LangVersion>, and uses nothing of the package.
+    [Theory]
+    [InlineData(ProjectKind.Server)]
+    [InlineData(ProjectKind.PlainClient)]
+    [InlineData(ProjectKind.Contracts)]
+    public void The_generated_code_compiles_as_csharp_10(ProjectKind kind)
+    {
+        var parse = new CSharpParseOptions(LanguageVersion.CSharp10);
+        var compilation = CSharpCompilation.Create("Old", [CSharpSyntaxTree.ParseText(Usings + "[Remote] public interface I { Task<int> M(); IAsyncEnumerable<int> S(); } public class Impl : I { public Task<int> M() => Task.FromResult(1); public async IAsyncEnumerable<int> S() { await Task.Yield(); yield return 1; } }", parse, path: "Source.cs")],
+            References(kind), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        CSharpGeneratorDriver.Create([new RemoteGenerator().AsSourceGenerator()], parseOptions: parse).RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
+        Assert.Contains(output.SyntaxTrees, t => t.FilePath.EndsWith(".g.cs"));
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+    }
+
     // A contracts library's netstandard2.0 build: it never calls AddRemoteClients(), so nothing would be generated anyway.
     [Fact]
     public void A_library_that_generates_nothing_gets_no_BAG018()
@@ -845,7 +860,8 @@ public class GeneratorTests
 
         // ClientDefaults: the sample has a data type. It says the project's data types were looked at, though nothing in
         // them needs recording (BAG035 is for the projects without it).
-        string[] files = expected is null ? ["Blazor.AutoGen.ClientDefaults.g.cs"] : ["Blazor.AutoGen.ClientDefaults.g.cs", $"Blazor.AutoGen.{expected}"];
+        // ClientSources: its code, for [ClientOnly] methods elsewhere.
+        string[] files = expected is null ? ["Blazor.AutoGen.ClientDefaults.g.cs", "Blazor.AutoGen.ClientSources.g.cs", "Blazor.AutoGen.ClientSources.0.g.cs"] : ["Blazor.AutoGen.ClientDefaults.g.cs", "Blazor.AutoGen.ClientSources.g.cs", "Blazor.AutoGen.ClientSources.0.g.cs", $"Blazor.AutoGen.{expected}"];
         Assert.Equal(files, generated);
         Assert.DoesNotContain("ClientDefaultAttribute(", Generated(output, "ClientDefaults.g.cs"));
 
