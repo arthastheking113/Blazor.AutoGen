@@ -54,6 +54,9 @@ namespace Blazor.AutoGen
 
         /// <summary>The JavaScript.</summary>
         public string Script { get; }
+
+        /// <summary>Which types of objects the script tells apart, for the projects that call it: it knows none of theirs.</summary>
+        public string? Kinds { get; set; }
     }
 
     /// <summary>

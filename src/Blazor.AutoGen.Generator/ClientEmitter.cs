@@ -380,7 +380,7 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         // A ':' in the first segment ("books:search", "{id}:cancel") would make the path parse as an absolute URI with
         // that scheme; "./" keeps it relative, and HttpClient drops it when it joins the base address.
-        private static string Relative(string route)
+        internal static string Relative(string route)
         {
             var slash = route.IndexOf('/');
             var first = System.Text.RegularExpressions.Regex.Replace(slash < 0 ? route : route.Substring(0, slash), @"\{[^}]*\}", "");

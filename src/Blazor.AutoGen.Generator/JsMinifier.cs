@@ -1,4 +1,8 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Blazor.AutoGen.Generator
 {
@@ -6,11 +10,46 @@ namespace Blazor.AutoGen.Generator
     /// Removes the whitespace and comments of the JavaScript the generator writes (and of [JsTemplate]s), without
     /// changing what it does. Strings, template literals and regular expression literals are copied as they are. A line
     /// break is kept where removing it could join two statements (automatic semicolon insertion): after anything but
-    /// ; { } and ,. Names aren't shortened: the script calls the page's names, and Brotli takes care of repetition.
+    /// ; { } and ,. Of the names, Shorten changes only the runtime's own: the app's stay, for the page's scripts and for errors.
     /// </summary>
     internal static class JsMinifier
     {
-        public static string Minify(string js)
+        public static string Minify(string js) => Minify(js, null);
+
+        /// <summary>
+        /// A minified script with these names written short, the most used with the shortest. Each becomes one that the
+        /// script doesn't have as a variable, everywhere, parameters of that name included: what each means stays the same.
+        /// </summary>
+        public static string Shorten(string js, IEnumerable<string> names)
+        {
+            var may = new HashSet<string>(names, StringComparer.Ordinal);
+            var uses = new Dictionary<string, int>(StringComparer.Ordinal);
+            js = Minify(js, w => { uses[w] = uses.TryGetValue(w, out var n) ? n + 1 : 1; return w; });
+            var shorter = new Dictionary<string, string>(StringComparer.Ordinal);
+            var next = 0;
+            foreach (var name in uses.Where(u => may.Contains(u.Key) || u.Value > 1 && u.Key.StartsWith(ForKey, StringComparison.Ordinal)).OrderByDescending(u => u.Value).ThenBy(u => u.Key, StringComparer.Ordinal).Select(u => u.Key))
+            {
+                string to;
+                do to = Short(next++); while (uses.ContainsKey(to) || to is "do" or "if" or "in" or "of" or "as");
+                shorter[name] = to;
+            }
+            var made = shorter.Where(s => s.Key.StartsWith(ForKey, StringComparison.Ordinal)).Select(s => s.Value + "=" + s.Key).ToList();
+            js = Minify(js, w => shorter.TryGetValue(w, out var to) ? to : w);
+            return made.Count == 0 ? js : js.Insert(js.IndexOf('{') + 1, "const " + string.Join(",", made) + ";");
+        }
+
+        // The key of a field that isn't the page's to see, Symbol.for("Type.Name"): made once for the script, at its start.
+        private const string ForKey = "Symbol.for(\"";
+
+        private static readonly Regex ForKeyAt = new(@"\GSymbol\.for\(""[^""\\]*""\)", RegexOptions.CultureInvariant);
+
+        private const string Letters = "etnoisarldcuhfpmgybvwkxETSACRNLMDPIOBHFGUVWKXYjqzJQZ";
+
+        // e, t, ..., Z, ee, et, ...
+        private static string Short(int n) => n < Letters.Length ? Letters[n].ToString() : Short(n / Letters.Length - 1) + Letters[n % Letters.Length];
+
+        // name: what to write for a variable's name (not for a property's: a.name, or { name: 1 }).
+        private static string Minify(string js, Func<string, string>? name)
         {
             var sb = new StringBuilder(js.Length);
             char last = '\0';          // the last character written
@@ -52,7 +91,7 @@ namespace Blazor.AutoGen.Generator
                 else if (c == '`')
                 {
                     // A template literal: its text as it is, its ${...} expressions minified.
-                    i = Template(js, i, sb);
+                    i = Template(js, i, sb, name);
                     last = '`';
                     word = "";
                     continue;
@@ -60,9 +99,20 @@ namespace Blazor.AutoGen.Generator
                 else if (c == '/' && RegexMayStart(last, word)) i = SkipRegex(js, i);
                 else if (IsWord(c))
                 {
+                    // (Symbol.for("X")in x: a name in its place needs the space.)
+                    if (IsWord(last) && sb.Length > 0 && IsWord(sb[sb.Length - 1])) sb.Append(' ');
                     while (i < js.Length && IsWord(js[i])) i++;
+                    if (name is not null && c == 'S' && last != '.' && i - start == 6 && ForKeyAt.Match(js, start) is { Success: true } key) i += key.Length - 6;
                     word = last == '.' ? "" : js.Substring(start, i - start); // obj.return is a name, not a keyword
-                    sb.Append(js, start, i - start);
+                    // (last is the character before the word: a . or, in an object, a { or a comma, which a : then follows.)
+                    if (name is null || last == '.' && !(sb.Length > 1 && sb[sb.Length - 2] == '.') || char.IsDigit(c) || "{,".IndexOf(last) >= 0 && Next(js, i) == ':') sb.Append(js, start, i - start);
+                    else
+                    {
+                        var written = name(js.Substring(start, i - start));
+                        sb.Append(written);
+                        last = written[written.Length - 1];
+                        continue;
+                    }
                     last = js[i - 1];
                     continue;
                 }
@@ -108,7 +158,7 @@ namespace Blazor.AutoGen.Generator
         }
 
         // A template literal from its opening ` at i: copied, each ${...} expression minified. Returns the index after it.
-        private static int Template(string js, int i, StringBuilder sb)
+        private static int Template(string js, int i, StringBuilder sb, Func<string, string>? name)
         {
             sb.Append('`');
             i++;
@@ -119,13 +169,20 @@ namespace Blazor.AutoGen.Generator
                 {
                     var end = SkipExpression(js, i + 2, out var closed); // after its }
                     if (!closed) { sb.Append(js, i, js.Length - i); return js.Length; } // not a template this reads: as it is
-                    sb.Append("${").Append(Minify(js.Substring(i + 2, end - 1 - (i + 2)))).Append('}');
+                    sb.Append("${").Append(Minify(js.Substring(i + 2, end - 1 - (i + 2)), name)).Append('}');
                     i = end;
                 }
                 else sb.Append(js[i++]);
             }
             if (i < js.Length) { sb.Append('`'); i++; }
             return i;
+        }
+
+        // The next character that isn't a space, from i.
+        private static char Next(string js, int i)
+        {
+            while (i < js.Length && char.IsWhiteSpace(js[i])) i++;
+            return i < js.Length ? js[i] : '\0';
         }
 
         private static bool IsWord(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '$' || c > 127;

@@ -36,6 +36,35 @@ namespace Blazor.AutoGen.Browser
         public static string Title { get => throw Browser.Only(); set => throw Browser.Only(); }
     }
 
+    /// <summary>A file the user picked: see <see cref="Element.Files"/>.</summary>
+    [BrowserType]
+    public sealed class BrowserFile
+    {
+        private BrowserFile() { }
+
+        /// <summary>The file's name, without a path.</summary>
+        public string Name => throw Browser.Only();
+
+        /// <summary>The size in bytes.</summary>
+        [JsTemplate("BigInt({this}.size)")]
+        public long Size => throw Browser.Only();
+
+        /// <summary>The media type the browser takes it for (<c>image/png</c>), or an empty string.</summary>
+        [JsTemplate("{this}.type")]
+        public string ContentType => throw Browser.Only();
+
+        /// <summary>
+        /// The file's bytes, all in memory. For a <c>[Remote]</c> method that takes a <see cref="System.IO.Stream"/>:
+        /// <c>new MemoryStream(await file.ReadAsync())</c>.
+        /// </summary>
+        [JsTemplate("{this}.arrayBuffer().then(b => Array.from(new Uint8Array(b)))")]
+        public System.Threading.Tasks.Task<byte[]> ReadAsync() => throw Browser.Only();
+
+        /// <summary>The file's text, read as UTF-8.</summary>
+        [JsTemplate("{this}.text()")]
+        public System.Threading.Tasks.Task<string> ReadTextAsync() => throw Browser.Only();
+    }
+
     /// <summary>An HTML element. Members use the DOM's names in camelCase.</summary>
     [BrowserType]
     public sealed class Element
@@ -72,6 +101,10 @@ namespace Blazor.AutoGen.Browser
 
         /// <summary>Whether a checkbox or radio button is checked.</summary>
         public bool Checked { get => throw Browser.Only(); set => throw Browser.Only(); }
+
+        /// <summary>The files picked in an <c>&lt;input type="file"&gt;</c>; empty for other elements.</summary>
+        [JsTemplate("[...({this}.files ?? [])]")]
+        public BrowserFile[] Files => throw Browser.Only();
 
         /// <summary>Whether a control is disabled.</summary>
         public bool Disabled { get => throw Browser.Only(); set => throw Browser.Only(); }

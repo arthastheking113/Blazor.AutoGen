@@ -74,6 +74,12 @@ namespace Blazor.AutoGen.Browser
         /// <summary><c>true</c>, <c>false</c> or <c>null</c>.</summary>
         public static string Bool(bool? value) => value is null ? "null" : value.Value ? "true" : "false";
 
+        /// <summary>A long, as the BigInt a [ClientOnly] method takes.</summary>
+        public static string BigInt(long? value) => value is { } v ? "(" + v.ToString(CultureInfo.InvariantCulture) + "n)" : "null";
+
+        /// <summary>A ulong, as the BigInt a [ClientOnly] method takes.</summary>
+        public static string BigInt(ulong? value) => value is { } v ? v.ToString(CultureInfo.InvariantCulture) + "n" : "null";
+
         /// <summary>A JavaScript number, or <c>null</c>.</summary>
         public static string Number(long? value) => value is { } v ? "(" + v.ToString(CultureInfo.InvariantCulture) + ")" : "null";
 

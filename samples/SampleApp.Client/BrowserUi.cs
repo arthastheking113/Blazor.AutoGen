@@ -1,5 +1,6 @@
 using Blazor.AutoGen;
 using Blazor.AutoGen.Browser;
+using SampleApp.Client.Services;
 
 namespace SampleApp.Client;
 
@@ -42,12 +43,13 @@ public static partial class BrowserUi
         self.TextContent = $"Clicked {count} time{(count == 1 ? "" : "s")}";
     }
 
-    public static async Task CountProducts(Element self, string statusId)
+    // IProductService is the [Remote] interface the pages use: here a call on it is a fetch to its endpoint.
+    public static async Task CountProducts(Element self, IProductService products, string statusId)
     {
         self.Disabled = true;
         try
         {
-            var count = await Http.GetJson<int>("api/products/CountAsync");
+            var count = await products.CountAsync();
             Show(statusId, $"{count} products, fetched by the browser itself");
         }
         catch (Exception e)

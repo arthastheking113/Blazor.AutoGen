@@ -803,7 +803,7 @@ namespace Blazor.AutoGen.Generator
                                 {
                                     writer.Flush();
                                     // A space ends the last token: without it a reader can't tell 1 from the start of 12.
-                                    global::System.Buffers.BuffersExtensions.Write(body, " "u8);
+                                    global::System.Buffers.BuffersExtensions.Write(body, new byte[] { 32 });
                                     await FlushAsync(body, next, context.RequestAborted);
                                     flushed = writer.BytesCommitted;
                                 }
