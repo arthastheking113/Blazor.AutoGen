@@ -186,7 +186,7 @@ dotnet add package Blazor.AutoGen
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="1.2.0" />
+<PackageReference Include="Blazor.AutoGen" Version="1.3.0" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -1401,7 +1401,7 @@ turning the check off takes `AddRemoteServices(o => o.RefuseCrossSiteRequests = 
 
 ## Client-only methods (`[ClientOnly]`, opt-in)
 
-*Since version 1.2.0.*
+*Since version 1.2.0; most of ordinary C# since 1.3.0.*
 
 Plenty of UI work never needs the server: opening a menu, expanding a panel, copying text,
 printing, remembering a setting in `localStorage`, calling an API with the browser's own `fetch`.

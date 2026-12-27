@@ -6,7 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-- **`[ClientOnly]` methods take ordinary C#.** 1.2.0 translated a core of the language; most of what it refused now runs, as .NET
+## [1.3.0] - 2026-12-27
+
+- **Added: `[ClientOnly]` methods take ordinary C#.** 1.2.0 translated a core of the language; most of what it refused now runs, as .NET
   runs it, values, exceptions and their messages included:
   - **Your services**: a method takes a `[Remote]` interface as a parameter, and a call on it is a `fetch` to its endpoint, with the
     generated client's request, results, `[RemoteException]`s, cancellation and streamed items.
