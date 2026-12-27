@@ -180,6 +180,7 @@ namespace Blazor.AutoGen.Generator
             }
             if (!CanOwn) { Error(node, NotInBrowser(m)); return null; }
             if (ClientSources.ProjectOf(node.SyntaxTree) is null) _asked = node;
+            if (m.IsStatic && Unrun(m.ContainingType) is { } unrun) { Error(node, unrun); return null; }
             if (declaration is not null && ClientSources.Clash(_compilation, declaration.SyntaxTree, _ct) is { } clash) { Error(node, $"'{m.ContainingType.Name}.{m.Name}' can't be translated: " + clash); return null; }
             // { get; set => field = value.Trim(); }: the one without code reads, or sets, the field.
             if (declaration is null && m.AssociatedSymbol is IPropertySymbol auto && UsesField(auto))

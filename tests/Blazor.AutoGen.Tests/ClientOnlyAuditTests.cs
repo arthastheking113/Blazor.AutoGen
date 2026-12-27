@@ -1166,6 +1166,21 @@ public sealed class ClientOnlyAuditTests
         Assert.DoesNotContain(refused, r => r.Contains("it depends on the types") || r.Contains("didn't record its code"));
     }
 
+    // .NET runs a static constructor when the type is first used in any way, the script when a static field is read: one that changes
+    // something else can't be told to have run.
+    [Theory]
+    [InlineData("var p = new Plug(); return Reg.All.Count + \"\";", "public class Plug { static Plug() { Reg.All.Add(1); } }")]
+    [InlineData("return Plug.Twice(3) + Reg.All.Count + \"\";", "public static class Plug { static Plug() => Reg.Mode = \"p\"; public static int Twice(int x) => x * 2; }")]
+    [InlineData("return Plug.N + Reg.All.Count + \"\";", "public class Plug { static Plug() { Fill(); } static void Fill() { Reg.All[0]++; } public static int N => 4; }")]
+    [InlineData("return new Derived().V + Reg.Mode;", "public class Plug { static Plug() { Reg.Add(3); } } public class Derived : Plug { public int V { get; set; } = 1; }")]
+    [InlineData("return System.Text.Json.JsonSerializer.Deserialize<Plug>(\"{}\")!.V + Reg.Mode;", "public class Plug { static Plug() { Reg.Mode += \"p\"; } public int V { get; set; } }")]
+    public void A_static_constructor_that_changes_something_else_is_refused(string body, string plug)
+    {
+        var types = "public static class Reg { public static readonly List<int> All = [1]; public static string Mode { get; set; } = \"a\"; public static void Add(int x) => All.Add(x); } " + plug;
+        foreach (var refused in new[] { With(types, body).Refused, With("", body, Dll("Xc", types)).Refused })
+            Assert.Contains(refused, r => r.Contains("has a static constructor that changes 'Reg."));
+    }
+
     // What a generic factory in another [ClientOnly] class makes.
     [Theory]
     [InlineData("var s = \"\"; foreach (var b in new List<IBox> { new Box<string>(\"a\"), D.Five(), D.Six(), D.Five().Wrap() }) s += b.Show(); return s;", "BaB5B6B1")]

@@ -102,6 +102,7 @@ namespace Blazor.AutoGen.Generator
                     _boxed = t._boxed.ToDictionary(x => x.Key, x => In(written, x.Value), StringComparer.Ordinal), _varied = t._varied.ToDictionary(x => x.Key, x => In(written, x.Value), StringComparer.Ordinal) };
                 body.Clear();
             }
+            if (t.StaticConstructor(t._class!) is { } first && t.Unrun(t._class!) is { } unrun) t.Error(first, unrun);
             t.UnsetStatics();
             // When its methods call each other, $C names the class's object, in a block of its own.
             var calls = t._callsOwn;
@@ -1868,6 +1869,7 @@ namespace Blazor.AutoGen.Generator
                     if (p.IsStatic && write && IsAppCode(p.ContainingType) && CanOwn && Source(p).Length > 0 && p.GetMethod is { } gets && p.SetMethod is { } puts)
                         return OwnMethod(gets, node) is { } got && OwnMethod(puts, node) is { } put ? "$stat(" + got + ", " + put + ").v" : "undefined";
                     var shared = p.IsStatic && p.ContainingType.IsGenericType && Closed(p.ContainingType) is INamedTypeSymbol from ? from.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, p.OriginalDefinition)) ?? p : p;
+                    if (p.IsStatic && IsAppCode(p.ContainingType) && Unrun(p.ContainingType) is { } unrun) return Error(node, unrun);
                     if (p.IsStatic && IsAppCode(p.ContainingType) && (IsDto(p.ContainingType) || IsClientOnly(p.ContainingType) || IsPartOf(p.ContainingType) || p.ContainingType.TypeKind == TypeKind.Interface && !p.IsAbstract))
                         return write ? Error(node, $"'{p.ContainingType.Name}.{p.Name}' can't be set here")
                             : Source(p).Length == 0 || !CanOwn ? Error(node, $"'{p.ContainingType.Name}.{p.Name}' {NotRecordedThere}")
@@ -5176,13 +5178,15 @@ namespace Blazor.AutoGen.Generator
                     _exceptionSets.Add("$all: [..." + args[many.Ordinal] + "]");
                     return "$manyMsg(" + (Arg("message") ?? "null") + ", [..." + args[many.Ordinal] + "])";
                 }
-                if (ctor.Parameters.FirstOrDefault(p => p.Name is not ("message" or "textString" or "paramName" or "innerException" or "actualValue" or "objectName")) is { } other)
+                if (ctor.Parameters.FirstOrDefault(p => p.Name is not ("message" or "textString" or "paramName" or "innerException" or "inner" or "statusCode" or "actualValue" or "objectName")) is { } other)
                     return Error(node, $"the constructor of '{type.ToDisplayString()}' with '{other.Name}' isn't supported; use one that takes a message");
                 var name = type.ToDisplayString();
-                if (Arg("innerException") is { } inner && inner != "null") _exceptionSets.Add("$i: " + inner);
+                if ((Arg("innerException") ?? Arg("inner")) is { } inner && inner != "null") _exceptionSets.Add("$i: " + inner);
+                // (Said when it's none too: see $httpCode.)
+                if (name == "System.Net.Http.HttpRequestException") _exceptionSets.Add("$status: " + (Arg("statusCode") ?? "null"));
                 // (Said when it's none too: the message may be another's, with its parameter. See $param.)
                 if (Bases(type).Any(b => b.ToDisplayString() == "System.ArgumentException")) _exceptionSets.Add("$p: " + (Arg("paramName") ?? "null"));
-                var fallback = name == "System.Exception" ? $"Exception of type '{ClrTypeName(created)}' was thrown."
+                var fallback = name is "System.Exception" or "System.Net.Http.HttpRequestException" ? $"Exception of type '{ClrTypeName(created)}' was thrown."
                     : DefaultMessages.TryGetValue(name, out var known) ? known : null;
                 var message = Arg("message") ?? Arg("textString"); // (UriFormatException names it so)
                 if (fallback is null && message is null)
@@ -5932,6 +5936,8 @@ namespace Blazor.AutoGen.Generator
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 if (Unrecorded(t))
                     return $"'{t.ToDisplayString()}' is compiled in '{t.ContainingAssembly.Name}', whose project doesn't record its data types (<BlazorAutoGenRecordClientData> or <BlazorAutoGenEnabled> is false): its initializers, constructors and getters aren't known here";
+            for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                if (IsAppCode(t) && Unrun(t) is { } unrun) return unrun;
             for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 foreach (var p in t.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && !p.IsIndexer && p.Name != "EqualityContract" && p.ExplicitInterfaceImplementations.Length == 0))
                 {

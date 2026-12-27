@@ -5872,4 +5872,34 @@ public sealed partial class ClientOnlySameTests
         var inv = CultureInfo.InvariantCulture; decimal? n = null; L(5m.ToString("C", inv) + 5.ToString("C0", inv) + (-2.5).ToString("C1", inv) + n?.ToString("C", inv) + 7L.ToString("C", inv));
         """)]
     public void Fixed24_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Fixed24Types, body);
+
+    private const string Fixed25Types = """
+        public class ApiEx : System.Net.Http.HttpRequestException { public ApiEx(string m, System.Net.HttpStatusCode c) : base(m, null, c) { } }
+        public static class H { public static string T(Func<object?> a) { try { return "ok" + a(); } catch (Exception e) { return e.GetType().Name + "|" + e.Message + "|" + e.InnerException?.GetType().Name; } } }
+        public static class Conf { public static int Max { get; set; } = 5; public static readonly List<int> Nums = [1, 2]; public static int Next() => 3; }
+        public class Ok1 { static readonly int _m; static Ok1() { _m = Math.Max(Conf.Nums.Count, 1); } public int V = 1; }
+        public class Ok2 { static readonly Dictionary<string, int> D = new(); static Ok2() { D["a"] = 1; Fill(); } static void Fill() { D.Add("b", 2); } public static int N => D.Count; public int V => D["b"]; }
+        public class Ok3 { static Ok3() { } public static readonly List<Ok3> All = new(); public string N; public Ok3(string n) { N = n; All.Add(this); } }
+        """;
+
+    [Theory]
+    [InlineData("http", """
+        foreach (var e in new[] { new System.Net.Http.HttpRequestException("h", null, System.Net.HttpStatusCode.NotFound), new System.Net.Http.HttpRequestException("h"), new System.Net.Http.HttpRequestException("HTTP 500"), new System.Net.Http.HttpRequestException(), new System.Net.Http.HttpRequestException("w", new FormatException("in")), new ApiEx("api", System.Net.HttpStatusCode.Conflict) }) L(e.Message + (int?)e.StatusCode + e.StatusCode + e.InnerException?.Message);
+        try { throw new System.Net.Http.HttpRequestException("x", null, System.Net.HttpStatusCode.NotFound); } catch (System.Net.Http.HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound) { L("404"); }
+        """)]
+    [InlineData("order", """
+        var c = Comparer<string>.Create((a, b) => throw new FormatException("x")); var l = new List<string> { "b", "a", "c" };
+        L(H.T(() => l.OrderBy(x => x, c).ToList())); L(H.T(() => l.OrderBy(x => x, c).ElementAt(1))); L(H.T(() => l.OrderBy(x => x, c).Skip(1).ToList())); L(H.T(() => l.OrderBy(x => x, c).First())); L(H.T(() => l.OrderBy(x => x, c).Take(2).ToList())); L(H.T(() => l.OrderBy(x => 1).ThenBy(x => x, c).ToArray())); L(H.T(() => string.Join(",", l.Order(c))));
+        L(l.OrderBy(x => x).ElementAt(1) + l.OrderByDescending(x => x).First() + string.Join(",", l.OrderBy(x => x).Skip(1)) + string.Join(",", l.OrderBy(x => x).Take(2)) + l.Order().First(x => x != "a"));
+        """)]
+    [InlineData("ok1", """
+        L(new Ok1().V + "");
+        """)]
+    [InlineData("ok2", """
+        L(Ok2.N + "" + new Ok2().V);
+        """)]
+    [InlineData("ok3", """
+        new Ok3("a"); new Ok3("b"); L(Ok3.All.Count + "");
+        """)]
+    public void Fixed25_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Fixed25Types, body);
 }

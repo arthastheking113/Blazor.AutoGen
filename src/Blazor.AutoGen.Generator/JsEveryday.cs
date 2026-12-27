@@ -55,6 +55,7 @@ namespace Blazor.AutoGen.Generator
             ["double.DegreesToRadians(double)"] = "({0} * 3.141592653589793 / 180)",
             ["double.RadiansToDegrees(double)"] = "({0} * 180 / 3.141592653589793)",
             ["int.PopCount(int)"] = "({0} >>> 0).toString(2).replace(/0/g, \"\").length",
+            ["uint.PopCount(uint)"] = "({0} >>> 0).toString(2).replace(/0/g, \"\").length",
             ["System.Numerics.BitOperations.PopCount(uint)"] = "({0} >>> 0).toString(2).replace(/0/g, \"\").length",
             ["int.LeadingZeroCount(int)"] = "Math.clz32({0})",
             ["System.Numerics.BitOperations.LeadingZeroCount(uint)"] = "Math.clz32({0})",

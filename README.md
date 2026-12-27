@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 3,127 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 3,137 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -1612,6 +1612,8 @@ classes. It behaves as .NET 10 does, and where JavaScript would differ the gener
   A body that does anything JavaScript can't is a build error at that line. An overridden
   auto-property has the override's initializer, and `base.V` is the base's own value, as in .NET.
   A property that hides another (`new`) is a build error: a JavaScript object has one property of a name.
+  So is using a type whose static constructor changes something outside it (`static Plugin() { Registry.Add(...); }`): .NET
+  runs it when the type is first used in any way, the script when one of its static fields is read. One that throws does so only then.
 * **JSON.** What `Http.GetJson<T>`, `Http.PostJson<T>` and `Response.Json<T>` read is `T` as
   System.Text.Json (web defaults) makes it:
   * The object is made with the constructor .NET uses (`[JsonConstructor]`, else a public

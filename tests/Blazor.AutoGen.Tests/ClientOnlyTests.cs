@@ -2549,7 +2549,7 @@ public sealed class ClientOnlyTests
     [InlineData("Serialize(value) and Deserialize<T>(text), with or without options, have", "[ClientOnly] public static partial class Ui { private static string M(int p) => System.Text.Json.JsonSerializer.Serialize(p, typeof(int)); }")]
     [InlineData("case NaN never matches", "[ClientOnly] public static partial class Ui { private static int M(double d) { switch (d) { case double.NaN: return 1; default: return 0; } } }")]
     [InlineData("uses its parameter 'o', which a converter doesn't get in the browser", "public class Cn : System.Text.Json.Serialization.JsonConverter<int> { public override int Read(ref System.Text.Json.Utf8JsonReader r, System.Type t, System.Text.Json.JsonSerializerOptions o) => o.MaxDepth; public override void Write(System.Text.Json.Utf8JsonWriter w, int v, System.Text.Json.JsonSerializerOptions o) => w.WriteNumberValue(v); } public class P { [System.Text.Json.Serialization.JsonConverter(typeof(Cn))] public int C { get; set; } } [ClientOnly] public static partial class Ui { private static P M(string s) => System.Text.Json.JsonSerializer.Deserialize<P>(s)!; }")]
-    [InlineData("default message this translator doesn't know", "[ClientOnly] public static partial class Ui { private static void M() => throw new System.Net.Http.HttpRequestException(); }")]
+    [InlineData("default message this translator doesn't know", "[ClientOnly] public static partial class Ui { private static void M() => throw new System.UriFormatException(); }")]
     public void Exceptions_dotnet_code_makes_fail_the_build(string reason, string source)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + source, ProjectKind.BlazorWasm), out _, out var diagnostics);

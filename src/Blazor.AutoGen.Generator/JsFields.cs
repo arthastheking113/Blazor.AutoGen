@@ -363,6 +363,74 @@ namespace Blazor.AutoGen.Generator
             return null;
         }
 
+        private readonly Dictionary<ISymbol, string?> _changes = new(SymbolEqualityComparer.Default);
+
+        internal const string StaticConstructorKey = "static";
+
+        // Why a type whose static constructor changes something outside it (Registry.Add(...), Config.Mode = ...) can't be used: .NET runs it
+        // when an object is first made or a static member first used, and the script only where a static field is read. Null when it changes nothing.
+        private string? Unrun(INamedTypeSymbol type)
+        {
+            type = type.OriginalDefinition;
+            if (Source(type).Length == 0) return RecordedScript(type, StaticConstructorKey) is { } recorded ? $"'{type.Name}' {recorded.Substring(1)}" : null;
+            if (!_changes.TryGetValue(type, out var why)) _changes[type] = why = StaticConstructor(type) is { } made && Changes(made, type) is { } what ? "has a static constructor that changes " + what + ", which .NET runs when the type is first used in any way; do that in a method" : null;
+            return why is null ? null : $"'{type.Name}' {why}";
+        }
+
+        /// <summary>The same, for the type's project to record; null when there's nothing to say.</summary>
+        public static string? RecordedStaticConstructor(INamedTypeSymbol type, Compilation compilation, System.Threading.CancellationToken ct) =>
+            new JsTranslator(compilation, ct).Unrun(type) is { } why ? "!" + why.Substring(type.Name.Length + 3) : null;
+
+        // What of the app's a static constructor changes, itself or by the type's own methods: a static it sets, a method it calls for what it
+        // does, a collection it adds to.
+        private string? Changes(ConstructorDeclarationSyntax made, INamedTypeSymbol type)
+        {
+            var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            string? In(SyntaxNode code)
+            {
+                var model = Model(code.SyntaxTree);
+                foreach (var id in code.DescendantNodes(n => n is not AnonymousFunctionExpressionSyntax).OfType<SimpleNameSyntax>())
+                {
+                    if (model.GetSymbolInfo(id, _ct).Symbol is not (IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol) || model.GetSymbolInfo(id, _ct).Symbol is not { ContainingType: { } of } s) continue;
+                    ExpressionSyntax whole = id.Parent is MemberAccessExpressionSyntax named && named.Name == id ? named : id;
+                    var called = whole.Parent as InvocationExpressionSyntax;
+                    if (SymbolEqualityComparer.Default.Equals(of.OriginalDefinition, type))
+                    {
+                        if (s is IMethodSymbol ? called is not null : s is IPropertySymbol && !IsStaticValue(s))
+                            if (seen.Add(s.OriginalDefinition) && Source(s.OriginalDefinition).Select(r => In(r.GetSyntax(_ct))).FirstOrDefault(x => x is not null) is { } inner) return inner;
+                        continue;
+                    }
+                    if (!s.IsStatic || s is IFieldSymbol { IsConst: true } || !(IsAppCode(of) || IsBrowserType(of) || of.Name == "Console")) continue;
+                    var what = $"'{of.Name}.{s.Name}'";
+                    // (One whose result is used is taken as only making it.)
+                    if (s is IMethodSymbol) { if (called is not null && ForItself(called)) return what; continue; }
+                    // Registry.All.Add(x), Registry.Map["a"] = x, Config.Mode = x
+                    while (true)
+                    {
+                        if (Sets(whole, model)) return what;
+                        if (whole.Parent is MemberAccessExpressionSyntax on && on.Expression == whole)
+                        {
+                            if (on.Parent is InvocationExpressionSyntax does)
+                            {
+                                if (model.GetSymbolInfo(on, _ct).Symbol is IMethodSymbol { IsStatic: false, ReducedFrom: null } m && (IsAppCode(m.ContainingType) ? ForItself(does) : Changing.IsMatch(m.Name))) return what;
+                                break;
+                            }
+                            whole = on;
+                        }
+                        else if (whole.Parent is ElementAccessExpressionSyntax at && at.Expression == whole) whole = at;
+                        else if (whole.Parent is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression }) whole = (ExpressionSyntax)whole.Parent;
+                        else break;
+                    }
+                }
+                return null;
+            }
+            bool ForItself(ExpressionSyntax call) => call.Parent is ExpressionStatementSyntax or ArrowExpressionClauseSyntax { Parent: ConstructorDeclarationSyntax };
+            return In(made) ?? type.GetMembers().Where(IsStaticValue).Select(StaticInitializer).Select(i => i is null ? null : In(i.Value)).FirstOrDefault(x => x is not null);
+        }
+
+        // The methods of .NET's collections that change them.
+        private static readonly Regex Changing = new("^(Try)?(Add|Remove|Clear|Insert|Push|Pop|Enqueue|Dequeue|Set|Sort|Reverse|Append|UnionWith|ExceptWith|IntersectWith|SymmetricExceptWith|Write)", RegexOptions.CultureInvariant);
+
         private static ITypeSymbol ValueType(ISymbol s) => s switch { IFieldSymbol f => f.Type, IPropertySymbol p => p.Type, _ => ((IEventSymbol)s).Type };
 
         // Whether an initializer runs code of the type itself (Red = new("red"), in Color), or of one deriving from it or nested in it.

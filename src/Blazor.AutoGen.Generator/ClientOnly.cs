@@ -332,6 +332,8 @@ namespace Blazor.AutoGen.Generator
                 if (ctor is null && syntax is TypeDeclarationSyntax { ParameterList: null } && model.GetDeclaredSymbol(syntax, ct) is INamedTypeSymbol { TypeKind: TypeKind.Class } holder
                     && holder.GetMembers().Any(m => m is IFieldSymbol { IsStatic: false, IsImplicitlyDeclared: false }) && IsRecordedType(holder) && JsTranslator.IsRecordedData(holder, model.Compilation, ct))
                     return ReadImplicit(holder, syntax, model, ct);
+                if (ctor is { IsStatic: true } && IsRecordedType(ctor.ContainingType) && JsTranslator.IsRecordedData(ctor.ContainingType, model.Compilation, ct) && JsTranslator.RecordedStaticConstructor(ctor.ContainingType, model.Compilation, ct) is { } unrun)
+                    return new[] { new ClientDefaultModel(JsTranslator.MetadataName(ctor.ContainingType), JsTranslator.StaticConstructorKey, unrun) };
                 if (ctor is null || ctor.IsStatic || !IsRecordedType(ctor.ContainingType) || !JsTranslator.IsRecordedData(ctor.ContainingType, model.Compilation, ct)) return none;
                 // A non-public one only when System.Text.Json reads the type with it ([JsonConstructor]): other projects
                 // can't see it in metadata, so its parameters are recorded too (".json").
@@ -894,8 +896,8 @@ namespace Blazor.AutoGen.Generator
             // and Last looks for its last match from its end. (Not a string: .NET reads one as a sequence.)
             "const $qView = s => Array.isArray(s) ? { n: () => s.length, at: i => s[i] } : s.$qView;\n" +
             "const $qViewed = (v, part) => { const o = $qLazy(() => { let i = 0; return { next: () => i < v.n() ? { value: v.at(i++), done: false } : $qEnd }; }); if (part) o.$qPart = v; else o.$qView = v; return o; };\n" +
-            "const $qTake = (s, n) => { const l = $qView($notNull(s, \"source\")), v = l ?? s.$qPart; if (v) return $qViewed({ n: () => Math.max(0, Math.min(v.n(), n)), at: v.at }, !l); s = $chars(s); return $qPipe(s, it => { let k = n; return () => k-- > 0 ? it.next() : $qEnd; }); };\n" +
-            "const $qSkip = (s, n) => { const l = $qView($notNull(s, \"source\")), v = l ?? s.$qPart; if (v) { const k = Math.max(n, 0); return $qViewed({ n: () => Math.max(0, v.n() - k), at: i => v.at(i + k) }, !l); } s = $chars(s); return $qPipe(s, it => { let k = n; return () => { for (; k > 0; k--) if (it.next().done) { k = 0; return $qEnd; } return it.next(); }; }); };\n" +
+            "const $qTake = (s, n) => { const l = $qView($notNull(s, \"source\")), v = l ?? s.$qPart; if (v) return $qViewed({ n: () => Math.max(0, Math.min(v.n(), n)), at: v.at }, !l); s = $chars(s.$qSome?.() ?? s); return $qPipe(s, it => { let k = n; return () => k-- > 0 ? it.next() : $qEnd; }); };\n" +
+            "const $qSkip = (s, n) => { const l = $qView($notNull(s, \"source\")), v = l ?? s.$qPart; if (v) { const k = Math.max(n, 0); return $qViewed({ n: () => Math.max(0, v.n() - k), at: i => v.at(i + k) }, !l); } s = $chars(s.$qSome?.() ?? s); return $qPipe(s, it => { let k = n; return () => { for (; k > 0; k--) if (it.next().done) { k = 0; return $qEnd; } return it.next(); }; }); };\n" +
             "const $qTakeWhile = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0, on = true; return () => { if (!on) return $qEnd; const r = it.next(); if (r.done || !f(r.value, i++)) { on = false; return $qEnd; } return r; }; }); };\n" +
             "const $qSkipWhile = (s, f) => { s = $qSrc(s); $notNull(f, \"predicate\"); return $qPipe(s, it => { let i = 0, on = true; return () => { for (let r; !(r = it.next()).done;) { if (on && f(r.value, i++)) continue; on = false; return r; } return $qEnd; }; }); };\n" +
             "const $qConcat = (s, t) => {\n" +
@@ -912,14 +914,15 @@ namespace Blazor.AutoGen.Generator
             "const $qDefaultIfEmpty = (s, d) => { s = $qSrc(s); return $qLazy(() => { const it = $qIter(s); let first = true, end; return $qOpen([it], () => { if (end) return $qEnd; const r = it.next(); if (first) { first = false; if (r.done) { end = 1; return { value: d[0], done: false }; } } return r; }); }); };\n" +
             // OrderBy and ThenBy: stable, each key computed once per item (the first key's for all items, then the next's), as .NET does. keys: [selector, descending, compare].
             "const $qCompareKeys = (keys, a, b) => { for (let j = 0; j < keys.length; j++) { const c = keys[j][2](a[j], b[j]); if (c) return keys[j][1] ? -c : c; } return 0; };\n" +
-            "const $qSorted = (s, keys) => {\n" +
+            "const $qSorted = (s, keys, some) => {\n" +
             "  const o = $qLazy(() => {\n" +
+            // ($qSome: for some of its items, where .NET doesn't sort them all, and what a comparison throws isn't inside another exception.)
             // (.NET asks one item for its key only where it's read as a sequence.)
             "    const a = [...$each(s)], ks = keys.map(k => a.map(x => k[0](x))), ix = a.map((_, i) => i);\n" +
-            "    ix.sort((x, y) => $qCompareKeys(keys, ks.map(k => k[x]), ks.map(k => k[y])) || x - y);\n" +
+            "    try { ix.sort((x, y) => $qCompareKeys(keys, ks.map(k => k[x]), ks.map(k => k[y])) || x - y); } catch (e) { throw some ? e : $uncompared(e); }\n" +
             "    return ix.map(i => a[i])[Symbol.iterator]();\n" +
             "  });\n" +
-            "  o.$qSource = s; o.$qKeys = keys; return o;\n" +
+            "  o.$qSource = s; o.$qKeys = keys; o.$qSome = () => $qSorted(s, keys, 1); return o;\n" +
             "};\n" +
             "const $qOrderBy = (s, f, desc, c) => $qSorted($qSrc(s), [[$notNull(f, \"keySelector\"), desc, c ?? $compare]]);\n" +
             "const $qThenBy = (o, f, desc, c) => $qSorted($notNull(o, \"source\").$qSource, [...o.$qKeys, [$notNull(f, \"keySelector\"), desc, c ?? $compare]]);\n" +
@@ -947,7 +950,7 @@ namespace Blazor.AutoGen.Generator
             "};\n" +
             // First, Last, Single and their OrDefault: f the predicate (undefined: none), d [the default] (undefined: throw).
             "const $qNone = (f, d) => { if (d) return d[0]; throw new Error(f === undefined ? \"Sequence contains no elements\" : \"Sequence contains no matching element\"); };\n" +
-            "const $qFirst = (s, f, d) => { s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\"); for (const x of $each(s)) if (f === undefined || f(x)) return x; return $qNone(f, d); };\n" +
+            "const $qFirst = (s, f, d) => { s = $qSrc(s); if (f !== undefined) $notNull(f, \"predicate\"); for (const x of $each(s.$qSome?.() ?? s)) if (f === undefined || f(x)) return x; return $qNone(f, d); };\n" +
             // (A list's last match is looked for from its end, as .NET does, a string's from its start, and a sorted query's in its
             // source's order, keeping the last of the greatest.)
             "const $qLast = (s, f, d) => {\n" +
@@ -965,7 +968,7 @@ namespace Blazor.AutoGen.Generator
             "};\n" +
             // An array's or a list's index is checked as its indexer checks it; another sequence's as Enumerable's own.
             "const $qElementAt = (s, i, d) => {\n" +
-            "  const listed = Array.isArray($notNull(s, \"source\")); s = $chars(s);\n" +
+            "  const listed = Array.isArray($notNull(s, \"source\")); s = $chars(s.$qSome?.() ?? s);\n" +
             "  if (listed) { if (i >= 0 && i < s.length) return s[i]; if (d) return d[0]; throw new Error(\"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\"); }\n" +
             "  if (i >= 0) for (const x of $each(s)) if (i-- === 0) return x;\n" +
             "  if (d) return d[0]; throw new Error(\"Specified argument was out of the range of valid values. (Parameter 'index')\");\n" +

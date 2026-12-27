@@ -40,9 +40,11 @@ All notable changes to this project are documented here. The format follows
   - **Generic math** (`T : INumber<T>`), static members of interfaces, `[a, .. b]` and list patterns for collections of your own.
   - **`Progress<T>`, channels, `FrozenDictionary` and `FrozenSet`, `BitConverter`, `SHA256`, `HMACSHA256`, `RandomNumberGenerator`, `HashCode`**, and enums by `typeof(T)`.
   The README lists what's left, and why.
-- **Changed: client-only scripts are smaller**: the helpers' names are short, and a helper brings only the parts used. A to-do list's script went from 8,280 to 7,005 bytes, a form's from
-    21,707 to 17,092, and one that sorts, groups and formats orders from 31,517 to 20,146 (11,360 to 7,921 with
+- **Changed: client-only scripts are smaller**: the helpers' names are short, and a helper brings only the parts used. A to-do list's script went from 8.3 to about 7 KB, a form's from
+    21.7 to about 17 KB, and one that sorts, groups and formats orders from 31.5 to about 20 KB (11.4 to about 8 KB with
     Brotli); the smallest ones are about the size they were.
+- **Changed: a type whose static constructor changes something outside it** (`static Plugin() { Registry.Add(...); }`) can't be used in a
+  `[ClientOnly]` method: .NET runs that when the type is first used in any way, and 1.2.0 left it out without a word. The build says so (BAG032).
 - **Changed: an edit translates only the `[ClientOnly]` classes it can matter to**, and classes are translated in parallel.
 - **Changed: a `long` or a `decimal` of a data type is exact in the script**, where 1.2.0 held it as a rounded number it couldn't use. A
   library called through `JsObject` still gets a number.
