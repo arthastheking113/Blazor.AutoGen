@@ -173,6 +173,11 @@ namespace Blazor.AutoGen.Generator
             IsDefault(init.Value, f.Type)
                 ? Underlying(f.Type) is ITypeParameterSymbol ? null : Default(f.Type, null) : Value(init.Value);
 
+        // Whether a member whose initializer can't be translated can't be left out here: in what's recorded for other projects, whose
+        // code doesn't see why it's missing, one they can read; and one of a type whose T isn't known yet (new T[3]), which is known where
+        // it's used. (Then they translate the type's own code: see ClientSources.)
+        private bool Needed(INamedTypeSymbol type, ISymbol member) => Open(type) || _record && member.DeclaredAccessibility != Accessibility.Private;
+
         private bool Untranslated(IFieldSymbol f)
         {
             if (FieldInitializer(f) is not { } init) return false;
@@ -187,6 +192,7 @@ namespace Blazor.AutoGen.Generator
             return _untranslated[key] = failed;
         }
 
+        private bool _record; // what's translated is recorded for other projects (_recording: and is of the object itself, not one it makes)
         private readonly Dictionary<ISymbol, string> _whyNot = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, bool> _untranslated = new(SymbolEqualityComparer.Default);
 

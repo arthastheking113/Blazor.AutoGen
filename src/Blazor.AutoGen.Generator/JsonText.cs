@@ -15,6 +15,7 @@ namespace Blazor.AutoGen.Generator
         private sealed class JsonHow
         {
             public bool Camel, AnyCase, FromText, Indented, Text;
+            public string? Unknown; // the option that isn't known here
         }
 
         private static readonly JsonHow Web = new() { Camel = true, AnyCase = true, FromText = true };
@@ -33,7 +34,7 @@ namespace Blazor.AutoGen.Generator
                 return Error(inv, NotInBrowser(m) + "; Serialize(value) and Deserialize<T>(text), with or without options, have");
             var how = new JsonHow { Text = true };
             if (ArgumentSyntaxFor(operation, 1) is { } options && !IsNullLiteral(options) && !JsonOptions(options, how, 0))
-                return Error(options, "the options must be written here, or be a static readonly field of this project that is and that nothing changes: JsonSerializerOptions.Web, or new JsonSerializerOptions { ... } with constant WriteIndented, "
+                return Error(options, (how.Unknown is { } unknown ? $"'{unknown}' isn't supported here with this value; the options can be " : "the options must be written in the call, or be a static readonly field of this project that nothing changes: ") + "JsonSerializerOptions.Web, or new JsonSerializerOptions { ... } with constant WriteIndented, "
                     + "PropertyNameCaseInsensitive, NumberHandling (AllowReadingFromString) and PropertyNamingPolicy (JsonNamingPolicy.CamelCase)");
             var value = Arguments(operation.Arguments.Where(a => a.Parameter?.Ordinal == 0), inv.ArgumentList).Single();
             var (saved, wide) = (_json, _wide);
@@ -84,7 +85,7 @@ namespace Blazor.AutoGen.Generator
                     case "NumberHandling" when constant is { HasValue: true, Value: int numbers } && numbers is 0 or 1: how.FromText = numbers == 1; break;
                     case "PropertyNamingPolicy" when constant is { HasValue: true, Value: null }: how.Camel = false; break;
                     case "PropertyNamingPolicy" when ModelOf(e).GetSymbolInfo(right, _ct).Symbol is IPropertySymbol { Name: "CamelCase", ContainingType.Name: "JsonNamingPolicy" }: how.Camel = true; break;
-                    default: return false;
+                    default: how.Unknown = name.Identifier.ValueText; return false;
                 }
             }
             return true;

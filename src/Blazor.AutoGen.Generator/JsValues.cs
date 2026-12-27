@@ -251,9 +251,9 @@ namespace Blazor.AutoGen.Generator
             {
                 var t = (INamedTypeSymbol)Underlying(type)!;
                 members = Members(t).Where(IsData).Select(p => (p.Type, Access(p))).Concat(Slots(t).Select(s => (s.Type, s.Access))).ToList();
-                foreach (var f in t.GetMembers().OfType<IFieldSymbol>())
+                foreach (var f in Bases(t).SelectMany(b => b.GetMembers()).OfType<IFieldSymbol>())
                     if (f is { IsReadOnly: true, IsStatic: false, Type.SpecialType: SpecialType.System_Object } && FieldInitializer(f)?.Value is ImplicitObjectCreationExpressionSyntax or ObjectCreationExpressionSyntax { Type: PredefinedTypeSyntax }
-                        && !UsedByConstructor(t, f)) locks.Add(SlotAccess(f));
+                        && !UsedByConstructor(f.ContainingType, f)) locks.Add(SlotAccess(f));
             }
             var parts = new List<string>();
             foreach (var (memberType, access) in members)

@@ -1650,6 +1650,7 @@ namespace Blazor.AutoGen.Generator
         // What to write for a method of .NET's people often reach for, that isn't here.
         private const string OwnHttp = "write Http.GetJson<T>(url) and the like, or take a [Remote] interface as a parameter";
         private const string OneHash = "write HashCode.Combine(a, b, ...)";
+        private const string OptionsInCall = " as a value of its own: write the options in the call to JsonSerializer, or keep them in a static readonly field";
         private const string OneTimer = "write a loop with a PeriodicTimer, or Window.SetInterval; to wait until typing stops, cancel the last CancellationTokenSource and await Task.Delay(300, token)";
         private const string OneCulture = "a browser has CultureInfo.InvariantCulture and CultureInfo.CurrentCulture (its own language), and no others";
 
@@ -1661,6 +1662,7 @@ namespace Blazor.AutoGen.Generator
             "System.Convert.ToDateTime" => "write DateTime.ParseExact(text, format, CultureInfo.InvariantCulture)",
             "System.IComparable.CompareTo" => "it doesn't say in JavaScript which type it is; compare values of their own types (for a choice of columns: a function for each, that orders the items)",
             "System.Delegate.Combine" or "System.Delegate.Remove" => "write a += b, or a -= b",
+            "System.DateOnly.TryFormat" or "System.TimeOnly.TryFormat" => "write ToString(format)",
             "System.IO.Path.Combine" => "write folder + \"/\" + file",
             "System.Web.HttpUtility.HtmlEncode" or "System.Web.HttpUtility.HtmlAttributeEncode" => "write System.Net.WebUtility.HtmlEncode(text)",
             "System.Web.HttpUtility.UrlEncode" => "write Uri.EscapeDataString(text), or System.Net.WebUtility.UrlEncode(text)",
@@ -1873,7 +1875,7 @@ namespace Blazor.AutoGen.Generator
                                 if (Apart(null, () => GetterFunction(shared, node)) is { } get) sb.Append("  ").Append(name).Append(": ").Append(get).Append(",\n");
                             }) + "()";
                     if (!write && StandIn(p) is { } stands) return StandInCall(stands, self, new List<string>(), node);
-                    if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent");
+                    if (p.IsStatic) return Error(node, $"'{p.ContainingType.ToDisplayString()}.{p.Name}' has no JavaScript equivalent" + (p.ContainingType.Name == "JsonSerializerOptions" ? OptionsInCall : ""));
                     if (self is null) return Error(node, $"'{p.Name}' has no receiver");
                     if (IsExceptionValue(p) && !IsDto(p.ContainingType)) return write ? Error(node, $"'{p.ContainingType.Name}.{p.Name}' can only be set where the exception is made") : Substitute("$self({this})[" + ExceptionKey(p) + "]", self, new List<string>(), node);
                     if (IsBrowserType(p.ContainingType)) return Substitute("{this}." + Camel(p.Name), self, new List<string>(), node);
@@ -4672,7 +4674,7 @@ namespace Blazor.AutoGen.Generator
                     }
                     else if (r.PositionalPatternClause is { } clause
                         && (_model.GetOperation(pattern, _ct) is not IRecursivePatternOperation { MatchedType: var matched } || (positional = Positional(subject, matched, clause)) is null))
-                        return Error(clause, "positional patterns work on tuples, records' positional properties, key/value pairs and types with a Deconstruct method of their own (not an extension method); name the properties: { X: 1, Y: 2 }");
+                        return Error(clause, untyped && r.Type is null ? "of what's held as object, a tuple is asked for by its type: value is ValueTuple<string, int> pair (and then pair.Item1)" : "positional patterns work on tuples, records' positional properties, key/value pairs and types with a Deconstruct method of their own (not an extension method); name the properties: { X: 1, Y: 2 }");
                     var parts = new List<string> { r.Designation is SingleVariableDesignationSyntax named ? "(" + Bind(named, subject) + ") != null" : subject + " != null" };
                     if (typed is not null && !typed.EndsWith(" != null", StringComparison.Ordinal)) parts.Insert(0, typed);
                     if (positional is not null) parts.AddRange(positional);
@@ -5108,6 +5110,7 @@ namespace Blazor.AutoGen.Generator
             }
             return Error(oc, $"'{type.ToDisplayString()}' can't be created in JavaScript" + (type.ToDisplayString() switch
             {
+                "System.Text.Json.JsonSerializerOptions" => OptionsInCall,
                 "System.Globalization.CultureInfo" => ": " + OneCulture,
                 "System.Net.Http.HttpClient" => ": " + OwnHttp,
                 "System.HashCode" => ": " + OneHash,
@@ -5269,11 +5272,14 @@ namespace Blazor.AutoGen.Generator
         // { "0": "Red", "1": "Blue" }: an enum's member names by value. (One name each: see OneNameEach.)
         private static string EnumNames(INamedTypeSymbol e) =>
             "({ " + string.Join(", ", e.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
-                .GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Select(g => Str(g.Key!) + ": " + Str(g.First().Name))) + " })";
+                .GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Select(g => Str(g.Key!) + ": " + Str((g.FirstOrDefault(f => IsStatusCode(e) && f.Name is "MultipleChoices" or "MovedPermanently" or "Found" or "SeeOther" or "RedirectKeepVerb" or "UnprocessableEntity") ?? g.First()).Name))) + " })";
+
+        // (Some of HttpStatusCode's members share a value; which name .NET 10 writes is known.)
+        private static bool IsStatusCode(INamedTypeSymbol e) => e.ToDisplayString() == "System.Net.HttpStatusCode";
 
         // Whether an enum's value has one name in .NET: not [Flags], and no two members of one value.
-        private static bool OneNameEach(INamedTypeSymbol e) =>
-            !e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute")
+        private static bool OneNameEach(INamedTypeSymbol e) => IsStatusCode(e)
+            || !e.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute")
             && !e.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).GroupBy(f => Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)).Any(g => g.Count() > 1);
 
         // The Message of framework exceptions made without one, as .NET 10 writes them.
@@ -5462,6 +5468,9 @@ namespace Blazor.AutoGen.Generator
         private string Construct(INamedTypeSymbol type, IMethodSymbol? ctor, IReadOnlyList<string> args, SyntaxNode node)
         {
             if (ctor is null || ctor.IsImplicitlyDeclared && type.IsValueType) return AsTagged(type, Zeros(type, node));
+            // (Of the types the code around stands for: what's written below is the type's own code, where the T of this one isn't known.)
+            (type, ctor) = ((INamedTypeSymbol)Closed(type), Closed(ctor));
+            if (Depth(type) > 10 && _constructing.Any(c => SymbolEqualityComparer.Default.Equals(c.OriginalDefinition, ctor.OriginalDefinition))) return Error(node, $"'{type.Name}' makes itself with ever more types; JavaScript would need one of each");
             if (Plain(type, ctor)) return ObjectLiteral(type, ctor, args.ToList(), null, node);
             if (Bases(type).Skip(1).FirstOrDefault(b => !IsAppCode(b) && b.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerable)) is { } gathers)
                 return Error(node, $"'{type.Name}' derives from .NET's '{gathers.ToDisplayString()}', which isn't supported; keep one in a field instead");
@@ -5506,8 +5515,11 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
-        private bool Constructors(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node) =>
-            Closing((INamedTypeSymbol)Closed(type), null, () => ConstructorCode(type, ctor, w, node));
+        private bool Constructors(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node)
+        {
+            var (closed, made) = ((INamedTypeSymbol)Closed(type), Closed(ctor));
+            return Closing(closed, null, () => ConstructorCode(closed, made, w, node));
+        }
 
         private bool ConstructorCode(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node)
         {
@@ -5587,6 +5599,11 @@ namespace Blazor.AutoGen.Generator
                     foreach (var s in OwnSlots(type).Where(s => s.Name is not null)) w.Line("$this" + s.Access + " ??= " + Default(s.Type, null) + ";");
                 foreach (var member in type.GetMembers())
                 {
+                    if ((member is IFieldSymbol lost && IsOwnField(lost) && !UnusedField(lost) && Untranslated(lost) || member is IPropertySymbol { IsStatic: false } gone && !Unused(gone) && Hidden(gone) && Untranslated(gone)) && Needed(type, member))
+                    {
+                        Error(node, $"'{type.Name}.{member.Name}' has an initializer that " + (Open(type) ? "depends on the types it's used with" : "can't run in the browser" + (_whyNot.TryGetValue(AsClosed(member), out var why) ? ": " + why : "")));
+                        return false;
+                    }
                     if (IsOwnField(member) && member is IFieldSymbol f && !UnusedField(f) && FieldValue(f) is { } fieldValue) w.Line("$this" + SlotAccess(f) + " = " + fieldValue + ";");
                     if (member is not IPropertySymbol { IsStatic: false } p || Unused(p)) continue;
                     // An auto-property a derived type overrides keeps its value in the derived type's own field: this
@@ -7298,7 +7315,7 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         public static string? RecordedDefault(IPropertySymbol p, Compilation compilation, CancellationToken ct)
         {
-            var t = new JsTranslator(compilation, ct);
+            var t = new JsTranslator(compilation, ct) { _record = true };
             if (t.Initializer(p) is not { } init) return null;
             t.Use(init.SyntaxTree);
             // = "", = 0, = true: most of them, and this runs for each one on every edit.
@@ -7328,7 +7345,7 @@ namespace Blazor.AutoGen.Generator
         /// <param name="at">Where to report, for a constructor the compiler writes.</param>
         public static string? RecordedConstructorScript(IMethodSymbol ctor, Compilation compilation, CancellationToken ct, bool always = false, SyntaxNode? at = null)
         {
-            var t = new JsTranslator(compilation, ct) { _recording = true };
+            var t = new JsTranslator(compilation, ct) { _recording = true, _record = true };
             var type = ctor.ContainingType;
             var node = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).FirstOrDefault() ?? at;
             always |= t.HasHidden(type);

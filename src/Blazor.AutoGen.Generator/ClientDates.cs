@@ -218,6 +218,7 @@ namespace Blazor.AutoGen.Generator
                   case "'": case "\"": { const e = f.indexOf(l, i + 1); if (e < 0) throw $quote(l); lit(f.slice(i + 1, e)); n = e - i + 1; break; }
                   case "%": n = 1; break;
                   case "\\": lit(f[i + 1]); n = 2; break;
+                  case "G": case "g": if (/^GMT(?!\p{L})/iu.test(f.slice(i))) { n = 3; lit("GMT"); off = 0; break; } n = 1; lit(l); break;
                   case ".": n = 1; if (s[at] !== "." && f.startsWith("FF", i + 1)) { while (f[i + n] === "F") n++; break; } lit("."); break;
                   default: n = 1; lit(l);
                 }

@@ -1092,6 +1092,15 @@ public sealed class ClientOnlyAuditTests
         public class Leaf : Node { public int V = 1; readonly Panel _p = new Panel(); protected override void End() { S += _p.W; base.End(); } }
         """)));
 
+    // (It was null in the browser, without a word.)
+    [Fact]
+    public void Another_projects_field_that_cant_be_made_is_refused_where_its_read()
+    {
+        var lib = Dll("Xa", "public class Lib { public string A = \"a\"; public readonly string Bad = System.IO.File.ReadAllText(\"x\"); }");
+        Gives("a", With("", "return new Lib().A;", lib));
+        Assert.Contains(With("", "return new Lib().Bad;", lib).Refused, r => r.Contains("'Lib.Bad' has an initializer that can't run in the browser") && r.Contains("ReadAllText"));
+    }
+
     [Fact]
     public void Another_projects_code_is_refused_at_its_call() =>
         Assert.Contains(With("", "var name = \"n\"; return U.Get(17, name);", Dll("Xa", "public static class U { public static string Get(int a, string b) => System.IO.File.ReadAllText(b + a); }")).Refused, r => r.StartsWith("'U.Get(17, name)' can't run in the browser"));

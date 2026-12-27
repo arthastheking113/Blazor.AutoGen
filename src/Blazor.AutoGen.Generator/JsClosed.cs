@@ -38,7 +38,7 @@ namespace Blazor.AutoGen.Generator
             if (_closed.Count == 0) return m;
             var made = m;
             if (m.ContainingType.IsGenericType && Closed(m.ContainingType) is INamedTypeSymbol type)
-                made = type.GetMembers(m.Name).OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, m.OriginalDefinition.PartialDefinitionPart ?? m.OriginalDefinition));
+                made = type.GetMembers(m.Name).OfType<IMethodSymbol>().FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, m.OriginalDefinition.PartialDefinitionPart ?? m.OriginalDefinition)) ?? m; // (a lambda isn't among them)
             return m.IsGenericMethod ? (made.IsDefinition || made.ContainingType.IsGenericType ? made.OriginalDefinition.ContainingType.IsGenericType ? made.ConstructedFrom : made.OriginalDefinition : made.ConstructedFrom).Construct(m.TypeArguments.Select(Closed).ToArray()) : made;
         }
 

@@ -5543,4 +5543,120 @@ public sealed partial class ClientOnlySameTests
         var a = new R(1); var b = a; L("" + (a == b) + (a == new R(1)) + a.Up());
         """)]
     public void Kept19_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Kept19Types, body);
+
+    // What the last audit found missing: a status code's name, a DateOnly's and a TimeOnly's short and long text; and what its messages advise
+    private const string Read20Types = """
+
+        """;
+
+    [Theory]
+    [InlineData("status", """
+        foreach (var n in new[] { 200, 201, 300, 301, 302, 303, 307, 404, 422, 429, 500, 503, 299, 0 }) { var s = (System.Net.HttpStatusCode)n; L($"{s} {s:D} {s,20}|" + s); } System.Net.HttpStatusCode? none = null; L($"[{none}]");
+        """)]
+    [InlineData("day", """
+        var d = new DateOnly(2024, 3, 5); L(d.ToShortDateString() + "|" + d.ToLongDateString()); var t = new TimeOnly(15, 4, 5); L(t.ToShortTimeString() + "|" + t.ToLongTimeString());
+        """)]
+    [InlineData("offset", """
+        foreach (var s in new[] { "2024-07-01T12:30:00Z", "2024-07-01T12:30:00+02:00", "2024-07-01T12:30:00.123Z", "2024-07-01T12:30:00" }) L(DateTimeOffset.TryParseExact(s, "yyyy-MM-ddTHH:mm:ss.FFFFFFFK", CultureInfo.InvariantCulture, DateTimeStyles.None, out var x) + "" + x);
+        """)]
+    [InlineData("boxed", """
+        object? p = ("ann", 2); if (p is ValueTuple<string, int> pair) L(pair.Item1 + pair.Item2);
+        """)]
+    public void Read20_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Read20Types, body);
+
+    // What the last audit found wrong: generic types made in other generic types' code, structs changed through a foreach's ref, GMT in a date's format, and more
+    private const string Fixed20Types = """
+        public struct V2 { public double X; public void Add(V2 o) { X += o.X; } public void Up() => X++; }
+        public struct P { public V2 Pos, Vel; public (V2 I, int N) T; }
+        public class Ring<T> { readonly T[] _b = new T[3]; public int Len => _b.Length; }
+        public class Hist<T> { readonly Ring<T> _r = new(); public int Len => _r.Len; }
+        public class Repo<T> { string _n = typeof(T).Name; Func<T, bool>? _ok = x => x is not null; HashSet<T> _h = new(); Dictionary<T, int> _d = new(); Func<T> _m = () => default!; Comparison<T> _c = (a, b) => 0; public T[]? B = new T[3];
+          public string Say(T t) { _h.Add(t); _d[t] = 4; return $"[{_n}] {(_ok == null ? "none" : "set")} {_h.Count} {_d[t]} {_m()} {_c(t, t)} {B?.Length ?? -1}"; } }
+        public class Vm<T> { readonly Repo<T> _r = new(); public string Say(T t) => _r.Say(t); }
+        public class Vm2<T> { readonly Repo<T> _r; public Vm2() { _r = new Repo<T>(); } Repo<T> Make() => new(); public string Say(T t) => _r.Say(t) + Make().Say(t); }
+        public class Pool<T> { readonly Func<T> _make; public Pool(Func<T>? f = null) { _make = f ?? (() => default!); } public T Get() => _make(); }
+        public class S<T> { readonly Pool<T> _c = new(); public T G() => _c.Get(); }
+        public class Cache<T> { readonly System.Collections.Concurrent.ConcurrentDictionary<string, T> _m = new(); public int N = 1; public T Put(T t) { _m["a"] = t; return _m["a"]; } }
+        public class SC<T> { readonly Cache<T> _c = new(); public int V = 3; }
+        public class SD<T> { readonly Cache<T> _c = new(); public T V(T t) => _c.Put(t); }
+        public record Rk(int A) { readonly object _lock = new(); }
+        public record Rd(int A) : Rk(A);
+        public static class G { public static int F<T>() { var r = new Ring<T>(); return r.Len; } public static string R<T>(T t) { var r = new Repo<T>(); return r.Say(t); } }
+        public class Node<T> { public T? V; public Node<T>? Next; public List<T> L = new(); public Node<T> Push(T v) => new() { V = v, Next = this }; }
+        public class Undo<T> { readonly Stack<Node<T>> _s = new(); readonly Ring<List<T>> _r = new(); public int Do(T t) { _s.Push(new Node<T>().Push(t)); _s.Peek().L.Add(t); return _s.Count + _r.Len + _s.Peek().L.Count; } }
+        public abstract class Base<T> { protected readonly Ring<T> R = new(); protected Base(int n) { N = n + R.Len; } public int N; }
+        public class Der<T> : Base<List<T>> { readonly Repo<T> _x = new(); public Der() : this(4) { } public Der(int n) : base(n) { } public string S(T t) => N + _x.Say(t); }
+        public class Two<A, B> { readonly Repo<B> _b = new(); readonly Repo<A> _a = new(); readonly Two2<B, A> _c = new(); public string S(A a, B b) => _a.Say(a) + _b.Say(b) + _c.S(b, a); }
+        public class Two2<A, B> { readonly Repo<B> _b = new(); readonly Func<A, string> _n = a => typeof(A).Name + a; public string S(A a, B b) => _n(a) + _b.Say(b); }
+        public class Out<T> { public class In { public T[] Z = new T[2]; readonly Ring<T> _r = new(); public int L => _r.Len + Z.Length; } readonly In _i = new(); public int L => _i.L; }
+        public record Box<T>(T V) { readonly Ring<T> _r = new(); public int L => _r.Len; }
+        public class Boxes<T> { public Box<T> Of(T t) => new(t); }
+        public struct Sv<T> { readonly Ring<T> _r = new(); public Sv() { } public int L => _r.Len; }
+        public class Svs<T> { readonly Sv<T> _s = new(); public int L => _s.L; }
+        """;
+
+    [Theory]
+    [InlineData("ref1", """
+        var ps = new P[2]; ps[0].Vel.X = 2; foreach (ref var p in ps.AsSpan()) { p.Pos.Add(p.Vel); p.T.I.Up(); } L(ps[0].Pos.X + "," + ps[0].T.I.X); foreach (ref readonly var p in (ReadOnlySpan<P>)ps) p.Pos.Up(); foreach (var p in ps) p.Pos.Up(); L(ps[0].Pos.X + "");
+        """)]
+    [InlineData("hist", """
+        L(new Hist<string>().Len + "" + new Hist<int>().Len);
+        """)]
+    [InlineData("repo", """
+        L(new Vm<int>().Say(3)); L(new Vm<string>().Say("x")); L(new Vm2<long>().Say(5));
+        """)]
+    [InlineData("meth", """
+        L(G.F<int>() + G.R(3) + G.R("q"));
+        """)]
+    [InlineData("pool", """
+        L(new S<int>().G() + "" + new S<string>().G());
+        """)]
+    [InlineData("cache", """
+        L(new SC<int>().V + "");
+        """)]
+    [InlineData("cache2", """
+        L(new SD<int>().V(4) + new SD<string>().V("z"));
+        """)]
+    [InlineData("gmt", """
+        L(DateTime.ParseExact("Fri, 05 Jan 2024 13:00:59 GMT", "ddd, dd MMM yyyy HH:mm:ss GMT", CultureInfo.InvariantCulture).ToString("o"));
+        """)]
+    [InlineData("dup", """
+        try { DateTime.ParseExact("10 11", "HH HH", CultureInfo.InvariantCulture); } catch (FormatException e) { L(e.Message); }
+        """)]
+    [InlineData("ex", """
+        uint a = 5; var oo = Interlocked.Exchange(ref a, 0); L(oo + "" + a); ulong b = 5; L(Interlocked.CompareExchange(ref b, 7, 5) + "" + b); byte c = 3; L(Interlocked.Exchange(ref c, 9) + "" + c);
+        """)]
+    [InlineData("rec", """
+        L((new Rd(1) == new Rd(1)) + "");
+        """)]
+    [InlineData("nest", """
+        L(new Undo<string>().Do("a") + "" + new Undo<int>().Do(1)); L(new Der<int>().S(5)); L(new Two<int, string>().S(1, "b")); L(new Out<int>().L + ""); L(new Boxes<long>().Of(5).L + "" + new Boxes<string>().Of("x")); L(new Svs<int>().L + "");
+        """)]
+    public void Fixed20_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Fixed20Types, body);
+
+    // What another project's generic types give their public members, by the types they're used with
+    private const string Library20Types = """
+        public class Repo<T> { public string N { get; set; } = typeof(T).Name; public T[] B = new T[3]; protected T[] P { get; } = new T[3]; internal readonly List<T[]> C = [new T[2]]; public int Sum => P.Length + C[0].Length; }
+        public class Vm<T> { public readonly Repo<T> R = new(); public Repo<T> R2 { get; set; } = new(); public List<Repo<T>> L { get; } = [new()]; }
+        public class Made<T> { public Repo<T> R; public Made() { R = new(); } }
+        public class Own<T> { public T[] R = new T[3]; public readonly List<T> Q = new(); public readonly string N = typeof(T).Name; }
+        public class Pg { public Vm<int> V { get; } = new(); public Vm<string>? W = new(); }
+        public class Pager<T> { public T[] Items = Array.Empty<T>(); public List<T> All { get; } = []; public int Size = 10; }
+        public class Dto { public Pager<string> P = new(); public Dictionary<string, Pager<int>> D = new() { ["a"] = new() }; }
+        """;
+
+    [Theory]
+    [InlineData("field", """
+        L(new Vm<int>().R.N + new Vm<string>().R.B.Length + new Made<int>().R.B.Length);
+        """)]
+    [InlineData("property", """
+        var v = new Vm<int>(); L(v.R.B.Length + "" + v.R2.B.Length + v.L[0].B.Length + v.R2.Sum);
+        """)]
+    [InlineData("own", """
+        var v = new Own<int>(); L(v.R.Length + "" + v.Q.Count + v.N);
+        """)]
+    [InlineData("through", """
+        L(new Pg().V.R.Sum + "" + new Pg().W!.R.Sum); var d = new Dto(); L(d.P.Items.Length + "" + d.P.All.Count + d.P.Size + d.D["a"].Size);
+        """)]
+    public void Library20_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Library20Types, body);
 }

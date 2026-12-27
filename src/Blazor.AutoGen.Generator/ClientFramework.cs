@@ -680,6 +680,18 @@ namespace Blazor.AutoGen.Generator
                         public static ulong Or(ref ulong location1, ulong value) { var old = location1; location1 = old | value; return old; }
                         public static ulong And(ref ulong location1, ulong value) { var old = location1; location1 = old & value; return old; }
                         public static ulong Read(ref readonly ulong location) => location;
+                        public static uint Exchange(ref uint location1, uint value) { var old = location1; location1 = value; return old; }
+                        public static uint CompareExchange(ref uint location1, uint value, uint comparand) { var old = location1; if (old == comparand) location1 = value; return old; }
+                        public static ulong Exchange(ref ulong location1, ulong value) { var old = location1; location1 = value; return old; }
+                        public static ulong CompareExchange(ref ulong location1, ulong value, ulong comparand) { var old = location1; if (old == comparand) location1 = value; return old; }
+                        public static byte Exchange(ref byte location1, byte value) { var old = location1; location1 = value; return old; }
+                        public static byte CompareExchange(ref byte location1, byte value, byte comparand) { var old = location1; if (old == comparand) location1 = value; return old; }
+                        public static sbyte Exchange(ref sbyte location1, sbyte value) { var old = location1; location1 = value; return old; }
+                        public static sbyte CompareExchange(ref sbyte location1, sbyte value, sbyte comparand) { var old = location1; if (old == comparand) location1 = value; return old; }
+                        public static short Exchange(ref short location1, short value) { var old = location1; location1 = value; return old; }
+                        public static short CompareExchange(ref short location1, short value, short comparand) { var old = location1; if (old == comparand) location1 = value; return old; }
+                        public static ushort Exchange(ref ushort location1, ushort value) { var old = location1; location1 = value; return old; }
+                        public static ushort CompareExchange(ref ushort location1, ushort value, ushort comparand) { var old = location1; if (old == comparand) location1 = value; return old; }
                         // (Of an object, whether it's the very same; of a number, its bits.)
                         [JsTemplate("Object.is({0} ?? null, {1} ?? null)")] private static bool Same<T>(T a, T b) => throw null!;
                         public static T Exchange<T>(ref T location1, T value) { var old = location1; location1 = value; return old; }

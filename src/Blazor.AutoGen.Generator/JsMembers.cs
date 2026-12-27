@@ -377,7 +377,7 @@ namespace Blazor.AutoGen.Generator
                 IFieldSymbol { IsReadOnly: true } fixedField when !(e.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is { } made && SymbolEqualityComparer.Default.Equals(_model.GetDeclaredSymbol(made, _ct)?.ContainingType, fixedField.ContainingType)) => false,
                 IFieldSymbol f => e is not MemberAccessExpressionSyntax ma || f.ContainingType.IsReferenceType || IsPlace(ma.Expression)
                     // (A using's or a foreach's variable: its own methods change it, but it's read only, so its fields are copied.)
-                    && !(_model.GetSymbolInfo(UnwrapParens(ma.Expression), _ct).Symbol is ILocalSymbol local && (local.IsForEach || local.IsUsing)),
+                    && !(_model.GetSymbolInfo(UnwrapParens(ma.Expression), _ct).Symbol is ILocalSymbol { RefKind: not RefKind.Ref } local && (local.IsForEach || local.IsUsing)),
                 _ => false,
             };
         }

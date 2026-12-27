@@ -230,7 +230,7 @@ namespace Blazor.AutoGen.Generator
                 return m.Name == "Parse" ? "$tsParse(" + Expr(spanText) + ", " + by + ")" : "$tryParse($tsParse, " + Expr(spanText) + ", " + by + (OutTarget(ArgumentSyntaxFor(operation, m.Parameters.Length - 1), inv) is { Length: > 0 } given ? given : ", undefined") + ", 0n)";
             }
             if (m.Name is "Parse" or "TryParse")
-                return Error(inv, $"{name}.{m.Name} takes a text in many forms, which JavaScript can't read as .NET does; say its format: {name}.{m.Name}Exact(s, \"{(t == Time.Clock ? "HH:mm" : t == Time.Offset ? "yyyy-MM-ddTHH:mm:sszzz" : "yyyy-MM-dd")}\", CultureInfo.InvariantCulture{(m.Name == "TryParse" ? ", DateTimeStyles.None, out var d" : "")})");
+                return Error(inv, $"{name}.{m.Name} takes a text in many forms, which JavaScript can't read as .NET does; say its format: {name}.{m.Name}Exact(s, \"{(t == Time.Clock ? "HH:mm" : t == Time.Offset ? "yyyy-MM-ddTHH:mm:ss.FFFFFFFK" : "yyyy-MM-dd")}\", CultureInfo.InvariantCulture{(m.Name == "TryParse" ? ", DateTimeStyles.None, out var d" : "")})");
             if (m.Name is not ("ParseExact" or "TryParseExact")) return null;
             if (t == Time.Span) return Error(inv, "a TimeSpan isn't read by a format; TimeSpan.Parse and TryParse read \"1.02:03:04\" and the like, or read its numbers, and make it with new TimeSpan(...)");
             if ((Argument("style") ?? Argument("styles")) is { } style && _model.GetConstantValue(style, _ct) is not { HasValue: true, Value: 0 }) return Error(style, "only DateTimeStyles.None is supported here");
@@ -308,11 +308,11 @@ namespace Blazor.AutoGen.Generator
                 ("MinValue", "0"), ("MaxValue", "3652058"), ("Year", "$ymd({this})[0]"), ("Month", "$ymd({this})[1]"), ("Day", "$ymd({this})[2]"), ("DayOfYear", "$ymd({this})[3]"), ("DayNumber", "{this}"), ("DayOfWeek", "$dow({this})"),
                 ("FromDateTime(System.DateTime)", "$dtDays({0}.t)"), ("FromDayNumber(int)", "$dayOf({0})"), ("AddDays(int)", "$dayAdd({this}, {0})"), ("AddMonths(int)", "$dtDays($months(BigInt({this}) * $tk.d, {0}))"),
                 ("AddYears(int)", "$dtDays($dtYears(new $Dt(BigInt({this}) * $tk.d, 0), {0}).t)"), ("ToDateTime(System.TimeOnly)", "$dtOf(BigInt({this}) * $tk.d + {0}, 0)"), ("ToDateTime(System.TimeOnly, System.DateTimeKind)", "$dtOf(BigInt({this}) * $tk.d + {0}, {1})"),
-                ("CompareTo(System.DateOnly)", "$compare({this}, {0})"), ("Equals(System.DateOnly)", "({this} === {0})"));
+                ("ToShortDateString()", "$onlyFormat({this}, \"d\", false)"), ("ToLongDateString()", "$onlyFormat({this}, \"D\", false)"), ("CompareTo(System.DateOnly)", "$compare({this}, {0})"), ("Equals(System.DateOnly)", "({this} === {0})"));
             Of("TimeOnly",
                 ("MinValue", "0n"), ("MaxValue", "863999999999n"), ("Hour", "$part({this}, \"h\", 24)"), ("Minute", "$part({this}, \"m\", 60)"), ("Second", "$part({this}, \"s\", 60)"), ("Millisecond", "$part({this}, \"ms\", 1000)"), ("Ticks", "{this}"),
                 ("FromDateTime(System.DateTime)", "({0}.t % $tk.d)"), ("FromTimeSpan(System.TimeSpan)", "$timeOf({0})"), ("ToTimeSpan()", "{this}"), ("Add(System.TimeSpan)", "$timeAdd({this}, {0})"), ("AddHours(double)", "$timeAdd({this}, $tsFrom({0}, \"h\"))"), ("AddMinutes(double)", "$timeAdd({this}, $tsFrom({0}, \"m\"))"),
-                ("IsBetween(System.TimeOnly, System.TimeOnly)", "(($x, $a, $b) => $a <= $b ? $x >= $a && $x < $b : $x >= $a || $x < $b)({this}, {0}, {1})"), ("CompareTo(System.TimeOnly)", "$compare({this}, {0})"), ("Equals(System.TimeOnly)", "({this} === {0})"));
+                ("IsBetween(System.TimeOnly, System.TimeOnly)", "(($x, $a, $b) => $a <= $b ? $x >= $a && $x < $b : $x >= $a || $x < $b)({this}, {0}, {1})"), ("ToShortTimeString()", "$onlyFormat({this}, \"t\", false, true)"), ("ToLongTimeString()", "$onlyFormat({this}, \"T\", false, true)"), ("CompareTo(System.TimeOnly)", "$compare({this}, {0})"), ("Equals(System.TimeOnly)", "({this} === {0})"));
             Of("Guid", ("NewGuid()", "$newGuid()"), ("ToString()", "{this}"), ("Equals(System.Guid)", "({this} === {0})"));
             return d;
         }
