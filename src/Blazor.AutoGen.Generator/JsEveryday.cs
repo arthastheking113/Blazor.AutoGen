@@ -278,7 +278,7 @@ namespace Blazor.AutoGen.Generator
                 var inv0 = d.Parameters.Any(p => p.Type.Name == "IFormatProvider") && ArgumentSyntaxFor(operation, 1) is { } by ? Provider(by) : "false";
                 return d.Name == "Parse" ? parse + "(" + Arg(0) + ", " + inv0 + ")" : "$tryParse(" + parse + ", " + Arg(0) + ", " + inv0 + OutTarget(ArgumentSyntaxFor(operation, d.Parameters.Length - 1), inv) + ")";
             }
-            if (d.ContainingType.SpecialType == SpecialType.System_Enum && d.Name == "GetName" && d.IsGenericMethod && m.TypeArguments[0] is INamedTypeSymbol named && OneNameEach(named)) return "(" + EnumNames(named) + "[" + Arg(0) + "] ?? null)";
+            if (d.ContainingType.SpecialType == SpecialType.System_Enum && d.Name == "GetName" && d.IsGenericMethod && Closed(m.TypeArguments[0]) is INamedTypeSymbol named && OneNameEach(named)) return "(" + EnumNames(named) + "[" + Arg(0) + "] ?? null)";
             if (d.ContainingType.SpecialType == SpecialType.System_Enum && !d.IsStatic) return EnumOwn(m, d, operation, inv);
             switch (key)
             {

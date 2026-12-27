@@ -139,7 +139,7 @@ namespace Blazor.AutoGen.Generator
                     needed.AddRange(ClientFramework.Named(again.Diagnostics.SelectMany(d => d.Arguments)));
                     static int Errors(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id);
                     // (What only says that the code is elsewhere, or isn't found, is no reason once it's here.)
-                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && (d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.Contains("The call is ambiguous between") || a.Contains(JsTranslator.Unresolved) && !a.Contains("<LangVersion>"))
+                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && (d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.EndsWith(JsTranslator.ItDependsOnT, System.StringComparison.Ordinal) || a.Contains("The call is ambiguous between") || a.Contains(JsTranslator.Unresolved) && !a.Contains("<LangVersion>"))
                         // (Nor is a type of .NET's not being here, once it is: what it has no member for is.)
                         || !d.Arguments.Any(a => a.StartsWith(JsTranslator.NotTheirs, System.StringComparison.Ordinal)) && ClientFramework.Named(d.Arguments).Any()));
                     var (before, after) = (Vague(translation), Vague(again.Diagnostics));

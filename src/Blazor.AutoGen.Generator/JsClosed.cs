@@ -32,6 +32,55 @@ namespace Blazor.AutoGen.Generator
             }
         }
 
+        // What a generic type records for other projects is one script for every T: only what's the same for all of them, whatever
+        // T is (Items.Count, Error is null, Items = items). The rest is refused: those projects translate its code, for the T they use.
+        private bool _forEachT;
+        internal const string ItDependsOnT = "it depends on the types it's used with";
+
+        private bool DependsOnT(ExpressionSyntax e, TypeInfo info)
+        {
+            bool Varies(ITypeSymbol? t) => t is not null && Open(Closed(t));
+            var type = info.Type;
+            var outer = Outermost(e);
+            // x is null, x != null.
+            bool IsNull(ExpressionSyntax x) => UnwrapParens(x) is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression };
+            bool AskedForNull() => outer.Parent switch
+            {
+                BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression } b => IsNull(b.Left == outer ? b.Right : b.Left),
+                IsPatternExpressionSyntax { Pattern: ConstantPatternSyntax { Expression: var c } } => IsNull(c),
+                IsPatternExpressionSyntax { Pattern: UnaryPatternSyntax { Pattern: ConstantPatternSyntax { Expression: var c } } } => IsNull(c),
+                _ => false,
+            };
+            switch (e)
+            {
+                case TypeOfExpressionSyntax of when Varies(_model.GetTypeInfo(of.Type, _ct).Type):
+                case QueryExpressionSyntax when Varies(type):
+                    return true;
+                case IsPatternExpressionSyntax or SwitchExpressionSyntax or BinaryExpressionSyntax { RawKind: (int)SyntaxKind.IsExpression or (int)SyntaxKind.AsExpression }
+                    when e.DescendantNodes(n => n is not AnonymousFunctionExpressionSyntax).OfType<TypeSyntax>().Any(t => _model.GetSymbolInfo(t, _ct).Symbol is ITypeSymbol named && Varies(named)):
+                    return true;
+                case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression } b
+                    when !IsNull(b.Left) && !IsNull(b.Right) && (Varies(_model.GetTypeInfo(b.Left, _ct).Type) || Varies(_model.GetTypeInfo(b.Right, _ct).Type)):
+                    return true;
+                case InvocationExpressionSyntax call when _model.GetSymbolInfo(call, _ct).Symbol is IMethodSymbol m
+                    && !(m.Name is "ToList" or "ToArray" or "Any" or "Count" or "Add" or "AddRange" && !IsAppCode(m.ContainingType) && !IsHash(Closed(m.ContainingType)))
+                    && (m.TypeArguments.Any(Varies) || Varies(m.ContainingType) || (call.Expression switch { MemberAccessExpressionSyntax on => on.Expression, _ => null }) is { } receiver && Varies(_model.GetTypeInfo(receiver, _ct).Type)):
+                    return true;
+            }
+            if (!Varies(type) || AskedForNull()) return false;
+            var t = Closed(type!);
+            if (outer.Parent is InterpolationSyntax || info.ConvertedType is { } to && !Varies(to)) return true;
+            if (e is BaseObjectCreationExpressionSyntax or CollectionExpressionSyntax && t is INamedTypeSymbol made && !IsList(made) && made.TypeKind != TypeKind.Interface && !IsAppCode(made)) return true;
+            if (t.IsReferenceType && t is not ITypeParameterSymbol) return false;
+            // A T itself: only one given, kept once as it is (Value = value).
+            if (e is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } && e.Parent is ExpressionStatementSyntax or ArrowExpressionClauseSyntax) return false;
+            if (outer.Parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } into && into.Left == outer) return false;
+            bool Kept(SyntaxNode? at) => at is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression, Parent: ExpressionStatementSyntax or ArrowExpressionClauseSyntax } or EqualsValueClauseSyntax { Parent: PropertyDeclarationSyntax };
+            return !(e is IdentifierNameSyntax name && Kept(outer.Parent) && _model.GetSymbolInfo(e, _ct).Symbol is IParameterSymbol { RefKind: RefKind.None } given && SymbolEqualityComparer.Default.Equals(type, info.ConvertedType)
+                && given.ContainingSymbol.DeclaringSyntaxReferences.Select(r => r.GetSyntax(_ct)).SelectMany(d => d.DescendantNodes()).OfType<IdentifierNameSyntax>()
+                    .Count(i => i.Identifier.ValueText == name.Identifier.ValueText && (Kept(i.Parent) && (i.Parent is not AssignmentExpressionSyntax a || a.Right == i))) == 1);
+        }
+
         // The method as its closed type has it.
         private IMethodSymbol Closed(IMethodSymbol m)
         {

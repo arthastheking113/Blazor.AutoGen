@@ -5752,4 +5752,90 @@ public sealed partial class ClientOnlySameTests
         var n = new Nest<int> { V = 2, P = new() { V = new() { W = 7 } } }; L($"{n.V} {n.P.V.W}");
         """)]
     public void Fixed22_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Fixed22Types, body);
+
+    // What the twenty-third round of the audit found: a generic type of another project was recorded as if every T were the same.
+    private const string Fixed23Types = """
+        public enum Co { Red = 1, Green }
+        public struct Pt { public int X; public Pt(int x) { X = x; } public override string ToString() => "P" + X; }
+        public class Paged<T> { public Paged(IEnumerable<T> items, int total, int page, int size) { Items = items.ToList(); Total = total; Page = page; Size = size; } public IReadOnlyList<T> Items { get; } public int Total { get; } public int Page { get; } public int Size { get; } public int Pages => (Total + Size - 1) / Size; public bool HasNext => Page < Pages; public bool Empty => Items.Count == 0; public T? First => Items.FirstOrDefault(); public int Shown => Items.Count(x => x != null); public string Text => $"{Items.Count} of {Total}"; }
+        public class Res<T> { private Res(T? v, string? e) { Value = v; Error = e; } public T? Value { get; } public string? Error { get; } public bool Ok => Error is null; public bool Has => Value is not null; public static Res<T> Good(T v) => new(v, null); public static Res<T> Bad(string e) => new(default, e); public T Or(T d) => Ok ? Value! : d; public T Get => Value ?? throw new InvalidOperationException(Error); public string Kind => typeof(T).Name; }
+        public record Rec<T>(T Value, string? Note = null) { public T Twice { get; init; } = Value; public bool Same => EqualityComparer<T>.Default.Equals(Value, Twice); public T[] Both => [Value, Twice]; }
+        public class Two<T> { public Two(T v) { A = v; B = v; } public T A { get; set; } public T B { get; set; } }
+        public class Cache<T> where T : notnull { private readonly Dictionary<T, int> _n = new(); private readonly HashSet<T> _seen = []; public int Count => _seen.Count; public int Of(T k) => _n.GetValueOrDefault(k); public void Hit(T k) { _seen.Add(k); _n[k] = Of(k) + 1; } public List<T> Keys => _n.Keys.ToList(); }
+        public class Sum<T> where T : System.Numerics.INumber<T> { private T _t = T.Zero; public T Total => _t; public void Add(T x) => _t += x; public T Max { get; private set; } = default!; public bool Pos => _t > T.Zero; }
+        public class Field<T>(T start) { private T _was = start; public T Value { get; set; } = start; public bool Dirty => !Equals(_was, Value); public void Save() => _was = Value; }
+        public class Base<T> { protected T? Last; public T? Seen => Last; public virtual string Name => "b" + Last; } 
+        public class Dec : Base<decimal> { public void Set(decimal d) => Last = d; } 
+        public class DecN : Base<Pt> { public override string Name => "n" + base.Name; }
+        public class Tup<T> { public (T Min, T Max) Range { get; set; } = default; private bool _x; public bool X => _x; public T? Opt { get; set; } public KeyValuePair<string, T> Kv { get; set; } }
+        public class Env<T> { public T? Value { get; set; } public object? Data => Value; public object?[] All => [Value, 1]; public bool Formats => Value is IFormattable; }
+        public static class Say
+        {
+            public static string S<T>(T a) => (a as IFormattable)?.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) ?? "-";
+            public static int Cmp<T>(T a, T b) => (a as IComparable)?.CompareTo(b) ?? -9;
+            public static string Items<T>(T a) => a is System.Collections.IEnumerable e ? string.Join("+", e.Cast<object>()) : "-";
+            public static string Each<T>(T a) { var e = a as System.Collections.IEnumerable; if (e == null) return "-"; var s = ""; foreach (var x in e) s += x + ";"; return s; }
+            public static string? Name<T>(T v) where T : struct, Enum => Enum.GetName(v);
+        }
+        public static class Logs { public static readonly System.Diagnostics.TraceSource Src = new("app"); public static System.Diagnostics.TraceSource Get() => Src; }
+        public class Svc { private readonly System.Diagnostics.TraceSource _a = Logs.Src; private readonly System.Diagnostics.TraceSource _b = Logs.Get(); public int N { get; set; } = 3; }
+        """;
+
+    [Theory]
+    [InlineData("paged", """
+        var p = new Paged<int>([1, 2, 3], 10, 1, 3); L(p.Pages + "" + p.HasNext + p.Empty + p.First + p.Shown + p.Text); L(JsonSerializer.Serialize(p)); L(new Paged<decimal>([], 0, 1, 5).First + "" + new Paged<Pt>([], 0, 1, 5).First);
+        """)]
+    [InlineData("res", """
+        L(Res<int>.Bad("x").Value + "" + Res<int>.Bad("x").Ok + Res<int>.Good(5).Get + Res<int>.Bad("x").Has + Res<string>.Bad("q").Has + Res<Pt>.Bad("x").Value + Res<int>.Good(1).Kind + Res<decimal>.Bad("e").Or(2.50m)); try { L(Res<string>.Bad("bad").Get); } catch (InvalidOperationException e) { L(e.Message); }
+        """)]
+    [InlineData("resjson", """
+        L(JsonSerializer.Serialize(Res<int>.Bad("x")) + JsonSerializer.Serialize(Res<string>.Good("x")) + JsonSerializer.Serialize(Res<Co>.Bad("x")));
+        """)]
+    [InlineData("rec", """
+        var r = new Rec<decimal>(1.50m); L(r + "" + r.Same + r.Both.Length + (r with { Twice = 2 }).Same + (r == new Rec<decimal>(1.5m))); L(new Rec<Pt>(new Pt(3)) + "");
+        """)]
+    [InlineData("two", """
+        var t = new Two<Pt>(new Pt(1)); var a = t.A; a.X = 9; L(t.A + "" + t.B + a);
+        """)]
+    [InlineData("cache", """
+        var c = new Cache<(int, string)>(); c.Hit((1, "a")); c.Hit((1, "a")); c.Hit((2, "a")); L(c.Count + "" + c.Of((1, "a")) + c.Keys[1]); var d = new Cache<Co>(); d.Hit(Co.Red); L(d.Count + "" + d.Keys[0]);
+        """)]
+    [InlineData("sum", """
+        var s = new Sum<decimal>(); L(s.Total + "" + s.Pos + s.Max); s.Add(1.50m); L(s.Total + "" + s.Pos); L(new Sum<int>().Total + 1 + "");
+        """)]
+    [InlineData("field", """
+        var f = new Field<int>(0); L(f.Dirty + ""); f.Value = 3; L(f.Dirty + ""); f.Save(); L(f.Dirty + ""); var g = new Field<(int, string)>((1, "a")); L(g.Dirty + ""); g.Value = (1, "a"); L(g.Dirty + "");
+        """)]
+    [InlineData("base", """
+        var x = new Dec(); L(x.Seen + "" + (x.Seen == 0) + x.Name); x.Set(2.5m); L(x.Name); L(new DecN().Name + new DecN().Seen);
+        """)]
+    [InlineData("tup", """
+        var u = new Tup<int>(); L(u.Range + "" + u.X + u.Opt + u.Kv); L(new Tup<bool>().Range.Min + "" + new Tup<Pt>().Opt);
+        """)]
+    [InlineData("boxed", """
+        var e = new Env<int> { Value = 5 }; L(e.Data + "" + e.All[0] + (int)e.Data! + e.Formats); L(new Env<string> { Value = "s" }.Formats + "" + new Env<decimal> { Value = 1.50m }.Data); L(JsonSerializer.Serialize(new Env<decimal> { Value = 1.50m }));
+        """)]
+    [InlineData("says", """
+        L(Say.S(5) + Say.S("a") + Say.S(2.5m) + Say.Cmp(1, 2) + Say.Cmp("b", "a") + Say.Name(Co.Green));
+        """)]
+    [InlineData("items", """
+        L(Say.Items(new List<int> { 1, 2 }) + Say.Items(5) + Say.Items("ab") + Say.Each(new[] { 1.50m }) + Say.Each((List<int>?)null) + Say.Each(5));
+        """)]
+    [InlineData("logs", """
+        L(new Svc().N + "");
+        """)]
+    public void Fixed23_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Fixed23Types, body);
+
+    // Each alone in its library: another type in it could make the app read the library's source, which hides a wrong record.
+    [Theory]
+    [InlineData("latest", "public class Latest<T> { private T? _value; public T? Value => _value; public void Push(T v) => _value = v; }", """
+        L((new Latest<int>().Value == 0) + "" + (new Latest<int>().Value + 1) + new Latest<bool>().Value + new Latest<decimal>().Value); var l = new Latest<int>(); l.Push(4); L(l.Value + "");
+        """)]
+    [InlineData("range", "public class Range<T> { private T _lo = default!; private T _hi = default!; public T Lo => _lo; public T Hi => _hi; }", """
+        L($"[{new Range<int>().Lo}]" + new Range<bool>().Hi);
+        """)]
+    [InlineData("hist", "public class Hist<T> { private T? _prev; public T? Current { get; set; } public T? Previous => _prev; }", """
+        L(JsonSerializer.Serialize(new Hist<int> { Current = 5 }) + JsonSerializer.Serialize(new Hist<string>()));
+        """)]
+    public void A_librarys_generic_class_alone_runs_as_in_dotnet(string name, string types, string body) => SameElsewhere(name, types, body);
 }

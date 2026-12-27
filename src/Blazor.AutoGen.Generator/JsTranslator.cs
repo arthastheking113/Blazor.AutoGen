@@ -872,6 +872,7 @@ namespace Blazor.AutoGen.Generator
             if (ClientSources.ProjectOf(e.SyntaxTree) is null) _asked = e;
             if (NotWrittenAgain(e) is { } unlike) return Error(e, unlike);
             var info = _model.GetTypeInfo(e, _ct);
+            if (_forEachT && DependsOnT(e, info)) return Error(e, ItDependsOnT);
             // (A ReadOnlySpan<char> given to .NET's method: its text, to the one that takes a string.)
             if (_asText.Contains(e) && _whole != e)
             {
@@ -3818,11 +3819,12 @@ namespace Blazor.AutoGen.Generator
                 return SymbolEqualityComparer.Default.Equals(first, second) == (kind == SyntaxKind.EqualsExpression) ? "true" : "false";
             if (SameType(b) is { } alike) return alike;
             if (kind == SyntaxKind.AsExpression && EnumValues(b.Left, _model.GetTypeInfo(b.Right, _ct).Type) is { } values) return values;
-            if (kind == SyntaxKind.AsExpression && AsPlainItems(b.Left, _model.GetTypeInfo(b.Left, _ct).Type, _model.GetTypeInfo(b.Right, _ct).Type, () => Expr(b.Left)) is { } plain) return plain;
+            if (kind == SyntaxKind.AsExpression && AsPlainItems(b.Left, TypeOf(b.Left) is { } listed ? Closed(listed) : null, _model.GetTypeInfo(b.Right, _ct).Type, () => "$a") is { } plain) return "(($a) => $a == null ? null : " + plain + ")(" + Expr(b.Left) + ")";
             if (kind == SyntaxKind.AsExpression)
                 return _model.GetTypeInfo(b.Right, _ct).Type is { } asType && _model.ClassifyConversion(b.Left, asType).IsImplicit
                     ? _model.GetTypeInfo(b.Left, _ct).Type is { } boxes && Held(boxes, asType) ? Box(Expr(b.Left), boxes) : Expr(b.Left)
-                    : TypeTest("$a", _model.GetTypeInfo(b.Left, _ct).Type, _model.GetTypeInfo(b.Right, _ct).Type!, out var whyAs) is { } isOne ? "(($a) => " + isOne + " ? " + (IsObject(TypeOf(b.Left)) ? PlainOf(Unboxed("$a", Closed(_model.GetTypeInfo(b.Right, _ct).Type!)), _model.GetTypeInfo(b.Right, _ct).Type!) : "$a") + " : null)(" + Expr(b.Left) + ")" : Error(b, whyAs!);
+                    : TypeTest("$a", _model.GetTypeInfo(b.Left, _ct).Type, _model.GetTypeInfo(b.Right, _ct).Type!, out var whyAs) is { } isOne ? "(($a) => " + isOne + " ? " + (IsObject(TypeOf(b.Left)) ? PlainOf(Unboxed("$a", Closed(_model.GetTypeInfo(b.Right, _ct).Type!)), _model.GetTypeInfo(b.Right, _ct).Type!)
+                        : Held(TypeOf(b.Left) is { } held ? Closed(held) : null, _model.GetTypeInfo(b.Right, _ct).Type) ? Box("$a", TypeOf(b.Left)!) : "$a") + " : null)(" + Expr(b.Left) + ")" : Error(b, whyAs!);
             // x is Color.Red, x is Max: written as a type test, it's a constant pattern.
             if (kind == SyntaxKind.IsExpression && _model.GetOperation(b, _ct) is IIsPatternOperation { Pattern: IConstantPatternOperation } matched && _model.GetConstantValue(b.Right, _ct) is { HasValue: true, Value: var tested })
                 return IsObject(TypeOf(b.Left)) ? "(($a) => " + HeldTest("$a", b.Right) + ")(" + Expr(b.Left) + ")"
@@ -4654,6 +4656,8 @@ namespace Blazor.AutoGen.Generator
                     }
                     // (T t; t is IFormattable f, where T is int: f holds it with its type.)
                     else if (_model.GetOperation(pattern, _ct) is IPatternOperation { InputType: { } known } && Held(Closed(known), named)) subject = Box(subject, known);
+                    // (And a T that's a list, as a plain IEnumerable: its items are objects.)
+                    else if (_model.GetOperation(pattern, _ct) is IPatternOperation { InputType: ITypeParameterSymbol of } && AsPlainItems(d.Type, Closed(of), named, () => subject) is { } items) subject = "(" + subject + " == null ? null : " + items + ")";
                     return d.Designation is not SingleVariableDesignationSyntax one ? fits
                         : fits.EndsWith(" != null", StringComparison.Ordinal) ? "(" + Bind(one, subject) + ") != null" : "(" + fits + " && ((" + Bind(one, subject) + "), true))";
                 }
@@ -5897,7 +5901,7 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         public static string? RecordedGetterScript(IPropertySymbol p, Compilation compilation, CancellationToken ct)
         {
-            var t = new JsTranslator(compilation, ct) { _recording = true };
+            var t = new JsTranslator(compilation, ct) { _recording = true, _forEachT = Open(p.ContainingType) };
             if (p.IsStatic || !(p.IsVirtual || p.IsOverride) || p.IsAbstract || t.IsAuto(p)) return null;
             var node = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).First();
             t.Use(node.SyntaxTree);
@@ -7340,7 +7344,7 @@ namespace Blazor.AutoGen.Generator
         /// </summary>
         public static string? RecordedDefault(IPropertySymbol p, Compilation compilation, CancellationToken ct)
         {
-            var t = new JsTranslator(compilation, ct) { _record = true };
+            var t = new JsTranslator(compilation, ct) { _record = true, _forEachT = Open(p.ContainingType) };
             if (t.Initializer(p) is not { } init) return null;
             t.Use(init.SyntaxTree);
             // = "", = 0, = true: most of them, and this runs for each one on every edit.
@@ -7370,7 +7374,7 @@ namespace Blazor.AutoGen.Generator
         /// <param name="at">Where to report, for a constructor the compiler writes.</param>
         public static string? RecordedConstructorScript(IMethodSymbol ctor, Compilation compilation, CancellationToken ct, bool always = false, SyntaxNode? at = null)
         {
-            var t = new JsTranslator(compilation, ct) { _recording = true, _record = true };
+            var t = new JsTranslator(compilation, ct) { _recording = true, _record = true, _forEachT = Open(ctor.ContainingType) };
             var type = ctor.ContainingType;
             var node = ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).FirstOrDefault() ?? at;
             always |= t.HasHidden(type);
@@ -7407,6 +7411,7 @@ namespace Blazor.AutoGen.Generator
         private string Default(ITypeSymbol? t, SyntaxNode? node)
         {
             t = t is null ? null : Closed(t);
+            if (_forEachT && t is { IsReferenceType: false } && Open(t) && !IsNullable(t)) return Error(node ?? _model.SyntaxTree.GetRoot(_ct), ItDependsOnT);
             if (t is null || t.IsReferenceType || t.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return "null";
             if (IsView(t)) return "[]";
             if (IsBool(t)) return "false";

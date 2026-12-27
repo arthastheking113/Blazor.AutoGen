@@ -375,12 +375,15 @@ namespace Blazor.AutoGen.Generator
             bool Within(INamedTypeSymbol? t) => t is not null && (SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, type.OriginalDefinition) || Within(t.ContainingType));
         }
 
-        // Translates the values asked for since it last did; whether there were any.
-        private bool TranslateStatics()
+        // The static values, and the types with a static constructor, asked for and not translated yet.
+        private HashSet<ISymbol> PendingStatics() => new(_statics.Values.SelectMany(s => s.Values.Where(v => v.Value is null).Select(v => v.Key).Concat(s.Constructor is null ? new ISymbol[] { s.Type } : Array.Empty<ISymbol>())), SymbolEqualityComparer.Default);
+
+        // Translates the values asked for since it last did, but for some; whether there were any.
+        private bool TranslateStatics(HashSet<ISymbol>? but = null)
         {
             var any = false;
             foreach (var state in _statics.Values.ToList())
-                foreach (var s in state.Values.Where(v => v.Value is null).Select(v => v.Key).ToList())
+                foreach (var s in state.Values.Where(v => v.Value is null && but?.Contains(v.Key) != true).Select(v => v.Key).ToList())
                 {
                     any = true;
                     var init = StaticInitializer(s);
@@ -392,7 +395,7 @@ namespace Blazor.AutoGen.Generator
                         return IsDefault(init.Value, type) ? Default(type, null) : DataValue(type, init.Value);
                     }));
                 }
-            foreach (var state in _statics.Values.Where(s => s.Constructor is null && StaticConstructor(s.Type) is not null).ToList())
+            foreach (var state in _statics.Values.Where(s => s.Constructor is null && but?.Contains(s.Type) != true && StaticConstructor(s.Type) is not null).ToList())
             {
                 any = true;
                 var made = StaticConstructor(state.Type)!;

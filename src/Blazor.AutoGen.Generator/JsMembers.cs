@@ -38,13 +38,17 @@ namespace Blazor.AutoGen.Generator
         {
             if (_cant.TryGetValue(what, out var known)) { because?.Invoke(known); return null; }
             var (pending, errors) = (_ownPending.ToArray(), _diagnostics.Count);
+            var others = PendingStatics();
             _ownPending.Clear();
             var body = new StringBuilder();
             var made = translate();
             // (Not inside the constructors being written: what's pending is a function of its own, which may make the same objects.)
             var (constructing, constructed) = (_constructing.ToList(), _constructed);
             _constructing.Clear();
-            while (_ownPending.Count > 0 && _diagnostics.Count == errors) { var next = _ownPending.Dequeue(); Apart<object?>(null, () => { next(body); return null; }); }
+            // (And the static fields it reads: those asked for before aren't its.)
+            do
+                while (_ownPending.Count > 0 && _diagnostics.Count == errors) { var next = _ownPending.Dequeue(); Apart<object?>(null, () => { next(body); return null; }); }
+            while (_diagnostics.Count == errors && TranslateStatics(others));
             _constructing.UnionWith(constructing);
             _constructed = constructed;
             _ownPending.Clear();
@@ -138,7 +142,7 @@ namespace Blazor.AutoGen.Generator
         /// <summary>A computed property's getter for its project to record ("code:Name"), or "!" and why it can't be translated.</summary>
         public static string RecordedComputedScript(IPropertySymbol p, Compilation compilation, System.Threading.CancellationToken ct)
         {
-            var t = new JsTranslator(compilation, ct) { _recording = true };
+            var t = new JsTranslator(compilation, ct) { _recording = true, _forEachT = Open(p.ContainingType) };
             var node = p.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).First();
             t.Use(node.SyntaxTree);
             string? get;
