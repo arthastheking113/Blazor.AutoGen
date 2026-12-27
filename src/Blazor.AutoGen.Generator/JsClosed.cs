@@ -42,6 +42,16 @@ namespace Blazor.AutoGen.Generator
             return m.IsGenericMethod ? (made.IsDefinition || made.ContainingType.IsGenericType ? made.OriginalDefinition.ContainingType.IsGenericType ? made.ConstructedFrom : made.OriginalDefinition : made.ConstructedFrom).Construct(m.TypeArguments.Select(Closed).ToArray()) : made;
         }
 
+        // Whether a type is made of one of these type parameters.
+        private static bool Names(ITypeSymbol t, Dictionary<ISymbol, ITypeSymbol> parameters) => t switch
+        {
+            ITypeParameterSymbol => parameters.ContainsKey(t),
+            IArrayTypeSymbol a => Names(a.ElementType, parameters),
+            INamedTypeSymbol { IsAnonymousType: true } made => made.GetMembers().OfType<IPropertySymbol>().Any(p => Names(p.Type, parameters)),
+            INamedTypeSymbol n => n.TypeArguments.Any(x => Names(x, parameters)) || n.ContainingType is { } outer && Names(outer, parameters),
+            _ => false,
+        };
+
         // Runs what translates a member of a type (and a generic method), whose type parameters stand for these.
         private T Closing<T>(INamedTypeSymbol type, IMethodSymbol? method, Func<T> translate)
         {
@@ -56,6 +66,13 @@ namespace Blazor.AutoGen.Generator
             {
                 Add(method.OriginalDefinition.TypeParameters, method.TypeArguments);
                 if (method.OriginalDefinition.PartialImplementationPart is { } written) Add(written.TypeParameters, method.TypeArguments); // (its T is another symbol)
+            }
+            // (Box<T>'s Numbered makes a Box<(int, T)>: while T isn't known, as in what's recorded for other projects, T would stand for what has a
+            // T in it, without end; so would Pair<A, B>.Swapped. They translate the type's own code, where it is: see ClientSources.)
+            if (map.Values.Any(v => Names(v, map)) && type.DeclaringSyntaxReferences.FirstOrDefault() is { } own)
+            {
+                Error(own.GetSyntax(_ct), $"'{type.Name}' makes one of types that depend on its own");
+                return default!;
             }
             var saved = _closed;
             _closed = map;
@@ -115,7 +132,7 @@ namespace Blazor.AutoGen.Generator
                     {
                         _closed = map;
                         var types = method!.TypeArguments.Select(Closed).ToList();
-                        if (types.Any(t => Depth(t) > 10) || found[method.OriginalDefinition].Any(s => s.SequenceEqual(types, SymbolEqualityComparer.Default))) continue;
+                        if (types.Any(t => Depth(t) > 10) || found[method.OriginalDefinition].Count >= 100 || found[method.OriginalDefinition].Any(s => s.SequenceEqual(types, SymbolEqualityComparer.Default))) continue;
                         found[method.OriginalDefinition].Add(types);
                         more = true;
                     }

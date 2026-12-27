@@ -121,7 +121,14 @@ namespace Blazor.AutoGen.Generator
         }
 
         // How deep types are in types: a method that calls itself with a List<T> of its T has no last one.
-        private static int Depth(ITypeSymbol t) => t is IArrayTypeSymbol a ? 1 + Depth(a.ElementType) : t is INamedTypeSymbol { TypeArguments.Length: > 0 } n ? 1 + n.TypeArguments.Max(Depth) : 0;
+        // (As deep as can be when it's made of hundreds: (T, T) of (T, T) of ... doubles at each level.)
+        private static int Depth(ITypeSymbol type)
+        {
+            var left = 200;
+            int Of(ITypeSymbol t) => --left < 0 ? 0 : t is IArrayTypeSymbol a ? 1 + Of(a.ElementType) : t is INamedTypeSymbol n ? Math.Max(n.TypeArguments.Length > 0 ? 1 + n.TypeArguments.Max(Of) : 0, n.ContainingType is { } outer ? Of(outer) : 0) : 0;
+            var depth = Of(type);
+            return left < 0 ? 100 : depth;
+        }
 
         // An anonymous type, or one that holds one (or a type parameter), can't be written in C#.
         private static bool HasNoName(ITypeSymbol t) => t switch

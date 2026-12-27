@@ -5064,6 +5064,7 @@ namespace Blazor.AutoGen.Generator
                 return Error(oc, $"'{type.Name}' isn't plain data: it implements a [Remote] interface, which can't run in the browser; create a class or record with only data");
             if (IsDto(type)) WarnUnknown(type, oc);
             if (IsDto(type) && Layout(type) is { } layout) return Error(oc, $"'{type.Name}' can't be made in the browser: {layout}");
+            if (IsDto(type) && ctor is null && type.TypeKind == TypeKind.Class) return Error(oc, "the constructor can't be resolved"); // (code that doesn't compile)
             if (IsDto(type) && Plain(type, ctor) && Slots(type).Count == 0) return Nested(ObjectLiteral(type, ctor, args, oc.Initializer, oc), oc.Initializer);
             if (IsDto(type))
             {
@@ -5438,7 +5439,8 @@ namespace Blazor.AutoGen.Generator
         private bool ReadsParameter(SyntaxNode node, IMethodSymbol ctor)
         {
             if (!_models.TryGetValue(node.SyntaxTree, out var model)) _models[node.SyntaxTree] = model = ModelIn(_compilation, node.SyntaxTree);
-            return node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            // (By their names first: in a long list, the compiler binds all of it again for each name it's asked about.)
+            return node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Where(id => ctor.Parameters.Any(p => p.Name == id.Identifier.ValueText))
                 .Any(id => model.GetSymbolInfo(id, _ct).Symbol is IParameterSymbol p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol.OriginalDefinition, ctor.OriginalDefinition));
         }
 
@@ -5496,7 +5498,7 @@ namespace Blazor.AutoGen.Generator
         // One constructor's statements, on $this, its parameters in scope: false when it can't be translated (reported).
         private bool Constructor(INamedTypeSymbol type, IMethodSymbol ctor, Writer w, SyntaxNode node)
         {
-            if (!_constructing.Add(ctor)) { Error(node, $"'{type.Name}'s constructors make a '{type.Name}' again, endlessly"); return false; }
+            if (!_constructing.Add(ctor)) { Error(node, $"'{type.Name}'s constructors make a '{type.Name}' again (endlessly, or as deep as they are told to), which would be written out inside itself; make them in a method instead"); return false; }
             var (model, self, binding, bindingType, guard, concrete) = (_model, _self, _binding, _bindingType, _guard, _concrete);
             var outs = _outs;
             _outs = new(SymbolEqualityComparer.Default); // written again at each new T(...), its out variables with it
@@ -5597,13 +5599,16 @@ namespace Blazor.AutoGen.Generator
                             w.Line(Self(positional) + " = " + Name(p.Name) + ";");
                 if (_recording) // (and its fields')
                     foreach (var s in OwnSlots(type).Where(s => s.Name is not null)) w.Line("$this" + s.Access + " ??= " + Default(s.Type, null) + ";");
+                // (The one that can't be made anywhere, before one that can where T is known.)
+                bool Missing(ISymbol m) => Needed(type, m) && (m is IFieldSymbol lost && IsOwnField(lost) && !UnusedField(lost) && Untranslated(lost) || m is IPropertySymbol { IsStatic: false } gone && !Unused(gone) && Hidden(gone) && Untranslated(gone));
+                bool Depends(ISymbol m) => Open(type) && (m is IFieldSymbol of ? FieldInitializer(of) : Initializer((IPropertySymbol)m))!.DescendantNodes().OfType<IdentifierNameSyntax>().Any(n => type.TypeParameters.Any(t => t.Name == n.Identifier.ValueText));
+                if (type.GetMembers().Where(Missing).OrderBy(Depends).FirstOrDefault() is { } missing)
+                {
+                    Error(node, $"'{type.Name}.{missing.Name}' has an initializer that " + (Depends(missing) ? "depends on the types it's used with" : "can't run in the browser" + (_whyNot.TryGetValue(AsClosed(missing), out var why) ? ": " + why : "")));
+                    return false;
+                }
                 foreach (var member in type.GetMembers())
                 {
-                    if ((member is IFieldSymbol lost && IsOwnField(lost) && !UnusedField(lost) && Untranslated(lost) || member is IPropertySymbol { IsStatic: false } gone && !Unused(gone) && Hidden(gone) && Untranslated(gone)) && Needed(type, member))
-                    {
-                        Error(node, $"'{type.Name}.{member.Name}' has an initializer that " + (Open(type) ? "depends on the types it's used with" : "can't run in the browser" + (_whyNot.TryGetValue(AsClosed(member), out var why) ? ": " + why : "")));
-                        return false;
-                    }
                     if (IsOwnField(member) && member is IFieldSymbol f && !UnusedField(f) && FieldValue(f) is { } fieldValue) w.Line("$this" + SlotAccess(f) + " = " + fieldValue + ";");
                     if (member is not IPropertySymbol { IsStatic: false } p || Unused(p)) continue;
                     // An auto-property a derived type overrides keeps its value in the derived type's own field: this
@@ -6921,8 +6926,28 @@ namespace Blazor.AutoGen.Generator
             if (t.TypeKind is not (TypeKind.Class or TypeKind.Struct) || t.IsStatic || t.SpecialType != SpecialType.None) return false;
             if (IsBrowserType(t) || IsClientOnly(t) || IsException(t) && !IsOwnException(t) || t.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return false;
             var ns = t.ContainingNamespace?.ToDisplayString() ?? "";
-            return !(ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal)) || WrittenAgain(t);
+            return !(ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal)) && !(t.TypeKind == TypeKind.Struct && HoldsItself(t)) || WrittenAgain(t);
         }
+
+        // struct A { A Next; }: an error of the compiler's, which reports it after the generators have run; its zeros have no end.
+        private bool HoldsItself(INamedTypeSymbol t)
+        {
+            if (_endless.TryGetValue(t, out var known)) return known;
+            var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            var left = 1000;
+            return _endless[t] = Holds(t);
+
+            bool Holds(INamedTypeSymbol of)
+            {
+                if (--left < 0 || Depth(of) > 30) return true;
+                foreach (var f in of.GetMembers().OfType<IFieldSymbol>())
+                    if (!f.IsStatic && f.Type is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } held
+                        && (SymbolEqualityComparer.Default.Equals(held, t) || seen.Add(held) && Holds(held))) return true;
+                return false;
+            }
+        }
+
+        private readonly Dictionary<ISymbol, bool> _endless = new(SymbolEqualityComparer.Default);
 
         // A data object's properties in JavaScript: public, instance, not indexers, base types' first. (JSON reads and
         // writes fewer: not the [JsonIgnore]d ones; see JsonShape and JsonWrite.)
@@ -7125,7 +7150,7 @@ namespace Blazor.AutoGen.Generator
             var saved = _model;
             Use(init.SyntaxTree);
             var failed = false;
-            Closing((INamedTypeSymbol)Closed(p.ContainingType), null, () => { Quietly(() => InitialValue(p, init) ?? "", _ => failed = true); return true; });
+            Closing((INamedTypeSymbol)Closed(p.ContainingType), null, () => { Trial("property " + Closed(p.ContainingType).ToDisplayString() + "." + p.Name, () => InitialValue(p, init) ?? "", _ => failed = true); return true; });
             _model = saved;
             return failed;
         }
@@ -7324,7 +7349,7 @@ namespace Blazor.AutoGen.Generator
                     || simple is int && p.Type.SpecialType is SpecialType.System_Int32 or SpecialType.System_Double || simple is double && p.Type.SpecialType == SpecialType.System_Double))
                 return JsMinifier.Minify(t.Literal(simple, init.Value));
             // One that reads a primary constructor's parameter is in the constructor's record (RecordedConstructorScript).
-            if (init.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => t._model.GetSymbolInfo(id, ct).Symbol is IParameterSymbol)) return null;
+            if (p.ContainingType.InstanceConstructors.FirstOrDefault(c => c.DeclaringSyntaxReferences.Any(r => r.GetSyntax(ct) is TypeDeclarationSyntax)) is { } primary && t.ReadsParameter(init, primary)) return null;
             // default (default!, default(T)): the type's default, which the app knows for the type it uses (Page<int>).
             var value = init.Value;
             while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } bang) value = bang.Operand;

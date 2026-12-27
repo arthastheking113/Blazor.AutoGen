@@ -3201,6 +3201,7 @@ public sealed class ClientOnlyTests
     [Theory]
     [InlineData("public class D { public D() { X = System.Environment.ProcessorCount; } public int X { get; set; } }", "has no JavaScript equivalent")]
     [InlineData("public class D { public D() { Next = new D(); } public D? Next { get; set; } }", "endlessly")]
+    [InlineData("public class D { public D(int d = 2) { if (d > 0) Next = new D(d - 1); } public D? Next { get; set; } }", "make them in a method instead")]
     [InlineData("public class A0 { public int V { get; set; } = 1; } public class D : A0 { public new int V { get; set; } = 7; }", "hides 'A0.V'")]
     public void Constructors_that_cant_run_in_the_browser_fail_the_build(string type, string reason)
     {

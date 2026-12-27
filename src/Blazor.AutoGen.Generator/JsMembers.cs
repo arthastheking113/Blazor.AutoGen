@@ -58,6 +58,9 @@ namespace Blazor.AutoGen.Generator
             return null;
         }
 
+        // Whether an initializer can be translated, with the functions it calls where they're written here.
+        private void Trial(string what, Func<string> translate, Action<string?> failed) { if (CanOwn) Tried(what, translate, failed); else Quietly(translate, failed); }
+
         // Whether an error since then names a type of .NET's whose code can still be added.
         private bool Addable(int errors) => ClientFramework.Named(_diagnostics.Skip(errors).SelectMany(d => d.Arguments)).Any(t => !ClientSources.HasFramework(_compilation, t));
 
@@ -117,12 +120,20 @@ namespace Blazor.AutoGen.Generator
             var closed = (INamedTypeSymbol)Closed(p.ContainingType);
             // (Its getter is written later, when what the T of the code that reads it stands for is gone.)
             if (!SymbolEqualityComparer.Default.Equals(closed, p.ContainingType) && closed.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, p.OriginalDefinition)) is { } given) p = given;
-            if (!CanOwn) return Closing(closed, null, Get) is { } inline ? "(" + inline + ")" : null;
+            if (!CanOwn)
+            {
+                // (Written out wherever it's read, in what's recorded for other projects: Net of Tax of Gross, each read twice, would double at every
+                // level. Past a few, those projects translate the type's own code, where each is a function: see ClientSources.)
+                if (++_inlined > 8) { Error(node, $"'{p.ContainingType.Name}.{p.Name}' is one of many computed properties read here"); return null; }
+                return Closing(closed, null, Get) is { } inline ? "(" + inline + ")" : null;
+            }
             return OwnName("get " + p.OriginalDefinition.ToDisplayString() + " of " + closed.ToDisplayString(), (name, sb) =>
             {
                 if (Closing(closed, null, Get) is { } get) sb.Append("  ").Append(name).Append(": ").Append(get).Append(",\n");
             });
         }
+
+        private int _inlined;
 
         /// <summary>A computed property's getter for its project to record ("code:Name"), or "!" and why it can't be translated.</summary>
         public static string RecordedComputedScript(IPropertySymbol p, Compilation compilation, System.Threading.CancellationToken ct)

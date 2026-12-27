@@ -5659,4 +5659,97 @@ public sealed partial class ClientOnlySameTests
         L(new Pg().V.R.Sum + "" + new Pg().W!.R.Sum); var d = new Dto(); L(d.P.Items.Length + "" + d.P.All.Count + d.P.Size + d.D["a"].Size);
         """)]
     public void Library20_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Library20Types, body);
+
+    // What the twenty-first round of the audit found.
+    private const string Fixed21Types = """
+        public class Box<T> { public T V; public Box(T v) { V = v; } public Box<(int, T)> Numbered => new((1, V)); }
+        public class Seq<T>(IEnumerable<T> s) { public readonly List<T> B = s.ToList(); public Seq<(int I, T V)> Indexed => new(B.Select((x, i) => (i, x))); }
+        public class Dup<T> { public T[] B = new T[1]; public Dup<(T, T)> Pairs => new(); public Dup<(T, T, T, T)> Four => new(); }
+        public class Obs<T>(T v) { public T V = v; public Obs<(T Old, T New)> Changes => new((V, V)); }
+        public record Rec<T>(T V) { public Rec<(T, T)> P => new((V, V)); }
+        public class Pair<A, B>(A a, B b) { public A X = a; public B Y = b; public Pair<B, A> Swapped => new(Y, X); public Pair<A, (A, B)> Wide => new(X, (X, Y)); }
+        public class Outer<T> { public T V = default!; public class In<U> { public U W = default!; public T Z = default!; public Outer<(T, U)>.In<(U, T)> N => new() { W = (W, Z) }; } }
+        public static class Env { public static string Host() => Environment.MachineName; public static string Ok() => "ok"; }
+        public class B1 { public string P = Env.Host(); public int K { get; set; } = 1; }
+        public class B2 { public string P = Env.Ok(); public int K { get; set; } = 1; }
+        public class EntB<T> { public T Id = default!; public string Path = $"{Env.Host()}/x"; public T[] A = new T[2]; }
+        public class Ent : EntB<int> { public string Name = "n"; }
+        """;
+
+    [Theory]
+    [InlineData("box", """
+        var b = new Box<string>("a"); L($"{b.Numbered.V} {b.Numbered.Numbered.V} {b.V}");
+        """)]
+    [InlineData("seq", """
+        var b = new Seq<string>(["a", "b"]); foreach (var (i, v) in b.Indexed.B) L(i + v); L(b.Indexed.Indexed.B[1].V.V);
+        """)]
+    [InlineData("dup", """
+        var d = new Dup<int>(); L($"{d.Pairs.B[0]} {d.Four.B[0]} {d.Pairs.Four.B.Length}");
+        """)]
+    [InlineData("obs", """
+        L(new Obs<int>(3).Changes.V.ToString());
+        """)]
+    [InlineData("rec", """
+        L(new Rec<int>(3).P.P.V.ToString()); L((new Rec<int>(3).P == new Rec<int>(3).P).ToString());
+        """)]
+    [InlineData("pair", """
+        var p = new Pair<int, string>(1, "x"); L($"{p.Swapped.X} {p.Swapped.Y} {p.Wide.Y} {p.Swapped.Swapped.X + 1}");
+        """)]
+    [InlineData("outer", """
+        L(new Outer<int>.In<string> { W = "w", Z = 5 }.N.W.ToString());
+        """)]
+    [InlineData("b1", """
+        L(new B1().K.ToString());
+        """)]
+    [InlineData("b2", """
+        L(new B2().K + new B2().P);
+        """)]
+    [InlineData("ent", """
+        var e = new Ent { Id = 4 }; L(e.Id + e.Name + e.A.Length);
+        """)]
+    [InlineData("setlater", """
+        var b = new B1 { K = 3 }; b.P = "z"; L(b.K.ToString());
+        """)]
+    [InlineData("depth", """
+        var s = ""; for (var b = new Obs<int>(1); s.Length < 3; b = new Obs<int>(b.Changes.V.New + 1)) s += b.V; L(s);
+        """)]
+    public void Fixed21_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Fixed21Types, body);
+
+    private const string Fixed22Types = """
+        public class Pay { public decimal Salary { get; set; } public decimal Bonus { get; set; }
+            public decimal Gross => Salary + Bonus; public decimal Pension => Gross > 1000 ? Gross * 0.05m : 0; public decimal Taxable => Gross - Pension > 0 ? Gross - Pension : 0;
+            public decimal IncomeTax => Taxable > 5000 ? 900 + (Taxable - 5000) * 0.4m : Taxable * 0.2m; public decimal Insurance => Taxable > 2000 ? (Taxable - 2000) * 0.1m : 0;
+            public decimal Net => Taxable - IncomeTax - Insurance; public decimal Rounded => Net > 0 ? Math.Round(Net, 2) : 0; public decimal Weekly => Rounded > 0 ? Rounded / 4 : Rounded;
+            public string Text => Weekly > 100 ? $"{Weekly:0.00}/{Rounded:0.00}" : $"{Weekly:0.0}"; public bool Ok => Net <= Gross && Text.Length > 0; }
+        public class Fib { public int N { get; set; } = 1; public int A => N + 1; public int B => A + N; public int C => B + A; public int D => C + B; public int E => D + C; public int F => E + D; public int G => F + E; public int H => G + F; public int I => H + G; public int J => I + H; }
+        public class Fns { public Func<int, int> Twice { get; set; } = x => x * 2; public List<int> Odd { get; set; } = new[] { 1, 2, 3 }.Where(x => x % 2 == 1).ToList(); public int K { get; set; } = 2; }
+        public class Prim(int n) { public int N { get; set; } = n; public List<int> L { get; set; } = new() { n, n + 1 }; public Func<int, int> Add { get; set; } = x => x + n; }
+        public class It { public string A { get; set; } = ""; public int B { get; set; } = 3; }
+        public class Seed { public List<It> L { get; set; } = new() { new It { A = "a", B = 1 }, new It { A = "b" }, new() { B = 5 } }; }
+        public class Nest<T> { public T V { get; set; } = default!; public Nest<In>? P { get; set; } public class In { public T? W { get; set; } } }
+        """;
+
+    [Theory]
+    [InlineData("pay", """
+        foreach (var s in new[] { 500m, 3000m, 9000m }) { var p = new Pay { Salary = s, Bonus = 100 }; L($"{p.Net} {p.Text} {p.Ok} {p.IncomeTax} {p.Insurance}"); }
+        """)]
+    [InlineData("payread", """
+        var p = System.Text.Json.JsonSerializer.Deserialize<Pay>("{\"Salary\":9000}")!; L(p.Net + "|" + p.Text);
+        """)]
+    [InlineData("fib", """
+        var f = new Fib { N = 2 }; L($"{f.J} {f.I} {f.A}");
+        """)]
+    [InlineData("fns", """
+        var f = new Fns(); L($"{f.Twice(4)} {string.Join(",", f.Odd)} {f.K}");
+        """)]
+    [InlineData("prim", """
+        var p = new Prim(4); L($"{p.N} {string.Join(",", p.L)} {p.Add(3)}");
+        """)]
+    [InlineData("seed", """
+        L(string.Join(",", new Seed().L.Select(x => x.A + x.B)));
+        """)]
+    [InlineData("nested", """
+        var n = new Nest<int> { V = 2, P = new() { V = new() { W = 7 } } }; L($"{n.V} {n.P.V.W}");
+        """)]
+    public void Fixed22_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Fixed22Types, body);
 }

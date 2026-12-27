@@ -166,7 +166,8 @@ namespace Blazor.AutoGen.Generator
         }
 
         // default, or default(T) for a member of that type; not int? A = default(int), which is 0.
-        private bool IsDefault(ExpressionSyntax value, ITypeSymbol type) => value.IsKind(SyntaxKind.DefaultLiteralExpression)
+        private bool IsDefault(ExpressionSyntax value, ITypeSymbol type) => value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression, Operand: var sure } ? IsDefault(sure, type) // (default!)
+            : value.IsKind(SyntaxKind.DefaultLiteralExpression)
             || value is DefaultExpressionSyntax && _model.GetTypeInfo(value, _ct).Type is { } of && SymbolEqualityComparer.Default.Equals(of, type);
 
         private string? FieldCode(IFieldSymbol f, EqualsValueClauseSyntax init) =>
@@ -184,16 +185,20 @@ namespace Blazor.AutoGen.Generator
             var key = AsClosed(f);
             if (_untranslated.TryGetValue(key, out var known)) return known;
             _untranslated[key] = false; // (a type whose field makes another of it)
+            if (Depth(key.ContainingType) > 10 && _trying.Contains(f.OriginalDefinition)) return _untranslated[key] = true; // (C<T>'s field makes a C<C<T>>)
+            var first = _trying.Add(f.OriginalDefinition);
             var saved = _model;
             Use(init.SyntaxTree);
             var failed = false;
-            Closing(key.ContainingType, null, () => { Quietly(() => FieldCode(f, init) ?? "", why => { failed = true; if (why is not null) _whyNot[key] = why; }); return true; });
+            Closing(key.ContainingType, null, () => { Trial("field " + key.ToDisplayString(), () => FieldCode(f, init) ?? "", why => { failed = true; if (why is not null) _whyNot[key] = why; }); return true; });
             _model = saved;
+            if (first) _trying.Remove(f.OriginalDefinition);
             return _untranslated[key] = failed;
         }
 
         private bool _record; // what's translated is recorded for other projects (_recording: and is of the object itself, not one it makes)
         private readonly Dictionary<ISymbol, string> _whyNot = new(SymbolEqualityComparer.Default);
+        private readonly HashSet<ISymbol> _trying = new(SymbolEqualityComparer.Default); // the fields Untranslated is finding out about
         private readonly Dictionary<ISymbol, bool> _untranslated = new(SymbolEqualityComparer.Default);
 
         // obj.field, or field in the type's own code (self: the object).

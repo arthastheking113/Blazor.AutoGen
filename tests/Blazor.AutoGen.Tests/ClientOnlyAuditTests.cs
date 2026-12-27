@@ -992,6 +992,36 @@ public sealed class ClientOnlyAuditTests
         if (InNode(Bundle(output), "Ui") is { } text) Assert.Equal("TrueFalse", text);
     }
 
+    // What a project without a [ClientOnly] class records of its types, in characters.
+    private static int Recorded(string code, bool compiles = true)
+    {
+        var compilation = Compile(Usings + "using System.Linq; " + code, ProjectKind.PlainClient, name: "Xa");
+        var run = Driver().RunGenerators(compilation).GetRunResult();
+        Assert.All(run.Results, r => Assert.Null(r.Exception));
+        Assert.Equal(compiles, !compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error));
+        return run.GeneratedTrees.Sum(t => t.Length);
+    }
+
+    // Properties computed from each other were written out in each other: twice as much for each one more.
+    [Theory]
+    [InlineData("public decimal P{0} => P{1} > 0 ? P{1} * 1.1m : 0;")]
+    [InlineData("public decimal P{0} => P{1} + P{1} + (P{1} > 3 ? P{1} : 1);")]
+    [InlineData("public virtual decimal P{0} => P{1} - P{1};")]
+    public void Properties_computed_from_each_other_dont_grow_a_library(string each) =>
+        Assert.InRange(Recorded("public class X { public decimal P0 { get; set; } " + string.Join(" ", Enumerable.Range(1, 24).Select(i => each.Replace("{0}", "" + i).Replace("{1}", "" + (i - 1)))) + " }"), 1, 60_000);
+
+    // Took the compiler down, instead of its error; or, of types that make larger ones of themselves, with none.
+    [Theory]
+    [InlineData("public struct A { public A Next; } public class B { public A V; public A W { get; set; } = new A(); }")]
+    [InlineData("public struct A { public B Next; } public struct B { public A Next; public int N => 1; } public class C { public A V; public (int, B) W; }")]
+    [InlineData("public record struct A(int Q, (int, A) R) { public A W => this; }")]
+    [InlineData("public struct A<T> { public A<A<T>> Next; } public class C { public A<int> V; }")]
+    [InlineData("public class A<T>(int n) { public A<A<T>> P { get; set; } = new A<A<T>>(); public int N => n; } public class C { public A<int> V = new A<int>(); }")]
+    [InlineData("public class A<T> { public A<B> P { get; set; } = new A<B>(); public class B { } } public class R { public A<int> X { get; set; } = new(); }", true)]
+    [InlineData("public class C<T> { private C<C<T>> p = new C<C<T>>(); public T V => p.V.V; } public class I { public C<int> X { get; set; } = new(); }", true)]
+    [InlineData("public class C { public int N { get { return F(1, 3); int F<T>(T x, int n) => n == 0 ? 0 : F(new List<T>(), n - 1) + F(new T[1], n - 1) + F((x, 1), n - 1); } } }", true)]
+    public void Types_without_end_dont_crash_the_compiler(string types, bool compiles = false) => Assert.InRange(Recorded(types, compiles), 0, 60_000);
+
     private static MetadataReference Dll(string name, string code)
     {
         Driver().RunGeneratorsAndUpdateCompilation(Compile(Usings + code, ProjectKind.PlainClient, name: name), out var compiled, out _);
@@ -1100,6 +1130,24 @@ public sealed class ClientOnlyAuditTests
         Gives("a", With("", "return new Lib().A;", lib));
         Assert.Contains(With("", "return new Lib().Bad;", lib).Refused, r => r.Contains("'Lib.Bad' has an initializer that can't run in the browser") && r.Contains("ReadAllText"));
     }
+
+    // The field that can't be made is named, not one that depends on T.
+    [Fact]
+    public void Another_projects_generic_type_says_which_field_cant_be_made() =>
+        Assert.Contains(With("", "return new Ord<int> { N = 2 }.H;", Dll("Xa", "public class Ord<T> { public T N = default!; public T[] A = new T[1]; public string H = System.IO.File.ReadAllText(\"x\"); }")).Refused,
+            r => r.Contains("'Ord.H' has an initializer that can't run in the browser") && r.Contains("ReadAllText"));
+
+    // Types with a property that makes one of more, or of its own the other way round: recorded for other projects, T stood for what has a T in
+    // it, which took the compiler down, or all the memory there is, in projects without a [ClientOnly] class too.
+    [Theory]
+    [InlineData("class X<T> { public T V; public X(T v) { V = v; } public X<(int, T)> N => new((1, V)); }")]
+    [InlineData("class X<T> { public T V = default!; public X<(int, T)> N => new() { V = (1, V) }; }")]
+    [InlineData("class X<T>(IEnumerable<T> s) { public readonly List<T> B = s.ToList(); public X<(int I, T V)> N => new(B.Select((x, i) => (i, x))); }")]
+    [InlineData("class X<T> { public T[] B = new T[1]; public X<(T, T)> N => new(); public X<(T, T, T, T)> F => new(); }")]
+    [InlineData("class X<T> { public T V = default!; public virtual X<(T, T, T, T)> N => new() { V = (V, V, V, V) }; }")]
+    [InlineData("class X<A, B>(A a, B b) { public A V = a; public B W = b; public X<B, A> N => new(W, V); public X<A, (A, B)> F => new(V, (V, W)); }")]
+    [InlineData("class X<T> { public class In<U> { public U W = default!; public T Z = default!; public X<(T, U)>.In<(U, T)> N => new() { W = (W, Z) }; } }")]
+    public void Types_that_make_larger_ones_of_themselves_build(string type) => Assert.NotNull(Dll("Xa", "using System.Linq; public " + type));
 
     [Fact]
     public void Another_projects_code_is_refused_at_its_call() =>
