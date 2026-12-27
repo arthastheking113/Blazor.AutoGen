@@ -1153,6 +1153,19 @@ public sealed class ClientOnlyAuditTests
     public void Another_projects_code_is_refused_at_its_call() =>
         Assert.Contains(With("", "var name = \"n\"; return U.Get(17, name);", Dll("Xa", "public static class U { public static string Get(int a, string b) => System.IO.File.ReadAllText(b + a); }")).Refused, r => r.StartsWith("'U.Get(17, name)' can't run in the browser"));
 
+    // Why another project's type can't be used, not that it wasn't recorded or depends on what it's used with.
+    [Theory]
+    [InlineData("return new H<int>().V + \"\";", "public class H<T> { public T V { get; set; } = System.Activator.CreateInstance<T>(); }", "'System.Activator.CreateInstance' has no JavaScript equivalent")]
+    [InlineData("return new H().Show;", "file static class Txt { public static string Clean(string s) => s.Trim(); } public class H { public string Show => Txt.Clean(\" a \"); }", "make that class internal")]
+    [InlineData("return new H().Show();", "file static class Txt { public static string Clean(string s) => s.Trim(); } public class H { public string Show() => Txt.Clean(\" a \"); }", "make that class internal")]
+    [InlineData("return new H<int>().Name;", "file static class Txt { public static string Clean(string s) => s.Trim(); } public class H<T> { public T? V { get; set; } public string Name { get; set; } = Txt.Clean(\" a \"); }", "make that class internal")]
+    public void Refusals_of_another_projects_type_say_why(string body, string library, string expected)
+    {
+        var refused = With("", body, Dll("Xw", library)).Refused;
+        Assert.Contains(refused, r => r.Contains(expected));
+        Assert.DoesNotContain(refused, r => r.Contains("it depends on the types") || r.Contains("didn't record its code"));
+    }
+
     // What a generic factory in another [ClientOnly] class makes.
     [Theory]
     [InlineData("var s = \"\"; foreach (var b in new List<IBox> { new Box<string>(\"a\"), D.Five(), D.Six(), D.Five().Wrap() }) s += b.Show(); return s;", "BaB5B6B1")]

@@ -284,6 +284,30 @@ namespace Blazor.AutoGen.Generator
         /// <summary>What to do about a recorded tree of a project with a newer C# than this one's; null for another.</summary>
         public static string? IsNewer(SyntaxTree tree) => Newer.TryGetValue(tree, out var why) ? why : null;
 
+        /// <summary>The same for a property of another project's type, whose code is here or only recorded.</summary>
+        public static string? NewerIn(Compilation compilation, IPropertySymbol p, CancellationToken ct) =>
+            p.DeclaringSyntaxReferences.Length > 0 ? IsNewer(p.DeclaringSyntaxReferences[0].SyntaxTree)
+            : compilation.GetMetadataReference(p.ContainingAssembly) is { } reference
+                ? ParsedOf(reference, p.ContainingAssembly, compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions, ct).Item2.Select(t => IsNewer(t.Tree)).FirstOrDefault(n => n is not null) : null;
+
+        private static readonly ConditionalWeakTable<IAssemblySymbol, HashSet<string>> FileLocals = new();
+        // (What C# calls such a type in a DLL: "<File>F" and a hash, "__Name".)
+        private static readonly System.Text.RegularExpressions.Regex Mangled = new("^<[^>]*>F[0-9A-F]+__");
+
+        /// <summary>The 'file' type of another project that its recorded code names, if any: what isn't recorded.</summary>
+        public static string? FileLocal(Compilation compilation, string project, SyntaxNode code)
+        {
+            if (compilation.SourceModule.ReferencedAssemblySymbols.FirstOrDefault(a => a.Name == project) is not { } assembly) return null;
+            var names = FileLocals.GetValue(assembly, static a => { var found = new HashSet<string>(StringComparer.Ordinal); Find(a.GlobalNamespace, found); return found; });
+            return names.Count == 0 ? null : code.DescendantNodesAndSelf().OfType<SimpleNameSyntax>().Select(n => n.Identifier.ValueText).FirstOrDefault(names.Contains);
+
+            static void Find(INamespaceSymbol ns, HashSet<string> found)
+            {
+                foreach (var t in ns.GetTypeMembers()) if (Mangled.IsMatch(t.MetadataName)) found.Add(t.Name);
+                foreach (var inner in ns.GetNamespaceMembers()) Find(inner, found);
+            }
+        }
+
         // The code of projects where integers that overflow throw.
         private static readonly ConditionalWeakTable<SyntaxTree, object> Checked = new();
 

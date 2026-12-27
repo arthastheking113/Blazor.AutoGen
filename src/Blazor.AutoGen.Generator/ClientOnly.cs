@@ -139,7 +139,7 @@ namespace Blazor.AutoGen.Generator
                     needed.AddRange(ClientFramework.Named(again.Diagnostics.SelectMany(d => d.Arguments)));
                     static int Errors(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id);
                     // (What only says that the code is elsewhere, or isn't found, is no reason once it's here.)
-                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && (d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.EndsWith(JsTranslator.ItDependsOnT, System.StringComparison.Ordinal) || a.Contains("The call is ambiguous between") || a.Contains(JsTranslator.Unresolved) && !a.Contains("<LangVersion>"))
+                    static int Vague(List<DiagnosticInfo> found) => found.Count(d => d.Id == Diagnostics.NotTranslatable.Id && (d.Arguments.Any(a => a.Contains(JsTranslator.Elsewhere) || a.Contains(JsTranslator.ItDependsOnT) || a.Contains("The call is ambiguous between") || a.Contains(JsTranslator.Unresolved) && !a.Contains("<LangVersion>"))
                         // (Nor is a type of .NET's not being here, once it is: what it has no member for is.)
                         || !d.Arguments.Any(a => a.StartsWith(JsTranslator.NotTheirs, System.StringComparison.Ordinal)) && ClientFramework.Named(d.Arguments).Any()));
                     var (before, after) = (Vague(translation), Vague(again.Diagnostics));
@@ -802,8 +802,8 @@ namespace Blazor.AutoGen.Generator
             // (double and float without a comparer: .NET first moves the NaNs to the front, swapping, then sorts the rest,
             // which orders 0 and -0 its own way.)
             "const $sort = (l, compare, type, array, nans, from = 0, count = l.length) => {\n" +
-            "  const wrong = () => new Error(\"Unable to sort because the IComparer.Compare() method returns inconsistent results. Either a value does not compare equal to itself, or one value repeatedly compared to another value yields different results. IComparer: 'System.Comparison`1[\" + type + \"]'.\");\n" +
-            "  const c = (a, b) => { try { return compare(a, b); } catch (e) { throw e?.message === \"Index was outside the bounds of the array.\" ? wrong() : new Error(\"Failed to compare two elements in the array.\"); } };\n" +
+            "  const wrong = () => $ex(\"ArgumentException\", new Error(\"Unable to sort because the IComparer.Compare() method returns inconsistent results. Either a value does not compare equal to itself, or one value repeatedly compared to another value yields different results. IComparer: 'System.Comparison`1[\" + type + \"]'.\"));\n" +
+            "  const c = (a, b) => { try { return compare(a, b); } catch (e) { throw e?.message === \"Index was outside the bounds of the array.\" ? wrong() : $uncompared(e); } };\n" +
             "  const swap = (i, j) => { const t = l[i]; l[i] = l[j]; l[j] = t; }, order = (i, j) => { if (c(l[i], l[j]) > 0) swap(i, j); };\n" +
             "  const heap = (o, n) => {\n" +
             "    const down = (i, n) => {\n" +

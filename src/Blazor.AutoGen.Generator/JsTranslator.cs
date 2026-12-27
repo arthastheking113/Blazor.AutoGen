@@ -1702,6 +1702,7 @@ namespace Blazor.AutoGen.Generator
             if (IsRemote(m))
                 return name + " runs on the server: from the browser, call it through its [Remote] interface, which a [ClientOnly] method can take as a parameter";
             if (m.ContainingType.Name.Length == 0 && m.DeclaringSyntaxReferences.Length > 0) return name + " is in an extension block, whose methods and readable properties are translated, but not this use of it; write a method with a 'this' parameter";
+            if (IsAppCode(m.ContainingType) && m.ContainingType.IsFileLocal) return name + " " + FileLocal;
             if (IsAppCode(m.ContainingType))
                 return name + (m.ContainingType.TypeKind == TypeKind.Interface ? " is an interface's: write what it does in a class of this project"
                     : " " + Elsewhere + ", which didn't record its code for the browser (it has no Blazor.AutoGen, an older one, or BlazorAutoGenRecordClientData or BlazorAutoGenEnabled turned off); write what it does in a class of this project");
@@ -3381,8 +3382,7 @@ namespace Blazor.AutoGen.Generator
                     var of = Closed(symbol.ReceiverType!);
                     if (inv.Expression is not MemberAccessExpressionSyntax) _guard = true;
                     var number = inv.Expression is MemberAccessExpressionSyntax written ? Expr(written.Expression) : _binding;
-                    var how = IsFloat(of) ? "\"f\"" : IsReal(of) ? "\"d\"" : IsDecimalType(of) ? "\"m\"" : IntRange(of) is { } size ? size.Max > 65535 ? "8" : size.Max > 255 ? "4" : "2" : "\"l\"";
-                    return "$fmtOf(" + number + ", " + Expr(spec) + ", " + (d.Parameters.Length == 2 ? Invariant(1) : "false") + ", " + how + ", " + NumberText(of) + ")";
+                    return "$fmtOf(" + number + ", " + Expr(spec) + ", " + (d.Parameters.Length == 2 ? Invariant(1) : "false") + ", " + NumberKind(of) + ", " + NumberText(of) + ")";
                 }
                 if (inv.Expression is MemberAccessExpressionSyntax formatted) return FormatNumber(formatted.Expression, (string?)given ?? "", d.Parameters.Length == 2 ? Invariant(1) : "false", inv);
                 _guard = true; // (price?.ToString("N2"): the value bound, tested for null first)
@@ -3415,6 +3415,10 @@ namespace Blazor.AutoGen.Generator
 
         // A value between { and } with no format of its own.
         private string Shown(ExpressionSyntax e, string inv) => Formats(TypeOf(e)) is { } formats ? Formatted(formats, Expr(e), "null", inv, e) : Text(e, inv);
+
+        // What $fmtOf calls a number's type.
+        private static string NumberKind(ITypeSymbol? of) => IsFloat(of) ? "\"f\"" : IsReal(of) ? "\"d\"" : IsDecimalType(of) ? "\"m\"" : IntRange(of) is { } size 
+            ? size.Max > 65535 ? "8" : size.Max > 255 ? "4" : "2" : "\"l\"";
 
         // (value null: what's written is in held, of type of.)
         private string FormatNumber(ExpressionSyntax? value, string spec, string inv, SyntaxNode node, string? held = null, ITypeSymbol? of = null)
@@ -3456,6 +3460,9 @@ namespace Blazor.AutoGen.Generator
                     return NumberText(type) + "(" + code + ", " + inv + ")" + (spec[0] is 'g' or 'r' && IsReal(type) ? ".replace(\"E\", \"e\")" : "");
                 case 'D' or 'X' or 'B' when !integral:
                     return Error(node, $"\"{spec}\" is for integers: .NET throws for {type!.ToDisplayString()}");
+                // (A culture in a variable says when it runs whether it's the invariant one.)
+                case 'C' when inv is not ("true" or "false"):
+                    return "$fmtOf(" + code + ", " + Str(spec) + ", " + inv + ", " + NumberKind(Underlying(type)) + ", " + NumberText(type) + ")";
                 case 'C' when inv != "true":
                     return Error(node, "a browser's language doesn't say its currency, which .NET's C writes; write the symbol yourself: $\"${price:N2}\"");
                 case 'D' or 'X' or 'B' or 'F' or 'N' when !wide && (letter is 'D' or 'X' or 'B' || digits is not null):
@@ -5130,7 +5137,8 @@ namespace Blazor.AutoGen.Generator
         // constructors only pass their parameters on (: base(message), : this(...)); anything else in them is .NET code.
         // values: the arguments' types before they are boxed, for the actual value's text.
         // An error that says which .NET exception it is, for a catch by type.
-        private static string Typed(string type, string error) => type == "System.Exception" ? error : "$ex(" + Str(ShortName(type)) + ", " + error + ")";
+        // (A plain Exception too: its message, which may be another's, would tell it's that one's type. See $xt.)
+        private static string Typed(string type, string error) => "$ex(" + Str(ShortName(type)) + ", " + error + ")";
 
         // An auto-property of an exception of this project's: kept on the JavaScript error.
         private bool IsExceptionValue(IPropertySymbol p) => IsException(p.ContainingType) && IsAppCode(p.ContainingType) && !p.IsStatic && !p.IsIndexer && !Dispatched(p) && Source(p).Length > 0 && !RunsCode(p, _ct);
@@ -5760,7 +5768,7 @@ namespace Blazor.AutoGen.Generator
         // where a JavaScript object keeps a plain value. Null when there's none.
         private string? AccessorCode(IPropertySymbol p) =>
             p.SetMethod is not null && !p.IsStatic && !IsAuto(p) && !Coded(p)
-                ? $"'{p.ContainingType.Name}.{p.Name}' runs code in its accessors, which .NET runs on every read and write and a JavaScript object's property doesn't; make it an auto-property and do the work in this method"
+                ? ClientSources.NewerIn(_compilation, p, _ct) is { } newer ? $"'{p.ContainingType.Name}.{p.Name}' can't be read: {newer}" : $"'{p.ContainingType.Name}.{p.Name}' runs code in its accessors, which .NET runs on every read and write and a JavaScript object's property doesn't; make it an auto-property and do the work in this method"
                 : null;
 
         // A property with a setter of code whose source is here: a class's objects have it as a JavaScript accessor (see
@@ -7515,6 +7523,7 @@ namespace Blazor.AutoGen.Generator
                 (node, location) = (_asked, _asked.GetLocation());
             }
             if ((reason.EndsWith(Unresolved, StringComparison.Ordinal) || reason.EndsWith("is unknown here", StringComparison.Ordinal)) && (ClientSources.IsNewer(at.SyntaxTree) ?? (reason == Unresolved ? _compilation.SyntaxTrees.Select(ClientSources.IsNewer).FirstOrDefault(n => n is not null) : null)) is { } newer) reason += " (" + newer + ")";
+            else if (reason.EndsWith(Unresolved, StringComparison.Ordinal) && ClientSources.ProjectOf(at.SyntaxTree) is { } from && ClientSources.FileLocal(_compilation, from, at) is { } local) reason = reason.Substring(0, reason.Length - Unresolved.Length) + "'" + local + "' " + FileLocal;
             // Some code is translated twice (as a value, then as text): its problems are reported once.
             if (!_reported.Add((node.SyntaxTree.FilePath, location.SourceSpan, reason))) return "undefined";
             _diagnostics.Add(new DiagnosticInfo(Diagnostics.NotTranslatable.Id,

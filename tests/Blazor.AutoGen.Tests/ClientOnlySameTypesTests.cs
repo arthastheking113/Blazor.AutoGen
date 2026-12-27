@@ -5838,4 +5838,38 @@ public sealed partial class ClientOnlySameTests
         L(JsonSerializer.Serialize(new Hist<int> { Current = 5 }) + JsonSerializer.Serialize(new Hist<string>()));
         """)]
     public void A_librarys_generic_class_alone_runs_as_in_dotnet(string name, string types, string body) => SameElsewhere(name, types, body);
+
+    private const string Fixed24Types = """
+        public class Row { public string Name { get; set; } = ""; public int? Price { get; set; } }
+        public class Ranked(int n) : IComparable<Ranked> { public int N => n; public int CompareTo(Ranked? o) => 10 / n > 10 / o!.N ? 1 : -1; }
+        public static class Loads
+        {
+            public static int Load(string s) { try { return int.Parse(s); } catch (Exception e) { throw new Exception(e.Message); } }
+            public static int Loads2(string s) { try { return int.Parse(s); } catch (Exception e) { throw new Exception(e.Message, e); } }
+            public static string Kind(Action a) { try { a(); } catch (ArgumentException e) { return "arg " + e.Message; } catch (FormatException) { return "format"; } catch (InvalidOperationException e) { return "invalid " + e.Message + "/" + e.InnerException?.GetType().Name + "/" + e.InnerException?.Message; } catch (System.Net.Http.HttpRequestException) { return "http"; } catch (Exception e) { return e.GetType().Name + (e is DivideByZeroException) + e.Message + e.InnerException?.GetType().Name; } return "-"; }
+        }
+        """;
+
+    [Theory]
+    [InlineData("rethrown", """
+        L(Loads.Kind(() => Loads.Load("x"))); L(Loads.Kind(() => Loads.Loads2("x")));
+        """)]
+    [InlineData("said", """
+        foreach (var m in new[] { "Failed to fetch orders", "Value cannot be null or empty", "Collection was modified by someone", "Attempted to divide by zero.", "HTTP 500", "x (Parameter 'n')" }) L(Loads.Kind(() => throw new Exception(m)));
+        """)]
+    [InlineData("sort", """
+        var rows = new List<Row> { new() { Price = 2 }, new(), new() { Price = 1 } }; L(Loads.Kind(() => rows.Sort((a, b) => a.Price!.Value.CompareTo(b.Price!.Value))));
+        L(Loads.Kind(() => new List<Ranked> { new(1), new(0), new(2) }.Sort())); var all = rows.ToArray(); L(Loads.Kind(() => Array.Sort(all, (a, b) => throw new FormatException("mine"))));
+        L(Loads.Kind(() => Enumerable.Range(0, 40).ToList().Sort((a, b) => -1)));
+        """)]
+    [InlineData("search", """
+        var l = new List<int> { 1, 2, 3 }; L(Loads.Kind(() => l.BinarySearch(2, Comparer<int>.Create((a, b) => throw new FormatException("x"))))); L(l.BinarySearch(2) + "" + l.BinarySearch(9));
+        """)]
+    [InlineData("format", """
+        L(Loads.Kind(() => Convert.FromHexString("abc"))); L(Loads.Kind(() => Convert.FromHexString("zz"))); L(Loads.Kind(() => Guid.Empty.ToString("Q")));
+        """)]
+    [InlineData("currency", """
+        var inv = CultureInfo.InvariantCulture; decimal? n = null; L(5m.ToString("C", inv) + 5.ToString("C0", inv) + (-2.5).ToString("C1", inv) + n?.ToString("C", inv) + 7L.ToString("C", inv));
+        """)]
+    public void Fixed24_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Fixed24Types, body);
 }

@@ -35,6 +35,7 @@ namespace Blazor.AutoGen.Generator
         // What a generic type records for other projects is one script for every T: only what's the same for all of them, whatever
         // T is (Items.Count, Error is null, Items = items). The rest is refused: those projects translate its code, for the T they use.
         private bool _forEachT;
+        internal const string FileLocal = "is in a 'file' class of another project, whose code isn't recorded for this one: make that class internal";
         internal const string ItDependsOnT = "it depends on the types it's used with";
 
         private bool DependsOnT(ExpressionSyntax e, TypeInfo info)
