@@ -248,7 +248,10 @@ namespace Blazor.AutoGen.Generator
               return type === "DateOnly" ? n : new $Dt(BigInt(n) * $tk.d + time, 0);
             };
             // A text with an offset is made local; "Z" too, but for the O format, which keeps each kind.
-            const $dtExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"); if (r.off === undefined) return new $Dt(r.t, 0); const u = new $Dt(r.t - BigInt(r.off) * $tk.m, 1); return $toLocal(u); };
+            const $dtExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"); if (r.off === undefined) return new $Dt(r.t, 0); const u = r.t - BigInt(r.off) * $tk.m;
+              // At the calendar's ends .NET's parser has its own rules: a time of its first day that falls before it goes round to its end, any other fails.
+              const first = r.t < $tk.d, l = u + BigInt(!first && u >= 0 && u <= $dtMax ? $zone(u) : $zoneOf(r.t)) * $tk.m; if (first) return new $Dt(l < 0 ? l + $tk.d : l, 2);
+              if (l < 0 || l > $dtMax) throw new Error("The DateTime represented by the string '" + s + "' is out of range."); return u < 0 || u > $dtMax ? new $Dt(l, 2) : $toLocal(new $Dt(u, 1)); };
             const $doExact = (s, f, inv) => { if (f === "U" && s != null) throw new Error("Format specifier 'U' was invalid."); const r = $exact(s, f, inv, "DateTime"), o = r.off ?? (r.u ? 0 : $zoneOf(r.t)), u = r.t - BigInt(o) * $tk.m; if (u < 0 || u > $dtMax) throw new Error("The UTC representation of the date '" + s + "' falls outside the year range 1-9999."); return new $Do(u, o); };
             const $anyExact = (fs, read, type, s) => { if (fs == null) throw $ex("ArgumentNullException", new Error("String reference not set to an instance of a String. (Parameter 'formats')")); let last; for (const f of fs) { if (!f) throw $ex("FormatException", new Error("Format specifier '' was invalid.")); try { return read(f); } catch (e) { last = e; } } throw last && s != null && /^(?:The DateTime rep|String .* because )/s.test(last.message) ? new Error("String '" + s + "' was not recognized as a valid DateTime.") : last ?? $ex("FormatException", new Error(type ?? "No format specifiers were provided.")); };
             const $tryExact = (parse, zero, set) => { let v = zero, ok = true; try { v = parse(); } catch (e) { ok = false; } if (set) set(v); return ok; };

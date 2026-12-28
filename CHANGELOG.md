@@ -14,8 +14,12 @@ All notable changes to this project are documented here. The format follows
 - **Fixed: `ToLocalTime()` of an empty `DateTimeOffset`** in `[ClientOnly]` methods, in every browser: west of Greenwich, `default(DateTimeOffset)`
   gave `0001-01-01T-6:00:00`. It gives midnight, `0001-01-01T00:00:00-06:00`, as .NET does, and `DateTimeOffset.MaxValue` stops at the
   year 9999's last moment east of it. `ToOffset` past either end has .NET's message.
+- **Fixed: a local `DateTime` in `JsonSerializer.Serialize`'s text**, in `[ClientOnly]` methods east of Greenwich: its offset was written
+  `\u002B02:00`, where .NET writes `+02:00`. JSON readers read both alike; text compared or signed was another.
+- **Fixed: `DateTime.ParseExact` of a UTC time at the calendar's ends** in `[ClientOnly]` methods does as .NET: past the year 9999 in local
+  time it throws, and on the first day of the year 1 it goes round.
 
-Both fixes are in the generated script: update the package and rebuild.
+The fixes are in the generated script: update the package and rebuild.
 
 ## [1.3.0] - 2026-12-27
 

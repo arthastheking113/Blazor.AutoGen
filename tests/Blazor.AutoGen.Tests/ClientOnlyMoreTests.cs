@@ -59,6 +59,47 @@ public sealed class ClientOnlyMoreTests
         Assert.Equal(expected, Call(js, "BlazorAutoGen['Old'].Ends()").AsString());
     }
 
+    // What .NET 10 gives in Berlin and in Chicago. (Tests that compare with .NET run in the machine's zone, which can't be set on Windows.)
+    [Theory]
+    [InlineData("-60", "\"2026-07-01T12:00:00+01:00\"|{\"A\":\"2026-07-01T12:00:00+01:00\",\"B\":[\"2026-07-01T12:00:00+01:00\"],\"C\":\"2026-07-01T12:00:00Z\",\"D\":\"a\\u002Bb\"}")]
+    [InlineData("360", "\"2026-07-01T12:00:00-06:00\"|{\"A\":\"2026-07-01T12:00:00-06:00\",\"B\":[\"2026-07-01T12:00:00-06:00\"],\"C\":\"2026-07-01T12:00:00Z\",\"D\":\"a\\u002Bb\"}")]
+    public void A_local_DateTimes_offset_is_not_escaped_in_JSON(string offset, string expected)
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Old
+            {
+                public static string Json()
+                {
+                    var d = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Local);
+                    return System.Text.Json.JsonSerializer.Serialize(d) + "|" + System.Text.Json.JsonSerializer.Serialize(new { A = (DateTime?)d, B = new[] { d }, C = DateTime.SpecifyKind(d, DateTimeKind.Utc), D = "a+b" });
+                }
+            }
+            """);
+        js.Execute($"Date.prototype.getTimezoneOffset = () => {offset};");
+        Assert.Equal(expected, Call(js, "BlazorAutoGen['Old'].Json()").AsString());
+    }
+
+    // .NET's parser at the calendar's ends: a time before the first day's start goes round to its end, one past the last day fails.
+    [Theory]
+    [InlineData("-60", "0001-01-01T01:00:00 0001-01-01T22:00:00 0001-01-02T01:00:00 9999-12-31T23:59:59 !The DateTime represented by the string '9999-12-31T23:59:59Z' is out of range. False")]
+    [InlineData("360", "0001-01-01T18:00:00 0001-01-01T15:00:00 0001-01-01T18:00:00 9999-12-31T16:59:59 9999-12-31T17:59:59 True")]
+    public void Texts_with_an_offset_are_read_at_the_calendars_ends(string offset, string expected)
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Old
+            {
+                private static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
+                private static string P(string s) { try { return DateTime.ParseExact(s, "yyyy-MM-ddTHH:mm:ssK", Inv).ToString("yyyy-MM-ddTHH:mm:ss", Inv); } catch (FormatException e) { return "!" + e.Message; } }
+                public static string Parse() => string.Join(" ", P("0001-01-01T00:00:00Z"), P("0001-01-01T00:00:00+03:00"), P("0001-01-02T00:00:00Z"), P("9999-12-31T23:59:59+01:00"), P("9999-12-31T23:59:59Z"),
+                    DateTime.TryParseExact("9999-12-31T23:59:59Z", "yyyy-MM-ddTHH:mm:ssK", Inv, System.Globalization.DateTimeStyles.None, out _));
+            }
+            """);
+        js.Execute($"Date.prototype.getTimezoneOffset = () => {offset};");
+        Assert.Equal(expected, Call(js, "BlazorAutoGen['Old'].Parse()").AsString());
+    }
+
     private static (Engine Engine, Compilation Output) Run(string source) => ClientOnlyTests.Run("using System.Linq;\n" + source);
 
     private static void InCulture(string name, Action test)

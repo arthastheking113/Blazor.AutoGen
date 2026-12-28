@@ -2320,7 +2320,7 @@ namespace Blazor.AutoGen.Generator
                     _wide = true; // (1E+21 and -0, which JavaScript writes otherwise)
                     return "$jsonReal(" + NumberText(t) + ")";
                 }
-                if (_json.Text && IsTime(t) && TimeOf(t) == Time.Offset) return "(($x) => $jsonPlus($doJson($x)))";
+                if (_json.Text && IsTime(t) && TimeOf(t) is Time.Offset or Time.DateTime) return "(($x) => $jsonPlus(" + (TimeOf(t) == Time.Offset ? "$doJson" : "$dtJson") + "($x)))";
                 if (t.SpecialType == SpecialType.System_Double) return "$fin";
                 if (IsTime(t)) return TimeOf(t) switch { Time.DateTime => "$dtJson", Time.Offset => "$doJson", Time.Day => "$dayJson", Time.Clock => "$timeJson", _ => "(($x) => $x == null ? $x : $tsText($x))" };
                 if (IsWide(t) || WideEnum(t) is not null) { _wide = true; return t.SpecialType == SpecialType.System_Decimal ? "$wdec" : "$wbig"; }
