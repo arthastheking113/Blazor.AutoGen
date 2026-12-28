@@ -23,7 +23,8 @@ namespace Blazor.AutoGen.Generator
             // The time zone's offset, in minutes, at a UTC time in ticks; and of a local time: one that comes twice, or never, has the standard one
             // (a: made from a UTC time that has the daylight one, which .NET remembers too).
             const $utcMs = t => Number((t - $dtUnix) / $tk.ms);
-            const $zone = t => -new Date($utcMs(t)).getTimezoneOffset();
+            // Whole minutes, as .NET's: Firefox gives the seconds of the offsets of before standard time as a fraction (350.6).
+            const $zone = t => Math.trunc(-new Date($utcMs(t)).getTimezoneOffset());
             const $zoneOf = (l, dst) => { const at = o => l - BigInt(o) * $tk.m, a = $zone(l - $tk.d), b = $zone(l + $tk.d); if (a === b) return a; const x = $zone(at(a)) === a, y = $zone(at(b)) === b; return x !== y ? x ? a : b : x && dst ? Math.max(a, b) : Math.min(a, b); };
             const $clampT = t => t < 0 ? BigInt(0) : t > $dtMax ? $dtMax : t;
             const $toLocal = d => { if (d.k === 2) return d; const o = $zone(d.t), l = $clampT(d.t + BigInt(o) * $tk.m); return new $Dt(l, 2, o !== $zoneOf(l)); };
@@ -247,7 +248,10 @@ namespace Blazor.AutoGen.Generator
               return type === "DateOnly" ? n : new $Dt(BigInt(n) * $tk.d + time, 0);
             };
             // A text with an offset is made local; "Z" too, but for the O format, which keeps each kind.
-            const $dtExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"); if (r.off === undefined) return new $Dt(r.t, 0); const u = new $Dt(r.t - BigInt(r.off) * $tk.m, 1); return $toLocal(u); };
+            const $dtExact = (s, f, inv) => { const r = $exact(s, f, inv, "DateTime"); if (r.off === undefined) return new $Dt(r.t, 0); const u = r.t - BigInt(r.off) * $tk.m;
+              // At the calendar's ends .NET's parser has its own rules: a time of its first day that falls before it goes round to its end, any other fails.
+              const first = r.t < $tk.d, l = u + BigInt(!first && u >= 0 && u <= $dtMax ? $zone(u) : $zoneOf(r.t)) * $tk.m; if (first) return new $Dt(l < 0 ? l + $tk.d : l, 2);
+              if (l < 0 || l > $dtMax) throw new Error("The DateTime represented by the string '" + s + "' is out of range."); return u < 0 || u > $dtMax ? new $Dt(l, 2) : $toLocal(new $Dt(u, 1)); };
             const $doExact = (s, f, inv) => { if (f === "U" && s != null) throw new Error("Format specifier 'U' was invalid."); const r = $exact(s, f, inv, "DateTime"), o = r.off ?? (r.u ? 0 : $zoneOf(r.t)), u = r.t - BigInt(o) * $tk.m; if (u < 0 || u > $dtMax) throw new Error("The UTC representation of the date '" + s + "' falls outside the year range 1-9999."); return new $Do(u, o); };
             const $anyExact = (fs, read, type, s) => { if (fs == null) throw $ex("ArgumentNullException", new Error("String reference not set to an instance of a String. (Parameter 'formats')")); let last; for (const f of fs) { if (!f) throw $ex("FormatException", new Error("Format specifier '' was invalid.")); try { return read(f); } catch (e) { last = e; } } throw last && s != null && /^(?:The DateTime rep|String .* because )/s.test(last.message) ? new Error("String '" + s + "' was not recognized as a valid DateTime.") : last ?? $ex("FormatException", new Error(type ?? "No format specifiers were provided.")); };
             const $tryExact = (parse, zero, set) => { let v = zero, ok = true; try { v = parse(); } catch (e) { ok = false; } if (set) set(v); return ok; };
@@ -261,7 +265,9 @@ namespace Blazor.AutoGen.Generator
             };
             const $doClock = x => new $Dt(x.u + BigInt(x.o) * $tk.m, 0);
             const $doWith = (x, f) => { return $doAt(f($doClock(x)).t - BigInt(x.o) * $tk.m, x.o); };
-            const $doTo = (x, o) => { const m = $doMin(o), t = x.u + o; if (t < 0 || t > $dtMax) throw new Error("The UTC time represented when the offset is applied must be between year 0 and 10,000. (Parameter 'offset')"); return new $Do(x.u, m); };
+            const $doTo = (x, o) => { const m = $doMin(o), t = x.u + o; if (t < 0 || t > $dtMax) throw new Error("The added or subtracted value results in an un-representable DateTime. (Parameter 't')"); return new $Do(x.u, m); };
+            // Its clock stops at the first and the last moment there are, as .NET's does.
+            const $doLocal = x => { const o = $zone(x.u), m = BigInt(o) * $tk.m; return new $Do($clampT(x.u + m) - m, o); };
             const $unix = (n, unit) => { const a = -$dtUnix / $tk[unit], b = ($dtMax - $dtUnix) / $tk[unit]; if (n < a || n > b) throw new Error("Valid values are between " + a + " and " + b + ", inclusive. (Parameter '" + (unit === "s" ? "seconds" : "milliseconds") + "')\nActual value was " + n + "."); return new $Do($dtUnix + n * $tk[unit], 0); };
             // ---- TimeOnly and DateOnly
             const $time = (h, m, s = 0, ms = 0, us = 0) => { if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) throw new Error("Hour, Minute, and Second parameters describe an un-representable DateTime."); return $hms(h, m, s) + BigInt($sub1(ms, "millisecond")) * $tk.ms + BigInt($sub1(us, "microsecond") * 10); };

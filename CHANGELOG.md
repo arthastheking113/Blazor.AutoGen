@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-27
+
+- **Fixed: local times of before standard time in Firefox**, in `[ClientOnly]` methods. Where the time zone's offset then had seconds
+  (before November 1883 in Chicago), Firefox showed it as `-05:50.60000000000002`, and converting, parsing or sending such a time could
+  fail. That includes an empty date, `default(DateTime)`, as a local time. It's `-05:50` now, as in other browsers.
+- **Fixed: `ToLocalTime()` of an empty `DateTimeOffset`** in `[ClientOnly]` methods, in every browser: west of Greenwich, `default(DateTimeOffset)`
+  gave `0001-01-01T-6:00:00`. It gives midnight, `0001-01-01T00:00:00-06:00`, as .NET does, and `DateTimeOffset.MaxValue` stops at the
+  year 9999's last moment east of it. `ToOffset` past either end has .NET's message.
+- **Fixed: a local `DateTime` in `JsonSerializer.Serialize`'s text**, in `[ClientOnly]` methods east of Greenwich: its offset was written
+  `\u002B02:00`, where .NET writes `+02:00`. JSON readers read both alike; text compared or signed was another.
+- **Fixed: `DateTime.ParseExact` of a UTC time at the calendar's ends** in `[ClientOnly]` methods does as .NET: past the year 9999 in local
+  time it throws, and on the first day of the year 1 it goes round.
+
+The fixes are in the generated script: update the package and rebuild.
+
 ## [1.3.0] - 2026-12-27
 
 - **Added: `[ClientOnly]` methods take ordinary C#.** 1.2.0 translated a core of the language; most of what it refused now runs, as .NET
