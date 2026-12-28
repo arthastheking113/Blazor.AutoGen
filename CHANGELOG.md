@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-28
+
 - **Fixed: a tab left open while the app is updated ran the old `[ClientOnly]` script with the new page.** After an enhanced navigation, a click
   on a new method did nothing but log an error, and a method whose parameters had changed got the wrong ones, until the page was
   reloaded. The new script is now loaded with the new page, and each call runs the version of the class it was made for, those of
