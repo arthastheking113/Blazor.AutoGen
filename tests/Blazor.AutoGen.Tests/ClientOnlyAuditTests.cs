@@ -992,6 +992,23 @@ public sealed class ClientOnlyAuditTests
         if (InNode(Bundle(output), "Ui") is { } text) Assert.Equal("TrueFalse", text);
     }
 
+    // Followed for 200 types, each name nested one deeper: enough to overflow the stack of a compiler's thread that had
+    // little left, which ends the process. (Here a small one, so that it always would.)
+    [Theory]
+    [InlineData("await Http.GetJson<Rc<int>>(\"u\");")]
+    [InlineData("await Http.PostJson<int>(\"u\", new Rc<int>());")]
+    [InlineData("System.Text.Json.JsonSerializer.Serialize(new Rc<int>());")]
+    [InlineData("System.Text.Json.JsonSerializer.Deserialize<Rc<int>>(\"{}\");")]
+    public void A_generic_type_that_never_ends_is_an_error_on_a_small_stack(string code)
+    {
+        var compilation = Compile(Usings + "public class Rc<T> { public T? V { get; set; } public Rc<Rc<T>>? X { get; set; } } [ClientOnly] public static partial class Ui { public static async Task M() { await Task.CompletedTask; " + code + " } }", ProjectKind.Server);
+        IReadOnlyList<Diagnostic> diagnostics = [];
+        var thread = new Thread(() => { Driver().RunGeneratorsAndUpdateCompilation(compilation, out _, out var found); diagnostics = found; }, 384 * 1024);
+        thread.Start();
+        thread.Join();
+        Assert.Contains(diagnostics, d => d.Severity == DiagnosticSeverity.Error && (d.GetMessage().Contains("never ends") || d.GetMessage().Contains("nested too deeply")));
+    }
+
     // What a project without a [ClientOnly] class records of its types, in characters.
     private static int Recorded(string code, bool compiles = true)
     {

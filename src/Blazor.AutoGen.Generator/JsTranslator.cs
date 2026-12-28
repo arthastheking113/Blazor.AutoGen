@@ -1963,6 +1963,7 @@ namespace Blazor.AutoGen.Generator
             // is. owner: the object whose constructor takes the value, which .NET's message names for a simple one.
             string? Read(ITypeSymbol type, INamedTypeSymbol? owner = null, string? called = null, IPropertySymbol? of = null) // (called: the name .NET's message gives it)
             {
+                System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack(); // (see TooDeep)
                 if (Converting(type, of, node, false, owner) is { } converted) return converted;
                 var names = of is not null && StringEnum(of) is not null;
                 names |= Underlying(type) is INamedTypeSymbol named && StringEnumType(named);
@@ -2016,7 +2017,7 @@ namespace Blazor.AutoGen.Generator
                 if (Polymorphic(t) is { } family && (family.Known.Any(k => k.Discriminator is not null) || t is not { IsAbstract: false }))
                 {
                     if (types.TryGetValue(t!, out var made)) return done.Contains(made) ? made : "(($v, $p) => " + made + "($v, $p))";
-                    if (types.Count > MaxTypes) return Error(node, TooManyTypes(root));
+                    if (types.Count > MaxTypes || Endless(t!)) return Error(node, TooManyTypes(root));
                     var poly = types[t!] = "$s" + types.Count;
                     string Plain(INamedTypeSymbol of) => IsDto(of) && of.TypeKind != TypeKind.Interface ? "(($v, $p) => " + ObjectOf(of) + "($v, $p))" : Error(node, $"'{of.Name}' can't be read in the browser: it isn't a class of data");
                     var kinds = family.Known.Where(k => k.Discriminator is not null).Select(k => "[" + k.Discriminator + ", " + Plain(k.Type) + "]").ToList();
@@ -2055,7 +2056,7 @@ namespace Blazor.AutoGen.Generator
                 // Written: by name. Being written (a type inside itself): through a function, as the name isn't defined yet.
                 if (objects.TryGetValue(dto, out var known)) return done.Contains(known) ? known : "(($v, $p) => " + known + "($v, $p))";
                 // (Rc<T> with an Rc<Rc<T>> property never ends.)
-                if (objects.Count > MaxTypes) return Error(node, TooManyTypes(root));
+                if (objects.Count > MaxTypes || Endless(dto)) return Error(node, TooManyTypes(root));
                 var fn = "$o" + objects.Count;
                 objects[dto] = fn;
                 definitions.Add("const " + fn + " = " + ObjectShape(dto) + ";");
@@ -2125,7 +2126,16 @@ namespace Blazor.AutoGen.Generator
 
         private const int MaxTypes = 200;
 
-        private static string TooManyTypes(ITypeSymbol root) => $"'{root.ToDisplayString()}' holds more than {MaxTypes} types: a generic one that holds itself with another type argument never ends";
+        // Rc<Rc<Rc<...>>>: 50 types in one name. Long before MaxTypes, as only to write such a name takes stack for each,
+        // and an overflow there ends the compiler. (Counted, not measured in depth: with (T, T) they double.)
+        private static bool Endless(ITypeSymbol type)
+        {
+            var left = 50;
+            bool Over(ITypeSymbol t) => --left < 0 || (t is IArrayTypeSymbol a ? Over(a.ElementType) : t is INamedTypeSymbol n && n.TypeArguments.Any(Over));
+            return Over(type);
+        }
+
+        private static string TooManyTypes(ITypeSymbol root) => $"'{root.ToDisplayString()}' holds more than {MaxTypes} types, or one with more than 50 in its name: a generic one that holds itself with another type argument never ends";
 
         // A non-public [JsonConstructor] of a type compiled elsewhere, as its project recorded it (".json": the
         // constructor's key, then each parameter's name and default, see ClientOnly.ReadDefault); null when none was.
@@ -2284,6 +2294,7 @@ namespace Blazor.AutoGen.Generator
 
             string? Write(ITypeSymbol type, IPropertySymbol? of = null)
             {
+                System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack(); // (see TooDeep)
                 if (Converting(type, of, node, true) is { } converted) return converted;
                 var names = of is not null && StringEnum(of) is not null;
                 var t = Underlying(type);
@@ -2302,7 +2313,7 @@ namespace Blazor.AutoGen.Generator
                 if (Polymorphic(t) is { } family)
                 {
                     if (types.TryGetValue(t, out var made)) return "(($x) => " + made + "($x))";
-                    if (types.Count > MaxTypes) { Error(node, TooManyTypes(root)); return null; }
+                    if (types.Count > MaxTypes || Endless(t!)) { Error(node, TooManyTypes(root)); return null; }
                     var poly = types[t] = "$w" + types.Count;
                     string Plain(INamedTypeSymbol of) => IsDto(of) && of.TypeKind != TypeKind.Interface ? "(($x) => " + ObjectOf(of) + "($x))" : Error(node, $"'{of.Name}' can't be sent from the browser: it isn't a class of data");
                     string? Entry(INamedTypeSymbol of) => family.Known.FirstOrDefault(k => SymbolEqualityComparer.Default.Equals(k.Type, of)) is { Type: not null } k ? Plain(of) + (k.Discriminator is { } d ? ", " + d : "")
@@ -2382,7 +2393,7 @@ namespace Blazor.AutoGen.Generator
             string ObjectOf(INamedTypeSymbol dto)
             {
                 if (objects.TryGetValue(dto, out var known)) return known;
-                if (objects.Count > MaxTypes) return Error(node, TooManyTypes(root));
+                if (objects.Count > MaxTypes || Endless(dto)) return Error(node, TooManyTypes(root));
                 var fn = "$x" + objects.Count;
                 objects[dto] = fn;
                 WarnUnknown(dto, node);
