@@ -362,9 +362,17 @@ project. Two projects that both generate `AddRemoteClients` would then give call
   and `dotnet watch` the projects with their source. The translator uses their metadata and records in both cases
   (`Source`), never the source, which belongs to another compilation. The tests run every two-project case both ways.
 - **The helpers.** A nested `public static class Js` in the user's class returns, per public or
-  internal method, `(globalThis.BlazorAutoGen??{$run:...}).$run("Ns.Class","M",...)` with the arguments as JavaScript literals
+  internal method, `(globalThis.BlazorAutoGen??{$run:...}).$run("Ns.Class","M",...,"$v1f0c9a3e")` with the arguments as JavaScript literals
   (`JsLiteral` in the runtime library: escaped so the text is safe in an attribute or a script,
   invariant culture), `this` for an `Element` parameter and `event` for an `Event` one.
+- **An update under an open tab.** An enhanced navigation brings the new version's HTML, but a browser runs no script again, so new markup met
+  the old script: a new method was missing, and one whose parameters had changed ran with the wrong ones. Now `$load` compares the page's
+  script tag with what is loaded at each `enhancedload` and loads the new script next to the old. Replacing the old one would only move the
+  problem: WebAssembly components in the tab are still the old app and write old calls. So each bundle has a `$B` of its own, whose classes call
+  only each other, and a call ends with its class's version (a hash of its name and script, `ClientOnly.Tag`), by which `$run` finds the class in
+  `$G.$at`. The version is the last argument, not part of the class's name, so that a 1.3.1 script or library still works with it: the
+  one ignores an argument too many, the other's calls have none and run the newest. A full reload was the other way, but would lose
+  the result of an enhanced form post and the state of interactive components. It costs 1 KB in the script (0.45 KB after Brotli).
 - **Errors.** Attributes enter through `$run`, never a method directly: it reports an error, or a
   failed promise, to `BlazorAutoGen.onError` when the app sets one and to `console.error`
   otherwise, so nothing is left uncaught. Calls between `[ClientOnly]` methods use `$B[...]`
@@ -712,7 +720,7 @@ What changed for 0.1.0-preview.4:
     cultures, and projects that don't use the feature.
   - A data type's properties that aren't public are on the JavaScript object under symbols (`Symbol.for("Ns.Type.Name")`):
     copies keep them, a base's private `V` isn't a derived type's, and `JSON.stringify` and libraries don't see them.
-- **Tests:** 3,148 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
+- **Tests:** 3,154 automated tests (144 ported from the dotnet repos), all passing on .NET 8, 9 and 10; the suite was run repeatedly to check for flakiness. NativeAOT: `tests/AotSmoke` is published and run in CI with reflection off.
   See [testing-and-benchmarks.md](testing-and-benchmarks.md).
 - **Build:** Release build of all 8 projects with warnings as errors: 0 warnings, 0 errors. A clean
   build takes about 30 s, mostly the WebAssembly sample.

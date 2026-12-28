@@ -276,7 +276,7 @@
 <header class="hero" id="top">
   <div class="wrap">
     <div>
-      <div class="badge"><b>v1.3.1</b> C# source generator for Blazor</div>
+      <div class="badge"><b>v1.3.2</b> C# source generator for Blazor</div>
       <h1>Write Blazor <span class="hl">Interactive Auto</span> services once.</h1>
       <p class="lead">You write an interface and one server implementation. The generator writes the WebAssembly <code>HttpClient</code> proxy, the API endpoints and the DI registrations, at compile time.</p>
       <div class="shields">
@@ -297,7 +297,7 @@
       <div class="meta">
         <span><svg class="i"><use href="#i-check"/></svg>MIT licensed</span>
         <span><svg class="i"><use href="#i-check"/></svg>.NET 8, 9 and 10</span>
-        <span><svg class="i"><use href="#i-check"/></svg>3,148 tests</span>
+        <span><svg class="i"><use href="#i-check"/></svg>3,154 tests</span>
         <span><svg class="i"><use href="#i-check"/></svg>MAUI Hybrid</span>
       </div>
     </div>
@@ -434,7 +434,7 @@
 <pre class="pane" id="p1" role="tabpanel"><span class="c">&lt;!-- Server.csproj and Client.csproj.
      Source generators don't flow through project references,
      so each project gets its own reference. --&gt;</span>
-&lt;<span class="t">PackageReference</span> <span class="a">Include</span>=<span class="s">"Blazor.AutoGen"</span> <span class="a">Version</span>=<span class="s">"1.3.1"</span> /&gt;</pre>
+&lt;<span class="t">PackageReference</span> <span class="a">Include</span>=<span class="s">"Blazor.AutoGen"</span> <span class="a">Version</span>=<span class="s">"1.3.2"</span> /&gt;</pre>
 <pre class="pane" id="p2" role="tabpanel" hidden><span class="c">// MyApp.Client/IWeatherService.cs</span>
 <span class="k">using</span> Blazor.AutoGen;
 <span class="k">using</span> Microsoft.AspNetCore.Authorization;
@@ -479,7 +479,7 @@ app.<span class="m">MapRemoteServices</span>();                <span class="c">/
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>Does what .NET does: integer overflow, rounding, sorting, number formats by language, JSON as System.Text.Json reads it</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>Calls your <code>[Remote]</code> interfaces: <code>await orders.GetAsync(id)</code> becomes a <code>fetch</code> to the same endpoint, with the same request, errors and types</li>
         <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>What can't run in a browser, such as reading a file, is a build error with the reason</li>
-        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>One cached script that carries only what your methods use: under 1 KB for a menu toggle</li>
+        <li><svg class="i" viewBox="0 0 24 24"><use href="#i-check"/></svg>One cached script that carries only what your methods use: under 1 KB, compressed, for a menu toggle. After an update, open tabs get the new one by themselves</li>
       </ul>
       <a class="btn" href="https://github.com/arthastheking113/Blazor.AutoGen#client-only-methods-clientonly-opt-in">How to use it <svg class="i"><use href="#i-arrow"/></svg></a>
     </div>
@@ -655,7 +655,7 @@ $B[<span class="s">"Ui"</span>] = {
       <div class="stat"><div class="v"><em>1–3</em>%</div><div class="l">time overhead vs. a hand-written HttpClient call and endpoint</div></div>
       <div class="stat"><div class="v"><em>+0.31</em>%</div><div class="l">WebAssembly download (Brotli) vs. the leanest hand-written clients; smaller than typical ones past ~105 methods</div></div>
       <div class="stat"><div class="v"><em>0.2</em> ms</div><div class="l">per IDE keystroke with 10 remote interfaces</div></div>
-      <div class="stat"><div class="v"><em>3,148</em></div><div class="l">tests across auth, JSON, HTTP methods, streaming, concurrency and routing, on .NET 8, 9 and 10</div></div>
+      <div class="stat"><div class="v"><em>3,154</em></div><div class="l">tests across auth, JSON, HTTP methods, streaming, concurrency and routing, on .NET 8, 9 and 10</div></div>
     </div>
     <div class="card bench reveal" id="bench">
       <h3>Mean time per call (µs), lower is better</h3>

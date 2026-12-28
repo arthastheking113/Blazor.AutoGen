@@ -63,7 +63,7 @@ namespace Blazor.AutoGen.Generator
                     if (made.Script is not null) break;
                 }
                 if (stranger is null) continue;
-                if (made?.Script is { } better) { scripts.Add(new ClientScriptModel(script.Name, better)); continue; }
+                if (made?.Script is { } better) { scripts.Add(new ClientScriptModel(script.Name, better, Tag: Tag(script.Name, script.Script))); continue; }
                 var why = made?.Diagnostics.FirstOrDefault(d => d.Id == Diagnostics.NotTranslatable.Id);
                 var here = compilation.Assembly.GetTypeByMetadataName(JsTranslator.MetadataName(stranger));
                 problems.Add(new DiagnosticInfo(Diagnostics.NotTranslatable.Id, here is null ? null : LocationInfo.From(here), new EquatableArray<string>(new[]
@@ -260,6 +260,7 @@ namespace Blazor.AutoGen.Generator
                 sb.Append(indent).Append("    /// <c>onclick=\"@(").Append(m.Name).Append(".Js.Method(...))\"</c>. Runs without the server; needs the script from MapRemoteServices() on the page.</summary>\n");
                 sb.Append(indent).Append("    [global::System.CodeDom.Compiler.GeneratedCode(\"Blazor.AutoGen\", null)]\n");
                 sb.Append(indent).Append("    public static class Js\n").Append(indent).Append("    {\n");
+                var tag = SymbolDisplay.FormatLiteral("," + JsTranslator.Str(Tag(m.ScriptName, m.Script ?? "")) + ")", quote: true);
                 foreach (var h in m.Helpers)
                 {
                     var parameters = string.Join(", ", h.Parameters.Where(p => p.Special is null)
@@ -267,8 +268,8 @@ namespace Blazor.AutoGen.Generator
                     var call = SymbolDisplay.FormatLiteral(Entry(m.ScriptName, h.Script), quote: true);
                     var args = h.Parameters.Select(p => p.Special is not null ? SymbolDisplay.FormatLiteral(p.Special, quote: true) : p.Encoder!.Replace("{v}", p.Name)).ToList();
                     var body = args.Count == 0
-                        ? SymbolDisplay.FormatLiteral(Entry(m.ScriptName, h.Script) + ")", quote: true)
-                        : call + " + \",\" + " + string.Join(" + \",\" + ", args) + " + \")\"";
+                        ? call + " + " + tag
+                        : call + " + \",\" + " + string.Join(" + \",\" + ", args) + " + " + tag;
                     // An internal method's helper is internal: its parameter types may be.
                     sb.Append(indent).Append(h.Internal ? "        internal static string " : "        public static string ").Append(Identifier(h.Name)).Append('(').Append(parameters).Append(") => ").Append(body).Append(";\n");
                 }
@@ -451,9 +452,13 @@ namespace Blazor.AutoGen.Generator
         {
             var code = new StringBuilder(EntryRuntime);
             foreach (var s in scripts) code.Append(s.Script);
-            var sb = new StringBuilder("\"use strict\";\n(($B) => {\n");
+            // $B is this script's own: a page may load a newer one next to it (see EntryRuntime), whose classes only call each other.
+            code.Append("Object.assign($G, $B);\n$G.$at = { ...$G.$at");
+            foreach (var s in scripts) code.Append(", ").Append(JsTranslator.Str(s.Tag ?? Tag(s.Name, s.Script))).Append(": $B[").Append(JsTranslator.Str(s.Name)).Append(']');
+            code.Append(" };\n");
+            var sb = new StringBuilder("\"use strict\";\n(($G, $B) => {\n");
             foreach (var helper in HelpersFor(code.ToString())) sb.Append(BigNumber.Replace(helper, "$1n").Replace("new Error(", "Error("));
-            return JsMinifier.Shorten(JsMinifier.Minify(sb.Append(code).Append("})(globalThis.BlazorAutoGen ??= {});\n").ToString()), HelperByName.Keys.Append("$report"));
+            return JsMinifier.Shorten(JsMinifier.Minify(sb.Append(code).Append("})(globalThis.BlazorAutoGen ??= {}, {});\n").ToString()), HelperByName.Keys.Append("$report"));
         }
 
         private static readonly System.Text.RegularExpressions.Regex BigNumber = new(@"(?<![\w$.])BigInt\(([0-9]+)\)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
@@ -602,19 +607,43 @@ namespace Blazor.AutoGen.Generator
         // Where HTML attributes call in. A method that throws, or whose promise fails, goes to BlazorAutoGen.onError(error,
         // "Ns.Class.Method") when the app sets one, and to console.error otherwise: never an uncaught error or an unhandled
         // rejection. Calls between [ClientOnly] methods don't come through here, so their try/catch works as in .NET.
+        // A tab left open while the app is updated: an enhanced navigation brings the new page, but the browser runs no script
+        // again. So the new script is loaded then, next to the old one ($G is the page's, $B each script's own), and a call
+        // finds the version of the class it was made for by the tag it ends with ($G.$at): the new page's calls the new one,
+        // and those of WebAssembly components, which run the old app until the page is reloaded, the old one.
         private const string EntryRuntime =
             "const $report = (e, c, m) => {\n" +
-            "  const h = $B.onError;\n" +
+            "  const h = $G.onError;\n" +
             "  const log = x => { if (x) console.error(x); console.error(\"[ClientOnly] \" + c + \".\" + m + \" failed:\", e); };\n" +
             "  if (typeof h !== \"function\") return log();\n" +
             "  try { h(e, c + \".\" + m)?.then?.(undefined, log); } catch (x) { log(x); }\n" +
             "};\n" +
-            "$B.$run = (c, m, ...a) => {\n" +
-            "  const f = $B[c]?.[m];\n" +
+            "$G.$run = (c, m, ...a) => {\n" +
+            "  const z = a[a.length - 1], v = typeof z === \"string\" && /^\\$v[0-9a-f]{8}$/.test(z) && z, w = v && !$G.$at[v] && $G.$load(v);\n" +
+            "  if (w) return w.then(() => $G.$run(c, m, ...a));\n" +
+            "  if (v) a.pop();\n" +
+            "  const f = ($G.$at[v] ?? $G[c])?.[m];\n" +
             "  if (typeof f !== \"function\") { $report(new Error(c + \".\" + m + \" isn't in the loaded script: reload the page, or check that the server project references the project that declares \" + c + \".\"), c, m); return; }\n" +
             "  try { const r = f(...a); return r != null && typeof r.then === \"function\" ? r.then(undefined, e => $report(e, c, m)) : r; }\n" +
             "  catch (e) { $report(e, c, m); }\n" +
-            "};\n";
+            "};\n" +
+            // Loads the page's script tag's script when it isn't the last one loaded; for v, a version nothing loaded has, once.
+            // (u: the last one's address, w: the load under way, o: the versions asked for. The page's first script's stays.)
+            "$G.$load ??= (d => {\n" +
+            "  let t = d?.currentScript, u = t?.src, k = t?.nonce ?? \"\", w, o = {};\n" +
+            "  const l = v => {\n" +
+            "    if (w) return v ? w : w.then(() => l());\n" +
+            "    const s = d?.querySelector('script[src*=\"_blazor-autogen/client.js\"]')?.src;\n" +
+            "    if (!s || (v ? o[v] : s === u)) return;\n" +
+            "    if (v) o[v] = 1; else o = {};\n" +
+            "    return w = new Promise(r => {\n" +
+            "      const n = d.createElement(\"script\");\n" +
+            "      n.onload = n.onerror = () => r(n.remove()); n.nonce = k; n.src = s; d.head.append(n);\n" +
+            "    }).catch(() => { }).then(() => { w = 0; u = s; });\n" +
+            "  };\n" +
+            "  globalThis.Blazor?.addEventListener?.(\"enhancedload\", () => l());\n" +
+            "  return l;\n" +
+            "})(globalThis.document);\n";
 
         // What the translated code calls where an operator alone can't do what .NET does: integer division and remainder
         // (which throw on zero and on int.MinValue / -1), string arguments that .NET refuses when null or empty, and
@@ -1474,6 +1503,12 @@ namespace Blazor.AutoGen.Generator
             };
 
             """;
+
+        /// <summary>
+        /// A class's version, the last argument of the calls its Js helpers write. Last, and not in the class's name: a script
+        /// of 1.3.1 or before, still running in an open tab, ignores it, and a library built with one has calls without it.
+        /// </summary>
+        public static string Tag(string name, string script) => "$v" + Version(name + "\n" + script).Substring(0, 8);
 
         /// <summary>A short, stable hash of the bundle (FNV-1a, 64 bits), for its URL and ETag.</summary>
         public static string Version(string bundle)

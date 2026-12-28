@@ -2321,6 +2321,96 @@ public sealed class ClientOnlyTests
         Assert.Contains("TestClient.Ui.Gone isn't in the loaded script", js.Evaluate("logged[2]").AsString());
     }
 
+    // ---- An app updated while a tab is open ----
+
+    // The two versions of a class, and the call their Js helper writes for Show (its arguments' order changed).
+    private static (string Bundle, string Call) Version(string parameters, string text, string arguments)
+    {
+        var compilation = Compile(Usings + "[ClientOnly] public static partial class Ui { static int n; public static void Show(" + parameters + ") => Dom.GetById(id)!.TextContent = \"" + text + " \" + text + ++n; }", ProjectKind.Server);
+        Driver().RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
+        var tag = System.Text.RegularExpressions.Regex.Match(Generated(output), @"\$v[0-9a-f]{8}").Value;
+        Assert.NotEmpty(tag);
+        return (Bundle(output), $"BlazorAutoGen.$run('Ui', 'Show', {arguments}, '{tag}')");
+    }
+
+    // A page whose script tag says page.src, and a server that answers with served[src]; Blazor raises enhancedload.
+    private static Engine Page(string first, params (string Src, string Script)[] served)
+    {
+        var js = new Engine();
+        js.Execute(FakeBrowser);
+        js.SetValue("run", new Action<string>(script => js.Execute(script)));
+        js.SetValue("answers", served.ToDictionary(x => x.Src, x => x.Script));
+        js.Execute("""
+            globalThis.requests = []; globalThis.nonces = []; globalThis.page = { src: 'js?v=1' }; globalThis.events = {};
+            globalThis.Blazor = { addEventListener: (name, f) => { (events[name] ??= []).push(f); } };
+            document.querySelector = () => page;
+            document.createElement = () => ({ remove() { } });
+            document.head = { append(n) { requests.push(n.src); nonces.push(n.nonce); Promise.resolve().then(() => {
+              const script = answers[n.src];
+              if (!script) return n.onerror();
+              document.currentScript = n; run(script); document.currentScript = null; n.onload();
+            }); } };
+            document.currentScript = { src: 'js?v=1', nonce: 'abc' };
+            add('out');
+            """);
+        js.Execute(first);
+        js.Execute("document.currentScript = null;");
+        return js;
+    }
+
+    private static string Out(Engine js, string call)
+    {
+        Call(js, call);
+        return js.Evaluate("elements.out.textContent").AsString();
+    }
+
+    [Fact]
+    public void After_an_update_an_open_tab_runs_the_version_each_call_was_made_for()
+    {
+        var old = Version("string text, string id", "old", "'a', 'out'");
+        var now = Version("string id, string text", "new", "'out', 'a'");
+        var js = Page(old.Bundle, ("js?v=2", now.Bundle));
+        Assert.Equal("old a1", Out(js, old.Call));
+
+        // An enhanced navigation within the version loads nothing.
+        js.Execute("events.enhancedload.forEach(f => f());");
+        Assert.Equal(0, js.Evaluate("requests.length").AsNumber());
+
+        // One that brings the new version's page loads its script, once, with the page's nonce.
+        js.Execute("BlazorAutoGen.onError = () => { }; page.src = 'js?v=2'; events.enhancedload.forEach(f => f()); events.enhancedload.forEach(f => f());");
+        Assert.Equal("new a1", Out(js, now.Call));
+        Assert.Equal("js?v=2", js.Evaluate("requests.join()").AsString());
+        Assert.Equal(1, js.Evaluate("events.enhancedload.length").AsNumber()); // (the new script doesn't listen again)
+        Assert.Equal("abc", js.Evaluate("nonces.join()").AsString());
+        Assert.Equal("function", js.Evaluate("typeof BlazorAutoGen.onError").AsString());
+
+        // WebAssembly components in the tab run the old app until the page is reloaded: their calls run the old class.
+        Assert.Equal("old a2", Out(js, old.Call));
+        Assert.Equal("new a2", Out(js, now.Call));
+        // A call without a version (by hand, or from a library built with 1.3.1) runs the newest.
+        Assert.Equal("new a3", Out(js, "BlazorAutoGen.$run('Ui', 'Show', 'out', 'a')"));
+        Assert.Equal(1, js.Evaluate("requests.length").AsNumber());
+        Assert.Equal(0, js.Evaluate("logged.length").AsNumber());
+    }
+
+    [Fact]
+    public void A_call_the_loaded_script_is_too_old_for_asks_the_server_once()
+    {
+        var old = Version("string text, string id", "old", "'a', 'out'");
+        var now = Version("string id, string text", "new", "'out', 'a'");
+        // Two servers during a deploy: the new one made the page, the old one answered for its script.
+        var js = Page(old.Bundle, ("js?v=1", now.Bundle));
+        Assert.Equal("new a1", Out(js, now.Call));
+        Assert.Equal("new a2", Out(js, now.Call));
+        Assert.Equal(1, js.Evaluate("requests.length").AsNumber());
+
+        // A server that can't be reached, or has no such version: the method runs from what is loaded, and it isn't asked at each click.
+        var offline = Page(now.Bundle);
+        Assert.Equal("new a1", Out(offline, "BlazorAutoGen.$run('Ui', 'Show', 'out', 'a', '$v00000000')"));
+        Assert.Equal("new a2", Out(offline, "BlazorAutoGen.$run('Ui', 'Show', 'out', 'a', '$v00000000')"));
+        Assert.Equal(1, offline.Evaluate("requests.length").AsNumber());
+    }
+
     [Fact]
     public void The_app_can_handle_errors_itself_with_onError()
     {

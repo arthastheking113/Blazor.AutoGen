@@ -13,7 +13,7 @@ and the DI registrations.
 **Docs:**
 * [How it works and why](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/design.md): architecture, generated code, design decisions,
   findings.
-* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 3,148 tests cover, and the
+* [Testing and benchmarks](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/testing-and-benchmarks.md): what the 3,154 tests cover, and the
   performance numbers.
 * [Publishing to NuGet](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/docs/publishing.md): for maintainers.
 * [Changelog](https://github.com/arthastheking113/Blazor.AutoGen/blob/main/CHANGELOG.md).
@@ -186,7 +186,7 @@ dotnet add package Blazor.AutoGen
 or in the `.csproj`:
 
 ```xml
-<PackageReference Include="Blazor.AutoGen" Version="1.3.1" />
+<PackageReference Include="Blazor.AutoGen" Version="1.3.2" />
 ```
 
 The package was called `InteractiveAutoCodeGen` up to 0.1.0-preview.1. If you used that one,
@@ -1826,7 +1826,7 @@ combined delegates, setters that run code, your own `Equals` and `GetHashCode` i
 classes that enumerate themselves, `[a, .. b]` for one with an `Add`, list patterns on one with a `Count` and an indexer, and static members of interfaces work as in .NET (one that is an `IReadOnlyList<T>`, an `ICollection<T>` or the like of its own is passed as an `IEnumerable<T>`).
 
 **Static state** works, in the `[ClientOnly]` class and in your data types: fields, properties, static constructors, made in the order .NET makes them.
-It is the page's own: it starts anew when the page is loaded (an enhanced navigation doesn't load it: statics, timers and listeners go on), and the server's (or WebAssembly's) static fields of the same name are others, with their own
+It is the page's own: it starts anew when the page is loaded (an enhanced navigation doesn't load it: statics, timers and listeners go on, until the app is updated), and the server's (or WebAssembly's) static fields of the same name are others, with their own
 values. So code that only .NET runs can't hand something to a client-only method through one, and a field that nothing in the
 browser sets is a build error. Only what your methods read is made: a field that nothing reads is left out when its initializer can't run in the browser, and doesn't throw where .NET's would.
 Classes, records, structs and enums nested in the class work too. A method of .NET's can be passed as it is where
@@ -1903,8 +1903,8 @@ time, in four steps:
    its JSON names; constants and enum members are written as their values. Anything else is BAG032.
 2. **Helpers.** The generated `Ui.Js` class has one method per public method, which returns the
    call as text with the arguments written as JavaScript literals:
-   `BlazorAutoGen.$run("Ns.Ui","ToggleMenu","menu")`, plus a guard that says what to add when the
-   script isn't on the page. `Element` and `Event` parameters aren't on the helper: the attribute
+   `BlazorAutoGen.$run("Ns.Ui","ToggleMenu","menu","$v1f0c9a3e")`, plus a guard that says what to add when the
+   script isn't on the page. The last argument is the class's version (see "When you update the app"). `Element` and `Event` parameters aren't on the helper: the attribute
    passes `this` (the element) and `event`.
 3. **Carry the script to the server.** A generator can only add C#, and the class usually lives in
    the `.Client` project while the server serves the page, so each script is stored in the compiled
@@ -1934,7 +1934,24 @@ a handler after the script tag; it gets the error and the method's name:
 Calls between `[ClientOnly]` methods don't go through it, so a `try`/`catch` in your C# catches
 what the methods it calls throw, as in .NET. If the script tag is missing, a click logs what to
 add instead of throwing `BlazorAutoGen is not defined`; if the loaded script doesn't have the
-method (an old cached copy), `$run` says so.
+method, `$run` says so.
+
+**When you update the app**, browsers get the new script by themselves; there is nothing to clear or to configure.
+
+- The script's address has a hash of its content. A changed script has a new address, so a cached copy of the old one is never
+  used for a new page. Any other address (an old page's, or none) is checked with the server each time.
+- **A tab that is open during the update** goes on with its page and script, which belong together. When an enhanced
+  navigation then brings a page of the new version, its script is loaded too, next to the old one. Each call says which version of its class it
+  was made for, so the new page runs the new code, and WebAssembly components in that tab, which are the old app until the page is
+  reloaded, still run the old. Static state in the new script starts anew, as when a page is loaded; timers and listeners the old
+  one started go on with the old code, and only its code can remove them.
+- **Several servers updated one after the other** can answer with a page of one version and a script of the other. A click whose version isn't
+  loaded then asks once more for the script. If no server that answers has it, the method runs from the script that is loaded, so while
+  both versions are up, a method whose parameters changed can get the old order: keep a visitor on one server (sticky sessions), or give the changed method a new name.
+- A CDN in front of the app must take the query string (`?v=...`) as part of the address, as they do unless told otherwise.
+
+This needs the tag in the page's `App.razor` to be `@BlazorAutoGenScripts.Src`, after `blazor.web.js`, not an address written by hand. A tab
+opened before the update to the first version with this still has to be reloaded once.
 
 **Size.** The served script is minified: whitespace and comments go (inside a template literal's
 `${...}` too), a number loses parentheses it doesn't need, strings, templates' text and regular expressions stay as
@@ -1946,9 +1963,9 @@ use, plus the ones those need, and of a helper's class only the members used: an
 
 | Script | Minified | gzip | Brotli |
 |---|---|---|---|
-| One method that toggles a class | 715 bytes | 448 | 380 |
-| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 4,725 bytes | 2,302 | 2,049 |
-| Methods using nearly every helper of numbers and text (the tests' `Parity` class), casing included | 27,607 bytes | 9,533 | 8,646 |
+| One method that toggles a class | 1,713 bytes | 989 | 846 |
+| The sample's seven methods (numbers in text, `int.Parse`, `Window.Delay`, `Http.GetJson<int>`) | 5,730 bytes | 2,809 | 2,474 |
+| Methods using nearly every helper of numbers and text (the tests' `Parity` class), casing included | 28,430 bytes | 9,909 | 8,990 |
 
 What's left is mostly the methods'
 own code and .NET's exception messages, which the script needs to throw as .NET does. The script is downloaded once
