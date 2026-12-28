@@ -1961,13 +1961,13 @@ public sealed partial class ClientOnlySameTests
         var a = new System.Threading.CancellationTokenSource(); var b = new System.Threading.CancellationTokenSource(); using var c = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(a.Token, b.Token); c.Token.Register(() => L("hit")); b.Cancel(); L("" + c.IsCancellationRequested + a.IsCancellationRequested); var d = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(a.Token); d.Dispose(); a.Cancel(); L("" + d.IsCancellationRequested); var z = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(a.Token, b.Token, default); L("" + z.IsCancellationRequested);
         """)]
     [InlineData("run", """
-        L("a"); var t = Task.Run(() => { L("in"); return 5; }); L("b"); L("" + await t); await Task.Run(async () => { await Task.Delay(1); L("x"); }); L("" + await Task.Run(async () => { await Task.Yield(); return "s"; })); try { await Task.Run(() => { throw new InvalidOperationException("no"); }); } catch (Exception e) { L(e.Message); } var c = new System.Threading.CancellationToken(true); try { await Task.Run(() => L("never"), c); } catch (Exception e) { L(e.GetType().Name + e.Message); };
+        L("a"); var ran = ""; var t = Task.Run(() => { ran = "in"; return 5; }); L("b"); L("" + await t + ran); await Task.Run(async () => { await Task.Delay(1); L("x"); }); L("" + await Task.Run(async () => { await Task.Yield(); return "s"; })); try { await Task.Run(() => { throw new InvalidOperationException("no"); }); } catch (Exception e) { L(e.Message); } var c = new System.Threading.CancellationToken(true); try { await Task.Run(() => L("never"), c); } catch (Exception e) { L(e.GetType().Name + e.Message); };
         """)]
     [InlineData("wait", """
         try { await Task.Delay(300).WaitAsync(TimeSpan.FromMilliseconds(5)); } catch (TimeoutException e) { L(e.Message); } await Task.Delay(1).WaitAsync(TimeSpan.FromSeconds(5)); async Task<int> F() { await Task.Delay(1); return 4; } L("" + await F().WaitAsync(TimeSpan.FromSeconds(5))); using var c = new System.Threading.CancellationTokenSource(5); try { await Task.Delay(300).WaitAsync(c.Token); } catch (Exception e) { L(e.GetType().Name + e.Message); };
         """)]
     [InlineData("par", """
-        var n = 0; await Parallel.ForEachAsync(new[] { 1, 2, 3 }, async (x, c) => { await Task.Yield(); n += x; }); L("" + n);
+        var n = 0; await Parallel.ForEachAsync(new[] { 1, 2, 3 }, async (x, c) => { await Task.Yield(); System.Threading.Interlocked.Add(ref n, x); }); L("" + n);
         """)]
     public void Waiting_together_run_as_in_dotnet(string name, string body) => SameElsewhere(name, Waiting_togetherTypes, body);
 
