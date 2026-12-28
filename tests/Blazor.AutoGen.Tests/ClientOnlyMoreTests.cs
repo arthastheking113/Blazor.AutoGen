@@ -39,6 +39,26 @@ public sealed class ClientOnlyMoreTests
         Assert.Equal(expected, Call(js, "BlazorAutoGen['Old'].Dates()").AsString());
     }
 
+    // As .NET does where the zone has this offset: DateTimeOffset.MinValue.ToLocalTime() is midnight there, not an hour of the year 0.
+    [Theory]
+    [InlineData("360", "0001-01-01T00:00:00-06:00 False|0001-01-01T00:00:00-06:00|2026-07-01T06:00:00-06:00 True|9999-12-31T17:59:59-06:00 True")]
+    [InlineData("-120", "0001-01-01T02:00:00+02:00 True|0001-01-01T05:00:00+02:00|2026-07-01T14:00:00+02:00 True|9999-12-31T23:59:59+02:00 False")]
+    public void An_empty_DateTimeOffsets_local_time_stays_in_range(string offset, string expected)
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Old
+            {
+                private static string T(DateTimeOffset d) => d.ToString("yyyy-MM-ddTHH:mm:sszzz", System.Globalization.CultureInfo.InvariantCulture);
+                private static string L(DateTimeOffset d) => T(d.ToLocalTime()) + " " + (d.ToLocalTime() == d);
+                public static string Ends() => string.Join("|", L(default), T(DateTimeOffset.MinValue.AddHours(3).ToLocalTime()),
+                    L(new DateTimeOffset(2026, 7, 1, 12, 0, 0, TimeSpan.Zero)), L(DateTimeOffset.MaxValue));
+            }
+            """);
+        js.Execute($"Date.prototype.getTimezoneOffset = () => {offset};");
+        Assert.Equal(expected, Call(js, "BlazorAutoGen['Old'].Ends()").AsString());
+    }
+
     private static (Engine Engine, Compilation Output) Run(string source) => ClientOnlyTests.Run("using System.Linq;\n" + source);
 
     private static void InCulture(string name, Action test)
