@@ -23,7 +23,8 @@ namespace Blazor.AutoGen.Generator
             // The time zone's offset, in minutes, at a UTC time in ticks; and of a local time: one that comes twice, or never, has the standard one
             // (a: made from a UTC time that has the daylight one, which .NET remembers too).
             const $utcMs = t => Number((t - $dtUnix) / $tk.ms);
-            const $zone = t => -new Date($utcMs(t)).getTimezoneOffset();
+            // Whole minutes, as .NET's: Firefox gives the seconds of the offsets of before standard time as a fraction (350.6).
+            const $zone = t => Math.trunc(-new Date($utcMs(t)).getTimezoneOffset());
             const $zoneOf = (l, dst) => { const at = o => l - BigInt(o) * $tk.m, a = $zone(l - $tk.d), b = $zone(l + $tk.d); if (a === b) return a; const x = $zone(at(a)) === a, y = $zone(at(b)) === b; return x !== y ? x ? a : b : x && dst ? Math.max(a, b) : Math.min(a, b); };
             const $clampT = t => t < 0 ? BigInt(0) : t > $dtMax ? $dtMax : t;
             const $toLocal = d => { if (d.k === 2) return d; const o = $zone(d.t), l = $clampT(d.t + BigInt(o) * $tk.m); return new $Dt(l, 2, o !== $zoneOf(l)); };

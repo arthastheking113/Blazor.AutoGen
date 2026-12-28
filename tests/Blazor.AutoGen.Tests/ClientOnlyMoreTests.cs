@@ -12,6 +12,33 @@ namespace Blazor.AutoGen.Tests;
 /// </summary>
 public sealed class ClientOnlyMoreTests
 {
+    // Firefox gives an offset of before standard time with its seconds, as a fraction of a minute (Chicago's -05:50:36 is 350.6);
+    // Chromium, WebKit and .NET drop them.
+    [Theory]
+    [InlineData("350.6", "1850-01-02T12:00:00-05:50|1850-01-02T17:50:00Z|1850-01-02T06:10:00-05:50|-350|1850-01-02T12:00:00-05:50|0001-01-01T00:00:00-05:50")]
+    [InlineData("-19.533333333333335", "1850-01-02T12:00:00+00:19|1850-01-02T11:41:00Z|1850-01-02T12:19:00+00:19|19|1850-01-02T12:00:00+00:19|0001-01-01T00:19:00+00:19")]
+    [InlineData("0.25", "1850-01-02T12:00:00+00:00|1850-01-02T12:00:00Z|1850-01-02T12:00:00+00:00|0|1850-01-02T12:00:00+00:00|0001-01-01T00:00:00+00:00")]
+    public void A_time_zones_offset_is_in_whole_minutes(string offset, string expected)
+    {
+        var (js, _) = Run("""
+            [ClientOnly]
+            public static partial class Old
+            {
+                private static string T(DateTime d) => d.ToString("yyyy-MM-ddTHH:mm:ssK", System.Globalization.CultureInfo.InvariantCulture);
+                public static string Dates()
+                {
+                    var local = new DateTime(1850, 1, 2, 12, 0, 0, DateTimeKind.Local);
+                    var utc = new DateTime(1850, 1, 2, 12, 0, 0, DateTimeKind.Utc);
+                    var parsed = DateTime.ParseExact(T(local), "yyyy-MM-ddTHH:mm:ssK", System.Globalization.CultureInfo.InvariantCulture);
+                    var empty = DateTime.SpecifyKind(default, DateTimeKind.Utc).ToLocalTime();
+                    return string.Join("|", T(local), T(local.ToUniversalTime()), T(utc.ToLocalTime()), new DateTimeOffset(local).Offset.TotalMinutes, T(parsed), T(empty));
+                }
+            }
+            """);
+        js.Execute($"Date.prototype.getTimezoneOffset = () => {offset};");
+        Assert.Equal(expected, Call(js, "BlazorAutoGen['Old'].Dates()").AsString());
+    }
+
     private static (Engine Engine, Compilation Output) Run(string source) => ClientOnlyTests.Run("using System.Linq;\n" + source);
 
     private static void InCulture(string name, Action test)
