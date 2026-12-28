@@ -195,6 +195,14 @@ public sealed partial class ClientOnlySameTests
     [InlineData("A6-zero", """
         var ds = new[] { 0m, 0.00m, 5m, -5m, 100m, 3m, 67449174.76m, 4294967295m, 4294967296m, 0.0000000000000001m, 1m / 3, -100m / 3, 0.0000000000000000000000000001m, 19.99m }; foreach (var a in ds) foreach (var b in ds) { M(() => "" + a * b); M(() => "" + a / b); M(() => "" + (double)(a * b)); } L("" + Math.Round(ds[0] * (ds[4] / ds[5]), 2));
         """)]
+    [InlineData("A8-ends", """
+        var inv = CultureInfo.InvariantCulture;
+        foreach (var x in new[] { DateTimeOffset.MinValue, DateTimeOffset.MaxValue, new DateTimeOffset(1, 1, 1, 0, 0, 0, TimeSpan.FromHours(-5)), new DateTimeOffset(9999, 12, 31, 23, 0, 0, TimeSpan.FromHours(9)), new DateTimeOffset(2026, 7, 1, 1, 2, 3, TimeSpan.FromMinutes(-210)) })
+        {
+            foreach (var h in new[] { -14.0, -5, -0.5, 0, 0.5, 5.75, 14 }) { var of = TimeSpan.FromHours(h); M(() => x.ToOffset(of).ToString("O", inv)); M(() => new DateTimeOffset(x.DateTime, of).ToString("O", inv)); M(() => x.AddHours(h).ToString("O", inv)); M(() => x.Add(of).UtcTicks + ""); M(() => x.AddDays(h).ToString("O", inv)); M(() => x.AddMonths((int)h).ToString("O", inv)); M(() => x.AddYears((int)h).ToString("O", inv)); }
+            M(() => x.ToUniversalTime().ToString("O", inv)); M(() => x.UtcDateTime.ToString("O", inv)); M(() => x.Date.ToString("O", inv)); M(() => x.TimeOfDay.ToString()); M(() => JsonSerializer.Serialize(x)); M(() => JsonSerializer.Deserialize<DateTimeOffset>(JsonSerializer.Serialize(x)) == x ? "same" : "other"); M(() => x.ToUnixTimeMilliseconds() + ""); M(() => x.GetHashCode() == x.ToUniversalTime().GetHashCode() ? "h" : "n");
+        }
+        """)]
     [InlineData("A7-range", """
         M(() => TimeOnly.FromTimeSpan(TimeSpan.FromHours(26)).ToString("HH:mm")); M(() => TimeOnly.FromTimeSpan(TimeSpan.FromHours(-1)).ToString("HH:mm")); M(() => new TimeOnly(-1L).ToString("HH:mm")); M(() => { var x = DateTimeOffset.FromUnixTimeSeconds(1700000000000); return "no"; }); M(() => { var x = DateTimeOffset.FromUnixTimeMilliseconds(long.MaxValue); return "no"; }); var of = new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero); M(() => { of.ToOffset(TimeSpan.FromHours(20)); return "no"; }); M(() => { of.ToOffset(TimeSpan.FromSeconds(20)); return "no"; }); M(() => { new DateTimeOffset(9999, 12, 31, 20, 0, 0, TimeSpan.FromHours(-2)).AddHours(3); return "no"; });
         """)]

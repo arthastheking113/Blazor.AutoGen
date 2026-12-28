@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows
   fail. That includes an empty date, `default(DateTime)`, as a local time. It's `-05:50` now, as in other browsers.
 - **Fixed: `ToLocalTime()` of an empty `DateTimeOffset`** in `[ClientOnly]` methods, in every browser: west of Greenwich, `default(DateTimeOffset)`
   gave `0001-01-01T-6:00:00`. It gives midnight, `0001-01-01T00:00:00-06:00`, as .NET does, and `DateTimeOffset.MaxValue` stops at the
-  year 9999's last moment east of it.
+  year 9999's last moment east of it. `ToOffset` past either end has .NET's message.
 
 Both fixes are in the generated script: update the package and rebuild.
 

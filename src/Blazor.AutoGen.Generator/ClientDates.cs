@@ -262,7 +262,7 @@ namespace Blazor.AutoGen.Generator
             };
             const $doClock = x => new $Dt(x.u + BigInt(x.o) * $tk.m, 0);
             const $doWith = (x, f) => { return $doAt(f($doClock(x)).t - BigInt(x.o) * $tk.m, x.o); };
-            const $doTo = (x, o) => { const m = $doMin(o), t = x.u + o; if (t < 0 || t > $dtMax) throw new Error("The UTC time represented when the offset is applied must be between year 0 and 10,000. (Parameter 'offset')"); return new $Do(x.u, m); };
+            const $doTo = (x, o) => { const m = $doMin(o), t = x.u + o; if (t < 0 || t > $dtMax) throw new Error("The added or subtracted value results in an un-representable DateTime. (Parameter 't')"); return new $Do(x.u, m); };
             // Its clock stops at the first and the last moment there are, as .NET's does.
             const $doLocal = x => { const o = $zone(x.u), m = BigInt(o) * $tk.m; return new $Do($clampT(x.u + m) - m, o); };
             const $unix = (n, unit) => { const a = -$dtUnix / $tk[unit], b = ($dtMax - $dtUnix) / $tk[unit]; if (n < a || n > b) throw new Error("Valid values are between " + a + " and " + b + ", inclusive. (Parameter '" + (unit === "s" ? "seconds" : "milliseconds") + "')\nActual value was " + n + "."); return new $Do($dtUnix + n * $tk[unit], 0); };
