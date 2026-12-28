@@ -121,7 +121,8 @@ namespace Blazor.AutoGen.Generator
     internal sealed record HelperParameter(string Name, string Type, string? Encoder, string? Special, string? Default);
 
     /// <summary>A [ClientOnly] class's script, by the class's full name.</summary>
-    internal sealed record ClientScriptModel(string Name, string Script, string? Kinds = null);
+    /// <param name="Tag">What its Js helpers' calls end with (see ClientOnly.Tag), where that isn't this script's own: one translated again.</param>
+    internal sealed record ClientScriptModel(string Name, string Script, string? Kinds = null, string? Tag = null);
 
     /// <summary>A data type's property initializer, as JavaScript, for its assembly to record (ClientDefaultAttribute).</summary>
     internal sealed record ClientDefaultModel(string Type, string Property, string Script);

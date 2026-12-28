@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a tab left open while the app is updated ran the old `[ClientOnly]` script with the new page.** After an enhanced navigation, a click
+  on a new method did nothing but log an error, and a method whose parameters had changed got the wrong ones, until the page was
+  reloaded. The new script is now loaded with the new page, and each call runs the version of the class it was made for, those of
+  WebAssembly components that are still the old app included. A page that got the other version's script during a rolling update asks for its own once more.
+  The script is 1 KB larger (0.45 KB after Brotli). Tabs that are open when you update from 1.3.1 or before still need one reload.
+- **Fixed: a generic type that holds a larger one of itself could end the compiler.** Reading or writing one as JSON in a `[ClientOnly]` method
+  (`class Rc<T> { public Rc<Rc<T>>? X { get; set; } }`) is a build error, but where the compiler's thread had little stack left, the build
+  crashed instead of showing it.
+
 ## [1.3.1] - 2026-12-27
 
 - **Fixed: local times of before standard time in Firefox**, in `[ClientOnly]` methods. Where the time zone's offset then had seconds

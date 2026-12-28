@@ -119,9 +119,9 @@ public sealed class ClientScriptSizeTests
     }
 
     [Theory]
-    [InlineData("toggle", 760, 440)]
-    [InlineData("sample", 4_900, 2_150)] // with tasks that say whether they have finished, which an await of one that has goes on at once for (0.35 KB); with the check that Http.GetJson<int> reads an int as .NET does
-    [InlineData("everything", 28_000, 8_800)] // with exceptions of the app's own, whose members are theirs (0.5 KB); with the types exceptions and objects of a hierarchy say (0.6 KB), which catches by type and type tests ask; with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
+    [InlineData("toggle", 1_760, 900)] // (1 KB of it, 0.45 KB after Brotli, keeps an open tab right when the app is updated: the calls' versions, and the loader of the new script)
+    [InlineData("sample", 5_900, 2_600)] // with tasks that say whether they have finished, which an await of one that has goes on at once for (0.35 KB); with the check that Http.GetJson<int> reads an int as .NET does
+    [InlineData("everything", 29_000, 9_250)] // with exceptions of the app's own, whose members are theirs (0.5 KB); with the types exceptions and objects of a hierarchy say (0.6 KB), which catches by type and type tests ask; with the case tables' differences from the browser's mapping (0.3 KB), carried only by apps that change case
     public void The_script_carries_only_the_helpers_its_methods_use(string app, int plainBudget, int brotliBudget)
     {
         var script = app switch
@@ -273,7 +273,7 @@ public sealed class ClientScriptSizeTests
     public void An_app_that_uses_no_helper_gets_none()
     {
         var script = BundleOf(Toggle);
-        Assert.Contains("$B.$run=", script);
+        Assert.Contains("$G.$run=", script);
         Assert.DoesNotContain("class", script.Replace("classList", ""));
         Assert.Empty(HelpersFor("$B.x = 1; const $it0 = $_0;"));
     }
